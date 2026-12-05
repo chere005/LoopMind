@@ -58,7 +58,7 @@ juce_add_binary_data(LoopMindAssets
     HEADER_NAME LoopMindAssets.h
     NAMESPACE LoopMindAssets
     SOURCES
-        assets/LoopMindMark.svg
+        assets/logo.svg
         assets/fonts/InterRegular.ttf
         assets/fonts/InterSemiBold.ttf
         assets/fonts/JetBrainsMonoRegular.ttf
@@ -70,8 +70,7 @@ juce_add_gui_app(LoopMind
     COMPANY_NAME "LoopMind"
     BUNDLE_ID    "com.loopmind.app"
     VERSION      ${PROJECT_VERSION}
-    ICON_BIG     assets/icons/desktop-512.png
-    ICON_SMALL   assets/icons/desktop-128.png
+    ICON_BIG     assets/icons/desktop/icon.png
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "LoopMind records audio from your interface inputs.")
 

@@ -184,6 +184,16 @@ tests/       offline engine/model tests + allocation guard
 
 No GitHub Actions workflows: build and test locally.
 
+### App icons
+
+The MindSuite LM mark in `assets/logo.svg` supplies the in-app logo and every platform icon.
+Regenerate and check the icon set with the tools in the sibling MindSuite checkout.
+
+```sh
+node ../MindSuite/tools/make-app-icons.mjs --svg assets/logo.svg --out assets/icons
+node ../MindSuite/tools/check-icons.mjs --root .
+```
+
 ## Licences
 
 JUCE 8 is dual-licensed (AGPLv3 or commercial) and the bundled Steinberg ASIO SDK is

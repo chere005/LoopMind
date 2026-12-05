@@ -13,7 +13,7 @@ class AboutPanel : public juce::Component
 public:
     AboutPanel()
     {
-        mark = juce::Drawable::createFromImageData (LoopMindAssets::LoopMindMark_svg, LoopMindAssets::LoopMindMark_svgSize);
+        mark = juce::Drawable::createFromImageData (LoopMindAssets::logo_svg, LoopMindAssets::logo_svgSize);
         licenses.setMultiLine (true);
         licenses.setReadOnly (true);
         licenses.setFont (monoFont (12.0f));

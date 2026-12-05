@@ -6,7 +6,7 @@ namespace lm
 {
 TransportBar::TransportBar (Engine& e) : engine (e)
 {
-    mark = juce::Drawable::createFromImageData (LoopMindAssets::LoopMindMark_svg, LoopMindAssets::LoopMindMark_svgSize);
+    mark = juce::Drawable::createFromImageData (LoopMindAssets::logo_svg, LoopMindAssets::logo_svgSize);
     brand.setTitle ("About LoopMind");
     brand.setTooltip ("About LoopMind");
     brand.setButtonText ({});
