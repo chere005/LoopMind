@@ -36,7 +36,7 @@ private:
 
     juce::Label name, fxSummary;
     juce::ComboBox input, output;
-    juce::TextButton monitor { "MON" }, print { "FX" }, mute { "M" }, solo { "S" };
+    juce::TextButton monitor { "MON" }, print { "Print" }, mute { "M" }, solo { "S" };
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
 };

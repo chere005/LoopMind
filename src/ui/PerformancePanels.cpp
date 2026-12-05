@@ -27,6 +27,10 @@ juce::String FootswitchStrip::description (BoardSlot slot, BoardMode mode) const
     const auto action = target.getAction();
     if (action == Action::ToggleMetronome)
         return clickCommandLabel (engine.transport());
+    if (action == Action::PrevScene) return "Prev Scene";
+    if (action == Action::NextScene) return "Next Scene";
+    if (action == Action::LaunchScene) return "Launch Scene";
+    if (action == Action::StopTrack) return "Stop Track";
     if (action < Action::CycleTrack1 || action > Action::CycleTrack4)
         return targetName (target);
 

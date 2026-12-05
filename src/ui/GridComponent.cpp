@@ -327,12 +327,12 @@ void GridComponent::resized()
         h.setBounds (0, sceneRowHeight + (int) ((float) t * cellH), headerWidth, (int) cellH);
     }
 
-    auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (6, 9);
+    auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (4, 9);
     const auto w = corner.getWidth() / 4;
-    addTrack.setBounds (corner.removeFromLeft (w).reduced (2, 0));
-    removeTrack.setBounds (corner.removeFromLeft (w).reduced (2, 0));
-    addScene.setBounds (corner.removeFromLeft (w).reduced (2, 0));
-    removeScene.setBounds (corner.removeFromLeft (w).reduced (2, 0));
+    addTrack.setBounds (corner.removeFromLeft (w).reduced (1, 0));
+    removeTrack.setBounds (corner.removeFromLeft (w).reduced (1, 0));
+    addScene.setBounds (corner.removeFromLeft (w).reduced (1, 0));
+    removeScene.setBounds (corner.reduced (1, 0));
 }
 
 void GridComponent::paint (juce::Graphics& g)
