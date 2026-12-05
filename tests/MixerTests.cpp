@@ -37,7 +37,7 @@ public:
 
     void runTest() override
     {
-        beginTest ("Stereo input trim and meters precede the recorded insert");
+        beginTest ("Stereo input trim feeds dry recording and replay effects reach the output meter");
         {
             Rig r (48000, 0.1);
             silenceMonitors (r);
@@ -45,7 +45,9 @@ public:
             auto& track = r.engine->trackParams (0);
             track.stereoInput.store (true);
             track.inputTrim.store (2.0f);
-            r.engine->setTrackChain (0, std::make_unique<TestGain> (0.5f));
+            auto gain = defaultFxSlot (FxType::Gain);
+            gain.values[0] = juce::Decibels::gainToDecibels (0.5f);
+            r.engine->setTrackChain (0, std::make_unique<MixerFxStack> (FxStackConfig { gain }));
             r.run (16000);
             r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
             r.cycle (0, 0);
@@ -53,8 +55,8 @@ public:
             r.cycleNow (0, 0);
             expect (r.state (0, 0) == ClipState::Playing);
             expectEquals ((int) r.length (0, 0), 64);
-            expectWithinAbsoluteError (r.sample (0, 0, 10), 0.125f, 2.0e-6f);
-            expectWithinAbsoluteError (r.sample (0, 0, 10, 1), -0.25f, 2.0e-6f);
+            expectWithinAbsoluteError (r.sample (0, 0, 10), 0.25f, 2.0e-6f);
+            expectWithinAbsoluteError (r.sample (0, 0, 10, 1), -0.5f, 2.0e-6f);
             expectWithinAbsoluteError (track.inputMeter.peakLeft.load(), 0.25f, 2.0e-6f);
             expectWithinAbsoluteError (track.inputMeter.peakRight.load(), 0.5f, 2.0e-6f);
             expectWithinAbsoluteError (track.outputMeter.peakRight.load(), 0.25f, 2.0e-6f);
