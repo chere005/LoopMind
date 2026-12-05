@@ -613,10 +613,11 @@ struct MixerFxPlayback::Impl
             }
 
             auto* next = bank[i][type].get();
-            if (slot != next)
+            const auto activating = slot != next;
+            if (activating)
                 next->resetHistory();
             next->update (config);
-            next->setTargets (true);
+            next->setTargets (activating);
             slot = next;
         }
         std::fill (selected.begin() + state.count, selected.end(), nullptr);
