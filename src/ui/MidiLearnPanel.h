@@ -40,7 +40,6 @@ private:
     std::unique_ptr<ActionListView> list;
     juce::Label status;
     uint32_t lastBlocks = 0;
-    uint32_t lastHits = 0;
     int idleTicks = 0;
 
     friend class BoardView;

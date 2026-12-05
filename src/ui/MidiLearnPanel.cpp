@@ -1,4 +1,5 @@
 #include "MidiLearnPanel.h"
+#include "FbvBoard.h"
 #include "LoopMindLookAndFeel.h"
 
 namespace lm
@@ -38,138 +39,142 @@ public:
     SlotEditor (Engine& e, BoardSlot s, std::function<void()> changed)
         : engine (e), slot (s), onChanged (std::move (changed))
     {
-        const auto& info = boardSlotInfo (slot);
-        title.setText (juce::CharPointer_UTF8 (info.label), juce::dontSendNotification);
-        title.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
-        title.setJustificationType (juce::Justification::centred);
-        title.setInterceptsMouseClicks (false, false);
-        addAndMakeVisible (title);
-
-        note.setText (juce::CharPointer_UTF8 (info.note), juce::dontSendNotification);
-        note.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::italic)));
-        note.setJustificationType (juce::Justification::centred);
-        note.setColour (juce::Label::textColourId, Palette::textDim);
-        note.setInterceptsMouseClicks (false, false);
-        addChildComponent (note);
-        note.setVisible (juce::String (info.note).isNotEmpty());
-
-        binding.setFont (juce::Font (juce::FontOptions (13.0f)));
+        binding.setFont (uiFont (13.0f));
         binding.setJustificationType (juce::Justification::centred);
-        binding.setColour (juce::Label::textColourId, Palette::textDim);
-        binding.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (binding);
 
-        MidiLearnPanel::fillTargetCombo (target, info.continuous);
-        target.setTooltip ("Action for this control");
+        MidiLearnPanel::fillTargetCombo (target, boardSlotInfo (slot).continuous);
+        target.setTooltip ("Press action for this mode");
         target.onChange = [this]
         {
-            const Target t { (uint8_t) (target.getSelectedId() - 1) };
-            engine.mapping().prepareEntry (t, slot);
-            if (onChanged) onChanged();
+            const Target selected { (uint8_t) (target.getSelectedId() - 1) };
+            if (const auto idx = ensureEntry(); idx >= 0)
+            {
+                engine.mapping().setTarget (idx, selected, boardMode);
+                if (onChanged) onChanged();
+            }
         };
         addAndMakeVisible (target);
 
-        mode.addItem ("momentary", 1);
-        mode.addItem ("toggle", 2);
-        mode.setTooltip ("Momentary: value > 63 is a press. Toggle: every message is one press (FBV 'toggle' switches).");
-        mode.onChange = [this]
+        hold.addItem ("No hold action", kNumActions + 1);
+        hold.addSeparator();
+        for (int i = 0; i < kNumActions; ++i)
+            hold.addItem (actionName ((Action) i), i + 1);
+        hold.setTooltip ("Action after a 600 ms momentary press");
+        hold.onChange = [this]
+        {
+            if (const auto idx = ensureEntry(); idx >= 0)
+            {
+                engine.mapping().setHold (idx, (Action) (hold.getSelectedId() - 1), boardMode);
+                if (onChanged) onChanged();
+            }
+        };
+        addChildComponent (hold);
+
+        trigger.addItem ("Momentary", 1);
+        trigger.addItem ("Toggle", 2);
+        trigger.setTooltip ("Holds require momentary CC switches.");
+        trigger.onChange = [this]
         {
             const auto idx = engine.mapping().findBoardEntry (slot);
             if (idx >= 0)
             {
-                engine.mapping().setTriggerMode (idx, mode.getSelectedId() == 2 ? TriggerMode::AnyChange : TriggerMode::Press);
+                engine.mapping().setTriggerMode (idx, trigger.getSelectedId() == 2 ? TriggerMode::AnyChange : TriggerMode::Press);
                 if (onChanged) onChanged();
             }
         };
-        addChildComponent (mode);
+        addChildComponent (trigger);
 
         learn.onClick = [this]
         {
-            if (engine.isLearning() && engine.getLearnEntry() == engine.mapping().findBoardEntry (slot))
-            {
-                engine.cancelLearn();
+            const auto idx = ensureEntry();
+            if (idx < 0)
                 return;
-            }
-            const auto current = target.getSelectedId() > 0 ? Target { (uint8_t) (target.getSelectedId() - 1) }
-                                                            : boardSlotInfo (slot).defaultTarget;
-            const auto idx = engine.mapping().prepareEntry (current, slot);
-            if (idx >= 0)
-                engine.beginLearn (idx, false);
+            if (engine.getLearnEntry() == idx)
+                engine.cancelLearn();
+            else
+                engine.beginLearn (idx);
         };
         addAndMakeVisible (learn);
-        refresh();
+        refresh (BoardMode::Loop, false);
     }
 
-    void refresh()
+    void refresh (BoardMode mode, bool wizard)
     {
+        boardMode = mode;
         const auto idx = engine.mapping().findBoardEntry (slot);
-        const auto e = idx >= 0 ? engine.mapping().getEntry (idx) : MappingEntry {};
+        const auto entry = idx >= 0 ? engine.mapping().getEntry (idx) : MappingEntry {};
         const bool learning = idx >= 0 && engine.getLearnEntry() == idx;
-
-        binding.setText (learning ? "press it now..." : MidiLearnPanel::bindingText (e), juce::dontSendNotification);
-        binding.setColour (juce::Label::textColourId, learning ? Palette::selected : (e.valid ? Palette::text : Palette::textDim));
+        binding.setText (learning ? "Press it now..." : MidiLearnPanel::bindingText (entry), juce::dontSendNotification);
+        binding.setColour (juce::Label::textColourId, learning ? Palette::selected : Palette::textDim);
         learn.setButtonText (learning ? "Cancel" : "Learn");
 
-        const auto t = idx >= 0 ? e.target : boardSlotInfo (slot).defaultTarget;
-        if (target.getSelectedId() != t.code + 1)
-            target.setSelectedId (t.code + 1, juce::dontSendNotification);
+        const auto mapped = entry.used ? entry.targetFor (boardMode) : defaultBoardTarget (slot, boardMode);
+        const auto held = entry.used ? entry.holdFor (boardMode) : defaultBoardHold (slot, boardMode);
+        target.setSelectedId (mapped.code + 1, juce::dontSendNotification);
+        hold.setSelectedId ((int) held + 1, juce::dontSendNotification);
+        hold.setVisible (! mapped.isContinuous());
+        hold.setEnabled (! wizard && (! entry.valid || entry.supportsHold()));
 
-        const bool showMode = e.valid && ! e.target.isContinuous() && e.binding.type == MidiBinding::Type::CC;
-        mode.setVisible (showMode);
-        mode.setSelectedId (e.binding.mode == TriggerMode::AnyChange ? 2 : 1, juce::dontSendNotification);
-        repaint();
-    }
-
-    void flash() { flashUntil = juce::Time::getMillisecondCounterHiRes() + 300.0; repaint(); }
-    void setHighlighted (bool h) { if (h != highlighted) { highlighted = h; repaint(); } }
-    BoardSlot getSlot() const { return slot; }
-
-    void paint (juce::Graphics& g) override
-    {
-        auto r = getLocalBounds().toFloat().reduced (3.0f);
-        const bool flashing = juce::Time::getMillisecondCounterHiRes() < flashUntil;
-        g.setColour (flashing ? Palette::playing : Palette::panelLight);
-        g.fillRoundedRectangle (r, 8.0f);
-        if (highlighted)
+        const auto showTrigger = entry.valid && ! mapped.isContinuous() && entry.binding.type == MidiBinding::Type::CC;
+        if (showTrigger != trigger.isVisible())
         {
-            g.setColour (Palette::selected);
-            g.drawRoundedRectangle (r, 8.0f, 3.0f);
+            trigger.setVisible (showTrigger);
+            resized();
         }
+        trigger.setSelectedId (entry.binding.mode == TriggerMode::AnyChange ? 2 : 1, juce::dontSendNotification);
+        setEnabled (! wizard);
     }
 
     void resized() override
     {
-        auto r = getLocalBounds().reduced (8, 6);
-        title.setBounds (r.removeFromTop (22));
-        if (note.isVisible())
-            note.setBounds (r.removeFromTop (15));
-        binding.setBounds (r.removeFromTop (18));
+        auto r = getLocalBounds().reduced (9, 7);
+        r.removeFromTop (21); // physical switch label, drawn by the shared board
+        binding.setBounds (r.removeFromTop (17));
         r.removeFromTop (2);
-        const auto h = juce::jmin (26, r.getHeight() / 3);
-        target.setBounds (r.removeFromTop (h));
+
+        const auto controlHeight = juce::jlimit (10, 25, (r.getHeight() - 4) / 3);
+        target.setBounds (r.removeFromTop (controlHeight));
         r.removeFromTop (2);
-        auto last = r.removeFromTop (h);
-        learn.setBounds (last.removeFromRight (juce::jmax (60, last.getWidth() / 2)));
-        mode.setBounds (last.withTrimmedRight (2));
+        hold.setBounds (r.removeFromTop (controlHeight));
+        r.removeFromTop (2);
+        auto input = r.removeFromTop (controlHeight);
+        learn.setBounds (input.removeFromRight (trigger.isVisible() ? input.getWidth() / 2 : input.getWidth()));
+        trigger.setBounds (input.withTrimmedRight (2));
     }
 
+    BoardSlot getSlot() const { return slot; }
+
 private:
+    int ensureEntry()
+    {
+        auto& mapping = engine.mapping();
+        if (const auto existing = mapping.findBoardEntry (slot); existing >= 0)
+            return existing;
+        return mapping.prepareEntry (defaultBoardTarget (slot, BoardMode::Loop), slot);
+    }
+
     Engine& engine;
     const BoardSlot slot;
     std::function<void()> onChanged;
-    juce::Label title, note, binding;
-    juce::ComboBox target, mode;
+    BoardMode boardMode = BoardMode::Loop;
+    juce::Label binding;
+    juce::ComboBox target, hold, trigger;
     juce::TextButton learn { "Learn" };
-    double flashUntil = 0;
-    bool highlighted = false;
 };
 
 //==============================================================================
 class BoardView : public juce::Component
 {
 public:
-    BoardView (Engine& e, std::function<void()> changed) : engine (e), onChanged (std::move (changed))
+    BoardView (Engine& e, std::function<void()> changed)
+        : engine (e), onChanged (std::move (changed)), diagram (engine, true)
     {
+        addAndMakeVisible (diagram);
+        loop.onClick = [this] { mode = BoardMode::Loop; refresh(); };
+        fx.onClick = [this] { mode = BoardMode::Fx; refresh(); };
+        addAndMakeVisible (loop);
+        addAndMakeVisible (fx);
         for (int i = 0; i < kNumBoardSlots; ++i)
         {
             slots[(size_t) i] = std::make_unique<SlotEditor> (engine, (BoardSlot) i, onChanged);
@@ -225,6 +230,13 @@ public:
         cancel.setVisible (wizard);
         wizardButton.setEnabled (! wizard);
         clearButton.setEnabled (! wizard);
+        loop.setEnabled (! wizard);
+        fx.setEnabled (! wizard);
+        const auto shownMode = wizard ? BoardMode::Loop : mode;
+        loop.setToggleState (shownMode == BoardMode::Loop, juce::dontSendNotification);
+        fx.setToggleState (shownMode == BoardMode::Fx, juce::dontSendNotification);
+        diagram.setMode (shownMode);
+        diagram.setHighlighted (wizard ? (BoardSlot) step : BoardSlot::None);
 
         if (wizard)
         {
@@ -239,20 +251,13 @@ public:
         else
         {
             prompt.setText (doneMessage.isNotEmpty() ? doneMessage : juce::String ("FBV Shortboard MkII"), juce::dontSendNotification);
-            info.setText ("Run the setup wizard and press each switch when asked. It then applies the looper layout: "
-                          "A-D = rec/play/overdub on tracks 1-4, BANK = previous/next scene, FUNCTION 1/2 = undo/redo, "
-                          "STOMP = stop track, MODULATION = stop all, DELAY = launch scene, REVERB = metronome, TAP = tap tempo, "
-                          "pedal = track volume, and in the board's other pedal mode (after the toe switch) = overdub feedback. "
-                          "Both pedal modes are learned, so the pedal keeps working after a toe press. Any control can be "
-                          "re-learned or reassigned below. LoopMind never changes the board's LEDs or display.",
+            info.setText ("Learn the physical controls once, then assign press and hold actions for both modes. "
+                          "FUNCTION 2 switches modes. Momentary CC switches support a 600 ms hold.",
                           juce::dontSendNotification);
         }
 
-        for (auto& s : slots)
-        {
-            s->refresh();
-            s->setHighlighted (step >= 0 && s->getSlot() == (BoardSlot) step);
-        }
+        for (auto& slot : slots)
+            slot->refresh (shownMode, wizard);
     }
 
     void learned (const Engine::Learned& l)
@@ -270,40 +275,7 @@ public:
             refresh();
     }
 
-    void flashEntry (int entry)
-    {
-        for (auto& s : slots)
-            if (engine.mapping().findBoardEntry (s->getSlot()) == entry)
-                s->flash();
-    }
-
-    void paint (juce::Graphics& g) override
-    {
-        g.fillAll (Palette::background);
-        g.setColour (juce::Colour (0xff0d0e11));
-        g.fillRoundedRectangle (boardArea.toFloat(), 14.0f);
-        g.setColour (Palette::panelLight);
-        g.drawRoundedRectangle (boardArea.toFloat(), 14.0f, 2.0f);
-        g.setColour (Palette::textDim);
-        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-        g.drawText ("LINE 6  FBV SHORTBOARD MkII", boardArea.reduced (14, 4).removeFromBottom (18), juce::Justification::bottomLeft);
-
-        // the board's display (not a control)
-        const auto d = boardDisplayArea();
-        const auto inner = boardInner();
-        const juce::Rectangle<float> disp ((float) inner.getX() + d.x * (float) inner.getWidth(),
-                                           (float) inner.getY() + d.y * (float) inner.getHeight(),
-                                           d.w * (float) inner.getWidth(), d.h * (float) inner.getHeight());
-        g.setColour (juce::Colour (0xff1b2a33));
-        g.fillRoundedRectangle (disp.reduced (6.0f), 6.0f);
-        g.setColour (Palette::panelLight);
-        g.drawRoundedRectangle (disp.reduced (6.0f), 6.0f, 1.5f);
-        g.setColour (Palette::textDim);
-        g.setFont (juce::FontOptions (13.0f));
-        g.drawText ("display", disp.reduced (6.0f), juce::Justification::centred);
-    }
-
-    juce::Rectangle<int> boardInner() const { return boardArea.reduced (12, 12).withTrimmedBottom (16); }
+    void paint (juce::Graphics& g) override { g.fillAll (Palette::background); }
 
     void resized() override
     {
@@ -313,6 +285,10 @@ public:
         wizardButton.setBounds (buttons.removeFromTop (34));
         buttons.removeFromTop (6);
         clearButton.setBounds (buttons.removeFromTop (30));
+        buttons.removeFromTop (6);
+        auto modes = buttons.removeFromTop (28);
+        loop.setBounds (modes.removeFromLeft (modes.getWidth() / 2).withTrimmedRight (3));
+        fx.setBounds (modes.withTrimmedLeft (3));
         prompt.setBounds (head.removeFromTop (36));
         auto wizardRow = head.removeFromBottom (32);
         info.setBounds (head);
@@ -323,16 +299,9 @@ public:
         cancel.setBounds (wizardRow.removeFromLeft (120));
 
         r.removeFromTop (8);
-        boardArea = r;
-        const auto inner = boardInner();
-        for (auto& s : slots)
-        {
-            const auto& si = boardSlotInfo (s->getSlot());
-            s->setBounds ((int) ((float) inner.getX() + si.x * (float) inner.getWidth()),
-                          (int) ((float) inner.getY() + si.y * (float) inner.getHeight()),
-                          (int) (si.w * (float) inner.getWidth()),
-                          (int) (si.h * (float) inner.getHeight()));
-        }
+        diagram.setBounds (r);
+        for (auto& slot : slots)
+            slot->setBounds (diagram.slotBounds (slot->getSlot()).translated (r.getX(), r.getY()));
     }
 
 private:
@@ -371,7 +340,19 @@ private:
         {
             step = -1;
             engine.mapping().applyShortboardDefaults();
-            doneMessage = "Setup complete - looper layout applied";
+            juce::StringArray noHolds;
+            for (int i = 0; i < kNumBoardSlots; ++i)
+            {
+                const auto slot = (BoardSlot) i;
+                const auto index = engine.mapping().findBoardEntry (slot);
+                if (index < 0)
+                    continue;
+                const auto entry = engine.mapping().getEntry (index);
+                if (entry.valid && ! entry.supportsHold()
+                     && (entry.loopHold != Action::Count || entry.fxHold != Action::Count))
+                    noHolds.add (juce::String (juce::CharPointer_UTF8 (boardSlotInfo (slot).label)));
+            }
+            doneMessage = noHolds.isEmpty() ? "Setup complete" : "Holds disabled: " + noHolds.joinIntoString (", ");
             onChanged();
             refresh();
             return;
@@ -381,12 +362,14 @@ private:
 
     Engine& engine;
     std::function<void()> onChanged;
+    FbvBoardDiagram diagram;
+    BoardMode mode = BoardMode::Loop;
     std::array<std::unique_ptr<SlotEditor>, kNumBoardSlots> slots;
+    juce::TextButton loop { "LOOP" }, fx { "FX" };
     juce::TextButton wizardButton { "Run setup wizard" }, clearButton { "Clear board mappings" };
     juce::TextButton back { "Back" }, skip { "Skip" }, cancel { "Cancel wizard" };
     juce::Label prompt, info;
     juce::String doneMessage;
-    juce::Rectangle<int> boardArea;
     int step = -1;
     int stepEntry = -1;
     juce::String notice;
@@ -454,16 +437,26 @@ public:
         for (int i = 0; i < MidiMapping::kMaxEntries; ++i)
         {
             const auto e = m.getEntry (i);
-            if (! (e.used && e.valid && e.target == target))
+            if (! (e.used && e.valid))
                 continue;
             if (e.boardSlot == BoardSlot::None)
             {
-                parts.add (e.binding.describe());
-                ownEntry = e;
+                if (e.target == target)
+                {
+                    parts.add (e.binding.describe());
+                    ownEntry = e;
+                }
+                continue;
             }
-            else
+
+            const auto label = juce::String (juce::CharPointer_UTF8 (boardSlotInfo (e.boardSlot).label));
+            for (const auto boardMode : { BoardMode::Loop, BoardMode::Fx })
             {
-                parts.add (e.binding.describe() + " [FBV " + juce::String (juce::CharPointer_UTF8 (boardSlotInfo (e.boardSlot).label)) + "]");
+                const auto modeName = boardMode == BoardMode::Loop ? " LOOP]" : " FX]";
+                if (e.targetFor (boardMode) == target)
+                    parts.add (e.binding.describe() + " [" + label + modeName);
+                if (! target.isContinuous() && e.supportsHold() && e.holdFor (boardMode) == target.getAction())
+                    parts.add (e.binding.describe() + " [hold " + label + modeName);
             }
         }
         bindings.setText (learning ? "press / move the control now..." : (parts.isEmpty() ? "-" : parts.joinIntoString (",  ")),
@@ -585,13 +578,6 @@ void MidiLearnPanel::timerCallback()
     }
     if (any && onMappingChanged)
         onMappingChanged();
-
-    const auto hits = engine.transport().midiHits.load();
-    if (hits != lastHits)
-    {
-        lastHits = hits;
-        board->flashEntry (engine.transport().lastMidiEntry.load());
-    }
 
     board->refresh();
     list->refresh();

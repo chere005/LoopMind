@@ -22,13 +22,11 @@ public:
     std::function<void (double calibrationMs)> onCalibrationChanged;
     std::function<void (double seconds)> onMaxClipSecondsChanged;
     std::function<void (double feedback)> onFeedbackChanged;
-    std::function<void (int metronomeOutput)> onMetronomeOutputChanged;
 
     static juce::String latencySummary (juce::AudioDeviceManager& dm, const Engine& e);
 
 private:
     void timerCallback() override;
-    void rebuildMetronomeOutputs();
 
     juce::AudioDeviceManager& deviceManager;
     Engine& engine;
@@ -37,11 +35,9 @@ private:
     juce::AudioDeviceSelectorComponent selector;
     juce::Label latencyLabel, midiStatus, hint;
     juce::Label calibrationLabel { {}, "Calibration offset (ms)" }, feedbackLabel { {}, "Overdub feedback" },
-                maxClipLabel { {}, "Max loop length (s)" }, metronomeOutLabel { {}, "Metronome output" };
+                maxClipLabel { {}, "Max loop length (s)" };
     juce::Slider calibration { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     juce::Slider feedback { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     juce::Slider maxClip { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
-    juce::ComboBox metronomeOut;
-    juce::StringArray lastOutputs;
 };
 } // namespace lm

@@ -10,7 +10,7 @@ namespace
         switch (s)
         {
             case ClipState::Empty:       return Palette::cellEmpty;
-            case ClipState::ArmedRecord: return Palette::cellEmpty;
+            case ClipState::ArmedRecord: return Palette::recording;
             case ClipState::Recording:   return Palette::recording;
             case ClipState::Playing:     return Palette::playing;
             case ClipState::Overdubbing: return Palette::overdubbing;
@@ -62,9 +62,14 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     };
     for (auto* b : { &addTrack, &addScene, &removeTrack, &removeScene })
     {
+        b->setComponentID ("compact-control");
         b->setWantsKeyboardFocus (false);
         addAndMakeVisible (b);
     }
+    addTrack.setTooltip ("Add track");
+    addScene.setTooltip ("Add scene");
+    removeTrack.setTooltip ("Remove last track");
+    removeScene.setTooltip ("Remove last scene");
 }
 
 GridComponent::~GridComponent()
@@ -231,59 +236,42 @@ void GridComponent::refresh()
     for (int t = 0; t < numTracks; ++t)
         headers[(size_t) t]->refresh();
 
-    const auto now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     for (int t = 0; t < numTracks; ++t)
         for (int s = 0; s < numScenes; ++s)
-            updateWave (t, s, now);
+            updateWave (t, s);
 
     repaint();
 }
 
-void GridComponent::updateWave (int t, int s, double now)
+void GridComponent::updateWave (int t, int s)
 {
-    auto& w = waves[(size_t) t][(size_t) s];
-    const auto& st = engine.slotStatus (t, s);
-    const auto version = st.contentVersion.load();
-    const auto* buf = st.audio.load();
-    const auto len = st.length.load();
-    const auto state = st.getState();
-
-    const bool changed = version != w.version || buf != w.buffer || len != w.length;
-    const bool live = state == ClipState::Overdubbing && now - w.lastUpdate > 0.25;
-    if (! changed && ! live)
+    auto& wave = waves[(size_t) t][(size_t) s];
+    const auto& slot = engine.slotStatus (t, s);
+    const auto version = slot.contentVersion.load();
+    if (version == wave.version)
         return;
-
-    w.version = version;
-    w.buffer = buf;
-    w.length = len;
-    w.lastUpdate = now;
-    w.peaks.fill (0.0f);
-
-    if (buf == nullptr || len <= 0 || len > buf->capacity)
-        return;
-
-    const auto ch = juce::jmin (st.channels.load(), buf->numChannels);
-    const auto bins = (int64_t) w.peaks.size();
-    float maxPeak = 1.0e-6f;
-    for (int64_t b = 0; b < bins; ++b)
+    if (slot.getState() == ClipState::Empty)
     {
-        const auto from = b * len / bins;
-        const auto to = juce::jmax (from + 1, (b + 1) * len / bins);
-        const auto stride = juce::jmax<int64_t> (1, (to - from) / 256);
-        float peak = 0.0f;
-        for (int c = 0; c < ch; ++c)
-        {
-            const auto* d = buf->channel (c);
-            for (auto i = from; i < to; i += stride)
-                peak = juce::jmax (peak, std::abs (d[i]));
-        }
-        w.peaks[(size_t) b] = peak;
-        maxPeak = juce::jmax (maxPeak, peak);
+        wave.peaks.fill (0.0f);
+        wave.version = version;
+        return;
     }
-    // normalise for display so quiet guitar DI still shows a shape
-    const auto scale = maxPeak > 1.0f ? 1.0f / maxPeak : (maxPeak < 0.05f ? 0.05f / maxPeak : 1.0f);
-    for (auto& p : w.peaks)
-        p = juce::jmin (1.0f, p * scale);
+
+    const auto sequence = slot.waveformSequence.load();
+    if ((sequence & 1u) != 0 || slot.waveformVersion.load() != version)
+        return;
+
+    decltype (wave.peaks) next;
+    for (size_t i = 0; i < next.size(); ++i)
+        next[i] = slot.waveform[i].load();
+    if (slot.waveformSequence.load() != sequence)
+        return;
+
+    const auto maximum = *std::max_element (next.begin(), next.end());
+    const auto scale = maximum > 1.0f ? 1.0f / maximum : juce::jmax (1.0f, 0.30f / juce::jmax (0.004f, maximum));
+    for (size_t i = 0; i < next.size(); ++i)
+        wave.peaks[i] = juce::jmin (1.0f, next[i] * scale);
+    wave.version = version;
 }
 
 juce::Rectangle<float> GridComponent::cellBounds (int t, int s) const
@@ -315,6 +303,11 @@ int GridComponent::sceneHeaderAt (juce::Point<int> p) const
     return s >= 0 && s < numScenes ? s : -1;
 }
 
+juce::Point<int> GridComponent::minimumContentSize (int tracks, int scenes)
+{
+    return { minHeaderWidth + minCellWidth * scenes, sceneRowHeight + minCellHeight * tracks };
+}
+
 void GridComponent::resized()
 {
     if (numTracks == 0)
@@ -323,9 +316,9 @@ void GridComponent::resized()
         numScenes = engine.transport().numScenes.load();
     }
 
-    headerWidth = juce::jlimit (240, 320, getWidth() / 5);
-    cellW = juce::jmax (90.0f, (float) (getWidth() - headerWidth) / (float) juce::jmax (1, numScenes));
-    cellH = juce::jlimit (96.0f, 190.0f, (float) (getHeight() - sceneRowHeight) / (float) juce::jmax (1, numTracks));
+    headerWidth = juce::jlimit (minHeaderWidth, 242, juce::jmin (getWidth() / 5, getWidth() - minCellWidth * numScenes));
+    cellW = juce::jmax ((float) minCellWidth, (float) (getWidth() - headerWidth) / (float) juce::jmax (1, numScenes));
+    cellH = juce::jlimit ((float) minCellHeight, 190.0f, (float) (getHeight() - sceneRowHeight) / (float) juce::jmax (1, numTracks));
 
     for (int t = 0; t < kMaxTracks; ++t)
     {
@@ -334,7 +327,7 @@ void GridComponent::resized()
         h.setBounds (0, sceneRowHeight + (int) ((float) t * cellH), headerWidth, (int) cellH);
     }
 
-    auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (6, 10);
+    auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (6, 9);
     const auto w = corner.getWidth() / 4;
     addTrack.setBounds (corner.removeFromLeft (w).reduced (2, 0));
     removeTrack.setBounds (corner.removeFromLeft (w).reduced (2, 0));
@@ -353,23 +346,22 @@ void GridComponent::paint (juce::Graphics& g)
     for (int s = 0; s < numScenes; ++s)
     {
         auto r = sceneBounds (s).reduced (4.0f, 6.0f);
-        g.setColour (s == selScene ? Palette::panelLight.brighter (0.15f) : Palette::panel);
+        const bool active = s == selScene;
+        g.setColour (active ? Palette::playing : Palette::panel);
         g.fillRoundedRectangle (r, 6.0f);
-        if (s == selScene)
+        if (! active)
         {
-            g.setColour (Palette::selected);
-            g.drawRoundedRectangle (r, 6.0f, 2.0f);
+            g.setColour (Palette::line);
+            g.drawRoundedRectangle (r, 6.0f, 1.0f);
         }
 
         juce::Path tri;
-        const auto c = r.withWidth (r.getHeight()).reduced (r.getHeight() * 0.28f);
+        const auto c = r.withWidth (30.0f).withSizeKeepingCentre (9.0f, 10.0f);
         tri.addTriangle (c.getX(), c.getY(), c.getX(), c.getBottom(), c.getRight(), c.getCentreY());
-        g.setColour (Palette::playing);
+        g.setColour (active ? Palette::background : Palette::textDim);
         g.fillPath (tri);
-
-        g.setColour (Palette::text);
-        g.setFont (juce::FontOptions (17.0f, juce::Font::bold));
-        g.drawFittedText (project.sceneNames[(size_t) s], r.withTrimmedLeft (r.getHeight()).toNearestInt().reduced (2, 0),
+        g.setFont (uiFont (14.0f, active));
+        g.drawFittedText (project.sceneNames[(size_t) s], r.withTrimmedLeft (26.0f).toNearestInt().reduced (3, 0),
                           juce::Justification::centredLeft, 1);
     }
 
@@ -402,100 +394,105 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
     const bool blinkOn = std::fmod (now, 0.5) < 0.25;
 
     auto r = cellBounds (t, s).reduced (4.0f);
-    auto colour = stateColour (state);
-    if (state == ClipState::ArmedRecord || pending != Pending::None)
-        colour = blinkOn ? colour.brighter (0.35f) : colour;
-    g.setColour (colour);
+    const bool empty = state == ClipState::Empty;
+    const bool selected = t == ts.selectedTrack.load() && s == ts.selectedScene.load();
+    const auto colour = stateColour (state);
+    g.setColour (empty ? Palette::cellEmpty : Palette::cellEmpty.interpolatedWith (colour, 0.12f));
     g.fillRoundedRectangle (r, 8.0f);
+    g.setColour (empty ? Palette::line : colour.withAlpha (pending != Pending::None && blinkOn ? 0.9f : 0.48f));
+    g.drawRoundedRectangle (r, 8.0f, 1.0f);
 
-    if (state == ClipState::ArmedRecord)
+    auto contents = r.reduced (10.0f, 8.0f);
+    if (empty)
     {
-        g.setColour (Palette::recording.withAlpha (blinkOn ? 1.0f : 0.35f));
-        g.drawRoundedRectangle (r.reduced (2.0f), 8.0f, 4.0f);
+        g.setColour (Palette::textQuiet);
+        g.setFont (monoFont (20.0f));
+        g.drawText ("+", contents, juce::Justification::centred);
     }
-
-    // mini waveform
-    const auto& w = waves[(size_t) t][(size_t) s];
-    if (len > 0 && state != ClipState::Recording)
-    {
-        auto wr = r.reduced (10.0f, r.getHeight() * 0.28f).withTrimmedTop (r.getHeight() * 0.06f);
-        const auto bins = (int) w.peaks.size();
-        const auto bw = wr.getWidth() / (float) bins;
-        g.setColour (juce::Colours::black.withAlpha (0.35f));
-        for (int b = 0; b < bins; ++b)
-        {
-            const auto h = juce::jmax (1.0f, w.peaks[(size_t) b] * wr.getHeight());
-            g.fillRect (wr.getX() + (float) b * bw, wr.getCentreY() - h * 0.5f, juce::jmax (1.0f, bw - 1.0f), h);
-        }
-    }
-
-    // progress (playhead) bar
-    auto bar = r.reduced (10.0f, 0.0f).removeFromBottom (14.0f).withTrimmedBottom (6.0f);
-    if ((state == ClipState::Playing || state == ClipState::Overdubbing) && len > 0 && ts.running.load())
-    {
-        auto phase = (double) ((pos - anchor) % len);
-        if (phase < 0) phase += (double) len;
-        const auto frac = (float) (phase / (double) len);
-        g.setColour (juce::Colours::black.withAlpha (0.3f));
-        g.fillRoundedRectangle (bar, 3.0f);
-        g.setColour (juce::Colours::white.withAlpha (0.9f));
-        g.fillRoundedRectangle (bar.withWidth (juce::jmax (3.0f, bar.getWidth() * frac)), 3.0f);
-
-        const auto x = r.getX() + 10.0f + (r.getWidth() - 20.0f) * frac;
-        g.setColour (juce::Colours::white.withAlpha (0.6f));
-        g.drawLine (x, r.getY() + 6.0f, x, bar.getY() - 2.0f, 1.5f);
-    }
-    else if (state == ClipState::Recording && pos >= anchor)
-    {
-        // grows against the master loop (or wraps every 4 s in the first free-mode take)
-        const auto master = ts.masterLength.load();
-        const auto unit = master > 0 ? (double) master : 4.0 * sr;
-        const auto frac = (float) std::fmod ((double) (pos - anchor) / unit, 1.0);
-        g.setColour (juce::Colours::black.withAlpha (0.3f));
-        g.fillRoundedRectangle (bar, 3.0f);
-        g.setColour (juce::Colours::white);
-        g.fillRoundedRectangle (bar.withWidth (juce::jmax (3.0f, bar.getWidth() * frac)), 3.0f);
-    }
-
-    // text: state, name, length
-    auto textArea = r.reduced (10.0f, 6.0f);
-    g.setColour (state == ClipState::Empty ? Palette::textDim : Palette::text);
-    const auto label = stateLabel (state, pending, st);
-    g.setFont (juce::FontOptions (juce::jlimit (16.0f, 26.0f, cellH * 0.2f), juce::Font::bold));
-    if (st.waitingForBuffers.load())
-        g.setColour (blinkOn ? Palette::recording : Palette::text);
-    if (state == ClipState::Empty)
-        g.drawText ("+", textArea, juce::Justification::centred);
     else
-        g.drawText (label, textArea.removeFromTop (cellH * 0.24f), juce::Justification::topLeft);
-
-    if (state != ClipState::Empty && sr > 0)
     {
-        juce::String info;
-        const auto name = project.clipNames[(size_t) t][(size_t) s];
-        if (state == ClipState::Recording)
-            info = juce::String ((double) juce::jmax<int64_t> (0, pos - anchor) / sr, 1) + " s";
-        else if (len > 0)
+        auto status = contents.removeFromTop (21.0f);
+        g.setColour (colour.brighter (0.15f));
+        g.setFont (uiFont (15.0f, true));
+        g.drawFittedText (stateLabel (state, pending, st), status.toNearestInt(), juce::Justification::centredLeft, 1);
+
+        auto details = contents.removeFromBottom (32.0f);
+        const auto ring = details.removeFromRight (20.0f).withSizeKeepingCentre (16.0f, 16.0f);
+        double progress = 0.0;
+        if ((state == ClipState::Playing || state == ClipState::Overdubbing) && len > 0 && ts.running.load())
         {
-            const auto beatLen = sr * 60.0 / ts.bpm.load() * 4.0 / (double) ts.denominator.load();
-            const auto bars = (double) len / (beatLen * ts.numerator.load());
-            info = (std::abs (bars - std::round (bars)) < 0.02 ? juce::String ((int) std::round (bars)) + (std::round (bars) == 1.0 ? " bar" : " bars")
-                                                               : juce::String ((double) len / sr, 1) + " s");
+            auto phase = (pos - anchor) % len;
+            if (phase < 0) phase += len;
+            progress = (double) phase / (double) len;
         }
+        else if (state == ClipState::Recording && pos >= anchor && sr > 0)
+        {
+            const auto master = ts.masterLength.load();
+            const auto unit = master > 0 ? (double) master : 4.0 * sr;
+            progress = std::fmod ((double) (pos - anchor) / unit, 1.0);
+        }
+
+        g.setColour (colour.withAlpha (0.28f));
+        g.drawEllipse (ring, 1.6f);
+        if (progress > 0.0)
+        {
+            juce::Path arc;
+            arc.addCentredArc (ring.getCentreX(), ring.getCentreY(), ring.getWidth() * 0.5f,
+                               ring.getHeight() * 0.5f, 0.0f, 0.0f,
+                               (float) progress * juce::MathConstants<float>::twoPi, true);
+            g.setColour (colour);
+            g.strokePath (arc, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+
+        juce::String length;
+        if (state == ClipState::Recording && sr > 0)
+            length = juce::String ((double) juce::jmax<int64_t> (0, pos - anchor) / sr, 1) + " s";
+        else if (len > 0 && sr > 0)
+        {
+            const TempoGrid tempo { sr, ts.bpm.load(), ts.numerator.load(), ts.denominator.load(), ts.origin.load() };
+            const double bars = (double) len / tempo.barLength();
+            const bool whole = std::abs (bars - std::round (bars)) < 0.02;
+            length = juce::String (bars, whole ? 0 : 1) + (whole && (int) std::round (bars) == 1 ? " bar" : " bars");
+        }
+        g.setColour (Palette::textDim);
+        const auto layers = st.layerCount.load();
+        if (layers > 0)
+        {
+            g.setFont (uiFont (11.0f));
+            g.drawFittedText (juce::String (layers) + (layers == 1 ? " layer" : " layers"),
+                              details.removeFromTop (14.0f).toNearestInt(), juce::Justification::centredLeft, 1);
+        }
+        g.setFont (monoFont (12.0f));
+        g.drawFittedText (length, details.toNearestInt(), juce::Justification::centredLeft, 1);
+
+        const auto& name = project.clipNames[(size_t) t][(size_t) s];
         if (name.isNotEmpty())
-            info = name + "  " + info;
-        g.setFont (juce::FontOptions (juce::jlimit (13.0f, 17.0f, cellH * 0.14f)));
-        g.drawText (info, r.reduced (10.0f, 6.0f).withTrimmedBottom (14.0f), juce::Justification::bottomLeft);
-        if (st.canUndo.load() || st.canRedo.load())
-            g.drawText (st.canUndo.load() ? "undo" : "redo", r.reduced (10.0f, 6.0f).withTrimmedBottom (14.0f),
-                        juce::Justification::bottomRight);
+        {
+            g.setColour (Palette::text);
+            g.setFont (uiFont (13.0f, true));
+            g.drawFittedText (name, contents.removeFromTop (18.0f).toNearestInt(), juce::Justification::centredLeft, 1);
+        }
+        if (len > 0 && state != ClipState::Recording)
+        {
+            const auto waveform = contents.reduced (0.0f, 5.0f);
+            const auto& peaks = waves[(size_t) t][(size_t) s].peaks;
+            const auto width = waveform.getWidth() / (float) peaks.size();
+            g.setColour (Palette::track (t).withAlpha (0.88f));
+            for (size_t b = 0; b < peaks.size(); ++b)
+            {
+                const auto height = juce::jmax (1.0f, peaks[b] * waveform.getHeight());
+                g.fillRect (waveform.getX() + (float) b * width, waveform.getCentreY() - height * 0.5f,
+                            juce::jmax (0.5f, width * 0.65f), height);
+            }
+        }
     }
 
-    // selected slot: what the feet target
-    if (t == ts.selectedTrack.load() && s == ts.selectedScene.load())
+    if (selected)
     {
+        g.setColour (Palette::selected.withAlpha (0.16f));
+        g.drawRoundedRectangle (r.expanded (2.0f), 9.0f, 3.0f);
         g.setColour (Palette::selected);
-        g.drawRoundedRectangle (r.expanded (1.0f), 9.0f, 4.0f);
+        g.drawRoundedRectangle (r, 8.0f, 1.6f);
     }
 }
 

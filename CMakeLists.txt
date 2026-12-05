@@ -16,11 +16,13 @@ endif()
 # a local checkout.
 # ---------------------------------------------------------------------------
 include(FetchContent)
+if(POLICY CMP0135)
+    cmake_policy(SET CMP0135 NEW)
+endif()
 set(LOOPMIND_JUCE_TAG "8.0.17-security")
 FetchContent_Declare(JUCE
     URL      https://github.com/juce-framework/JUCE/archive/refs/tags/${LOOPMIND_JUCE_TAG}.tar.gz
-    URL_HASH SHA256=d37bab9f2330c50f42ba979575f6b55d5d3b23fa94221c2e57cac3abb69ac6d9
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    URL_HASH SHA256=d37bab9f2330c50f42ba979575f6b55d5d3b23fa94221c2e57cac3abb69ac6d9)
 FetchContent_MakeAvailable(JUCE)
 
 # ---------------------------------------------------------------------------
@@ -52,11 +54,24 @@ set(LOOPMIND_COMMON_DEFS
 # ---------------------------------------------------------------------------
 option(LOOPMIND_BUILD_APP "Build the LoopMind GUI app" ON)
 if(LOOPMIND_BUILD_APP)
+juce_add_binary_data(LoopMindAssets
+    HEADER_NAME LoopMindAssets.h
+    NAMESPACE LoopMindAssets
+    SOURCES
+        assets/LoopMindMark.svg
+        assets/fonts/InterRegular.ttf
+        assets/fonts/InterSemiBold.ttf
+        assets/fonts/JetBrainsMonoRegular.ttf
+        assets/fonts/Inter-OFL.txt
+        assets/fonts/JetBrainsMono-OFL.txt)
+
 juce_add_gui_app(LoopMind
     PRODUCT_NAME "LoopMind"
     COMPANY_NAME "LoopMind"
     BUNDLE_ID    "com.loopmind.app"
     VERSION      ${PROJECT_VERSION}
+    ICON_BIG     assets/icons/desktop-512.png
+    ICON_SMALL   assets/icons/desktop-128.png
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "LoopMind records audio from your interface inputs.")
 
@@ -70,6 +85,10 @@ target_sources(LoopMind PRIVATE
     src/ui/TransportBar.cpp
     src/ui/SettingsPanel.cpp
     src/ui/MidiLearnPanel.cpp
+    src/ui/MetronomePanel.cpp
+    src/ui/FbvBoard.cpp
+    src/ui/PerformancePanels.cpp
+    src/ui/TunerOverlay.cpp
     src/ui/LoopMindLookAndFeel.cpp)
 
 target_include_directories(LoopMind PRIVATE src)
@@ -93,6 +112,7 @@ endif()
 
 target_link_libraries(LoopMind
     PRIVATE
+        LoopMindAssets
         ${LOOPMIND_CORE_MODULES}
         juce::juce_data_structures
         juce::juce_graphics
@@ -119,7 +139,9 @@ if(LOOPMIND_BUILD_TESTS)
         tests/TestMain.cpp
         tests/AllocGuard.cpp
         tests/EngineTests.cpp
-        tests/ModelTests.cpp)
+        tests/FbvTests.cpp
+        tests/ModelTests.cpp
+        tests/PitchTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS})
     target_link_libraries(LoopMindTests
@@ -140,8 +162,10 @@ if(LOOPMIND_BUILD_TESTS)
         LatencyCompensation
         InputFxHook
         MidiLearnCC
+        FbvPerformance
         NoAllocationInCallback
         Metronome
+        TunerPitch
         ProjectRoundTrip)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})

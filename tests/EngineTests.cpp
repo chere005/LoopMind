@@ -372,30 +372,37 @@ public:
         recordMaster (r, n);
         const auto orig = r.copyClip (0, 0);
         expect (! r.slot (0, 0).canUndo.load());
+        expectEquals (r.slot (0, 0).layerCount.load(), 1);
 
         const auto dub1 = overdubAndExpect (r, orig, nextPhase (r, 3000, n), 2500, 0);
         expect (r.copyClip (0, 0) == dub1);
         expect (r.slot (0, 0).canUndo.load());
+        expectEquals (r.slot (0, 0).layerCount.load(), 2);
 
         r.post (Command::Type::Undo, 0, 0);
         r.run (64 + 300);   // undo is rebuilt by service(), installed at the next block
         expect (r.copyClip (0, 0) == orig);
         expect (r.slot (0, 0).canRedo.load());
         expect (! r.slot (0, 0).canUndo.load());
+        expectEquals (r.slot (0, 0).layerCount.load(), 1);
 
         r.post (Command::Type::Redo, 0, 0);
         r.run (64 + 300);
         expect (r.copyClip (0, 0) == dub1);
+        expectEquals (r.slot (0, 0).layerCount.load(), 2);
 
         beginTest ("full layer longer than the loop (pointer swap)");
         const auto dub2 = overdubAndExpect (r, dub1, nextPhase (r, 123, n), 2 * n + 777, 0);
         expect (r.copyClip (0, 0) == dub2);
+        expectEquals (r.slot (0, 0).layerCount.load(), 3);
         r.post (Command::Type::Undo, 0, 0);
         r.run (64);
         expect (r.copyClip (0, 0) == dub1);
+        expectEquals (r.slot (0, 0).layerCount.load(), 2);
         r.post (Command::Type::Redo, 0, 0);
         r.run (64);
         expect (r.copyClip (0, 0) == dub2);
+        expectEquals (r.slot (0, 0).layerCount.load(), 3);
 
         beginTest ("undo while overdubbing stops the overdub");
         r.source = [] (int64_t clock, int) { return dubSource (clock); };
@@ -403,11 +410,42 @@ public:
         r.run (1);
         r.run (1000);
         expect (r.state (0, 0) == ClipState::Overdubbing);
+        expectEquals (r.slot (0, 0).layerCount.load(), 4);
         r.post (Command::Type::Undo, 0, 0);
         r.run (64);
         expect (r.state (0, 0) == ClipState::Playing);
         r.run (2000);
         expect (r.copyClip (0, 0) == dub2);
+        expectEquals (r.slot (0, 0).layerCount.load(), 3);
+
+        beginTest ("overdub counts one layer when samples arrive, including a resumed tail");
+        r.post (Command::Type::SetDeviceLatency, 0, 0, 24, 0, 16);
+        r.cycle (0, 0);
+        r.run (8);
+        expectEquals (r.slot (0, 0).layerCount.load(), 3);
+        r.cycle (0, 0);
+        r.run (8);
+        r.cycle (0, 0);
+        r.run (64);
+        expectEquals (r.slot (0, 0).layerCount.load(), 4);
+        r.cycle (0, 0);
+        r.run (64);
+        expectEquals (r.slot (0, 0).layerCount.load(), 4);
+
+        beginTest ("copy, move and length edits preserve the count");
+        expect (r.engine->copyClip (0, 0, 1, 1));
+        r.run (64);
+        expectEquals (r.slot (1, 1).layerCount.load(), 4);
+        expect (r.engine->moveClip (1, 1, 2, 2));
+        r.run (64);
+        expectEquals (r.slot (1, 1).layerCount.load(), 0);
+        expectEquals (r.slot (2, 2).layerCount.load(), 4);
+        expect (r.engine->doubleClipLength (2, 2));
+        r.run (64);
+        expectEquals (r.slot (2, 2).layerCount.load(), 4);
+        r.post (Command::Type::Halve, 2, 2);
+        r.run (64);
+        expectEquals (r.slot (2, 2).layerCount.load(), 4);
         expectEquals (r.callbackAllocations, 0LL);
     }
 };
@@ -929,6 +967,110 @@ public:
         expect (peak (0) > peak (24000) * 1.2f);
         expect (peak (96000) > peak (72000) * 1.2f);
         expectEquals (r.callbackAllocations, 0LL);
+
+        beginTest ("7/8 triplets and 5/4 eighths keep their exact sample positions across callbacks");
+        struct ClickGrid { int beats, unit; double bpm; MetronomeSubdivision subdivision; int divisions; };
+        for (const auto spec : { ClickGrid { 7, 8, 119.7, MetronomeSubdivision::Triplets, 3 },
+                                 ClickGrid { 5, 4, 137.5, MetronomeSubdivision::Eighths, 2 } })
+        {
+            Rig clicks (48000, 0.1);
+            clicks.sizes = { 113, 64, 329 };
+            clicks.source = [] (int64_t, int) { return 0.0f; };
+            clicks.post (Command::Type::SetTimeSignature, 0, 0, spec.beats, 0.0, spec.unit);
+            clicks.post (Command::Type::SetTempo, 0, 0, 0, spec.bpm);
+            clicks.post (Command::Type::SetMetronome, 0, 0, 1);
+            clicks.post (Command::Type::SetMetronomeSubdivision, 0, 0, (int) spec.subdivision);
+            clicks.post (Command::Type::SetMetronomeBeat, 2, 0, (int) MetronomeBeat::Silent);
+            clicks.post (Command::Type::TransportPlay);
+            const TempoGrid grid { clicks.sr, spec.bpm, spec.beats, spec.unit };
+            for (int tick = 0; tick <= spec.beats * spec.divisions; ++tick)
+            {
+                const auto sample = (int64_t) std::llround (grid.beatLength() * (double) tick / spec.divisions);
+                if (sample > 0)
+                {
+                    clicks.runTo (sample);
+                    expectEquals (clicks.out[0][(size_t) clicks.lastBlock - 1], 0.0f);
+                }
+                clicks.block (2);
+                expectEquals (clicks.out[0][0], 0.0f);
+                const bool silentBeat = (tick / spec.divisions) % spec.beats == 2;
+                expect ((clicks.out[0][1] == 0.0f) == silentBeat,
+                        juce::String (spec.beats) + "/" + juce::String (spec.unit) + ", subdivision " + juce::String (tick));
+            }
+            expectEquals (clicks.callbackAllocations, 0LL);
+        }
+
+        beginTest ("two independently leveled destinations use sparse device channels");
+        {
+            Rig routed (48000, 0.1);
+            routed.source = [] (int64_t, int) { return 0.0f; };
+            routed.engine->audioStopped();
+            routed.numOut = 6;
+            routed.out.resize (6, std::vector<float> (8192, 0.0f));
+            routed.engine->setChannelMaps ({ 0, 1 }, { 0, 1, 2, 3, 6, 7 });
+            expect (routed.engine->postMetronomeRoute (0, { 2, 2, -6.0f, true }));
+            expect (routed.engine->postMetronomeRoute (1, { 7, 1, -12.0f, true }));
+            expect (routed.engine->postMetronomeRoute (2, { 6, 1, 0.0f, false }));
+            routed.run (16000);
+            routed.post (Command::Type::SetMetronome, 0, 0, 1);
+            routed.post (Command::Type::TransportPlay);
+            routed.block (240);
+            const auto ratio = metronomeGainFromDb (-6.0f);
+            for (size_t i = 1; i < 240; ++i)
+            {
+                expectEquals (routed.out[0][i], 0.0f);
+                expectEquals (routed.out[1][i], 0.0f);
+                expectEquals (routed.out[4][i], 0.0f);
+                expectEquals (routed.out[2][i], routed.out[3][i]);
+                expectWithinAbsoluteError (routed.out[5][i], routed.out[2][i] * ratio, 2.0e-6f);
+            }
+            expect (routed.out[2][1] != 0.0f);
+            expectEquals (routed.callbackAllocations, 0LL);
+        }
+
+        beginTest ("master and accent level changes are smoothed during a click");
+        {
+            Rig steady (48000, 0.1), changed (48000, 0.1);
+            for (auto* rig : { &steady, &changed })
+            {
+                rig->source = [] (int64_t, int) { return 0.0f; };
+                rig->post (Command::Type::SetMetronome, 0, 0, 1);
+                rig->post (Command::Type::TransportPlay);
+                rig->block (128);
+            }
+            constexpr auto accentDb = -12.0f;
+            changed.post (Command::Type::SetMetronomeLevel, 0, 0, 0, 0.05);
+            changed.post (Command::Type::SetMetronomeAccentLevel, 0, 0, 0, accentDb);
+            steady.block (384);
+            changed.block (384);
+            const auto accent = metronomeGainFromDb (accentDb);
+            for (const auto i : { 0, 10, 111, 312 })
+            {
+                const auto decay = (float) std::exp (-(double) (i + 1) / (0.015 * changed.sr));
+                const auto masterRatio = 0.1f + 0.9f * decay;
+                const auto accentRatio = accent + (1.0f - accent) * decay;
+                expectWithinAbsoluteError (changed.out[0][(size_t) i],
+                                           steady.out[0][(size_t) i] * masterRatio * accentRatio, 2.0e-6f);
+            }
+            expectEquals (changed.callbackAllocations, 0LL);
+        }
+
+        beginTest ("count-in clicks while click is disabled and stops at record start");
+        {
+            Rig countIn (48000, 2.5);
+            countIn.source = [] (int64_t, int) { return 0.0f; };
+            countIn.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            countIn.post (Command::Type::SetCountIn, 0, 0, 1);
+            countIn.cycle (0, 0);
+            countIn.block (2);
+            expect (countIn.out[0][1] != 0.0f);
+            countIn.runTo (96000);
+            countIn.block (2);
+            expect (countIn.state (0, 0) == ClipState::Recording);
+            expectEquals (countIn.out[0][0], 0.0f);
+            expectEquals (countIn.out[0][1], 0.0f);
+            expectEquals (countIn.callbackAllocations, 0LL);
+        }
     }
 };
 
@@ -945,8 +1087,9 @@ public:
             const auto before = allocguard::count();
             {
                 allocguard::Scope guard;
-                auto* p = new int (3);
-                delete p;
+                // Direct calls keep the optimizer from eliding the replaceable allocation.
+                void* volatile memory = ::operator new (sizeof (int));
+                ::operator delete (memory);
             }
             expectEquals (allocguard::count() - before, 2LL);
         }

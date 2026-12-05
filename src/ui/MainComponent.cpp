@@ -1,15 +1,60 @@
 #include "MainComponent.h"
 #include "MidiLearnPanel.h"
+#include "MetronomePanel.h"
+#include "LoopMindAssets.h"
 #include "SettingsPanel.h"
 
 namespace lm
 {
-MainComponent::MainComponent()
+namespace
+{
+class AboutPanel : public juce::Component
+{
+public:
+    AboutPanel()
+    {
+        mark = juce::Drawable::createFromImageData (LoopMindAssets::LoopMindMark_svg, LoopMindAssets::LoopMindMark_svgSize);
+        licenses.setMultiLine (true);
+        licenses.setReadOnly (true);
+        licenses.setFont (monoFont (12.0f));
+        const auto inter = juce::String::fromUTF8 (LoopMindAssets::InterOFL_txt, LoopMindAssets::InterOFL_txtSize);
+        const auto mono = juce::String::fromUTF8 (LoopMindAssets::JetBrainsMonoOFL_txt, LoopMindAssets::JetBrainsMonoOFL_txtSize);
+        licenses.setText (inter + "\n\n" + mono, false);
+        addAndMakeVisible (licenses);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (Palette::background);
+        auto heading = getLocalBounds().reduced (20, 12).removeFromTop (60);
+        if (mark != nullptr)
+            mark->drawWithin (g, heading.removeFromLeft (72).reduced (4).toFloat(), juce::RectanglePlacement::centred, 1.0f);
+        heading.removeFromLeft (7);
+        g.setColour (Palette::text);
+        g.setFont (uiFont (25.0f, true));
+        g.drawText ("LoopMind", heading.removeFromTop (33), juce::Justification::centredLeft);
+        g.setColour (Palette::textDim);
+        g.setFont (monoFont (13.0f));
+        g.drawText (JUCE_APPLICATION_VERSION_STRING, heading, juce::Justification::centredLeft);
+        g.setFont (uiFont (14.0f, true));
+        g.drawText ("Font licenses", 20, 83, getWidth() - 40, 24, juce::Justification::centredLeft);
+    }
+
+    void resized() override { licenses.setBounds (getLocalBounds().reduced (20).withTrimmedTop (90)); }
+
+private:
+    std::unique_ptr<juce::Drawable> mark;
+    juce::TextEditor licenses;
+};
+} // namespace
+
+MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
 {
     juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
     setWantsKeyboardFocus (true);
 
-    hadSettings = settings.load();
+    if (! snapshotMode)
+        hadSettings = settings.load();
     engine.setMaxClipSeconds (settings.maxClipSeconds);
     engine.setInputMonitorLevel ((float) settings.inputMonitorLevel);
     engine.mapping().fromVar (settings.midiMappings);
@@ -21,9 +66,6 @@ MainComponent::MainComponent()
         c.type = Command::Type::SetFeedback;
         c.value = settings.feedback;
         engine.post (c);
-        c.type = Command::Type::SetMetronomeOutput;
-        c.i64 = settings.metronomeOutput;
-        engine.post (c);
     }
 
     transportBar.onNew = [this] { newProject(); };
@@ -31,16 +73,39 @@ MainComponent::MainComponent()
     transportBar.onSave = [this] { saveProject (false); };
     transportBar.onSettings = [this] { showSettings(); };
     transportBar.onMidi = [this] { showMidiPanel(); };
+    transportBar.onMetronome = [this] { showMetronome(); };
+    transportBar.onAbout = [this] { showAbout(); };
     transportBar.onInputMonitorLevelChanged = [this] (float v) { settings.inputMonitorLevel = v; };
     addAndMakeVisible (transportBar);
 
     grid.onError = [this] (const juce::String& m) { showError (m); };
-    addAndMakeVisible (grid);
+    gridViewport.setViewedComponent (&grid, false);
+    gridViewport.setScrollBarsShown (true, true);
+    addAndMakeVisible (gridViewport);
+    addAndMakeVisible (inspector);
 
-    initialiseAudio();
+    footswitches.onBoard = [this] { toggleBoard(); };
+    footswitches.onTuner = [this]
+    {
+        if (deviceManager.getCurrentAudioDevice() != nullptr)
+            postAction (Action::ShowTuner);
+        else
+            showError ("Choose an audio input in Audio Settings to use the tuner");
+    };
+    addAndMakeVisible (footswitches);
+    board.onClose = [this] { board.setVisible (false); };
+    tuner.onClose = [this] { postAction (Action::DismissTuner); };
+    addChildComponent (board);
+    addChildComponent (tuner);
 
-    midiRouter.onWantedChanged = [this] { saveSettings(); };
-    midiRouter.start (settings.wantedMidiInputs, ! hadSettings);
+    if (snapshotMode)
+        prepareSnapshotDemo();
+    else
+    {
+        initialiseAudio();
+        midiRouter.onWantedChanged = [this] { saveSettings(); };
+        midiRouter.start (settings.wantedMidiInputs, ! hadSettings);
+    }
 
     setSize (1440, 900);
     startTimerHz (30);
@@ -52,6 +117,7 @@ MainComponent::~MainComponent()
     saveSettings();
     if (settingsWindow != nullptr) delete settingsWindow.getComponent();
     if (midiWindow != nullptr) delete midiWindow.getComponent();
+    if (metronomeWindow != nullptr) delete metronomeWindow.getComponent();
     deviceManager.removeChangeListener (this);
     deviceManager.removeAudioCallback (this);
     deviceManager.closeAudioDevice();
@@ -131,6 +197,31 @@ void MainComponent::updateChannelNames()
                 ins.set (i, ins[i] + " (off)");
     }
     grid.setChannelNames (ins, outs);
+    applyDeviceMetronomeRoutes();
+}
+
+void MainComponent::applyDeviceMetronomeRoutes()
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+    if (device == nullptr)
+        return;
+
+    const auto name = device->getName();
+    const auto identity = device->getTypeName() + ":" + name;
+    const auto channels = device->getOutputChannelNames().size();
+    int first = 0;
+    if (name.containsIgnoreCase ("Scarlett 18i20")) first = 6;
+    if (name.containsIgnoreCase ("Scarlett 8i8")) first = 2;
+    if (! settings.hasMetronomeRoutes && settings.metronomeOutput >= 0)
+        first = settings.metronomeOutput;
+    if (first >= channels)
+        first = 0;
+
+    auto defaults = defaultMetronomeRoutes (first);
+    defaults[0].channels = first + 1 < channels ? 2 : 1;
+    settings.selectMetronomeRoutes (identity, defaults);
+    for (int i = 0; i < kMetronomeRouteCount; ++i)
+        engine.postMetronomeRoute (i, settings.metronomeRoutes[(size_t) i]);
 }
 
 void MainComponent::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -144,6 +235,16 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* inputs
                                                       float* const* outputs, int numOutputs, int numSamples,
                                                       const juce::AudioIODeviceCallbackContext&)
 {
+    const auto track = engine.transport().selectedTrack.load();
+    const auto input = engine.trackParams (track).inputChannel.load();
+    const auto channel = input >= 0 && input < kMaxDeviceChannels ? meterInputMap[(size_t) input] : -1;
+    if (channel >= 0 && channel < numInputs && inputs[channel] != nullptr)
+    {
+        const auto peaks = juce::FloatVectorOperations::findMinAndMax (inputs[channel], numSamples);
+        const auto peak = juce::jmax (-peaks.getStart(), peaks.getEnd());
+        auto previous = inputPeak.load (std::memory_order_relaxed);
+        while (peak > previous && ! inputPeak.compare_exchange_weak (previous, peak, std::memory_order_relaxed)) {}
+    }
     engine.process (inputs, numInputs, outputs, numOutputs, numSamples);
 }
 
@@ -178,6 +279,10 @@ void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
         rateChangeBlock = engine.transport().blocksProcessed.load();
     }
     engine.setChannelMaps (ins, outs);
+    meterInputMap.fill (-1);
+    for (size_t i = 0; i < ins.size(); ++i)
+        if (ins[i] < kMaxDeviceChannels)
+            meterInputMap[(size_t) ins[i]] = (int) i;
 
     Command c;
     c.type = Command::Type::SetDeviceLatency;
@@ -232,9 +337,33 @@ void MainComponent::timerCallback()
     else if (engine.transport().poolStarved.load())
         latencyText = "Waiting for a free record buffer - the armed slot starts recording as soon as one is ready";
 
+    if (const auto count = engine.fbv().overlayRequests(); count != boardRequests)
+    {
+        if ((count - boardRequests) % 2 != 0)
+            toggleBoard();
+        boardRequests = count;
+    }
+    if (const auto count = engine.fbv().fxRequests(); count != fxRequests)
+    {
+        showError ("FX not built yet");
+        latencyText = statusMessage;
+        fxRequests = count;
+    }
+    const bool tunerActive = engine.fbv().tunerActive();
+    if (tuner.isVisible() != tunerActive)
+    {
+        tuner.setVisible (tunerActive);
+        if (tunerActive) tuner.toFront (false);
+    }
+
     transportBar.refresh (deviceManager.getCpuUsage(), latencyText, midiRouter.getSummary(),
-                          ! midiRouter.isAnyWantedDisconnected() && ! midiRouter.getWantedNames().isEmpty());
+                          ! midiRouter.isAnyWantedDisconnected() && ! midiRouter.getWantedNames().isEmpty(),
+                          inputPeak.exchange (0.0f));
+    if (gridTracks != engine.transport().numTracks.load() || gridScenes != engine.transport().numScenes.load())
+        layoutGrid();
     grid.refresh();
+    inspector.repaint();
+    footswitches.repaint();
 
     if (juce::Component::getCurrentlyFocusedComponent() == nullptr && isShowing()
          && juce::ModalComponentManager::getInstance()->getNumModalComponents() == 0)
@@ -266,6 +395,9 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         return false;
     }
 
+    if (code == juce::KeyPress::escapeKey && tuner.isVisible()) { postAction (Action::DismissTuner); return true; }
+    if (code == juce::KeyPress::escapeKey && board.isVisible()) { board.setVisible (false); return true; }
+    if (ch == 'B') { toggleBoard(); return true; }
     if (code == juce::KeyPress::spaceKey)       { postAction (Action::Cycle); return true; }
     if (code == juce::KeyPress::escapeKey)      { postAction (Action::StopAll); return true; }
     if (code == juce::KeyPress::upKey)          { postAction (Action::PrevTrack); return true; }
@@ -332,15 +464,6 @@ void MainComponent::showSettings()
         engine.setMaxClipSeconds (s);
         settings.maxClipSeconds = s;
     };
-    panel->onMetronomeOutputChanged = [this] (int out)
-    {
-        Command c;
-        c.type = Command::Type::SetMetronomeOutput;
-        c.i64 = out;
-        engine.post (c);
-        settings.metronomeOutput = out;
-    };
-
     juce::DialogWindow::LaunchOptions o;
     o.content.setOwned (panel);
     o.dialogTitle = "LoopMind - Audio / Settings";
@@ -373,19 +496,125 @@ void MainComponent::showMidiPanel()
     midiWindow = o.launchAsync();
 }
 
+void MainComponent::showMetronome()
+{
+    if (metronomeWindow != nullptr)
+    {
+        metronomeWindow->toFront (true);
+        return;
+    }
+    auto* panel = new MetronomePanel (engine, deviceManager);
+    panel->onRouteChanged = [this] (int index, MetronomeRoute route)
+    {
+        settings.setMetronomeRoute (index, route);
+        saveSettings();
+    };
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned (panel);
+    options.dialogTitle = "LoopMind Metronome";
+    options.dialogBackgroundColour = Palette::background;
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    metronomeWindow = options.launchAsync();
+}
+
+void MainComponent::showAbout()
+{
+    auto* panel = new AboutPanel();
+    panel->setSize (520, 380);
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned (panel);
+    options.dialogTitle = "About LoopMind";
+    options.dialogBackgroundColour = Palette::background;
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.launchAsync();
+}
+
+void MainComponent::toggleBoard()
+{
+    const bool open = ! board.isVisible();
+    board.setVisible (open);
+    if (open)
+    {
+        board.toFront (false);
+        if (tuner.isVisible())
+            tuner.toFront (false);
+    }
+}
+
 juce::Image MainComponent::snapshotPanel (const juce::String& which)
 {
+    if (which == "board" || which == "tuner")
+    {
+        auto& overlay = which == "board" ? static_cast<juce::Component&> (board)
+                                         : static_cast<juce::Component&> (tuner);
+        overlay.setVisible (true);
+        return createComponentSnapshot (getLocalBounds());
+    }
+
     std::unique_ptr<juce::Component> panel;
     if (which == "midi")
         panel = std::make_unique<MidiLearnPanel> (engine);
+    else if (which == "metronome")
+        panel = std::make_unique<MetronomePanel> (engine, deviceManager);
+    else if (which == "about")
+    {
+        panel = std::make_unique<AboutPanel>();
+        panel->setSize (520, 380);
+    }
     else
         panel = std::make_unique<SettingsPanel> (deviceManager, engine, midiRouter);
-    panel->setSize (which == "midi" ? 1180 : 860, which == "midi" ? 760 : 820);
+    if (panel->getWidth() == 0)
+        panel->setSize (which == "midi" ? 1180 : 860, which == "midi" ? 760 : 820);
     return panel->createComponentSnapshot (panel->getLocalBounds());
+}
+
+void MainComponent::prepareSnapshotDemo()
+{
+    engine.setMaxClipSeconds (5.0);
+    engine.prepare (48000.0, 128, 0, 0);
+    project.trackNames[0] = "Fingerpicked guitar";
+    project.trackNames[1] = "Electric bass and octave doubles";
+    project.trackNames[2] = "Hand percussion";
+    project.trackNames[3] = "Room and harmonics";
+    project.sceneNames[0] = "Intro";
+    project.sceneNames[1] = "Verse";
+    project.sceneNames[2] = "Wide chorus";
+    project.sceneNames[3] = "Breakdown";
+    project.sceneNames[4] = "Long ambient bridge";
+    grid.setChannelNames ({ "Guitar Hi-Z", "Room Mic" }, { "Left", "Right" });
+
+    std::vector<float> sample (96000);
+    const float* channels[] { sample.data() };
+    for (int track = 0; track < 4; ++track)
+        for (int scene = 0; scene < 5 - track; ++scene)
+        {
+            const double base = 82.4 * (1.0 + 0.25 * track + 0.14 * scene);
+            for (size_t i = 0; i < sample.size(); ++i)
+            {
+                const auto t = (double) i / 48000.0;
+                const auto envelope = std::exp (-5.0 * std::fmod (t, 0.13 + 0.11 * track));
+                sample[i] = (float) (0.67 * envelope * std::sin (juce::MathConstants<double>::twoPi * t * base));
+            }
+            engine.installClip (track, scene, channels, 1, (int64_t) sample.size(), 0.0, 1 + scene % 3);
+        }
+    project.clipNames[0][0] = "Fingerpicked guitar";
+    project.clipNames[1][0] = "Low bass";
+    project.clipNames[0][1] = "Long name for the verse guitar take";
+
+    engine.postAction (Action::LaunchScene);
+    for (int i = 0; i < 103; ++i)
+        engine.process (nullptr, 0, nullptr, 0, 128);
+    inputPeak.store (0.3f);
+    timerCallback();
 }
 
 void MainComponent::saveSettings()
 {
+    if (snapshotMode)
+        return;
     if (auto xml = deviceManager.createStateXml())
         settings.audioDeviceState = xml->toString();
     settings.midiMappings = engine.mapping().toVar();
@@ -393,7 +622,6 @@ void MainComponent::saveSettings()
     settings.calibrationMs = engine.transport().calibrationMs.load();
     settings.feedback = engine.transport().feedback.load();
     settings.inputMonitorLevel = engine.getInputMonitorLevel();
-    settings.metronomeOutput = engine.transport().metronomeOutput.load();
     settings.lastProject = project.folder.getFullPathName();
     settings.save();
 }
@@ -444,7 +672,11 @@ void MainComponent::openProject()
         if (! ProjectIO::load (engine, project, f.getParentDirectory(), err))
             showError ("Open: " + err);
         else
+        {
+            for (int i = 0; i < kMetronomeRouteCount; ++i)
+                engine.postMetronomeRoute (i, settings.metronomeRoutes[(size_t) i]);
             showError ("Opened " + f.getParentDirectory().getFileName());
+        }
     });
 }
 
@@ -495,10 +727,29 @@ void MainComponent::paint (juce::Graphics& g)
     g.fillAll (Palette::background);
 }
 
+void MainComponent::layoutGrid()
+{
+    gridTracks = engine.transport().numTracks.load();
+    gridScenes = engine.transport().numScenes.load();
+    const auto bar = gridViewport.getScrollBarThickness();
+    const auto minimum = GridComponent::minimumContentSize (gridTracks, gridScenes);
+    auto width = gridViewport.getWidth();
+    auto height = gridViewport.getHeight();
+    if (minimum.x > width || (minimum.y > height && minimum.x > width - bar)) height -= bar;
+    if (minimum.y > height) width -= bar;
+    grid.setSize (juce::jmax (minimum.x, width), juce::jmax (minimum.y, height));
+}
+
 void MainComponent::resized()
 {
     auto r = getLocalBounds();
-    transportBar.setBounds (r.removeFromTop (100));
-    grid.setBounds (r.reduced (6));
+    transportBar.setBounds (r.removeFromTop (96));
+    footswitches.setBounds (r.removeFromBottom (62));
+    inspector.setVisible (r.getWidth() >= 1250);
+    inspector.setBounds (r.removeFromRight (inspector.isVisible() ? 254 : 0));
+    gridViewport.setBounds (r.reduced (9, 5));
+    layoutGrid();
+    board.setBounds (getLocalBounds());
+    tuner.setBounds (getLocalBounds());
 }
 } // namespace lm

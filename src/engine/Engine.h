@@ -10,6 +10,7 @@
 #include "Types.h"
 #include "../midi/MidiAction.h"
 #include "../midi/MidiMapping.h"
+#include "../midi/FbvPerformance.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -53,11 +54,16 @@ struct TrackParams
 /** Audio thread -> UI: one per slot, published at the end of every block. */
 struct SlotStatus
 {
+    static constexpr size_t waveformBins = 40;
+    std::array<std::atomic<float>, waveformBins> waveform {};
+    std::atomic<uint32_t> waveformSequence { 0 };
+    std::atomic<uint32_t> waveformVersion { UINT32_MAX };
     std::atomic<uint8_t> state { 0 };
     std::atomic<uint8_t> pending { 0 };
     std::atomic<int64_t> length { 0 };
     std::atomic<int64_t> anchor { 0 };
     std::atomic<int> channels { 1 };
+    std::atomic<int> layerCount { 0 };
     std::atomic<bool> canUndo { false };
     std::atomic<bool> canRedo { false };
     std::atomic<bool> capturing { false };
@@ -73,8 +79,29 @@ struct SlotStatus
     Pending getPending() const noexcept { return (Pending) pending.load(); }
 };
 
+struct MetronomeRouteStatus
+{
+    std::atomic<int> channel { 0 };
+    std::atomic<int> channels { 2 };
+    std::atomic<float> levelDb { 0.0f };
+    std::atomic<bool> enabled { false };
+
+    MetronomeRoute get() const noexcept
+    {
+        return { channel.load(), channels.load(), levelDb.load(), enabled.load() };
+    }
+};
+
 struct TransportStatus
 {
+    TransportStatus()
+    {
+        metronomeRoutes[0].enabled.store (true);
+        const auto beats = defaultMetronomeBeats();
+        for (size_t i = 0; i < beats.size(); ++i)
+            metronomeBeats[i].store (beats[i]);
+    }
+
     std::atomic<bool> running { false };
     std::atomic<int64_t> position { 0 };
     std::atomic<double> bpm { 120.0 };
@@ -88,7 +115,13 @@ struct TransportStatus
     std::atomic<int> numScenes { 8 };
     std::atomic<bool> metronomeOn { false };
     std::atomic<float> metronomeLevel { 0.5f };
-    std::atomic<int> metronomeOutput { 0 };
+    std::array<MetronomeRouteStatus, kMetronomeRouteCount> metronomeRoutes;
+    std::array<std::atomic<MetronomeBeat>, kMetronomeBeatCount> metronomeBeats;
+    std::atomic<MetronomeSubdivision> metronomeSubdivision { MetronomeSubdivision::None };
+    std::atomic<MetronomeSound> metronomeSound { MetronomeSound::Classic };
+    std::atomic<MetronomeTiming> metronomeTiming { MetronomeTiming::Always };
+    std::atomic<float> metronomeAccentDb { 0.0f };
+    std::atomic<float> metronomeSubdivisionDb { -12.0f };
     std::atomic<int> quantize { (int) Quantize::Bar };
     std::atomic<int> mode { (int) LoopMode::Free };
     std::atomic<int> countInBars { 0 };
@@ -116,6 +149,7 @@ struct ClipSnapshot
     int64_t length = 0;
     double exactLength = 0.0;
     int channels = 1;
+    int layerCount = 0;
     ClipState state = ClipState::Empty;
     uint64_t gen = 0;
 };
@@ -142,11 +176,16 @@ public:
     void setChannelMaps (const std::vector<int>& activeInputDeviceChannels,
                          const std::vector<int>& activeOutputDeviceChannels);
     /** Tell the engine the device stopped (no process() calls in flight). */
-    void audioStopped() noexcept { audioRunning.store (false); }
+    void audioStopped() noexcept
+    {
+        fbvPerformance.setTunerActive (false);
+        audioRunning.store (false);
+    }
     double getSampleRate() const noexcept { return sampleRateAtomic.load(); }
 
     // ---- message thread ----------------------------------------------------------
     bool post (const Command& c);
+    bool postMetronomeRoute (int index, MetronomeRoute route);
     bool postAction (Action a);
     /** Housekeeping, ~30-60 Hz: frees retired buffers/chains, prepares partial-layer
         undo/redo, refills the record pool (or wakes its thread), compacts finished clips. */
@@ -167,7 +206,7 @@ public:
         `exactLength` is the loop period when it is not a whole number of samples (tempo
         mode); 0 = length. The engine refuses to replace a slot that is capturing. */
     bool installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                      double exactLength = 0.0);
+                      double exactLength = 0.0, int layerCount = 1);
     bool copyClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
     bool moveClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
     /** Copies the clip to the next empty scene on the same track. Returns the scene or -1. */
@@ -195,6 +234,8 @@ public:
     void pushMidi (const uint8_t* data, int size) noexcept   { midiQueue.push (data, size); }
     MidiMapping& mapping() noexcept                          { return midiMapping; }
     const MidiMapping& mapping() const noexcept              { return midiMapping; }
+    const FbvPerformance& fbv() const noexcept              { return fbvPerformance; }
+    PitchTap& tunerTap() noexcept                           { return pitchTap; }
 
     /** Learn into a mapping entry (see MidiMapping::prepareEntry). CC switches are watched
         for kToggleDetectSeconds to tell momentary (release follows) from toggle (no
@@ -252,6 +293,8 @@ private:
         // overdub layer (copy-on-write undo)
         int64_t layerStartIdx = 0;
         int64_t layerWritten = 0;
+        int layerCount = 0;
+        int undoLayerCount = 0;
         bool canUndo = false, canRedo = false;
         uint8_t undoPending = 0;      // 1 = undo, 2 = redo being built on the message thread
 
@@ -276,7 +319,9 @@ private:
         float next (float target, float coeff) noexcept
         {
             const auto d = target - current;
-            current = std::abs (d) < 1.0e-6f ? target : current + coeff * d;   // lands exactly: no denormal tail
+            const auto next = current + coeff * d;
+            // Float precision can stall a small step before the residual reaches the threshold.
+            current = std::abs (d) < 1.0e-6f || next == current ? target : next;
             return current;
         }
     };
@@ -305,6 +350,8 @@ private:
     // command / action handling (audio thread)
     void handleCommand (const Command& c) noexcept;
     void handleMidi (const uint8_t* data, int size) noexcept;
+    void fireFbvHolds() noexcept;
+    int monitoredTrack() const noexcept;
     void finishLearn (TriggerMode mode) noexcept;
     void applyContinuous (Continuous c, float value01) noexcept;
     void doAction (Action a) noexcept;
@@ -353,6 +400,9 @@ private:
     void render (int offset, int numSamples) noexcept;
     void renderTrack (int t, int offset, int numSamples, bool anySolo) noexcept;
     void computeMonitorOwners() noexcept;
+    bool metronomeFollowsRecording() const noexcept;
+    void publishWaveforms() noexcept;
+    int waveformCursor = 0;
     void renderMetronome (int offset, int numSamples) noexcept;
     void publish() noexcept;
 
@@ -391,7 +441,14 @@ private:
     int64_t countInEnd = 0;
     int64_t masterLength = 0;
     bool metronomeOn = false;
-    int metronomeOutput = 0;
+    std::array<MetronomeRoute, kMetronomeRouteCount> metronomeRoutes = defaultMetronomeRoutes();
+    std::array<MetronomeBeat, kMetronomeBeatCount> metronomeBeats = defaultMetronomeBeats();
+    MetronomeSubdivision metronomeSubdivision = MetronomeSubdivision::None;
+    MetronomeSound metronomeSound = MetronomeSound::Classic;
+    MetronomeTiming metronomeTiming = MetronomeTiming::Always;
+    float metronomeAccentDb = 0.0f, metronomeSubdivisionDb = -12.0f;
+    float metronomeAccentGain = 1.0f, metronomeSubdivisionGain = metronomeGainFromDb (-12.0f);
+    std::array<float, kMetronomeRouteCount> metronomeRouteGains { 1.0f, 0.0f, 0.0f, 0.0f };
     LatencyCompensation latency;
     int64_t latencySamples = 0;
     int numTracks = 4, numScenes = 8;
@@ -403,6 +460,8 @@ private:
     std::atomic<float> metronomeLevelTarget { 0.5f };
     std::atomic<float> inputMonitorTarget { 1.0f };
     Smoothed masterSm, feedbackSm, metroSm, inputMonitorSm;
+    Smoothed metroAccentSm, metroDivisionSm;
+    std::array<Smoothed, kMetronomeRouteCount> metroRouteSm;
     std::array<Smoothed, kMaxTracks> panLSm {}, panRSm {};
     std::array<Ramp, kMaxTracks> monLSm {}, monRSm {};   // monitor owner crossfade per bus side
     std::array<uint8_t, kMaxTracks> monitorMask {};      // bit 0 = left bus side, bit 1 = right
@@ -452,6 +511,8 @@ private:
     SpscFifo<Learned, 64> learnedFifo;
     MidiInputQueue midiQueue;
     MidiMapping midiMapping;
+    FbvPerformance fbvPerformance;
+    PitchTap pitchTap;
 
     // message-thread side of the queues
     std::vector<Retired> pendingFree;

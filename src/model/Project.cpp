@@ -267,7 +267,15 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
     root->setProperty ("freeBars", ts.freeBars.load());
     root->setProperty ("metronome", ts.metronomeOn.load());
     root->setProperty ("metronomeLevel", ts.metronomeLevel.load());
-    root->setProperty ("metronomeOutput", ts.metronomeOutput.load());
+    root->setProperty ("metronomeAccentDb", ts.metronomeAccentDb.load());
+    root->setProperty ("metronomeSubdivisionDb", ts.metronomeSubdivisionDb.load());
+    root->setProperty ("metronomeSubdivision", (int) ts.metronomeSubdivision.load());
+    root->setProperty ("metronomeSound", (int) ts.metronomeSound.load());
+    root->setProperty ("metronomeTiming", (int) ts.metronomeTiming.load());
+    juce::Array<juce::var> metronomePattern;
+    for (const auto& beat : ts.metronomeBeats)
+        metronomePattern.add ((int) beat.load());
+    root->setProperty ("metronomePattern", metronomePattern);
     root->setProperty ("feedback", ts.feedback.load());
     root->setProperty ("masterLength", (juce::int64) ts.masterLength.load());
 
@@ -323,6 +331,7 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             c->setProperty ("name", info.clipNames[(size_t) t][(size_t) s]);
             c->setProperty ("file", "audio/" + name);
             c->setProperty ("length", (juce::int64) snap.length);
+            c->setProperty ("layers", snap.layerCount);
             if (snap.exactLength != (double) snap.length)
                 c->setProperty ("exactLength", snap.exactLength);
             clipList.add (juce::var (c));
@@ -486,6 +495,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             const auto audioFile = folder.getChildFile (c.getProperty ("file", "").toString());
             const auto savedLength = (int64_t) (juce::int64) c.getProperty ("length", (juce::int64) 0);
             const auto savedExact = (double) c.getProperty ("exactLength", (double) savedLength);
+            const auto layers = (int) c.getProperty ("layers", 1);
 
             ReadOptions opt;
             double exact = savedExact;
@@ -501,7 +511,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             if (ok)
             {
                 const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
-                ok = engine.installClip (t, s, ptrs, (int) data.size(), (int64_t) data[0].size(), exact);
+                ok = engine.installClip (t, s, ptrs, (int) data.size(), (int64_t) data[0].size(), exact, layers);
                 if (! ok)
                     err = "Engine command queue is full (or not enough memory): " + audioFile.getFileName();
             }
@@ -525,7 +535,24 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
     postSimple (engine, Command::Type::SetFreeBars, (int) root.getProperty ("freeBars", 0));
     postSimple (engine, Command::Type::SetMetronome, (bool) root.getProperty ("metronome", false) ? 1 : 0);
     postSimple (engine, Command::Type::SetMetronomeLevel, 0, (double) root.getProperty ("metronomeLevel", 0.5));
-    postSimple (engine, Command::Type::SetMetronomeOutput, (int) root.getProperty ("metronomeOutput", 0));
+    postSimple (engine, Command::Type::SetMetronomeAccentLevel, 0, (double) root.getProperty ("metronomeAccentDb", 0.0));
+    postSimple (engine, Command::Type::SetMetronomeSubdivisionLevel, 0, (double) root.getProperty ("metronomeSubdivisionDb", -12.0));
+    postSimple (engine, Command::Type::SetMetronomeSubdivision, (int) root.getProperty ("metronomeSubdivision", 0));
+    postSimple (engine, Command::Type::SetMetronomeSound, (int) root.getProperty ("metronomeSound", 0));
+    postSimple (engine, Command::Type::SetMetronomeTiming, (int) root.getProperty ("metronomeTiming", 0));
+    const auto pattern = root.getProperty ("metronomePattern", {});
+    const auto* beats = pattern.getArray();
+    const auto defaultBeats = defaultMetronomeBeats();
+    for (int i = 0; i < kMetronomeBeatCount; ++i)
+    {
+        Command c;
+        c.type = Command::Type::SetMetronomeBeat;
+        c.track = i;
+        c.i64 = beats != nullptr && i < beats->size() ? (int) (*beats)[i] : (int) defaultBeats[(size_t) i];
+        engine.post (c);
+    }
+    if (root.hasProperty ("metronomeOutput"))
+        postSimple (engine, Command::Type::SetMetronomeOutput, (int) root.getProperty ("metronomeOutput", 0));
     postSimple (engine, Command::Type::SetFeedback, 0, (double) root.getProperty ("feedback", 1.0));
 
     return error.isEmpty();
@@ -567,7 +594,7 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
                     Resampler::process (snap.audio->channel (c), snap.length, data[(size_t) c].data(), len, step, true);
 
                 const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
-                if (! engine.installClip (t, s, ptrs, snap.channels, len, exact))
+                if (! engine.installClip (t, s, ptrs, snap.channels, len, exact, snap.layerCount))
                 {
                     error += "Could not convert track " + juce::String (t + 1) + " scene " + juce::String (s + 1) + "\n";
                     ok = false;

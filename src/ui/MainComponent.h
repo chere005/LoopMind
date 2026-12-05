@@ -3,6 +3,9 @@
 #include "GridComponent.h"
 #include "LoopMindLookAndFeel.h"
 #include "TransportBar.h"
+#include "PerformancePanels.h"
+#include "TunerOverlay.h"
+#include "FbvBoard.h"
 #include "../engine/Engine.h"
 #include "../midi/MidiInputRouter.h"
 #include "../model/AppSettings.h"
@@ -19,7 +22,7 @@ class MainComponent : public juce::Component,
                       private juce::ChangeListener
 {
 public:
-    MainComponent();
+    explicit MainComponent (bool snapshot = false);
     ~MainComponent() override;
 
     void paint (juce::Graphics&) override;
@@ -47,6 +50,12 @@ private:
     void updateChannelNames();
     void showSettings();
     void showMidiPanel();
+    void showMetronome();
+    void showAbout();
+    void toggleBoard();
+    void applyDeviceMetronomeRoutes();
+    void layoutGrid();
+    void prepareSnapshotDemo();
     void newProject();
     void openProject();
     void saveProject (bool saveAs);
@@ -54,6 +63,7 @@ private:
     void postAction (Action a) { engine.postAction (a); }
     juce::String latencyShort() const;
 
+    const bool snapshotMode;
     AppSettings settings;
     bool hadSettings = false;
     Engine engine;
@@ -63,9 +73,20 @@ private:
     LoopMindLookAndFeel lookAndFeel;
     TransportBar transportBar { engine };
     GridComponent grid { engine, project };
+    juce::Viewport gridViewport;
+    TrackInspector inspector { engine, project };
+    FootswitchStrip footswitches { engine };
+    FbvBoardOverlay board { engine };
+    TunerOverlay tuner { engine };
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Component::SafePointer<juce::DialogWindow> settingsWindow, midiWindow;
+    juce::Component::SafePointer<juce::DialogWindow> settingsWindow, midiWindow, metronomeWindow;
+    std::array<int, kMaxDeviceChannels> meterInputMap {};
+    std::atomic<float> inputPeak { 0.0f };
+    uint32_t boardRequests = 0;
+    uint32_t fxRequests = 0;
+    int gridTracks = 0;
+    int gridScenes = 0;
     juce::String statusMessage;
     double statusUntil = 0;
 

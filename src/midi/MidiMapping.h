@@ -37,7 +37,7 @@ struct MidiBinding
 
     uint32_t pack() const noexcept
     {
-        return ((uint32_t) type << 24) | ((uint32_t) channel << 16) | ((uint32_t) number << 8) | (uint32_t) mode;
+        return ((uint32_t) type << 13) | ((uint32_t) channel << 8) | ((uint32_t) number << 1) | (uint32_t) mode;
     }
 
     static MidiBinding unpack (uint32_t v) noexcept;
@@ -59,21 +59,51 @@ struct MappingEntry
     BoardSlot boardSlot = BoardSlot::None;
     bool used = false;             // entry allocated (may still be waiting for learn)
 
+    Target fxTarget;
+    Action loopHold = Action::Count;
+    Action fxHold = Action::Count;
+
+    Target targetFor (BoardMode mode) const noexcept
+    {
+        return boardSlot != BoardSlot::None && mode == BoardMode::Fx ? fxTarget : target;
+    }
+
+    Action holdFor (BoardMode mode) const noexcept
+    {
+        return mode == BoardMode::Fx ? fxHold : loopHold;
+    }
+
+    bool supportsHold() const noexcept
+    {
+        return boardSlot != BoardSlot::None && binding.type == MidiBinding::Type::CC
+             && binding.mode == TriggerMode::Press && ! target.isContinuous();
+    }
+
     uint64_t pack() const noexcept
     {
-        return ((uint64_t) (used ? 1 : 0) << 57) | ((uint64_t) (valid ? 1 : 0) << 56)
-             | ((uint64_t) (uint8_t) ((int) boardSlot + 1) << 48)
-             | ((uint64_t) target.code << 40) | (uint64_t) binding.pack();
+        if (! used)
+            return 0;
+
+        return ((uint64_t) used << 55) | ((uint64_t) valid << 54)
+             | ((uint64_t) (uint8_t) fxHold << 46) | ((uint64_t) (uint8_t) loopHold << 38)
+             | ((uint64_t) (uint8_t) ((int) boardSlot + 1) << 32)
+             | ((uint64_t) fxTarget.code << 24) | ((uint64_t) target.code << 16) | binding.pack();
     }
 
     static MappingEntry unpack (uint64_t v) noexcept
     {
         MappingEntry e;
-        e.used = ((v >> 57) & 1) != 0;
-        e.valid = ((v >> 56) & 1) != 0;
-        e.boardSlot = (BoardSlot) ((int) ((v >> 48) & 0xff) - 1);
-        e.target.code = (uint8_t) ((v >> 40) & 0xff);
-        e.binding = MidiBinding::unpack ((uint32_t) (v & 0xffffffffu));
+        if (v == 0)
+            return e;
+
+        e.used = ((v >> 55) & 1) != 0;
+        e.valid = ((v >> 54) & 1) != 0;
+        e.fxHold = (Action) ((v >> 46) & 0xff);
+        e.loopHold = (Action) ((v >> 38) & 0xff);
+        e.boardSlot = (BoardSlot) ((int) ((v >> 32) & 0x3f) - 1);
+        e.fxTarget.code = (uint8_t) ((v >> 24) & 0xff);
+        e.target.code = (uint8_t) ((v >> 16) & 0xff);
+        e.binding = MidiBinding::unpack ((uint32_t) (v & 0xffffu));
         return e;
     }
 };
@@ -84,6 +114,8 @@ struct MidiMatch
     int entry = -1;
     Target target;
     float value = 0.0f;   // continuous targets: 0..1
+    MappingEntry mapping;
+    bool released = false;
 };
 
 /** Fixed-size mapping table. Entries are atomics so the audio thread can read them (and
@@ -93,7 +125,7 @@ struct MidiMatch
 class MidiMapping
 {
 public:
-    static constexpr int kMaxEntries = 64;
+    static constexpr int kMaxEntries = 96;
 
     MidiMapping()                                    { clearAll(); }
 
@@ -126,7 +158,8 @@ public:
     /** Find or allocate an entry for (target, boardSlot); returns -1 if the table is full. */
     int prepareEntry (Target t, BoardSlot s) noexcept;
     void setTriggerMode (int entry, TriggerMode m) noexcept;
-    void setTarget (int entry, Target t) noexcept;
+    void setTarget (int entry, Target t, BoardMode mode = BoardMode::Loop) noexcept;
+    void setHold (int entry, Action action, BoardMode mode) noexcept;
 
     /** Convenience used by tests and code: bind a target directly. */
     int bind (Target t, MidiBinding b, BoardSlot s = BoardSlot::None) noexcept;
@@ -141,7 +174,7 @@ public:
     bool isControlUsedByBoard (const MidiBinding& b, int exceptEntry) const noexcept;
 
     // ---- audio thread
-    int match (const uint8_t* data, int size, MidiMatch* out, int maxOut) const noexcept;
+    int match (const uint8_t* data, int size, MidiMatch* out, int maxOut, BoardMode mode) const noexcept;
 
     juce::var toVar() const;
     void fromVar (const juce::var& v);

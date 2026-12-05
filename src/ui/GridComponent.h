@@ -21,6 +21,7 @@ public:
 
     void refresh();   // called by the UI timer
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs);
+    static juce::Point<int> minimumContentSize (int tracks, int scenes);
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -42,10 +43,7 @@ private:
     struct Wave
     {
         uint32_t version = 0xffffffffu;
-        const ClipBuffer* buffer = nullptr;
-        int64_t length = -1;
-        double lastUpdate = 0;
-        std::array<float, 96> peaks {};
+        std::array<float, SlotStatus::waveformBins> peaks {};
     };
 
     Cell cellAt (juce::Point<int> p) const;
@@ -53,7 +51,7 @@ private:
     juce::Rectangle<float> cellBounds (int t, int s) const;
     juce::Rectangle<float> sceneBounds (int s) const;
     void paintCell (juce::Graphics&, int t, int s, double now);
-    void updateWave (int t, int s, double now);
+    void updateWave (int t, int s);
     void showCellMenu (Cell c);
     void showSceneMenu (int scene);
     void renameDialog (const juce::String& title, const juce::String& current, std::function<void (juce::String)> apply);
@@ -78,7 +76,8 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 
     int numTracks = 0, numScenes = 0;
-    int headerWidth = 300, sceneRowHeight = 56;
+    static constexpr int minHeaderWidth = 210, sceneRowHeight = 50, minCellWidth = 94, minCellHeight = 104;
+    int headerWidth = minHeaderWidth;
     float cellW = 100, cellH = 100;
 
     Cell pressCell, dragTarget, fileDropTarget;

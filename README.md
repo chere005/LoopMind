@@ -59,8 +59,10 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | LatencyCompensation | recordings shifted by input + output latency + calibration |
 | InputFxHook | Print FX on/off, chain latency compensation, RT-safe chain swap |
 | MidiLearnCC | learned CC fires at the exact sample; momentary vs toggle detection; toggle = one stomp per action; continuous pedal smoothing; toe switch; direct track cycle; wizard exclusions; FBV defaults |
+| FbvPerformance | sample-accurate holds, independent LOOP and FX mappings, tuner input and monitor mute, mapping migration |
 | NoAllocationInCallback | guard self-check + 600-step randomised session |
-| Metronome | clicks exactly on beats, accented downbeat |
+| Metronome | sample-accurate beat patterns and subdivisions, sparse multi-output routing, level smoothing, count-in |
+| TunerPitch | bass and guitar pitch with overtones, silence and unpitched noise |
 | ProjectRoundTrip | project folder (JSON + 32-bit float WAV) and settings round trip |
 
 ## Run / first setup
@@ -78,43 +80,47 @@ exactly when it arrived. Every `process()` call runs under a counting global
 
 ### FBV Shortboard MkII setup (MIDI learn)
 
-The Shortboard MkII is USB class compliant: plug it in, no driver. It sends on MIDI
-channel 1 by default; its switches are configured in Line 6 **FBV Control** as either
-*CC momentary* (127 on press, 0 on release) or *CC toggle* (127/0 alternately).
-LoopMind handles both and works out which one each switch is.
+Plug the Shortboard MkII in over USB. In Line 6 **FBV Control**, use CC momentary
+(127 on press, 0 on release) for switches you want to hold. CC toggle (127 and 0
+on alternate stomps) works for press actions.
 
-1. Open **MIDI / FBV**. LoopMind enables all MIDI inputs on first run (otherwise tick
-   the FBV in Audio / Settings). The transport bar shows `FBV: connected`.
-2. On the **FBV Shortboard MkII** tab click **Run setup wizard**, then press each
-   control when asked ("Press BANK ▲", "Press A", ..., "Rock the expression pedal",
-   "Press the toe switch"). Use **Skip** for controls you don't want and **Back** to
-   redo one. A short tap is enough: if a release follows within ~400 ms the switch is
-   *momentary*, if not it is a *toggle* (every message counts as one press, so toggles
-   never need two stomps).
-3. The wizard then applies the looper layout:
+1. Open **MIDI / FBV**. LoopMind enables all MIDI inputs on first run. You can
+   also enable the FBV in **Audio / Settings**.
+2. On the **FBV Shortboard MkII** tab, choose **Run setup wizard**. Tap each
+   switch when prompted, then move the expression pedal in both toe-switch
+   positions. Use **Skip** for unused controls and **Back** to redo a step. The
+   wizard detects toggle switches and shows which assignments lose their hold
+   action.
+3. **FUNCTION 2** switches between LOOP and FX while audio continues. A press
+   fires immediately and a momentary switch's hold action fires after 600 ms.
+   Use the LOOP and FX buttons in the learn panel to edit each mode. The learned
+   physical control is shared across both modes.
 
-   | Control | Action |
-   |---|---|
-   | A, B, C, D | rec / play / overdub on tracks 1–4 in the selected scene |
-   | BANK ▲ / BANK ▼ | previous / next scene |
-   | FUNCTION 1 / FUNCTION 2 | undo / redo layer |
-   | STOMP | stop selected track |
-   | MODULATION | stop all |
-   | DELAY | launch selected scene |
-   | REVERB | metronome on/off |
-   | TAP | tap tempo (a hold on the board is its tuner) |
-   | Expression pedal | selected track volume |
-   | Toe switch | flips the pedal between track volume and overdub feedback |
+| Control | LOOP | FX |
+|---|---|---|
+| A, B, C, D | Rec/play/overdub tracks 1–4. Hold to clear the targeted slot. | Recall Clean, Crunch, Lead or Ambient. |
+| BANK ▲ / ▼ | Previous / next scene | Previous / next preset bank |
+| FUNCTION 1 | Undo. Hold for redo. | Rec/play/overdub on selected track. Hold for undo. |
+| FUNCTION 2 | Switch to FX. Hold to open or close Board. | Switch to LOOP. Hold to open or close Board. |
+| STOMP | Stop selected track | Drive on/off |
+| MODULATION | Stop all | Chorus on/off |
+| DELAY | Launch selected scene | Delay on/off |
+| REVERB | Metronome on/off | Reverb on/off |
+| TAP | Tap tempo. Hold to open the tuner. | Tap delay time. Hold to open the tuner. |
+| Expression pedal | Selected track volume or overdub feedback | Wah or volume |
+| Toe switch | Switch between volume and feedback | Switch between Wah and volume |
 
-4. Any slot can be re-learned (**Learn**), reassigned (action list) or switched between
-   momentary/toggle. The **All actions** tab maps any action or continuous target
-   (track volume, master volume, overdub feedback, metronome level) to any controller.
-   Mappings are saved automatically.
+FX presets, effects and pedal targets show a placeholder message until the FX
+engine is built. Use **Board** or **B** to see the physical layout, switch
+activity and pedal position. The board's mode preview leaves the real mode
+alone.
 
-MIDI learn and the footswitches run on the audio thread's timeline, so the audio
-device must be running. If the FBV drops out after sleep or a replug, LoopMind rescans
-every 2 s and reopens it automatically. LoopMind never changes the board's LEDs or
-display.
+Open **Tuner** from the toolbar or hold TAP. The tuner reads the monitored
+input before effects and fades down live monitoring while the loops keep
+playing. Press TAP once, **Esc**, or **Close Tuner** to exit.
+
+MIDI learn and the footswitches use the audio device's timeline. LoopMind
+rescans for the FBV every two seconds and reopens it after a replug or sleep.
 
 ### Using the grid
 
@@ -127,6 +133,13 @@ display.
 - Free mode (default): the first loop sets the master length and the tempo (auto or a
   chosen bar count); later loops snap to multiples. Tempo mode: loops are whole bars.
 
+### Click and count-in
+
+Open **Click** in the transport to choose the time signature, accent pattern, click sound, and subdivisions.
+Count-in uses the click even when the regular click is disabled. Send it to up to four mono or stereo
+destinations with separate levels. Scarlett 18i20 defaults to outputs 7/8, Scarlett 8i8 to 3/4, and other
+devices to 1/2 when available. Use **Audio / Settings** to enable the outputs you want to send to.
+
 ### Keyboard shortcuts (mirror the footswitch actions)
 
 | Key | Action |
@@ -134,11 +147,12 @@ display.
 | Space | rec / play / overdub on the selected slot |
 | 1–8 | rec / play / overdub on track N (selected scene) |
 | S | stop selected track |
-| Esc | stop all |
+| Esc | close the tuner or board if open. Otherwise stop all. |
 | Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | undo / redo layer |
 | ↑ ↓ | previous / next track |
 | ← → | previous / next scene |
 | Enter | launch selected scene |
+| B | show / hide the FBV board |
 | M | metronome on/off |
 | T | tap tempo |
 | E | expression pedal target (volume / feedback) |
@@ -149,8 +163,8 @@ display.
 ## Files
 
 - Project = folder: `project.loopmind` (JSON) + `audio/*.wav` (32-bit float).
-- Settings (audio device, MIDI mappings and inputs, calibration):
-  `%APPDATA%\LoopMind\settings.json` (Windows), `~/Library/LoopMind/settings.json`
+- Settings (audio device, click destinations, MIDI mappings and inputs, calibration):
+  `%APPDATA%\LoopMind\settings.json` (Windows), `~/Library/Application Support/LoopMind/settings.json`
   (macOS), `~/.config/LoopMind/settings.json` (Linux).
 
 ## Source layout

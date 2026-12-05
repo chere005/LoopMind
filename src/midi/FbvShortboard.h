@@ -31,6 +31,13 @@ enum class BoardSlot : int8_t
 
 constexpr int kNumBoardSlots = (int) BoardSlot::Count;
 
+enum class BoardMode : uint8_t { Loop, Fx };
+
+inline BoardMode otherBoardMode (BoardMode mode) noexcept
+{
+    return mode == BoardMode::Loop ? BoardMode::Fx : BoardMode::Loop;
+}
+
 struct BoardSlotInfo
 {
     const char* id;         // persistence id
@@ -62,7 +69,7 @@ inline const BoardSlotInfo& boardSlotInfo (BoardSlot s)
         { "bankUp",      "BANK \xe2\x96\xb2", "", "Press BANK \xe2\x96\xb2 (bank up)",   false, Target::action (Action::PrevScene),       c0, back,  w, h },
         { "bankDown",    "BANK \xe2\x96\xbc", "", "Press BANK \xe2\x96\xbc (bank down)", false, Target::action (Action::NextScene),       c0, mid,   w, h },
         { "function1",   "FUNCTION 1",        "", "Press FUNCTION 1",                    false, Target::action (Action::Undo),            c1, back,  w, h },
-        { "function2",   "FUNCTION 2",        "", "Press FUNCTION 2",                    false, Target::action (Action::Redo),            c2, back,  w, h },
+        { "function2",   "FUNCTION 2",        "", "Press FUNCTION 2",                    false, Target::action (Action::ToggleBoardMode),            c2, back,  w, h },
         { "stomp",       "STOMP",             "", "Press STOMP",                         false, Target::action (Action::StopTrack),       c1, mid,   w, h },
         { "modulation",  "MODULATION",        "", "Press MODULATION",                    false, Target::action (Action::StopAll),         c2, mid,   w, h },
         { "delay",       "DELAY",             "", "Press DELAY",                         false, Target::action (Action::LaunchScene),     c3, mid,   w, h },
@@ -78,5 +85,43 @@ inline const BoardSlotInfo& boardSlotInfo (BoardSlot s)
                                                                                          true,  Target::continuous (Continuous::Expression), px, front, pw, h },
     };
     return infos[(int) s];
+}
+inline Target defaultBoardTarget (BoardSlot slot, BoardMode mode) noexcept
+{
+    if (mode == BoardMode::Loop)
+        return boardSlotInfo (slot).defaultTarget;
+
+    switch (slot)
+    {
+        case BoardSlot::A:          return Target::action (Action::RecallPreset1);
+        case BoardSlot::B:          return Target::action (Action::RecallPreset2);
+        case BoardSlot::C:          return Target::action (Action::RecallPreset3);
+        case BoardSlot::D:          return Target::action (Action::RecallPreset4);
+        case BoardSlot::BankUp:     return Target::action (Action::PrevPresetBank);
+        case BoardSlot::BankDown:   return Target::action (Action::NextPresetBank);
+        case BoardSlot::Function1:  return Target::action (Action::Cycle);
+        case BoardSlot::Function2:  return Target::action (Action::ToggleBoardMode);
+        case BoardSlot::Stomp:      return Target::action (Action::ToggleDrive);
+        case BoardSlot::Modulation: return Target::action (Action::ToggleChorus);
+        case BoardSlot::Delay:      return Target::action (Action::ToggleDelay);
+        case BoardSlot::Reverb:     return Target::action (Action::ToggleReverb);
+        case BoardSlot::Tap:        return Target::action (Action::TapDelay);
+        case BoardSlot::ToeSwitch:  return Target::action (Action::ToggleFxExpression);
+        case BoardSlot::ExpressionPedal:
+        case BoardSlot::ExpressionPedal2: return Target::continuous (Continuous::FxExpression);
+        case BoardSlot::None:
+        case BoardSlot::Count: break;
+    }
+    return {};
+}
+
+inline Action defaultBoardHold (BoardSlot slot, BoardMode mode) noexcept
+{
+    if (slot == BoardSlot::Tap) return Action::ShowTuner;
+    if (slot == BoardSlot::Function2) return Action::ToggleBoardOverlay;
+    if (slot == BoardSlot::Function1) return mode == BoardMode::Loop ? Action::Redo : Action::Undo;
+    if (mode == BoardMode::Loop && slot >= BoardSlot::A && slot <= BoardSlot::D)
+        return (Action) ((int) Action::ClearTrack1 + (int) slot - (int) BoardSlot::A);
+    return Action::Count;
 }
 } // namespace lm

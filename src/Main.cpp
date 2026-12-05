@@ -11,30 +11,27 @@ public:
 
     void initialise (const juce::String& commandLine) override
     {
-        mainWindow = std::make_unique<MainWindow> (getApplicationName());
-
-        // Developer aid: "--snapshot <file.png>" renders the main window to a PNG and quits.
         const auto args = juce::StringArray::fromTokens (commandLine, true);
-        const auto idx = args.indexOf ("--snapshot");
-        if (idx >= 0 && idx + 1 < args.size())
+        const auto index = args.indexOf ("--snapshot");
+        if (index >= 0 && index + 1 < args.size())
         {
-            const juce::File target (args[idx + 1].unquoted());
-            juce::Timer::callAfterDelay (2500, [this, target, args]
-            {
-                if (auto* content = mainWindow->getContentComponent())
-                {
-                    const auto panelIdx = args.indexOf ("--panel");
-                    auto* main = dynamic_cast<lm::MainComponent*> (content);
-                    const auto image = (panelIdx >= 0 && panelIdx + 1 < args.size() && main != nullptr)
-                                           ? main->snapshotPanel (args[panelIdx + 1])
-                                           : content->createComponentSnapshot (content->getLocalBounds());
-                    target.deleteFile();
-                    juce::FileOutputStream out (target);
-                    juce::PNGImageFormat().writeImageToStream (image, out);
-                }
-                quit();
-            });
+            lm::MainComponent preview (true);
+            if (args.contains ("--compact"))
+                preview.setSize (1000, 640);
+            const auto panel = args.indexOf ("--panel");
+            const auto image = panel >= 0 && panel + 1 < args.size()
+                                   ? preview.snapshotPanel (args[panel + 1])
+                                   : preview.createComponentSnapshot (preview.getLocalBounds());
+            const juce::File target (args[index + 1].unquoted());
+            juce::MemoryOutputStream png;
+            if (! juce::PNGImageFormat().writeImageToStream (image, png)
+                || ! target.replaceWithData (png.getData(), png.getDataSize()))
+                setApplicationReturnValue (1);
+            quit();
+            return;
         }
+
+        mainWindow = std::make_unique<MainWindow> (getApplicationName());
     }
 
     void shutdown() override
@@ -53,7 +50,7 @@ public:
     {
     public:
         explicit MainWindow (const juce::String& name)
-            : DocumentWindow (name, juce::Colour (0xff121418), DocumentWindow::allButtons)
+            : DocumentWindow (name, lm::Palette::background, DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
             setContentOwned (new lm::MainComponent(), true);

@@ -31,8 +31,17 @@ public:
             r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
             r.post (Command::Type::SetTempo, 0, 0, 0, 97.0);
             r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Beat);
+            r.post (Command::Type::SetTimeSignature, 0, 0, 7, 0.0, 8);
+            r.post (Command::Type::SetMetronome, 0, 0, 1);
+            r.post (Command::Type::SetMetronomeLevel, 0, 0, 0, 0.6);
+            r.post (Command::Type::SetMetronomeAccentLevel, 0, 0, 0, 3.0);
+            r.post (Command::Type::SetMetronomeSubdivisionLevel, 0, 0, 0, -21.0);
+            r.post (Command::Type::SetMetronomeBeat, 2, 0, (int) MetronomeBeat::Silent);
+            r.post (Command::Type::SetMetronomeSubdivision, 0, 0, (int) MetronomeSubdivision::Sixteenths);
+            r.post (Command::Type::SetMetronomeSound, 0, 0, (int) MetronomeSound::Wood);
+            r.post (Command::Type::SetMetronomeTiming, 0, 0, (int) MetronomeTiming::RecordingAndOverdub);
             const float* ptrs[2] = { l.data(), rch.data() };
-            expect (r.engine->installClip (1, 2, ptrs, 2, len));
+            expect (r.engine->installClip (1, 2, ptrs, 2, len, 0.0, 3));
             auto& tp = r.engine->trackParams (1);
             tp.volume.store (0.7f);
             tp.pan.store (-0.3f);
@@ -64,6 +73,7 @@ public:
             expect (r.state (1, 2) == ClipState::Stopped);
             expectEquals ((juce::int64) r.length (1, 2), (juce::int64) len);
             expectEquals (r.slot (1, 2).channels.load(), 2);
+            expectEquals (r.slot (1, 2).layerCount.load(), 3);
             int bad = 0;
             for (int64_t i = 0; i < len; ++i)
                 if (r.sample (1, 2, i, 0) != l[(size_t) i] || r.sample (1, 2, i, 1) != rch[(size_t) i])
@@ -76,6 +86,16 @@ public:
             expectWithinAbsoluteError (ts.bpm.load(), 97.0, 1.0e-9);
             expectEquals (ts.mode.load(), (int) LoopMode::Tempo);
             expectEquals (ts.quantize.load(), (int) Quantize::Beat);
+            expectEquals (ts.numerator.load(), 7);
+            expectEquals (ts.denominator.load(), 8);
+            expect (ts.metronomeOn.load());
+            expectEquals (ts.metronomeLevel.load(), 0.6f);
+            expectEquals (ts.metronomeAccentDb.load(), 3.0f);
+            expectEquals (ts.metronomeSubdivisionDb.load(), -21.0f);
+            expect (ts.metronomeBeats[2].load() == MetronomeBeat::Silent);
+            expect (ts.metronomeSubdivision.load() == MetronomeSubdivision::Sixteenths);
+            expect (ts.metronomeSound.load() == MetronomeSound::Wood);
+            expect (ts.metronomeTiming.load() == MetronomeTiming::RecordingAndOverdub);
             expectEquals ((juce::int64) ts.masterLength.load(), (juce::int64) len);
             expectEquals (loaded.trackNames[1], juce::String ("Guitar"));
             expectEquals (loaded.sceneNames[2], juce::String ("Chorus"));
@@ -89,6 +109,27 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
+        beginTest ("legacy projects identify their flattened audio as one layer");
+        {
+            const auto manifest = folder.getChildFile (ProjectIO::kProjectFileName);
+            const auto root = juce::JSON::parse (manifest.loadFileAsString());
+            auto clips = root.getProperty ("clips", {});
+            auto* array = clips.getArray();
+            expect (array != nullptr && array->size() == 1);
+            if (array != nullptr && array->size() == 1)
+            {
+                array->getReference (0).getDynamicObject()->removeProperty ("layers");
+                expect (manifest.replaceWithText (juce::JSON::toString (root)));
+
+                Rig r;
+                ProjectInfo loaded;
+                juce::String error;
+                expect (ProjectIO::load (*r.engine, loaded, folder, error), error);
+                r.run (64);
+                expectEquals (r.slot (1, 2).layerCount.load(), 1);
+            }
+        }
+
         beginTest ("app settings round trip incl. MIDI mappings");
         {
             MidiMapping m;
@@ -97,6 +138,10 @@ public:
             s.calibrationMs = -3.5;
             s.wantedMidiInputs.add ("usb-fbv-id");
             s.midiMappings = m.toVar();
+            s.hasMetronomeRoutes = true;
+            s.metronomeRouteDevice = "Scarlett 18i20";
+            s.metronomeRoutes = defaultMetronomeRoutes (6);
+            s.metronomeRoutes[2] = { 2, 1, -9.0f, true };
             const auto file = folder.getChildFile ("settings.json");
             expect (s.save (file));
 
@@ -104,6 +149,15 @@ public:
             expect (s2.load (file));
             expectWithinAbsoluteError (s2.calibrationMs, -3.5, 1.0e-9);
             expect (s2.wantedMidiInputs.contains ("usb-fbv-id"));
+            expect (s2.hasMetronomeRoutes);
+            expectEquals (s2.metronomeRouteDevice, juce::String ("Scarlett 18i20"));
+            expectEquals (s2.metronomeRoutes[0].channel, 6);
+            expectEquals (s2.metronomeRoutes[0].channels, 2);
+            expectEquals (s2.metronomeRoutes[2].channel, 2);
+            expectEquals (s2.metronomeRoutes[2].channels, 1);
+            expectEquals (s2.metronomeRoutes[2].levelDb, -9.0f);
+            expect (s2.metronomeRoutes[2].enabled);
+            expect (! s2.metronomeRoutes[1].enabled);
             MidiMapping m2;
             m2.fromVar (s2.midiMappings);
             const auto e = m2.getEntry (m2.findBoardEntry (BoardSlot::B));
@@ -111,6 +165,40 @@ public:
             expect (e.target == Target::action (Action::CycleTrack2));
             expect (e.binding.mode == TriggerMode::AnyChange);
             expectEquals ((int) e.binding.number, 81);
+        }
+
+        beginTest ("each interface keeps its click destinations after switching and restarting");
+        {
+            AppSettings devices;
+            expect (devices.selectMetronomeRoutes ("First interface", defaultMetronomeRoutes (6)));
+            devices.setMetronomeRoute (0, { 4, 2, -5.0f, true });
+            expect (devices.selectMetronomeRoutes ("Second interface", defaultMetronomeRoutes (2)));
+            expectEquals (devices.metronomeRoutes[0].channel, 2);
+            devices.setMetronomeRoute (0, { 5, 1, -13.0f, true });
+            const auto file = folder.getChildFile ("devices.json");
+            expect (devices.save (file));
+
+            AppSettings reloaded;
+            expect (reloaded.load (file));
+            expect (! reloaded.selectMetronomeRoutes ("Second interface", defaultMetronomeRoutes (2)));
+            expectEquals (reloaded.metronomeRoutes[0].channel, 5);
+            expect (reloaded.selectMetronomeRoutes ("First interface", defaultMetronomeRoutes (6)));
+            expectEquals (reloaded.metronomeRoutes[0].channel, 4);
+            expectEquals (reloaded.metronomeRoutes[0].levelDb, -5.0f);
+            expect (reloaded.selectMetronomeRoutes ("Second interface", defaultMetronomeRoutes (2)));
+            expectEquals (reloaded.metronomeRoutes[0].channel, 5);
+            expectEquals (reloaded.metronomeRoutes[0].channels, 1);
+            expectEquals (reloaded.metronomeRoutes[0].levelDb, -13.0f);
+        }
+
+        beginTest ("v0 settings retain the selected stereo output for migration");
+        {
+            const auto file = folder.getChildFile ("legacySettings.json");
+            expect (file.replaceWithText (R"({"metronomeOutput":4})"));
+            AppSettings legacy;
+            expect (legacy.load (file));
+            expect (! legacy.hasMetronomeRoutes);
+            expectEquals (legacy.metronomeOutput, 4);
         }
 
         folder.deleteRecursively();

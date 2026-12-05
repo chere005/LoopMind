@@ -115,6 +115,10 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     masterSm.current = masterVolumeTarget.load();
     feedbackSm.current = feedbackTarget.load();
     metroSm.current = metronomeLevelTarget.load();
+    metroAccentSm.current = metronomeAccentGain;
+    metroDivisionSm.current = metronomeSubdivisionGain;
+    for (size_t i = 0; i < metroRouteSm.size(); ++i)
+        metroRouteSm[i].current = metronomeRouteGains[i];
     inputMonitorSm.current = inputMonitorTarget.load();
     for (int t = 0; t < kMaxTracks; ++t)
     {
@@ -156,6 +160,18 @@ void Engine::setChannelMaps (const std::vector<int>& activeIn, const std::vector
 bool Engine::post (const Command& c)
 {
     return commands.push (c);
+}
+
+bool Engine::postMetronomeRoute (int index, MetronomeRoute route)
+{
+    Command c;
+    c.type = Command::Type::SetMetronomeRoute;
+    c.track = index;
+    c.i64 = route.channel;
+    c.channels = route.channels;
+    c.value = route.levelDb;
+    c.flag = route.enabled;
+    return post (c);
 }
 
 bool Engine::postAction (Action a)
@@ -460,6 +476,7 @@ bool Engine::readClip (int t, int s, ClipSnapshot& out) const noexcept
         out.length = st.length.load();
         out.exactLength = st.exactLength.load();
         out.channels = st.channels.load();
+        out.layerCount = st.layerCount.load();
         out.state = st.getState();
         const auto g2 = st.gen.load (std::memory_order_acquire);
         out.gen = g2;
@@ -474,7 +491,7 @@ bool Engine::readClip (int t, int s, ClipSnapshot& out) const noexcept
 }
 
 bool Engine::installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                          double exactLength)
+                          double exactLength, int layerCount)
 {
     if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes || length <= 0 || numChannels <= 0)
         return false;
@@ -504,6 +521,7 @@ bool Engine::installClip (int track, int scene, const float* const* data, int nu
     cmd.i64 = length;
     cmd.value = exactLength > 0.0 && std::abs (exactLength - (double) length) < 1.0 ? exactLength : 0.0;
     cmd.channels = ch;
+    cmd.layerCount = layerCount;
     if (! post (cmd))
     {
         delete a;
@@ -529,7 +547,7 @@ bool Engine::copyClip (int st, int ss, int dt, int ds)
 
     auto* a = snap.audio;
     const float* ptrs[2] = { a->channel (0), a->channel (std::min (1, a->numChannels - 1)) };
-    return installClip (dt, ds, ptrs, snap.channels, snap.length, snap.exactLength);
+    return installClip (dt, ds, ptrs, snap.channels, snap.length, snap.exactLength, snap.layerCount);
 }
 
 bool Engine::moveClip (int st, int ss, int dt, int ds)
@@ -994,6 +1012,7 @@ void Engine::endRecord (int t, int s, int64_t len, double exact) noexcept
     c.length = std::max<int64_t> (1, std::min (len, c.audio->capacity));
     c.exactLen = (exact > 0.0 && std::abs (exact - (double) c.length) < 1.0) ? exact : (double) c.length;
     c.state = ClipState::Playing;
+    c.layerCount = 1;
     c.recEnd = pos + c.recLatency;   // keep capturing the latency tail
     c.pending = Pending::None;
     c.pendingAuto = false;
@@ -1206,6 +1225,7 @@ void Engine::undoLayer (int t, int s, bool redo) noexcept
     if (c.layerWritten >= c.length)
     {
         std::swap (c.audio, c.undo);   // full layer: O(1) pointer swap
+        std::swap (c.layerCount, c.undoLayerCount);
         c.canUndo = redo;
         c.canRedo = ! redo;
         ++c.gen;
@@ -1269,6 +1289,7 @@ void Engine::installUndo (const Command& cmd) noexcept
     retire (c.undo);
     c.undo = c.audio;     // holds the version we just left (inside the layer region)
     c.audio = cmd.a;
+    std::swap (c.layerCount, c.undoLayerCount);
     c.undoPending = 0;
     c.canUndo = redo;
     c.canRedo = ! redo;
@@ -1329,6 +1350,7 @@ void Engine::install (const Command& cmd) noexcept
     c.audio = cmd.a;
     c.undo = cmd.b;
     c.channels = cmd.channels;
+    c.layerCount = std::max (1, cmd.layerCount);
     c.length = cmd.i64;
     c.exactLen = cmd.value > 0.0 ? cmd.value : (double) cmd.i64;
     c.state = ClipState::Stopped;
@@ -1450,6 +1472,37 @@ void Engine::doAction (Action a) noexcept
         case Action::ToggleExpressionTarget:
             exprTarget = exprTarget == ExpressionTarget::TrackVolume ? ExpressionTarget::Feedback
                                                                      : ExpressionTarget::TrackVolume;
+            fbvPerformance.setToeActive (BoardMode::Loop, exprTarget == ExpressionTarget::Feedback);
+            break;
+        case Action::ToggleBoardMode: fbvPerformance.toggleMode(); break;
+        case Action::ToggleBoardOverlay: fbvPerformance.requestOverlay(); break;
+        case Action::ShowTuner: fbvPerformance.setTunerActive (true); break;
+        case Action::DismissTuner: fbvPerformance.setTunerActive (false); break;
+        case Action::ClearTrack1:
+        case Action::ClearTrack2:
+        case Action::ClearTrack3:
+        case Action::ClearTrack4:
+        {
+            const auto track = (int) a - (int) Action::ClearTrack1;
+            if (track < numTracks)
+                clearSlot (track, selScene);
+            break;
+        }
+        case Action::ToggleFxExpression:
+            fbvPerformance.setToeActive (BoardMode::Fx, ! fbvPerformance.toeActive (BoardMode::Fx));
+            [[fallthrough]];
+        case Action::RecallPreset1:
+        case Action::RecallPreset2:
+        case Action::RecallPreset3:
+        case Action::RecallPreset4:
+        case Action::PrevPresetBank:
+        case Action::NextPresetBank:
+        case Action::ToggleDrive:
+        case Action::ToggleChorus:
+        case Action::ToggleDelay:
+        case Action::ToggleReverb:
+        case Action::TapDelay:
+            fbvPerformance.requestFx();
             break;
         case Action::Count: break;
     }
@@ -1463,13 +1516,14 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
         case Continuous::SelectedTrackVolume: tracks[(size_t) selTrack].volume.store (vol); break;
         case Continuous::MasterVolume:        masterVolumeTarget.store (vol); break;
         case Continuous::OverdubFeedback:     feedbackTarget.store (v); break;
-        case Continuous::MetronomeLevel:      metronomeLevelTarget.store (v); break;
+        case Continuous::MetronomeLevel:      metronomeLevelTarget.store (metronomeGainFromDb (-60.0f + 66.0f * v)); break;
         case Continuous::Expression:
             if (exprTarget == ExpressionTarget::TrackVolume)
                 tracks[(size_t) selTrack].volume.store (vol);
             else
                 feedbackTarget.store (v);
             break;
+        case Continuous::FxExpression: fbvPerformance.requestFx(); break;
         case Continuous::Count: break;
     }
 }
@@ -1576,36 +1630,83 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         return;
     }
 
+    const auto modeAtPress = fbvPerformance.mode();
     MidiMatch matches[16];
-    const auto n = midiMapping.match (data, size, matches, 16);
+    const auto n = midiMapping.match (data, size, matches, 16, modeAtPress);
     for (int i = 0; i < n; ++i)
     {
-        transportStatus.lastMidiEntry.store (matches[i].entry, std::memory_order_relaxed);
+        const auto& hit = matches[i];
+        const auto slot = hit.mapping.boardSlot;
+        if (hit.released)
+        {
+            fbvPerformance.release (slot, hit.mapping.binding);
+            continue;
+        }
+
+        const bool dismissTuner = slot == BoardSlot::Tap && fbvPerformance.tunerActive();
+        if (slot != BoardSlot::None && ! hit.target.isContinuous())
+        {
+            const auto hold = dismissTuner ? Action::Count : hit.mapping.holdFor (modeAtPress);
+            const auto deadline = clock + (int64_t) std::llround (0.6 * sampleRate);
+            if (! fbvPerformance.press (hit, hold, deadline, selScene))
+                continue;
+        }
+
+        transportStatus.lastMidiEntry.store (hit.entry, std::memory_order_relaxed);
         transportStatus.midiHits.fetch_add (1, std::memory_order_relaxed);
 
-        if (matches[i].target.isContinuous())
+        if (dismissTuner)
         {
-            if (matches[i].target.getContinuous() == Continuous::Expression)
+            fbvPerformance.setTunerActive (false);
+        }
+        else if (hit.target.isContinuous())
+        {
+            if (slot == BoardSlot::ExpressionPedal || slot == BoardSlot::ExpressionPedal2)
             {
-                // FBV: Wah and Volume are separate pedal assignments with their own CCs. When
-                // both were learned, the CC that arrives tells which mode the board is in.
-                const auto slotOf = midiMapping.getEntry (matches[i].entry).boardSlot;
-                if (slotOf == BoardSlot::ExpressionPedal2)
-                    exprTarget = ExpressionTarget::Feedback;
-                else if (slotOf == BoardSlot::ExpressionPedal)
+                fbvPerformance.setPedalPosition (hit.value);
+                if (hit.target.getContinuous() == Continuous::Expression)
                 {
-                    const auto other = midiMapping.findBoardEntry (BoardSlot::ExpressionPedal2);
-                    if (other >= 0 && midiMapping.getEntry (other).valid)
+                    // The two physical pedal modes may send distinct CCs.
+                    if (slot == BoardSlot::ExpressionPedal2)
+                        exprTarget = ExpressionTarget::Feedback;
+                    else if (const auto other = midiMapping.findBoardEntry (BoardSlot::ExpressionPedal2);
+                             other >= 0 && midiMapping.getEntry (other).valid)
                         exprTarget = ExpressionTarget::TrackVolume;
+                    fbvPerformance.setToeActive (BoardMode::Loop, exprTarget == ExpressionTarget::Feedback);
+                }
+                else if (hit.target.getContinuous() == Continuous::FxExpression)
+                {
+                    if (slot == BoardSlot::ExpressionPedal2)
+                        fbvPerformance.setToeActive (BoardMode::Fx, true);
+                    else if (const auto other = midiMapping.findBoardEntry (BoardSlot::ExpressionPedal2);
+                             other >= 0 && midiMapping.getEntry (other).valid)
+                        fbvPerformance.setToeActive (BoardMode::Fx, false);
                 }
             }
-            applyContinuous (matches[i].target.getContinuous(), matches[i].value);
+            applyContinuous (hit.target.getContinuous(), hit.value);
         }
         else
         {
-            doAction (matches[i].target.getAction());
+            doAction (hit.target.getAction());
         }
     }
+}
+
+void Engine::fireFbvHolds() noexcept
+{
+    fbvPerformance.fireDue (clock, midiMapping, [this] (Action action, int scene)
+    {
+        if (action >= Action::ClearTrack1 && action <= Action::ClearTrack4)
+        {
+            const auto track = (int) action - (int) Action::ClearTrack1;
+            if (track < numTracks && scene < numScenes)
+                clearSlot (track, scene);
+        }
+        else
+        {
+            doAction (action);
+        }
+    });
 }
 
 void Engine::handleCommand (const Command& c) noexcept
@@ -1659,8 +1760,45 @@ void Engine::handleCommand (const Command& c) noexcept
         case Command::Type::SetCountIn:    countInBars = (int) std::clamp<int64_t> (c.i64, 0, 4); break;
         case Command::Type::SetFreeBars:   freeBars = (int) std::clamp<int64_t> (c.i64, 0, 64); break;
         case Command::Type::SetMetronome:  metronomeOn = c.i64 != 0; break;
-        case Command::Type::SetMetronomeLevel: metronomeLevelTarget.store ((float) c.value); break;
-        case Command::Type::SetMetronomeOutput: metronomeOutput = (int) std::clamp<int64_t> (c.i64, 0, kMaxDeviceChannels - 2); break;
+        case Command::Type::SetMetronomeLevel:
+            metronomeLevelTarget.store ((float) std::clamp (c.value, 0.0, (double) metronomeGainFromDb (6.0f)));
+            break;
+        case Command::Type::SetMetronomeOutput:
+            metronomeRoutes[0] = { (int) std::clamp<int64_t> (c.i64, 0, kMaxDeviceChannels - 2), 2, 0.0f, true };
+            metronomeRouteGains[0] = 1.0f;
+            break;
+        case Command::Type::SetMetronomeRoute:
+            if (c.track >= 0 && c.track < kMetronomeRouteCount)
+            {
+                const auto i = (size_t) c.track;
+                const auto channels = std::clamp (c.channels, 1, 2);
+                const auto channel = (int) std::clamp<int64_t> (c.i64, 0, kMaxDeviceChannels - channels);
+                const auto levelDb = (float) std::clamp (c.value, -60.0, 6.0);
+                metronomeRoutes[i] = { channel, channels, levelDb, c.flag };
+                metronomeRouteGains[i] = c.flag ? metronomeGainFromDb (levelDb) : 0.0f;
+            }
+            break;
+        case Command::Type::SetMetronomeBeat:
+            if (c.track >= 0 && c.track < kMetronomeBeatCount)
+                metronomeBeats[(size_t) c.track] = (MetronomeBeat) std::clamp<int64_t> (c.i64, 0, 2);
+            break;
+        case Command::Type::SetMetronomeSound:
+            metronomeSound = (MetronomeSound) std::clamp<int64_t> (c.i64, 0, 2);
+            break;
+        case Command::Type::SetMetronomeTiming:
+            metronomeTiming = (MetronomeTiming) std::clamp<int64_t> (c.i64, 0, 2);
+            break;
+        case Command::Type::SetMetronomeSubdivision:
+            metronomeSubdivision = (MetronomeSubdivision) std::clamp<int64_t> (c.i64, 0, 3);
+            break;
+        case Command::Type::SetMetronomeAccentLevel:
+            metronomeAccentDb = (float) std::clamp (c.value, -60.0, 6.0);
+            metronomeAccentGain = metronomeGainFromDb (metronomeAccentDb);
+            break;
+        case Command::Type::SetMetronomeSubdivisionLevel:
+            metronomeSubdivisionDb = (float) std::clamp (c.value, -60.0, 0.0);
+            metronomeSubdivisionGain = metronomeGainFromDb (metronomeSubdivisionDb);
+            break;
         case Command::Type::SetFeedback:   feedbackTarget.store ((float) std::clamp (c.value, 0.0, 1.0)); break;
         case Command::Type::SetDeviceLatency:
             latency.inputSamples = (int) c.i64;
@@ -1933,12 +2071,16 @@ void Engine::renderTrack (int t, int off, int n, bool anySolo) noexcept
                 {
                     const auto w = fractional ? cursorIndex (c, dubCur, p - c.dubLatency)
                                               : wrapIndex (p - c.dubLatency - c.anchor, c.length);
-                    if (u0 != nullptr && c.layerWritten < c.length)
+                    if (c.layerWritten < c.length)
                     {
                         if (c.layerWritten == 0)
+                        {
                             c.layerStartIdx = w;
-                        u0[w] = a0[w];
-                        if (a1 != nullptr && u1 != nullptr) u1[w] = a1[w];
+                            c.undoLayerCount = c.layerCount;
+                            c.layerCount += c.layerCount < std::numeric_limits<int>::max();
+                        }
+                        if (u0 != nullptr) u0[w] = a0[w];
+                        if (u1 != nullptr) u1[w] = a1[w];
                         ++c.layerWritten;
                     }
                     a0[w] = a0[w] * fb[i] + x0[i];
@@ -2009,46 +2151,116 @@ void Engine::renderTrack (int t, int off, int n, bool anySolo) noexcept
     }
 }
 
+bool Engine::metronomeFollowsRecording() const noexcept
+{
+    if (metronomeTiming == MetronomeTiming::Always)
+        return true;
+
+    for (int t = 0; t < numTracks; ++t)
+        for (int s = 0; s < numScenes; ++s)
+        {
+            const auto state = slots[(size_t) t][(size_t) s].state;
+            if (state == ClipState::Recording
+                || (state == ClipState::Overdubbing && metronomeTiming == MetronomeTiming::RecordingAndOverdub))
+                return true;
+        }
+    return false;
+}
+
 void Engine::renderMetronome (int off, int n) noexcept
 {
     const auto target = metronomeLevelTarget.load (std::memory_order_relaxed);
-    const bool audible = running && ! stopping && (metronomeOn || pos < countInEnd);
-
-    float* mL = outPtr (metronomeOutput);
-    float* mR = outPtr (metronomeOutput + 1);
-
-    if (! audible)
+    const bool active = running && ! stopping;
+    const bool steadyClick = active && metronomeOn && metronomeFollowsRecording();
+    const bool countIn = active && pos < countInEnd;
+    if (! steadyClick && ! countIn)
     {
         for (int i = 0; i < n; ++i)
+        {
             metroSm.next (target, smoothCoeff);
+            metroAccentSm.next (metronomeAccentGain, smoothCoeff);
+            metroDivisionSm.next (metronomeSubdivisionGain, smoothCoeff);
+            for (size_t route = 0; route < metroRouteSm.size(); ++route)
+                metroRouteSm[route].next (metronomeRouteGains[route], smoothCoeff);
+        }
         metronome.reset();
         return;
     }
 
-    auto g = grid();
-    if (mode == LoopMode::Free && masterLength > 0)
+    std::array<float*, kMetronomeRouteCount> left {}, right {};
+    for (size_t i = 0; i < metronomeRoutes.size(); ++i)
     {
-        // click on the master loop's bar grid
-        const auto bars = std::max<int64_t> (1, (int64_t) std::llround ((double) masterLength / g.barLength()));
-        g.bpm = TempoGrid::bpmForLength (sampleRate, masterLength, (int) std::min<int64_t> (bars, 4096), numerator, denominator);
+        const auto& route = metronomeRoutes[i];
+        left[i] = outPtr (route.channel);
+        if (route.channels == 2)
+            right[i] = outPtr (route.channel + 1);
     }
-    int64_t beatPos = 0;
-    auto k = g.beatIndexAtOrAfter (pos, beatPos);
+
+    const auto g = grid();
+    const auto subdivisions = metronomeSubdivisionsPerBeat (metronomeSubdivision, denominator);
+    const auto subdivisionsPerBar = numerator * subdivisions;
+    const auto interval = g.beatLength() / (double) subdivisions;
+    // Start below the requested position so a fractional boundary rounded up to this
+    // sample is still found when it lands at the start of a render segment.
+    auto index = (int64_t) std::floor ((double) (pos - g.origin) / interval);
+    const auto eventPosition = [&] { return g.origin + (int64_t) std::llround ((double) index * interval); };
+    auto event = eventPosition();
+    while (event < pos)
+    {
+        ++index;
+        event = eventPosition();
+    }
 
     for (int i = 0; i < n; ++i)
     {
         const auto p = pos + i;
-        if (p == beatPos)
+        const auto audible = steadyClick || p < countInEnd;
+        if (! audible)
+            metronome.reset();
+        else if (p == event)
         {
-            const auto inBar = ((k % numerator) + numerator) % numerator;
-            metronome.trigger (inBar == 0);
-            beatPos = g.beatPosition (++k);
+            const auto withinBar = ((index % subdivisionsPerBar) + subdivisionsPerBar) % subdivisionsPerBar;
+            const auto beat = metronomeBeats[(size_t) (withinBar / subdivisions)];
+            const auto offbeat = withinBar % subdivisions != 0;
+            if (beat != MetronomeBeat::Silent)
+                metronome.trigger (metronomeSound, ! offbeat && beat == MetronomeBeat::Accent, offbeat);
+            else
+                metronome.reset();
+            do
+            {
+                ++index;
+                event = eventPosition();
+            }
+            while (event <= p);
         }
 
-        const auto v = metronome.next() * metroSm.next (target, smoothCoeff);
-        if (mL != nullptr) mL[off + i] += v;
-        if (mR != nullptr) mR[off + i] += v;
+        const auto accent = metroAccentSm.next (metronomeAccentGain, smoothCoeff);
+        const auto division = metroDivisionSm.next (metronomeSubdivisionGain, smoothCoeff);
+        const auto v = metronome.next (accent, division) * metroSm.next (target, smoothCoeff);
+        for (size_t route = 0; route < metroRouteSm.size(); ++route)
+        {
+            const auto sample = v * metroRouteSm[route].next (metronomeRouteGains[route], smoothCoeff);
+            if (left[route] != nullptr)  left[route][off + i] += sample;
+            if (right[route] != nullptr) right[route][off + i] += sample;
+        }
     }
+}
+
+int Engine::monitoredTrack() const noexcept
+{
+    const auto monitorsInput = [this] (int track)
+    {
+        const auto& params = tracks[(size_t) track];
+        return params.monitor.load (std::memory_order_relaxed)
+            && inPtr (params.inputChannel.load (std::memory_order_relaxed)) != nullptr;
+    };
+
+    if (monitorsInput (selTrack))
+        return selTrack;
+    for (int track = 0; track < numTracks; ++track)
+        if (monitorsInput (track))
+            return track;
+    return selTrack;
 }
 
 void Engine::render (int offset, int numSamples) noexcept
@@ -2059,13 +2271,20 @@ void Engine::render (int offset, int numSamples) noexcept
 
     const auto fbTarget = feedbackTarget.load (std::memory_order_relaxed);
     const auto masterTarget = masterVolumeTarget.load (std::memory_order_relaxed);
-    const auto monitorTarget = inputMonitorTarget.load (std::memory_order_relaxed);
+    const auto tunerRevision = fbvPerformance.tunerRevision();
+    const bool tuning = (tunerRevision & 1u) != 0;
+    const auto monitorTarget = tuning ? 0.0f : inputMonitorTarget.load (std::memory_order_relaxed);
+    const auto* tunerInput = tuning ? inPtr (tracks[(size_t) monitoredTrack()].inputChannel.load (std::memory_order_relaxed))
+                                   : nullptr;
 
     int done = 0;
     while (done < numSamples)
     {
         const auto n = std::min (kChunk, numSamples - done);
         const auto off = offset + done;
+
+        if (tunerInput != nullptr)
+            pitchTap.capture (tunerInput + off, n, tunerRevision, sampleRate);
 
         for (int i = 0; i < n; ++i)
         {
@@ -2128,7 +2347,9 @@ void Engine::process (const float* const* inputs, int numInputs,
         // footswitch presses made while the device was stopped (driver reset, settings
         // change) are stale: never replay them in one burst
         while (midiQueue.pop (m)) {}
+        fbvPerformance.resetButtons();
     }
+    fireFbvHolds();
     while (midiQueue.pop (m))
         handleMidi (m.data, m.size);
 
@@ -2139,6 +2360,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     int cur = 0;
     while (cur < numSamples)
     {
+        fireFbvHolds();
         while (it != end && (*it).samplePosition <= cur)
         {
             const auto meta = *it;
@@ -2152,6 +2374,10 @@ void Engine::process (const float* const* inputs, int numInputs,
         int next = numSamples;
         if (it != end)
             next = std::min (next, std::max (cur + 1, (*it).samplePosition));
+
+        const auto holdDistance = fbvPerformance.nextHold() - clock;
+        if (holdDistance > 0 && holdDistance < next - cur)
+            next = cur + (int) holdDistance;
 
         if (running)
         {
@@ -2168,6 +2394,7 @@ void Engine::process (const float* const* inputs, int numInputs,
         cur = next;
     }
 
+    fireFbvHolds();
     while (it != end)
     {
         const auto meta = *it;
@@ -2197,6 +2424,46 @@ void Engine::process (const float* const* inputs, int numInputs,
     publish();
 }
 
+void Engine::publishWaveforms() noexcept
+{
+    constexpr int totalSlots = kMaxTracks * kMaxScenes;
+    constexpr int previewsPerBlock = 2;
+    constexpr int probesPerBin = 8;
+    int rendered = 0;
+    for (int i = 0; i < totalSlots && rendered < previewsPerBlock; ++i)
+    {
+        const auto cursor = waveformCursor;
+        waveformCursor = (waveformCursor + 1) % totalSlots;
+        const auto track = (size_t) (cursor / kMaxScenes);
+        const auto scene = (size_t) (cursor % kMaxScenes);
+        const auto& clip = slots[track][scene];
+        auto& published = status[track][scene];
+        if (clip.audio == nullptr || clip.length <= 0 || clip.length > clip.audio->capacity
+            || published.waveformVersion.load (std::memory_order_relaxed) == clip.contentVersion)
+            continue;
+
+        published.waveformSequence.fetch_add (1);
+        for (int64_t bin = 0; bin < (int64_t) SlotStatus::waveformBins; ++bin)
+        {
+            const auto start = bin * clip.length / (int64_t) SlotStatus::waveformBins;
+            const auto end = (bin + 1) * clip.length / (int64_t) SlotStatus::waveformBins;
+            const auto span = std::max<int64_t> (1, end - start);
+            const auto stride = std::max<int64_t> (1, (span + probesPerBin - 1) / probesPerBin);
+            float peak = 0.0f;
+            for (int channel = 0; channel < clip.channels; ++channel)
+            {
+                const auto* samples = clip.audio->channel (channel);
+                for (auto sample = start; sample < start + span; sample += stride)
+                    peak = std::max (peak, std::abs (samples[sample]));
+            }
+            published.waveform[(size_t) bin].store (peak);
+        }
+        published.waveformVersion.store (clip.contentVersion);
+        published.waveformSequence.fetch_add (1);
+        ++rendered;
+    }
+}
+
 void Engine::publish() noexcept
 {
     constexpr auto rl = std::memory_order_relaxed;
@@ -2223,6 +2490,7 @@ void Engine::publish() noexcept
             st.exactLength.store (c.exactLen, rl);
             st.anchor.store (c.anchor, rl);
             st.channels.store (c.channels, rl);
+            st.layerCount.store (c.state == ClipState::Recording ? 1 : c.layerCount, rl);
             st.canUndo.store (c.canUndo, rl);
             st.canRedo.store (c.canRedo, rl);
             st.capturing.store (running && (c.recEnd > pos || c.dubEnd > pos), rl);
@@ -2233,6 +2501,7 @@ void Engine::publish() noexcept
         }
     }
 
+    publishWaveforms();
     auto& ts = transportStatus;
     ts.running.store (running && ! stopping, rl);
     ts.stopping.store (stopping, rl);
@@ -2248,7 +2517,22 @@ void Engine::publish() noexcept
     ts.numScenes.store (numScenes, rl);
     ts.metronomeOn.store (metronomeOn, rl);
     ts.metronomeLevel.store (metronomeLevelTarget.load (rl), rl);
-    ts.metronomeOutput.store (metronomeOutput, rl);
+    for (size_t i = 0; i < metronomeRoutes.size(); ++i)
+    {
+        auto& destination = ts.metronomeRoutes[i];
+        const auto& route = metronomeRoutes[i];
+        destination.channel.store (route.channel, rl);
+        destination.channels.store (route.channels, rl);
+        destination.levelDb.store (route.levelDb, rl);
+        destination.enabled.store (route.enabled, rl);
+    }
+    for (size_t i = 0; i < metronomeBeats.size(); ++i)
+        ts.metronomeBeats[i].store (metronomeBeats[i], rl);
+    ts.metronomeSubdivision.store (metronomeSubdivision, rl);
+    ts.metronomeSound.store (metronomeSound, rl);
+    ts.metronomeTiming.store (metronomeTiming, rl);
+    ts.metronomeAccentDb.store (metronomeAccentDb, rl);
+    ts.metronomeSubdivisionDb.store (metronomeSubdivisionDb, rl);
     ts.quantize.store ((int) quantize, rl);
     ts.mode.store ((int) mode, rl);
     ts.countInBars.store (countInBars, rl);

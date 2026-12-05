@@ -33,9 +33,9 @@ private:
     const int track;
     juce::StringArray inputNames, outputNames;
 
-    juce::Label name;
+    juce::Label name, fxSummary;
     juce::ComboBox input, output;
-    juce::TextButton arm { "ARM" }, monitor { "MON" }, print { "PRINT FX" }, mute { "M" }, solo { "S" };
+    juce::TextButton arm { "ARM" }, monitor { "MON" }, print { "FX" }, mute { "M" }, solo { "S" };
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
 };

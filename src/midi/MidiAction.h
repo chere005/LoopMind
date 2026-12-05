@@ -29,6 +29,26 @@ enum class Action : uint8_t
     CycleTrack7,
     CycleTrack8,
     ToggleExpressionTarget, // flip the expression pedal between track volume and overdub feedback
+    ToggleBoardMode,
+    ToggleBoardOverlay,
+    ShowTuner,
+    DismissTuner,
+    ClearTrack1,
+    ClearTrack2,
+    ClearTrack3,
+    ClearTrack4,
+    RecallPreset1,
+    RecallPreset2,
+    RecallPreset3,
+    RecallPreset4,
+    PrevPresetBank,
+    NextPresetBank,
+    ToggleDrive,
+    ToggleChorus,
+    ToggleDelay,
+    ToggleReverb,
+    TapDelay,
+    ToggleFxExpression,
     Count
 };
 
@@ -43,6 +63,7 @@ enum class Continuous : uint8_t
     OverdubFeedback,
     MetronomeLevel,
     Expression,         // switchable: selected track volume or overdub feedback (toe switch)
+    FxExpression,
     Count
 };
 
@@ -100,6 +121,26 @@ inline const char* actionName (Action a)
         case Action::CycleTrack7:     return "Cycle track 7";
         case Action::CycleTrack8:     return "Cycle track 8";
         case Action::ToggleExpressionTarget: return "Expression: volume / feedback";
+        case Action::ToggleBoardMode: return "Switch LOOP / FX";
+        case Action::ToggleBoardOverlay: return "Show / hide board";
+        case Action::ShowTuner: return "Open tuner";
+        case Action::DismissTuner: return "Close tuner";
+        case Action::ClearTrack1: return "Clear track 1 slot";
+        case Action::ClearTrack2: return "Clear track 2 slot";
+        case Action::ClearTrack3: return "Clear track 3 slot";
+        case Action::ClearTrack4: return "Clear track 4 slot";
+        case Action::RecallPreset1: return "Recall preset 1 (Clean)";
+        case Action::RecallPreset2: return "Recall preset 2 (Crunch)";
+        case Action::RecallPreset3: return "Recall preset 3 (Lead)";
+        case Action::RecallPreset4: return "Recall preset 4 (Ambient)";
+        case Action::PrevPresetBank: return "Previous preset bank";
+        case Action::NextPresetBank: return "Next preset bank";
+        case Action::ToggleDrive: return "Drive on/off";
+        case Action::ToggleChorus: return "Chorus on/off";
+        case Action::ToggleDelay: return "Delay on/off";
+        case Action::ToggleReverb: return "Reverb on/off";
+        case Action::TapDelay: return "Tap delay time";
+        case Action::ToggleFxExpression: return "Expression: Wah / Volume";
         case Action::Count:           break;
     }
     return "?";
@@ -131,6 +172,26 @@ inline const char* actionId (Action a)
         case Action::CycleTrack7:     return "cycleTrack7";
         case Action::CycleTrack8:     return "cycleTrack8";
         case Action::ToggleExpressionTarget: return "toggleExpressionTarget";
+        case Action::ToggleBoardMode: return "toggleBoardMode";
+        case Action::ToggleBoardOverlay: return "toggleBoardOverlay";
+        case Action::ShowTuner: return "showTuner";
+        case Action::DismissTuner: return "dismissTuner";
+        case Action::ClearTrack1: return "clearTrack1";
+        case Action::ClearTrack2: return "clearTrack2";
+        case Action::ClearTrack3: return "clearTrack3";
+        case Action::ClearTrack4: return "clearTrack4";
+        case Action::RecallPreset1: return "recallPreset1";
+        case Action::RecallPreset2: return "recallPreset2";
+        case Action::RecallPreset3: return "recallPreset3";
+        case Action::RecallPreset4: return "recallPreset4";
+        case Action::PrevPresetBank: return "prevPresetBank";
+        case Action::NextPresetBank: return "nextPresetBank";
+        case Action::ToggleDrive: return "toggleDrive";
+        case Action::ToggleChorus: return "toggleChorus";
+        case Action::ToggleDelay: return "toggleDelay";
+        case Action::ToggleReverb: return "toggleReverb";
+        case Action::TapDelay: return "tapDelay";
+        case Action::ToggleFxExpression: return "toggleFxExpression";
         case Action::Count:           break;
     }
     return "";
@@ -145,6 +206,7 @@ inline const char* continuousName (Continuous c)
         case Continuous::OverdubFeedback:     return "Overdub feedback";
         case Continuous::MetronomeLevel:      return "Metronome level";
         case Continuous::Expression:          return "Expression (volume / feedback)";
+        case Continuous::FxExpression:        return "Expression (Wah / Volume)";
         case Continuous::Count:               break;
     }
     return "?";
@@ -159,6 +221,7 @@ inline const char* continuousId (Continuous c)
         case Continuous::OverdubFeedback:     return "overdubFeedback";
         case Continuous::MetronomeLevel:      return "metronomeLevel";
         case Continuous::Expression:          return "expression";
+        case Continuous::FxExpression:        return "fxExpression";
         case Continuous::Count:               break;
     }
     return "";

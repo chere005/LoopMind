@@ -23,7 +23,7 @@ struct Command
         Select,             // track, scene
         Clear,              // track, scene
         Halve,              // track, scene
-        Install,            // track, scene, a = audio, b = undo, i64 = length, channels, value = exact loop period (0 = length)
+        Install,            // track, scene, a = audio, b = undo, i64 = length, channels, layerCount, value = exact period (0 = length)
         SwapBuffers,        // track, scene, a/b = new buffers, expected = old audio, gen, i64 = length, flag = keep undo, value = exact period (0 = unchanged)
         UndoInstall,        // track, scene, a = rebuilt audio for a partial-layer undo/redo, expected = current audio, gen
         TransportPlay,
@@ -34,8 +34,15 @@ struct Command
         SetCountIn,         // i64 bars
         SetFreeBars,        // i64 (0 = auto)
         SetMetronome,       // i64 = on
-        SetMetronomeLevel,  // value
-        SetMetronomeOutput, // i64 = first device channel of pair
+        SetMetronomeLevel,  // value = linear gain
+        SetMetronomeOutput, // legacy: i64 = first device channel of destination 1 (stereo)
+        SetMetronomeRoute,  // track = destination index, i64 = first channel, channels, value = dB, flag = enabled
+        SetMetronomeBeat,   // track = beat index, i64 = MetronomeBeat
+        SetMetronomeSound,  // i64 = MetronomeSound
+        SetMetronomeTiming, // i64 = MetronomeTiming
+        SetMetronomeSubdivision, // i64 = MetronomeSubdivision
+        SetMetronomeAccentLevel,  // value = relative dB
+        SetMetronomeSubdivisionLevel, // value = relative dB
         SetFeedback,        // value
         SetDeviceLatency,   // i64 = input, channels = output (samples)
         SetCalibration,     // value = ms
@@ -48,6 +55,7 @@ struct Command
     int track = 0;
     int scene = 0;
     int channels = 1;
+    int layerCount = 1;
     int64_t i64 = 0;
     double value = 0.0;
     ClipBuffer* a = nullptr;

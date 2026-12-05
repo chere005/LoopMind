@@ -7,7 +7,7 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     : engine (e), project (info), track (trackIndex)
 {
     name.setText (project.trackNames[(size_t) track], juce::dontSendNotification);
-    name.setFont (juce::Font (juce::FontOptions (20.0f, juce::Font::bold)));
+    name.setFont (uiFont (19.0f, true));
     name.setEditable (false, true, false);
     name.setTooltip ("Double-click to rename");
     name.onTextChange = [this]
@@ -16,6 +16,9 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
         if (onEdited) onEdited();
     };
     addAndMakeVisible (name);
+    fxSummary.setFont (uiFont (11.0f));
+    fxSummary.setColour (juce::Label::textColourId, Palette::textDim);
+    addAndMakeVisible (fxSummary);
 
     auto& tp = engine.trackParams (track);
 
@@ -44,7 +47,7 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     styleToggle (monitor, Palette::accent);
     styleToggle (print, Palette::accent);
     styleToggle (mute, Palette::overdubbing);
-    styleToggle (solo, Palette::selected.darker (0.3f));
+    styleToggle (solo, Palette::stopped.darker (0.45f));
     arm.setTooltip ("Armed tracks can record");
     monitor.setTooltip ("Software input monitoring through the track's FX (turn the interface's Direct Monitor off). Its level is the LIVE IN slider; this track's volume, mute and solo affect its loops only");
     print.setTooltip ("Print FX: record the processed (wet) signal. Off = record dry, play loops through the FX");
@@ -78,6 +81,7 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
 
 void TrackHeader::styleToggle (juce::TextButton& b, juce::Colour onColour)
 {
+    b.setComponentID ("compact-control");
     b.setClickingTogglesState (true);
     b.setColour (juce::TextButton::buttonOnColourId, onColour);
 }
@@ -115,6 +119,7 @@ void TrackHeader::rebuildOutputCombo()
 void TrackHeader::refresh()
 {
     const auto& tp = engine.trackParams (track);
+    fxSummary.setText (engine.getTrackChain (track) != nullptr ? "Input FX" : "No effects", juce::dontSendNotification);
 
     if (name.getText() != project.trackNames[(size_t) track] && ! name.isBeingEdited())
         name.setText (project.trackNames[(size_t) track], juce::dontSendNotification);
@@ -143,14 +148,13 @@ void TrackHeader::refresh()
 void TrackHeader::paint (juce::Graphics& g)
 {
     const auto selectedTrack = engine.transport().selectedTrack.load();
-    auto r = getLocalBounds().toFloat().reduced (3.0f);
-    g.setColour (Palette::panel);
+    const auto r = getLocalBounds().toFloat().reduced (3.0f);
+    g.setColour (selectedTrack == track ? Palette::panelLight : Palette::panel);
     g.fillRoundedRectangle (r, 8.0f);
-    if (selectedTrack == track)
-    {
-        g.setColour (Palette::selected);
-        g.drawRoundedRectangle (r.reduced (1.0f), 8.0f, 3.0f);
-    }
+    g.setColour (Palette::line);
+    g.drawRoundedRectangle (r, 8.0f, 1.0f);
+    g.setColour (Palette::track (track));
+    g.fillRoundedRectangle (r.withWidth (3.0f).reduced (0.0f, 7.0f), 1.5f);
 }
 
 void TrackHeader::mouseDown (const juce::MouseEvent&)
@@ -164,33 +168,23 @@ void TrackHeader::mouseDown (const juce::MouseEvent&)
 
 void TrackHeader::resized()
 {
-    auto r = getLocalBounds().reduced (10, 8);
-    const auto rowH = juce::jlimit (20, 34, (r.getHeight() - 16) / 4);
+    auto r = getLocalBounds().reduced (11, 6);
+    name.setBounds (r.removeFromTop (23));
+    fxSummary.setBounds (r.removeFromTop (14));
 
-    auto row1 = r.removeFromTop (rowH + 4);
-    solo.setBounds (row1.removeFromRight (rowH + 6));
-    row1.removeFromRight (4);
-    mute.setBounds (row1.removeFromRight (rowH + 6));
-    name.setBounds (row1);
+    auto buttons = r.removeFromTop (22);
+    const auto cell = buttons.getWidth() / 5;
+    for (auto* button : { &monitor, &mute, &solo, &arm, &print })
+        button->setBounds (buttons.removeFromLeft (cell).reduced (1, 0));
 
-    r.removeFromTop (3);
-    auto row2 = r.removeFromTop (rowH);
-    input.setBounds (row2.removeFromLeft (row2.getWidth() * 3 / 5).reduced (0, 1));
-    row2.removeFromLeft (4);
-    output.setBounds (row2.reduced (0, 1));
+    r.removeFromTop (2);
+    auto channels = r.removeFromTop (20);
+    input.setBounds (channels.removeFromLeft (channels.getWidth() * 3 / 5).reduced (1, 0));
+    output.setBounds (channels.reduced (1, 0));
 
-    r.removeFromTop (3);
-    auto row3 = r.removeFromTop (rowH);
-    const auto w = row3.getWidth() / 4;
-    arm.setBounds (row3.removeFromLeft (w - 3));
-    row3.removeFromLeft (4);
-    monitor.setBounds (row3.removeFromLeft (w - 3));
-    row3.removeFromLeft (4);
-    print.setBounds (row3);
-
-    r.removeFromTop (3);
-    auto row4 = r.removeFromTop (rowH);
-    pan.setBounds (row4.removeFromRight (rowH + 4));
-    volume.setBounds (row4);
+    r.removeFromTop (1);
+    auto levels = r.removeFromTop (juce::jmin (25, r.getHeight()));
+    pan.setBounds (levels.removeFromRight (27));
+    volume.setBounds (levels);
 }
 } // namespace lm

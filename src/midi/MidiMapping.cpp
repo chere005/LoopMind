@@ -5,11 +5,11 @@ namespace lm
 MidiBinding MidiBinding::unpack (uint32_t v) noexcept
 {
     MidiBinding b;
-    const auto t = (uint8_t) ((v >> 24) & 0xff);
+    const auto t = (uint8_t) ((v >> 13) & 0x03);
     b.type = t <= (uint8_t) Type::Program ? (Type) t : Type::None;
-    b.channel = (uint8_t) ((v >> 16) & 0xff);
-    b.number = (uint8_t) ((v >> 8) & 0xff);
-    b.mode = (v & 0xff) == 1 ? TriggerMode::AnyChange : TriggerMode::Press;
+    b.channel = (uint8_t) ((v >> 8) & 0x1f);
+    b.number = (uint8_t) ((v >> 1) & 0x7f);
+    b.mode = (v & 1) == 1 ? TriggerMode::AnyChange : TriggerMode::Press;
     return b;
 }
 
@@ -102,6 +102,12 @@ int MidiMapping::prepareEntry (Target t, BoardSlot s) noexcept
         e.used = true;
         e.target = t;
         e.boardSlot = s;
+        if (s != BoardSlot::None)
+        {
+            e.fxTarget = defaultBoardTarget (s, BoardMode::Fx);
+            e.loopHold = defaultBoardHold (s, BoardMode::Loop);
+            e.fxHold = defaultBoardHold (s, BoardMode::Fx);
+        }
         uint64_t expected = 0;
         if (entries[(size_t) idx].compare_exchange_strong (expected, e.pack()))
             return idx;
@@ -117,9 +123,26 @@ void MidiMapping::setTriggerMode (int entry, TriggerMode m) noexcept
     updateEntry (entry, [m] (MappingEntry& e) { e.binding.mode = m; });
 }
 
-void MidiMapping::setTarget (int entry, Target t) noexcept
+void MidiMapping::setTarget (int entry, Target t, BoardMode mode) noexcept
 {
-    updateEntry (entry, [t] (MappingEntry& e) { e.target = t; });
+    updateEntry (entry, [t, mode] (MappingEntry& e)
+    {
+        if (mode == BoardMode::Loop || e.boardSlot == BoardSlot::None)
+            e.target = t;
+        else
+            e.fxTarget = t;
+    });
+}
+
+void MidiMapping::setHold (int entry, Action action, BoardMode mode) noexcept
+{
+    updateEntry (entry, [action, mode] (MappingEntry& e)
+    {
+        if (mode == BoardMode::Loop)
+            e.loopHold = action;
+        else
+            e.fxHold = action;
+    });
 }
 
 int MidiMapping::bind (Target t, MidiBinding b, BoardSlot s) noexcept
@@ -138,8 +161,16 @@ void MidiMapping::applyShortboardDefaults() noexcept
         if (idx < 0)
             continue;
 
-        const auto target = boardSlotInfo ((BoardSlot) s).defaultTarget;
-        updateEntry (idx, [target] (MappingEntry& e) { if (e.valid) e.target = target; });
+        updateEntry (idx, [s] (MappingEntry& e)
+        {
+            if (! e.valid)
+                return;
+            const auto slot = (BoardSlot) s;
+            e.target = defaultBoardTarget (slot, BoardMode::Loop);
+            e.fxTarget = defaultBoardTarget (slot, BoardMode::Fx);
+            e.loopHold = defaultBoardHold (slot, BoardMode::Loop);
+            e.fxHold = defaultBoardHold (slot, BoardMode::Fx);
+        });
     }
 }
 
@@ -169,7 +200,7 @@ bool MidiMapping::isControlUsedByBoard (const MidiBinding& b, int exceptEntry) c
     return false;
 }
 
-int MidiMapping::match (const uint8_t* data, int size, MidiMatch* out, int maxOut) const noexcept
+int MidiMapping::match (const uint8_t* data, int size, MidiMatch* out, int maxOut, BoardMode mode) const noexcept
 {
     MidiBinding control;
     int value = 0;
@@ -180,23 +211,27 @@ int MidiMapping::match (const uint8_t* data, int size, MidiMatch* out, int maxOu
     for (int i = 0; i < kMaxEntries && n < maxOut; ++i)
     {
         const auto e = getEntry (i);
-        if (! (e.used && e.valid && e.binding.sameControl (control)) || ! e.target.isValid())
+        if (! (e.used && e.valid && e.binding.sameControl (control)))
             continue;
 
-        if (e.target.isContinuous())
+        const auto target = e.targetFor (mode);
+        if (! target.isValid())
+            continue;
+
+        if (target.isContinuous())
         {
             if (control.type != MidiBinding::Type::CC)
                 continue;
-            out[n++] = { i, e.target, (float) value / 127.0f };
+            out[n++] = { i, target, (float) value / 127.0f, e };
             continue;
         }
 
-        // discrete: CC press filtering depends on the trigger mode
-        if (control.type == MidiBinding::Type::CC
-             && e.binding.mode == TriggerMode::Press && value <= 63)
+        const auto released = control.type == MidiBinding::Type::CC && e.binding.mode == TriggerMode::Press
+                           && value <= 63;
+        if (released && e.boardSlot == BoardSlot::None)
             continue;
 
-        out[n++] = { i, e.target, 1.0f };
+        out[n++] = { i, target, 1.0f, e, released };
     }
     return n;
 }
@@ -231,6 +266,12 @@ juce::var MidiMapping::toVar() const
         auto* o = new juce::DynamicObject();
         o->setProperty ("target", juce::String (targetId (e.target)));
         o->setProperty ("board", boardSlotId (e.boardSlot));
+        if (e.boardSlot != BoardSlot::None)
+        {
+            o->setProperty ("fxTarget", targetId (e.fxTarget));
+            o->setProperty ("loopHold", actionId (e.loopHold));
+            o->setProperty ("fxHold", actionId (e.fxHold));
+        }
         o->setProperty ("valid", e.valid);
         o->setProperty ("type", (int) e.binding.type);
         o->setProperty ("channel", (int) e.binding.channel);
@@ -268,6 +309,29 @@ void MidiMapping::fromVar (const juce::var& v)
         for (int s = 0; s < kNumBoardSlots; ++s)
             if (boardId == boardSlotInfo ((BoardSlot) s).id)
                 e.boardSlot = (BoardSlot) s;
+
+        if (e.boardSlot != BoardSlot::None)
+        {
+            const auto fxId = item.getProperty ("fxTarget", "").toString();
+            e.fxTarget = targetFromId (fxId, ok);
+            if (! ok || e.fxTarget.isContinuous() != boardSlotInfo (e.boardSlot).continuous)
+                e.fxTarget = defaultBoardTarget (e.boardSlot, BoardMode::Fx);
+
+            const auto* object = item.getDynamicObject();
+            const auto readHold = [&] (const juce::Identifier& key, BoardMode mode)
+            {
+                if (object == nullptr || ! object->hasProperty (key))
+                    return defaultBoardHold (e.boardSlot, mode);
+                bool validHold = false;
+                const auto hold = targetFromId (item.getProperty (key, "").toString(), validHold);
+                return validHold && ! hold.isContinuous() ? hold.getAction() : Action::Count;
+            };
+            e.loopHold = readHold ("loopHold", BoardMode::Loop);
+            e.fxHold = readHold ("fxHold", BoardMode::Fx);
+
+            if (fxId.isEmpty() && e.boardSlot == BoardSlot::Function2 && e.target.getAction() == Action::Redo)
+                e.target = defaultBoardTarget (e.boardSlot, BoardMode::Loop);
+        }
 
         e.binding.type = (MidiBinding::Type) juce::jlimit (0, 3, (int) item.getProperty ("type", 0));
         e.binding.channel = (uint8_t) juce::jlimit (1, 16, (int) item.getProperty ("channel", 1));

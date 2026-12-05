@@ -43,14 +43,8 @@ SettingsPanel::SettingsPanel (juce::AudioDeviceManager& dm, Engine& e, MidiInput
     maxClip.onValueChange = [this] { if (! maxClip.isMouseButtonDown() && onMaxClipSecondsChanged) onMaxClipSecondsChanged (maxClip.getValue()); };
     maxClip.onDragEnd = [this] { if (onMaxClipSecondsChanged) onMaxClipSecondsChanged (maxClip.getValue()); };
 
-    metronomeOut.onChange = [this]
-    {
-        if (metronomeOut.getSelectedId() > 0 && onMetronomeOutputChanged)
-            onMetronomeOutputChanged ((metronomeOut.getSelectedId() - 1) * 2);
-    };
-
     for (juce::Component* c : std::initializer_list<juce::Component*> { &calibrationLabel, &calibration, &feedbackLabel, &feedback,
-                                                                       &maxClipLabel, &maxClip, &metronomeOutLabel, &metronomeOut })
+                                                                       &maxClipLabel, &maxClip })
         addAndMakeVisible (c);
 
     timerCallback();
@@ -81,25 +75,9 @@ juce::String SettingsPanel::latencySummary (juce::AudioDeviceManager& dm, const 
            + "  |  record shift " + ms ((double) e.transport().latencySamples.load());
 }
 
-void SettingsPanel::rebuildMetronomeOutputs()
-{
-    juce::StringArray outs;
-    if (auto* d = deviceManager.getCurrentAudioDevice())
-        outs = d->getOutputChannelNames();
-    if (outs == lastOutputs && metronomeOut.getNumItems() > 0)
-        return;
-    lastOutputs = outs;
-
-    metronomeOut.clear (juce::dontSendNotification);
-    for (int i = 0; i + 1 < juce::jmax (2, outs.size()); i += 2)
-        metronomeOut.addItem ("Out " + juce::String (i + 1) + "/" + juce::String (i + 2), i / 2 + 1);
-    metronomeOut.setSelectedId (engine.transport().metronomeOutput.load() / 2 + 1, juce::dontSendNotification);
-}
-
 void SettingsPanel::timerCallback()
 {
     latencyLabel.setText (latencySummary (deviceManager, engine), juce::dontSendNotification);
-    rebuildMetronomeOutputs();
 
     juce::String s = "MIDI inputs: ";
     const auto status = midiRouter.getStatus();
@@ -131,7 +109,6 @@ void SettingsPanel::resized()
     row (calibrationLabel, calibration);
     row (feedbackLabel, feedback);
     row (maxClipLabel, maxClip);
-    row (metronomeOutLabel, metronomeOut);
     auto rest = bottom.reduced (0, 4);
     midiStatus.setBounds (rest.removeFromLeft (rest.getWidth() / 2));
     hint.setBounds (rest);
