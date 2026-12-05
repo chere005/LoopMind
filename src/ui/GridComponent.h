@@ -38,6 +38,7 @@ public:
 
     std::function<void (const juce::String&)> onError;
     std::function<void()> onProjectEdited;
+    std::function<void (int)> onEditTrackFx;
 
 private:
     struct Cell { int track = -1, scene = -1; bool valid() const { return track >= 0 && scene >= 0; } };

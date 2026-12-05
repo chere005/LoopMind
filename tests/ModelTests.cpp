@@ -15,6 +15,60 @@ public:
         const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
                                 .getChildFile ("LoopMindTest_" + juce::Uuid().toString());
 
+        beginTest ("a fresh engine has one ready track and monitors only its selected input");
+        {
+            EngineConfig config;
+            config.maxClipSeconds = 1.0;
+            config.asyncPoolRefill = false;
+            auto engine = std::make_unique<Engine> (config);
+            expectEquals (engine->transport().numTracks.load(), 1);
+            expectEquals (engine->transport().selectedTrack.load(), 0);
+            const auto& firstTrack = engine->trackParams (0);
+            expectEquals (firstTrack.inputChannel.load(), 0);
+            expect (! firstTrack.stereoInput.load());
+            engine->trackParams (1).inputChannel.store (1);
+            engine->prepare (48000.0, 64, 2, 2);
+            engine->service();
+
+            const float input1[] { 0.25f, 0.25f }, input2[] { 0.8f, 0.8f };
+            const float* input[] { input1, input2 };
+            float left[2] {}, right[2] {};
+            float* output[] { left, right };
+            engine->process (input, 2, output, 2, 2);
+            expect (! engine->transport().running.load());
+            expectWithinAbsoluteError (left[1], 0.25f, 1.0e-6f);
+            expectWithinAbsoluteError (right[1], 0.25f, 1.0e-6f);
+
+            expect (engine->postAction (Action::CycleTrack1));
+            engine->process (input, 2, output, 2, 2);
+            expect (engine->slotStatus (0, 0).getState() == ClipState::Recording);
+        }
+
+        beginTest ("a new project resets the first track's recording and monitoring route");
+        {
+            Rig r;
+            auto& t = r.engine->trackParams (0);
+            t.inputChannel.store (1);
+            t.stereoInput.store (true);
+            t.monitor.store (false);
+            t.mute.store (true);
+            t.volume.store (0.0f);
+            t.outputChannel.store (2);
+            t.outputBus.store (1);
+            r.post (Command::Type::ResetAll);
+            r.post (Command::Type::SetGridSize, kDefaultTrackCount, kDefaultSceneCount);
+            ProjectIO::resetMixer (*r.engine);
+            r.block (1);
+            expectEquals (r.engine->transport().numTracks.load(), 1);
+            expectEquals (t.inputChannel.load(), 0);
+            expect (! t.stereoInput.load());
+            expect (t.monitor.load());
+            expect (! t.mute.load());
+            expectEquals (t.volume.load(), 1.0f);
+            expectEquals (t.outputChannel.load(), 0);
+            expectEquals (t.outputBus.load(), kMixerHardware);
+        }
+
         beginTest ("save project folder (JSON + 32-bit float WAV)");
         const int64_t len = 12345;
         std::vector<float> l ((size_t) len), rch ((size_t) len);
@@ -41,12 +95,21 @@ public:
             r.post (Command::Type::SetMetronomeSound, 0, 0, (int) MetronomeSound::Wood);
             r.post (Command::Type::SetMetronomeTiming, 0, 0, (int) MetronomeTiming::RecordingAndOverdub);
             const float* ptrs[2] = { l.data(), rch.data() };
-            expect (r.engine->installClip (1, 2, ptrs, 2, len, 0.0, 3));
+            FxAutomation motion {};
+            motion.count = 2;
+            motion.points[0].state.count = 1;
+            motion.points[0].state.slots[0] = defaultFxSlot (FxType::Wah);
+            motion.points[0].state.slots[0].values[0] = 0.7f;
+            motion.points[1].sample = 3125;
+            expect (r.engine->installClip (1, 2, ptrs, 2, len, 0.0, 3, &motion));
             auto& tp = r.engine->trackParams (1);
             tp.volume.store (0.7f);
             tp.pan.store (-0.3f);
             tp.stereoInput.store (true);
-            tp.printFx.store (false);
+            tp.liveFx.store (false);
+            tp.replayFx.store (false);
+            tp.captureFxChanges.store (true);
+            tp.replayFxChanges.store (false);
             tp.monitor.store (false);
             tp.inputTrim.store (1.5f);
             tp.outputBus.store (2);
@@ -67,9 +130,13 @@ public:
             info.trackFx[1] = { defaultFxSlot (FxType::Drive), defaultFxSlot (FxType::Delay) };
             info.trackFx[1][0].bypassed = true;
             info.trackFx[1][1].mix = 0.33f;
+            info.sceneTrackFx[1][2] = FxStackConfig { defaultFxSlot (FxType::Wah) };
+            info.sceneTrackFx[1][3] = FxStackConfig {};
             info.busFx[2] = { defaultFxSlot (FxType::HighPass) };
             info.outputFx[1] = { defaultFxSlot (FxType::Gain) };
             info.applyFxStack (*r.engine, MixerStripKind::Track, 1);
+            info.applyFxStack (*r.engine, MixerStripKind::Track, 1, 2);
+            info.applyFxStack (*r.engine, MixerStripKind::Track, 1, 3);
             info.applyFxStack (*r.engine, MixerStripKind::Bus, 2);
             info.applyFxStack (*r.engine, MixerStripKind::Output, 1);
 
@@ -82,7 +149,7 @@ public:
 
         beginTest ("load restores clips, names and settings");
         {
-            Rig r;
+            Rig r (48000.0, 20.0, 0, kDefaultTrackCount);
             ProjectInfo loaded;
             juce::String error;
             expect (ProjectIO::load (*r.engine, loaded, folder, error), error);
@@ -122,7 +189,10 @@ public:
             expectWithinAbsoluteError (tp.volume.load(), 0.7f, 1.0e-6f);
             expectWithinAbsoluteError (tp.pan.load(), -0.3f, 1.0e-6f);
             expect (tp.stereoInput.load());
-            expect (! tp.printFx.load());
+            expect (! tp.liveFx.load());
+            expect (! tp.replayFx.load());
+            expect (tp.captureFxChanges.load());
+            expect (! tp.replayFxChanges.load());
             expect (! tp.monitor.load());
             expectEquals (tp.inputTrim.load(), 1.5f);
             expectEquals (tp.outputBus.load(), 2);
@@ -143,6 +213,28 @@ public:
                 expectWithinAbsoluteError (loaded.trackFx[1][1].mix, 0.33f, 1.0e-6f);
             }
             expect (dynamic_cast<MixerFxStack*> (r.engine->getTrackChain (1)) != nullptr);
+            expect (loaded.sceneTrackFx[1][2].has_value());
+            const auto& chorusFx = loaded.trackFxForScene (1, 2);
+            expectEquals ((int) chorusFx.size(), 1);
+            if (! chorusFx.empty())
+                expect (chorusFx.front().type == FxType::Wah);
+            expect (loaded.sceneTrackFx[1][3].has_value());
+            expect (loaded.trackFxForScene (1, 3).empty());
+            expectEquals ((int) loaded.trackFxForScene (1, 4).size(), 2);
+            expect (r.engine->getSceneTrackChain (1, 2) != nullptr);
+            ClipSnapshot savedLoop;
+            const auto hasLoop = r.engine->readClip (1, 2, savedLoop);
+            expect (hasLoop);
+            if (hasLoop)
+            {
+                const auto& motion = savedLoop.audio->fxAutomation;
+                expectEquals (motion.count, 2);
+                expectEquals (motion.points[0].state.count, 1);
+                expect (motion.points[0].state.slots[0].type == FxType::Wah);
+                expectWithinAbsoluteError (motion.points[0].state.slots[0].values[0], 0.7f, 0.0001f);
+                expectEquals ((juce::int64) motion.points[1].sample, (juce::int64) 3125);
+                expectEquals (motion.points[1].state.count, 0);
+            }
             expect (dynamic_cast<MixerFxStack*> (r.engine->getBusChain (2)) != nullptr);
             expect (dynamic_cast<MixerFxStack*> (r.engine->getOutputChain (1)) != nullptr);
             expectEquals (r.callbackAllocations, 0LL);
@@ -159,10 +251,13 @@ public:
             {
                 array->getReference (0).getDynamicObject()->removeProperty ("layers");
                 root.getDynamicObject()->removeProperty ("mixer");
+                root.getDynamicObject()->removeProperty ("numTracks");
                 auto tracks = root.getProperty ("tracks", {});
                 auto* track = tracks.getArray()->getReference (1).getDynamicObject();
-                for (const auto* field : { "inputTrim", "outputBus", "sendBus", "sendLevel", "fx" })
+                for (const auto* field : { "inputTrim", "outputBus", "sendBus", "sendLevel", "fx", "sceneFx",
+                                          "liveFx", "replayFx", "captureFxChanges", "replayFxChanges" })
                     track->removeProperty (field);
+                track->setProperty ("printFx", true);
                 expect (manifest.replaceWithText (juce::JSON::toString (root)));
 
                 Rig r;
@@ -170,9 +265,12 @@ public:
                 juce::String error;
                 expect (ProjectIO::load (*r.engine, loaded, folder, error), error);
                 r.run (64);
+                expectEquals (r.engine->transport().numTracks.load(), 4);
                 expectEquals (r.slot (1, 2).layerCount.load(), 1);
                 expectEquals (r.engine->trackParams (1).inputTrim.load(), 1.0f);
                 expectEquals (r.engine->trackParams (1).outputBus.load(), kMixerHardware);
+                expect (r.engine->trackParams (1).liveFx.load());
+                expect (! r.engine->trackParams (1).replayFx.load());
                 expect (loaded.trackFx[1].empty());
             }
         }

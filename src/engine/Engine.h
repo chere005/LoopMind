@@ -45,7 +45,10 @@ struct TrackParams
     std::atomic<bool> mute { false };
     std::atomic<bool> solo { false };
     std::atomic<bool> monitor { true };      // software monitoring through the FX hook (default on)
-    std::atomic<bool> printFx { true };      // record wet (on) or dry (off, playback goes through chain)
+    std::atomic<bool> liveFx { true };       // apply the rack to live monitoring
+    std::atomic<bool> replayFx { true };     // apply an independent rack to loop playback
+    std::atomic<bool> replayFxChanges { true };
+    std::atomic<bool> captureFxChanges { false };
     std::atomic<int> inputChannel { 0 };     // first device input channel
     std::atomic<bool> stereoInput { false }; // pair (inputChannel, inputChannel + 1)
     std::atomic<int> outputChannel { 0 };    // first device output channel of the pair
@@ -69,6 +72,7 @@ struct SlotStatus
     std::atomic<int64_t> anchor { 0 };
     std::atomic<int> channels { 1 };
     std::atomic<int> layerCount { 0 };
+    std::atomic<bool> hasFxAutomation { false };
     std::atomic<bool> canUndo { false };
     std::atomic<bool> canRedo { false };
     std::atomic<bool> capturing { false };
@@ -116,8 +120,8 @@ struct TransportStatus
     std::atomic<int64_t> masterLength { 0 };
     std::atomic<int> selectedTrack { 0 };
     std::atomic<int> selectedScene { 0 };
-    std::atomic<int> numTracks { 4 };
-    std::atomic<int> numScenes { 8 };
+    std::atomic<int> numTracks { kDefaultTrackCount };
+    std::atomic<int> numScenes { kDefaultSceneCount };
     std::atomic<bool> metronomeOn { false };
     std::atomic<float> metronomeLevel { 0.5f };
     std::array<MetronomeRouteStatus, kMetronomeRouteCount> metronomeRoutes;
@@ -205,9 +209,12 @@ public:
         in with an atomic exchange, and the previous one is released on the message thread
         once the audio thread can no longer be using it. */
     void setTrackChain (int track, std::unique_ptr<InputProcessor> chain);
+    /** Install a scene override. Null uses the shared rack. An empty rack is explicitly dry. */
+    void setSceneTrackChain (int track, int scene, std::unique_ptr<InputProcessor> chain);
     void setBusChain (int bus, std::unique_ptr<InputProcessor> chain);
     void setOutputChain (int pair, std::unique_ptr<InputProcessor> chain);
     InputProcessor* getTrackChain (int track) const noexcept;
+    InputProcessor* getSceneTrackChain (int track, int scene) const noexcept;
     InputProcessor* getBusChain (int bus) const noexcept;
     InputProcessor* getOutputChain (int pair) const noexcept;
 
@@ -215,7 +222,7 @@ public:
         `exactLength` is the loop period when it is not a whole number of samples (tempo
         mode); 0 = length. The engine refuses to replace a slot that is capturing. */
     bool installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                      double exactLength = 0.0, int layerCount = 1);
+                      double exactLength = 0.0, int layerCount = 1, const FxAutomation* automation = nullptr);
     bool copyClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
     bool moveClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
     /** Copies the clip to the next empty scene on the same track. Returns the scene or -1. */
@@ -319,6 +326,8 @@ private:
         // capture windows in input-arrival positions
         int64_t recStart = 0, recEnd = 0, recLatency = 0;
         int64_t dubStart = 0, dubEnd = 0, dubLatency = 0;
+        int64_t fxPointSpacing = 1;
+        bool capturingFx = false;
 
         // overdub layer (copy-on-write undo)
         int64_t layerStartIdx = 0;
@@ -383,7 +392,7 @@ private:
     void forceEndRecord (int t, int s) noexcept;
     void requestPlay (int t, int s) noexcept;
     void startPlay (int t, int s) noexcept;
-    void startOverdub (int t, Slot& c) noexcept;
+    void startOverdub (Slot& c) noexcept;
     void endOverdub (Slot& c) noexcept;
     void stopClip (Slot& c) noexcept;
     void stopOthersOnTrack (int t, int exceptScene) noexcept;
@@ -411,7 +420,6 @@ private:
     int64_t quantizedStart (int64_t earliest) const noexcept;
     double snapUnit() const noexcept;
     TempoGrid grid() const noexcept;
-    int64_t trackLatency (int t) const noexcept;
     bool anyClips() const noexcept;
 
     void firePending() noexcept;
@@ -419,6 +427,11 @@ private:
     void render (int offset, int numSamples) noexcept;
     void prepareLoopMix (bool anySolo) noexcept;
     void renderTrack (int t, int offset, int numSamples) noexcept;
+    void renderReplayFx (int track, int scene, const FxAutomation*, float* left, float* right, int numSamples) noexcept;
+    InputProcessor* activeTrackChain (int track, int scene) const noexcept;
+    InputProcessor* liveTrackChain (int track) const noexcept;
+    FxState trackFxState (int track, int scene) const noexcept;
+    void captureTrackFx (Slot&, int64_t sample, const FxState&) noexcept;
     void syncBusRouting() noexcept;
     void mixToHardware (int channel, const float* left, const float* right, int offset, int numSamples) noexcept;
     void mixToBus (int bus, const float* left, const float* right, int numSamples) noexcept;
@@ -478,7 +491,7 @@ private:
     std::array<float, kMetronomeRouteCount> metronomeRouteGains { 1.0f, 0.0f, 0.0f, 0.0f };
     LatencyCompensation latency;
     int64_t latencySamples = 0;
-    int numTracks = 4, numScenes = 8;
+    int numTracks = kDefaultTrackCount, numScenes = kDefaultSceneCount;
     int selTrack = 0, selScene = 0;
     ExpressionTarget exprTarget = ExpressionTarget::TrackVolume;
 
@@ -538,7 +551,10 @@ private:
         std::unique_ptr<InputProcessor> owned;
     };
     void setChain (ChainSlot&, std::unique_ptr<InputProcessor>);
+    void ensureReplayChain (int track);
     std::array<ChainSlot, kMaxTracks> trackChains {};
+    std::array<std::array<ChainSlot, kMaxScenes>, kMaxTracks> sceneTrackChains {};
+    std::array<ChainSlot, kMaxTracks> replayChains {};
     std::array<ChainSlot, kMixerBusCount> busChains {};
     std::array<ChainSlot, kMixerOutputCount> outputChains {};
     struct RetiredChain { std::unique_ptr<InputProcessor> chain; uint32_t afterBlock; };
@@ -552,7 +568,8 @@ private:
     std::array<int, kMaxDeviceChannels> inMap {};
     std::array<int, kMaxDeviceChannels> outMap {};
     using StereoBuffer = std::array<std::array<float, kChunk>, 2>;
-    StereoBuffer scratchIn {}, scratchBus {};
+    StereoBuffer scratchIn {}, scratchLive {}, scratchBus {};
+    std::array<int64_t, kChunk> scratchReplayPhase {};
     std::array<StereoBuffer, kMixerBusCount> groupBuffers {};
     std::array<bool, kMixerBusCount> groupHasSignal {};
     std::array<float, kChunk> scratchSendLeft {}, scratchSendRight {}, scratchMissingOutput {};

@@ -36,6 +36,88 @@ namespace
         constexpr auto relaxed = std::memory_order_relaxed;
         return params.mute.load (relaxed) ? 0.0f : mixerGain (params.volume.load (relaxed), 2.0f);
     }
+
+    bool appendFxPoint (FxAutomation& automation, int64_t sample, const FxState& state) noexcept
+    {
+        if (automation.count > 0)
+        {
+            auto& last = automation.points[(size_t) (automation.count - 1)];
+            if (sample < last.sample || last.state == state)
+                return false;
+            if (sample == last.sample)
+            {
+                last.state = state;
+                return true;
+            }
+        }
+        if (automation.count == kMaxFxAutomationPoints)
+            return false;
+        automation.points[(size_t) automation.count++] = { sample, state };
+        return true;
+    }
+
+    void copyFxPoints (FxAutomation& destination, const FxAutomation& source, int64_t length,
+                       int64_t offset = 0) noexcept
+    {
+        const auto count = std::clamp (source.count, 0, kMaxFxAutomationPoints);
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& point = source.points[(size_t) i];
+            if (point.sample >= 0 && point.sample < length)
+                appendFxPoint (destination, point.sample + offset, point.state);
+        }
+    }
+
+    bool discreteFxChange (const FxState& before, const FxState& after) noexcept
+    {
+        if (before.count != after.count)
+            return true;
+        for (int i = 0; i < before.count; ++i)
+        {
+            const auto& a = before.slots[(size_t) i];
+            const auto& b = after.slots[(size_t) i];
+            if (a.type != b.type || a.bypassed != b.bypassed)
+                return true;
+        }
+        return false;
+    }
+
+    void thinFxPoints (FxAutomation& automation, int64_t spacing, int targetCount) noexcept
+    {
+        const auto originalCount = automation.count;
+        if (originalCount <= 2)
+            return;
+
+        auto& points = automation.points;
+        int kept = 1; // retain the starting rack state
+        bool previousChange = false;
+        for (int i = 1; i < originalCount - 1; ++i)
+        {
+            const auto& point = points[(size_t) i];
+            const bool change = discreteFxChange (points[(size_t) (i - 1)].state, point.state);
+            const bool nextChange = discreteFxChange (point.state, points[(size_t) (i + 1)].state);
+            if (previousChange || change || nextChange || point.sample - points[(size_t) (kept - 1)].sample >= spacing)
+                points[(size_t) kept++] = point;
+            previousChange = change;
+        }
+        points[(size_t) kept++] = points[(size_t) (originalCount - 1)];
+        automation.count = kept;
+
+        // A long run dominated by switch changes can exceed the fixed capacity even with
+        // no continuous points. Distribute the retained points evenly to keep both ends.
+        if (kept > targetCount)
+        {
+            for (int i = 1; i < targetCount; ++i)
+                points[(size_t) i] = points[(size_t) (i * (kept - 1) / (targetCount - 1))];
+            automation.count = targetCount;
+        }
+    }
+
+    void trimFxPoints (FxAutomation& automation, int64_t length) noexcept
+    {
+        while (automation.count > 0 && automation.points[(size_t) automation.count - 1].sample >= length)
+            --automation.count;
+    }
 }
 
 //==============================================================================
@@ -172,6 +254,9 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
                 chain.owned->prepare (sampleRate, kChunk);
     };
     prepareChains (trackChains);
+    for (auto& chains : sceneTrackChains)
+        prepareChains (chains);
+    prepareChains (replayChains);
     prepareChains (busChains);
     prepareChains (outputChains);
 
@@ -236,8 +321,27 @@ int64_t Engine::getMaxClipSamples() const noexcept
 
 void Engine::setTrackChain (int track, std::unique_ptr<InputProcessor> chain)
 {
-    if (track >= 0 && track < kMaxTracks)
-        setChain (trackChains[(size_t) track], std::move (chain));
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    if (dynamic_cast<MixerFxStack*> (chain.get()) != nullptr)
+        ensureReplayChain (track);
+    setChain (trackChains[(size_t) track], std::move (chain));
+}
+
+void Engine::setSceneTrackChain (int track, int scene, std::unique_ptr<InputProcessor> chain)
+{
+    if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
+        return;
+    if (dynamic_cast<MixerFxStack*> (chain.get()) != nullptr)
+        ensureReplayChain (track);
+    setChain (sceneTrackChains[(size_t) track][(size_t) scene], std::move (chain));
+}
+
+void Engine::ensureReplayChain (int track)
+{
+    auto& replay = replayChains[(size_t) track];
+    if (replay.owned == nullptr)
+        setChain (replay, std::make_unique<MixerFxPlayback>());
 }
 
 void Engine::setBusChain (int bus, std::unique_ptr<InputProcessor> chain)
@@ -268,6 +372,13 @@ void Engine::setChain (ChainSlot& slot, std::unique_ptr<InputProcessor> chain)
 InputProcessor* Engine::getTrackChain (int track) const noexcept
 {
     return track >= 0 && track < kMaxTracks ? trackChains[(size_t) track].current.load() : nullptr;
+}
+
+InputProcessor* Engine::getSceneTrackChain (int track, int scene) const noexcept
+{
+    if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
+        return nullptr;
+    return sceneTrackChains[(size_t) track][(size_t) scene].current.load();
 }
 
 InputProcessor* Engine::getBusChain (int bus) const noexcept
@@ -438,6 +549,7 @@ void Engine::serviceUndo()
         ClipBuffer* na = nullptr;
         try { na = new ClipBuffer (ch, len); }
         catch (const std::bad_alloc&) { ++it; continue; }
+        copyFxPoints (na->fxAutomation, it->audio->fxAutomation, len);
 
         const auto start = std::clamp<int64_t> (it->start, 0, len - 1);
         const auto written = std::clamp<int64_t> (it->written, 0, len);
@@ -506,6 +618,8 @@ void Engine::serviceCompaction()
 
             auto* na = new ClipBuffer (ch, len);
             auto* nu = new ClipBuffer (ch, len);
+            copyFxPoints (na->fxAutomation, a->fxAutomation, len);
+            nu->fxAutomation = na->fxAutomation;
             for (int c = 0; c < ch; ++c)
             {
                 std::memcpy (na->channel (c), a->channel (c), sizeof (float) * (size_t) len);
@@ -582,7 +696,7 @@ bool Engine::readClip (int t, int s, ClipSnapshot& out) const noexcept
 }
 
 bool Engine::installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                          double exactLength, int layerCount)
+                          double exactLength, int layerCount, const FxAutomation* automation)
 {
     if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes || length <= 0 || numChannels <= 0)
         return false;
@@ -594,10 +708,18 @@ bool Engine::installClip (int track, int scene, const float* const* data, int nu
     {
         a = new ClipBuffer (ch, length);
         u = new ClipBuffer (ch, length);
+        if (automation != nullptr)
+        {
+            copyFxPoints (a->fxAutomation, *automation, length);
+            if (a->fxAutomation.count > 0)
+                ensureReplayChain (track);
+            u->fxAutomation = a->fxAutomation;
+        }
     }
     catch (const std::bad_alloc&)
     {
         delete a;
+        delete u;
         return false;
     }
     for (int c = 0; c < ch; ++c)
@@ -638,7 +760,8 @@ bool Engine::copyClip (int st, int ss, int dt, int ds)
 
     auto* a = snap.audio;
     const float* ptrs[2] = { a->channel (0), a->channel (std::min (1, a->numChannels - 1)) };
-    return installClip (dt, ds, ptrs, snap.channels, snap.length, snap.exactLength, snap.layerCount);
+    return installClip (dt, ds, ptrs, snap.channels, snap.length, snap.exactLength, snap.layerCount,
+                        &snap.audio->fxAutomation);
 }
 
 bool Engine::moveClip (int st, int ss, int dt, int ds)
@@ -676,6 +799,19 @@ bool Engine::doubleClipLength (int track, int scene)
     const auto second = std::max<int64_t> (0, (int64_t) std::llround (snap.exactLength));  // start of the 2nd pass
     auto* na = new ClipBuffer (snap.channels, newLen);
     auto* nu = new ClipBuffer (snap.channels, newLen);
+    auto& automation = na->fxAutomation;
+    copyFxPoints (automation, snap.audio->fxAutomation, std::min (len, newLen));
+    if (automation.count > kMaxFxAutomationPoints / 2)
+        thinFxPoints (automation, std::max<int64_t> (1, len / (kMaxFxAutomationPoints / 2)),
+                      kMaxFxAutomationPoints / 2);
+    const auto originalPoints = automation.count;
+    for (int i = 0; i < originalPoints; ++i)
+    {
+        const auto& point = automation.points[(size_t) i];
+        if (point.sample < newLen - second)
+            appendFxPoint (automation, point.sample + second, point.state);
+    }
+    nu->fxAutomation = na->fxAutomation;
     for (int c = 0; c < snap.channels; ++c)
     {
         const auto* src = snap.audio->channel (c);
@@ -717,14 +853,6 @@ TempoGrid Engine::grid() const noexcept
     g.denominator = denominator;
     g.origin = origin;
     return g;
-}
-
-int64_t Engine::trackLatency (int t) const noexcept
-{
-    auto l = latencySamples;
-    if (auto* chain = trackChains[(size_t) t].active)
-        l += std::max (0, chain->latencySamples());
-    return l;
 }
 
 double Engine::snapUnit() const noexcept
@@ -948,7 +1076,7 @@ void Engine::cycle (int t, int s) noexcept
             if (c.pending == Pending::Stop)
                 c.pending = Pending::None;
             else
-                startOverdub (t, c);
+                startOverdub (c);
             break;
         case ClipState::Overdubbing: endOverdub (c); break;
         case ClipState::Stopped:     requestPlay (t, s); break;
@@ -989,7 +1117,7 @@ void Engine::startRecord (int t, int s) noexcept
     stopOthersOnTrack (t, s);
 
     auto& c = slot (t, s);
-    const auto lat = trackLatency (t);
+    const auto lat = latencySamples;
     const auto stereo = tracks[(size_t) t].stereoInput.load();
 
     c.state = ClipState::Recording;
@@ -1002,6 +1130,16 @@ void Engine::startRecord (int t, int s) noexcept
     c.recStart = pos + lat;
     c.recEnd = kForever;
     c.recLatency = lat;
+    c.audio->fxAutomation.count = 0;
+    if (c.undo != nullptr)
+        c.undo->fxAutomation.count = 0;
+    c.capturingFx = tracks[(size_t) t].captureFxChanges.load (std::memory_order_relaxed);
+    c.fxPointSpacing = std::max<int64_t> (1, (int64_t) (sampleRate / 60.0));
+    if (c.capturingFx)
+    {
+        const bool liveFx = tracks[(size_t) t].liveFx.load (std::memory_order_relaxed);
+        captureTrackFx (c, 0, liveFx ? trackFxState (t, s) : FxState {});
+    }
     c.dubStart = c.dubEnd = 0;
     c.layerWritten = 0;
     c.layerStartIdx = 0;
@@ -1100,6 +1238,10 @@ void Engine::endRecord (int t, int s, int64_t len, double exact) noexcept
     c.length = std::max<int64_t> (1, std::min (len, c.audio->capacity));
     c.exactLen = (exact > 0.0 && std::abs (exact - (double) c.length) < 1.0) ? exact : (double) c.length;
     c.state = ClipState::Playing;
+    c.capturingFx = false;
+    trimFxPoints (c.audio->fxAutomation, c.length);
+    if (c.undo != nullptr)
+        trimFxPoints (c.undo->fxAutomation, c.length);
     c.layerCount = 1;
     c.playbackGain.current = c.averageLevel();
     c.recEnd = pos + c.recLatency;   // keep capturing the latency tail
@@ -1143,7 +1285,7 @@ void Engine::startPlay (int t, int s) noexcept
     c.pending = Pending::None;
 }
 
-void Engine::startOverdub (int t, Slot& c) noexcept
+void Engine::startOverdub (Slot& c) noexcept
 {
     if (c.length <= 0 || c.undoPending != 0)
         return;   // an undo/redo is being installed: the buffers must stay as they are
@@ -1157,7 +1299,7 @@ void Engine::startOverdub (int t, Slot& c) noexcept
         return;
     }
 
-    const auto lat = trackLatency (t);
+    const auto lat = latencySamples;
     c.dubStart = pos + lat;
     c.dubEnd = kForever;
     c.dubLatency = lat;
@@ -1590,7 +1732,7 @@ void Engine::doAction (Action a) noexcept
         }
         case Action::ToggleFxExpression:
             fbvPerformance.setToeActive (BoardMode::Fx, ! fbvPerformance.toeActive (BoardMode::Fx));
-            [[fallthrough]];
+            break;
         case Action::RecallPreset1:
         case Action::RecallPreset2:
         case Action::RecallPreset3:
@@ -1607,7 +1749,7 @@ void Engine::doAction (Action a) noexcept
         {
             constexpr std::array types { FxType::Drive, FxType::Chorus, FxType::Delay, FxType::Reverb };
             const auto effect = types[(size_t) ((int) a - (int) Action::ToggleDrive)];
-            auto* chain = trackChains[(size_t) monitoredTrack()].active;
+            auto* chain = liveTrackChain (monitoredTrack());
             if (chain == nullptr || ! chain->toggleEffect (effect))
                 fbvPerformance.requestFx();
             break;
@@ -1631,7 +1773,18 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
             else
                 feedbackTarget.store (v);
             break;
-        case Continuous::FxExpression: fbvPerformance.requestFx(); break;
+        case Continuous::FxExpression:
+        {
+            if (fbvPerformance.toeActive (BoardMode::Fx))
+                inputMonitorTarget.store (vol);
+            else
+            {
+                auto* stack = dynamic_cast<MixerFxStack*> (liveTrackChain (monitoredTrack()));
+                if (stack == nullptr || ! stack->setWahPosition (v))
+                    fbvPerformance.requestFx();
+            }
+            break;
+        }
         case Continuous::Count: break;
     }
 }
@@ -2150,6 +2303,122 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
     }
 }
 
+InputProcessor* Engine::activeTrackChain (int track, int scene) const noexcept
+{
+    const auto index = (size_t) track;
+    if (auto* chain = sceneTrackChains[index][(size_t) scene].active)
+        return chain;
+    return trackChains[index].active;
+}
+
+InputProcessor* Engine::liveTrackChain (int track) const noexcept
+{
+    for (int scene = 0; scene < numScenes; ++scene)
+    {
+        const auto state = slots[(size_t) track][(size_t) scene].state;
+        if (state == ClipState::Recording || state == ClipState::Overdubbing)
+            return activeTrackChain (track, scene);
+    }
+    return activeTrackChain (track, selScene);
+}
+
+FxState Engine::trackFxState (int track, int scene) const noexcept
+{
+    if (const auto* fx = dynamic_cast<const MixerFxStack*> (activeTrackChain (track, scene)))
+        return fx->snapshot();
+    return {};
+}
+
+void Engine::captureTrackFx (Slot& clip, int64_t sample, const FxState& state) noexcept
+{
+    auto& automation = clip.audio->fxAutomation;
+    if (automation.count > 0)
+    {
+        const auto& last = automation.points[(size_t) (automation.count - 1)];
+        if (sample < last.sample || state == last.state)
+            return;
+        if (sample > last.sample)
+        {
+            if (sample - last.sample < clip.fxPointSpacing && ! discreteFxChange (last.state, state))
+                return;
+
+            if (automation.count == kMaxFxAutomationPoints)
+            {
+                const auto capacity = clip.audio->capacity;
+                clip.fxPointSpacing = clip.fxPointSpacing >= capacity / 2 ? capacity : clip.fxPointSpacing * 2;
+                thinFxPoints (automation, clip.fxPointSpacing, kMaxFxAutomationPoints * 3 / 4);
+                if (clip.undo != nullptr)
+                    std::copy_n (automation.points.begin(), automation.count, clip.undo->fxAutomation.points.begin());
+            }
+        }
+    }
+
+    if (appendFxPoint (automation, sample, state) && clip.undo != nullptr)
+    {
+        auto& undo = clip.undo->fxAutomation;
+        const auto index = (size_t) (automation.count - 1);
+        undo.points[index] = automation.points[index];
+        undo.count = automation.count;
+    }
+}
+
+void Engine::renderReplayFx (int track, int scene, const FxAutomation* automation,
+                             float* left, float* right, int n) noexcept
+{
+    auto* replay = static_cast<MixerFxPlayback*> (replayChains[(size_t) track].active);
+    if (replay == nullptr)
+        return;
+
+    const auto renderPart = [replay, left, right] (int start, int end)
+    {
+        float* channels[] { left + start, right + start };
+        replay->process (channels, 2, end - start);
+    };
+
+    if (automation == nullptr || automation->count == 0)
+    {
+        replay->setState (trackFxState (track, scene));
+        renderPart (0, n);
+        return;
+    }
+
+    // The loop cursor that filled the dry signal also supplies the relative sample indices.
+    // At a wrap, start the event scan again and keep the playback rack's independent history.
+    int currentPoint = -1;
+    int appliedPoint = -2;
+    int segmentStart = 0;
+    int64_t previousSample = kForever;
+    const auto points = automation->points.begin();
+    const auto end = points + automation->count;
+    for (int i = 0; i < n; ++i)
+    {
+        const auto sample = scratchReplayPhase[(size_t) i];
+        if (sample < previousSample)
+        {
+            const auto next = std::upper_bound (points, end, sample, [] (int64_t phase, const FxAutomationPoint& point)
+            {
+                return phase < point.sample;
+            });
+            currentPoint = (int) (next - points) - 1;
+        }
+        previousSample = sample;
+        while (currentPoint + 1 < automation->count && points[currentPoint + 1].sample <= sample)
+            ++currentPoint;
+        if (currentPoint == appliedPoint)
+            continue;
+
+        if (i > segmentStart)
+            renderPart (segmentStart, i);
+        appliedPoint = currentPoint;
+        segmentStart = i;
+        if (currentPoint >= 0)
+            replay->setState (points[currentPoint].state);
+        else
+            replay->setState ({});
+    }
+    renderPart (segmentStart, n);
+}
+
 void Engine::renderTrack (int t, int off, int n) noexcept
 {
     const auto index = (size_t) t;
@@ -2164,8 +2433,9 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const auto stereoIn = tp.stereoInput.load (std::memory_order_relaxed);
     const float* inL = inPtr (inCh);
     const float* inR = stereoIn ? inPtr (inCh + 1) : nullptr;
-    auto* chain = trackChains[index].active;
-    const auto printFx = tp.printFx.load (std::memory_order_relaxed);
+    const bool liveFx = tp.liveFx.load (std::memory_order_relaxed);
+    const bool replayFx = tp.replayFx.load (std::memory_order_relaxed);
+    const bool replayChanges = tp.replayFxChanges.load (std::memory_order_relaxed);
 
     // 1. input -> trim -> scratch (dry)
     float* x0 = scratchIn[0].data();
@@ -2181,20 +2451,12 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         inputPeak.observe (x0[i], x1[i]);
     }
 
-    // 2. pre-record insert (Print FX on): input -> chain -> recorder + monitor
-    if (chain != nullptr && printFx)
-    {
-        float* chs[2] = { x0, x1 };
-        chain->process (chs, stereoIn ? 2 : 1, n);
-    }
-    if (! stereoIn)
-        std::memcpy (x1, x0, sizeof (float) * (size_t) n);
-
-    // 3. loop playback bus (monitoring is mixed in at step 4 with its own gain)
+    // 2. The looper always captures the trimmed dry input and collects dry playback.
     float* b0 = scratchBus[0].data();
     float* b1 = scratchBus[1].data();
     std::fill (b0, b0 + n, 0.0f);
     std::fill (b1, b1 + n, 0.0f);
+    int playingScene = -1;
 
     if (running)
     {
@@ -2205,8 +2467,14 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             if (c.audio == nullptr)
                 continue;
 
+            if (c.state == ClipState::Recording && c.capturingFx)
+                captureTrackFx (c, pos - c.anchor, liveFx ? trackFxState (t, s) : FxState {});
+
             const bool playing = ! stopping && (c.state == ClipState::Playing || c.state == ClipState::Overdubbing)
                                   && c.length > 0;
+            const bool automated = playing && replayFx && replayChanges && c.audio->fxAutomation.count > 0;
+            if (playing)
+                playingScene = s;
             const bool rec = c.recEnd > pos && c.recStart < pos + n;
             const bool dub = c.length > 0 && c.dubEnd > pos && c.dubStart < pos + n;
             if (! playing && ! rec && ! dub)
@@ -2235,6 +2503,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                 if (playing)
                 {
                     const auto idx = fractional ? cursorIndex (c, playCur, p) : wrapIndex (p - c.anchor, c.length);
+                    if (automated)
+                        scratchReplayPhase[(size_t) i] = idx;
                     const auto gain = c.playbackGain.next (averageLevel, smoothCoeff);
                     const auto v0 = a0[idx];
                     b0[i] += v0 * gain;
@@ -2281,7 +2551,14 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         }
     }
 
-    // 4. mix: loops at the track's volume/pan/mute/solo, live input at the monitor level
+    // 3. Apply the independent playback rack before mixing in live monitoring.
+    if (replayFx && playingScene >= 0)
+    {
+        const auto* motion = replayChanges ? &slot (t, playingScene).audio->fxAutomation : nullptr;
+        renderReplayFx (t, playingScene, motion, b0, b1, n);
+    }
+
+    // 4. Mix loops at the track's volume/pan/mute/solo and input at the monitor level.
     //    (own control), crossfaded when the monitor owner changes
     const auto mask = monitorMask[(size_t) t];
     auto& monL = monLSm[(size_t) t];
@@ -2292,6 +2569,18 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const auto* level = scratchMonitor.data();
     auto& smL = panLSm[(size_t) t];
     auto& smR = panRSm[(size_t) t];
+    const float* liveL = x0;
+    const float* liveR = x1;
+    if (auto* chain = liveFx && ! monitorSilent ? liveTrackChain (t) : nullptr)
+    {
+        float* live[] { scratchLive[0].data(), scratchLive[1].data() };
+        std::copy_n (x0, n, live[0]);
+        if (stereoIn)
+            std::copy_n (x1, n, live[1]);
+        chain->process (live, stereoIn ? 2 : 1, n);
+        liveL = live[0];
+        liveR = stereoIn ? live[1] : live[0];
+    }
 
     for (int i = 0; i < n; ++i)
     {
@@ -2300,14 +2589,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         const auto gr = smR.next (targetR, smoothCoeff);
         const auto ml = monitorSilent ? 0.0f : monL.next (monTargetL, monitorStep) * level[i];
         const auto mr = monitorSilent ? 0.0f : monR.next (monTargetR, monitorStep) * level[i];
-        b0[i] = b0[i] * loopLevel * gl + x0[i] * ml;
-        b1[i] = b1[i] * loopLevel * gr + x1[i] * mr;
-    }
-    if (chain != nullptr && ! printFx)
-    {
-        // Print FX off: loop playback and monitored dry input run through the chain.
-        float* chs[2] = { b0, b1 };
-        chain->process (chs, 2, n);
+        b0[i] = b0[i] * loopLevel * gl + liveL[i] * ml;
+        b1[i] = b1[i] * loopLevel * gr + liveR[i] * mr;
     }
 
     auto& peak = trackPeaks[index];
@@ -2682,6 +2965,9 @@ void Engine::process (const float* const* inputs, int numInputs,
             chain.active = chain.current.load (std::memory_order_acquire);
     };
     snapshotChains (trackChains);
+    for (auto& chains : sceneTrackChains)
+        snapshotChains (chains);
+    snapshotChains (replayChains);
     snapshotChains (busChains);
     snapshotChains (outputChains);
     syncBusRouting();
@@ -2848,6 +3134,7 @@ void Engine::publish() noexcept
             st.anchor.store (c.anchor, rl);
             st.channels.store (c.channels, rl);
             st.layerCount.store (c.state == ClipState::Recording ? 1 : c.layerCount, rl);
+            st.hasFxAutomation.store (c.length > 0 && c.audio != nullptr && c.audio->fxAutomation.count > 0, rl);
             st.canUndo.store (c.canUndo, rl);
             st.canRedo.store (c.canRedo, rl);
             st.capturing.store (running && (c.recEnd > pos || c.dubEnd > pos), rl);

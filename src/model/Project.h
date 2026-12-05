@@ -15,13 +15,15 @@ enum class MixerStripKind { Track, Bus, Output, Master };
 struct ProjectInfo
 {
     ProjectInfo();
-    void applyFxStack (Engine&, MixerStripKind, int index) const;
+    void applyFxStack (Engine&, MixerStripKind, int index, int scene = -1) const;
+    const FxStackConfig& trackFxForScene (int track, int scene) const;
 
     std::array<juce::String, kMaxTracks> trackNames;
     std::array<juce::String, kMaxScenes> sceneNames;
     std::array<std::array<juce::String, kMaxScenes>, kMaxTracks> clipNames;
     std::array<juce::String, kMixerBusCount> busNames;
     std::array<FxStackConfig, kMaxTracks> trackFx;
+    std::array<std::array<std::optional<FxStackConfig>, kMaxScenes>, kMaxTracks> sceneTrackFx;
     std::array<FxStackConfig, kMixerBusCount> busFx;
     std::array<FxStackConfig, kMixerOutputCount> outputFx;
     juce::File folder;   // empty until saved / loaded
@@ -32,7 +34,7 @@ struct ProjectInfo
     juce::Array<juce::var> unloadedClips;
 };
 
-/** Project = folder with project.loopmind (JSON) + audio/*.wav (32-bit float). */
+/** A project folder contains project.loopmind (JSON) and 32-bit float WAVs under audio. */
 namespace ProjectIO
 {
     constexpr const char* kProjectFileName = "project.loopmind";

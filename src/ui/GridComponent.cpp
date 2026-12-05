@@ -45,6 +45,7 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     {
         headers[(size_t) t] = std::make_unique<TrackHeader> (engine, project, t);
         headers[(size_t) t]->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
+        headers[(size_t) t]->onEditFx = [this, t] { if (onEditTrackFx) onEditTrackFx (t); };
         addChildComponent (*headers[(size_t) t]);
     }
 

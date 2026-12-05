@@ -1,10 +1,29 @@
 #pragma once
 
+#include "MixerFx.h"
+
+#include <array>
 #include <cstdint>
 #include <vector>
 
 namespace lm
 {
+constexpr int kMaxFxAutomationPoints = 1024;
+
+struct FxAutomationPoint
+{
+    int64_t sample = 0;
+    FxState state;
+};
+
+/** Changes to the replay rack at zero-based sample positions inside the loop.
+    Count zero uses the track rack. A recorded point with no effects is explicit dry audio. */
+struct FxAutomation
+{
+    std::array<FxAutomationPoint, kMaxFxAutomationPoints> points;
+    int count = 0;
+};
+
 /** A preallocated, zero-filled block of audio for one clip (or its undo copy).
 
     Always created and destroyed on the message thread. The audio thread only reads and
@@ -25,6 +44,7 @@ struct ClipBuffer
 
     const int numChannels;
     const int64_t capacity;
+    FxAutomation fxAutomation;
 
 private:
     std::vector<std::vector<float>> data;

@@ -84,11 +84,13 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     addAndMakeVisible (transportBar);
 
     grid.onError = [this] (const juce::String& m) { showError (m); };
+    grid.onEditTrackFx = [this] (int track) { showMixer (track); };
+    grid.onProjectEdited = [this] { mixerEdited = true; };
     gridViewport.setViewedComponent (&grid, false);
     gridViewport.setScrollBarsShown (true, true);
     addAndMakeVisible (gridViewport);
     addAndMakeVisible (inspector);
-    inspector.onEdit = [this] { showMixer (true); };
+    inspector.onEdit = [this] { showMixer (engine.transport().selectedTrack.load()); };
 
     footswitches.onBoard = [this] { toggleBoard(); };
     footswitches.onTuner = [this]
@@ -378,6 +380,13 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (code == juce::KeyPress::escapeKey && tuner.isVisible()) { postAction (Action::DismissTuner); return true; }
     if (code == juce::KeyPress::escapeKey && board.isVisible()) { board.setVisible (false); return true; }
     if (code == juce::KeyPress::F9Key) { showMixer(); return true; }
+    if (ch == 'X' && ! mods.isAnyModifierKeyDown())
+    {
+        if (dynamic_cast<juce::TextInputTarget*> (getCurrentlyFocusedComponent()) != nullptr)
+            return false;
+        showMixer();
+        return true;
+    }
     if (ch == 'B') { toggleBoard(); return true; }
     if (code == juce::KeyPress::spaceKey)       { postAction (Action::Cycle); return true; }
     if (code == juce::KeyPress::escapeKey)      { postAction (Action::StopAll); return true; }
@@ -500,13 +509,14 @@ void MainComponent::showMetronome()
     metronomeWindow = options.launchAsync();
 }
 
-void MainComponent::showMixer (bool selectTrack)
+void MainComponent::showMixer (int track)
 {
-    const auto selected = engine.transport().selectedTrack.load();
+    const auto selected = track >= 0 ? track : engine.transport().selectedTrack.load();
     if (mixerWindow != nullptr)
     {
-        if (selectTrack)
-            static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (MixerStripKind::Track, selected);
+        if (track >= 0 || ! mixerWindow->isVisible())
+            selectMixerTrack (selected);
+        mixerWindow->setVisible (true);
         mixerWindow->toFront (true);
         return;
     }
@@ -515,9 +525,9 @@ void MainComponent::showMixer (bool selectTrack)
     panel->selectStrip (MixerStripKind::Track, selected);
     panel->onAudioSettings = [this] { showSettings(); };
     panel->onEdited = [this] { mixerEdited = true; };
-    panel->onStackChanged = [this] (MixerStripKind kind, int index)
+    panel->onStackChanged = [this] (MixerStripKind kind, int index, int scene)
     {
-        project.applyFxStack (engine, kind, index);
+        project.applyFxStack (engine, kind, index, scene);
         mixerEdited = true;
     };
 
@@ -528,7 +538,15 @@ void MainComponent::showMixer (bool selectTrack)
     options.escapeKeyTriggersCloseButton = true;
     options.useNativeTitleBar = true;
     options.resizable = true;
-    mixerWindow = options.launchAsync();
+    mixerWindow = options.create();
+    mixerWindow->setVisible (true);
+    mixerWindow->toFront (true);
+}
+
+void MainComponent::selectMixerTrack (int track)
+{
+    if (mixerWindow != nullptr)
+        static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (MixerStripKind::Track, track);
 }
 
 void MainComponent::showAbout()
@@ -563,6 +581,12 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         Command clear;
         clear.type = Command::Type::ResetAll;
         engine.post (clear);
+        clear.type = Command::Type::SetGridSize;
+        clear.track = kDefaultTrackCount;
+        clear.scene = kDefaultSceneCount;
+        engine.post (clear);
+        ProjectIO::resetMixer (engine);
+        project = ProjectInfo();
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
         return createComponentSnapshot (getLocalBounds());
@@ -606,8 +630,15 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
 
 void MainComponent::prepareSnapshotDemo()
 {
+    constexpr int demoTracks = 4;
     engine.setMaxClipSeconds (5.0);
     engine.prepare (48000.0, 128, 0, 0);
+    Command gridSize;
+    gridSize.type = Command::Type::SetGridSize;
+    gridSize.track = demoTracks;
+    gridSize.scene = kDefaultSceneCount;
+    engine.post (gridSize);
+    engine.process (nullptr, 0, nullptr, 0, 0);
     project.trackNames[0] = "Fingerpicked guitar";
     project.trackNames[1] = "Electric bass and octave doubles";
     project.trackNames[2] = "Hand percussion";
@@ -621,9 +652,20 @@ void MainComponent::prepareSnapshotDemo()
     demoInputs.setRange (0, 2, true);
     grid.setChannelNames ({ "Guitar Hi-Z", "Room Mic" }, { "Left", "Right" }, demoInputs);
 
+    auto wah = defaultFxSlot (FxType::Wah);
+    const auto delay = defaultFxSlot (FxType::Delay);
+    FxAutomation capture {};
+    capture.count = 2;
+    capture.points[0].state.count = 2;
+    capture.points[0].state.slots[0] = wah;
+    capture.points[0].state.slots[1] = delay;
+    capture.points[1] = capture.points[0];
+    capture.points[1].sample = 48000;
+    capture.points[1].state.slots[0].values[0] = 0.8f;
+
     std::vector<float> sample (96000);
     const float* channels[] { sample.data() };
-    for (int track = 0; track < 4; ++track)
+    for (int track = 0; track < demoTracks; ++track)
         for (int scene = 0; scene < 5 - track; ++scene)
         {
             const double base = 82.4 * (1.0 + 0.25 * track + 0.14 * scene);
@@ -633,13 +675,16 @@ void MainComponent::prepareSnapshotDemo()
                 const auto envelope = std::exp (-5.0 * std::fmod (t, 0.13 + 0.11 * track));
                 sample[i] = (float) (0.67 * envelope * std::sin (juce::MathConstants<double>::twoPi * t * base));
             }
-            engine.installClip (track, scene, channels, 1, (int64_t) sample.size(), 0.0, 1 + scene % 3);
+            engine.installClip (track, scene, channels, 1, (int64_t) sample.size(), 0.0, 1 + scene % 3,
+                                track == 0 && scene == 0 ? &capture : nullptr);
         }
     project.clipNames[0][0] = "Fingerpicked guitar";
     project.clipNames[1][0] = "Low bass";
     project.clipNames[0][1] = "Long name for the verse guitar take";
     project.trackFx[0] = { defaultFxSlot (FxType::HighPass), defaultFxSlot (FxType::Chorus), defaultFxSlot (FxType::Delay) };
     project.applyFxStack (engine, MixerStripKind::Track, 0);
+    project.sceneTrackFx[0][0] = FxStackConfig { wah, delay };
+    project.applyFxStack (engine, MixerStripKind::Track, 0, 0);
     project.busNames[0] = "Guitar and bass group";
     engine.trackParams (0).outputBus.store (0);
     engine.trackParams (1).outputBus.store (0);
@@ -675,8 +720,8 @@ void MainComponent::newProject()
         c.type = Command::Type::ResetAll;
         engine.post (c);
         c.type = Command::Type::SetGridSize;
-        c.track = 4;
-        c.scene = 8;
+        c.track = kDefaultTrackCount;
+        c.scene = kDefaultSceneCount;
         engine.post (c);
         c.type = Command::Type::SetRecordingPreset;
         c.track = (int) LoopMode::Tempo;
@@ -686,6 +731,7 @@ void MainComponent::newProject()
         engine.post (c);
         ProjectIO::resetMixer (engine);
         project = ProjectInfo();
+        selectMixerTrack (0);
         mixerEdited = false;
     };
 
@@ -721,6 +767,7 @@ void MainComponent::openProject()
             showError ("Open: " + err);
         else
         {
+            selectMixerTrack (0);
             mixerEdited = false;
             for (int i = 0; i < kMetronomeRouteCount; ++i)
                 engine.postMetronomeRoute (i, settings.metronomeRoutes[(size_t) i]);

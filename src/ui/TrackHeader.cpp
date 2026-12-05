@@ -1,19 +1,9 @@
 #include "TrackHeader.h"
 #include "LoopMindLookAndFeel.h"
+#include "InputSelector.h"
 
 namespace lm
 {
-namespace
-{
-juce::String inputRouteLabel (int first, bool stereo)
-{
-    auto label = "In " + juce::String (first + 1);
-    if (stereo)
-        label += "+" + juce::String (first + 2);
-    return label;
-}
-} // namespace
-
 TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     : engine (e), project (info), track (trackIndex)
 {
@@ -68,17 +58,25 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     addAndMakeVisible (output);
 
     styleToggle (monitor, Palette::accent);
-    styleToggle (print, Palette::accent);
+    styleToggle (replayFx, Palette::accent);
     styleToggle (mute, Palette::overdubbing);
     styleToggle (solo, Palette::stopped.darker (0.45f));
-    monitor.setTooltip ("Software input monitoring through the track's FX (turn the interface's Direct Monitor off). Its level is the LIVE IN slider; this track's volume, mute and solo affect its loops only");
-    print.setTooltip ("Print FX: record the processed (wet) signal. Off = record dry, play loops through the FX");
+    monitor.setTooltip ("Hear the live input through LoopMind. The mixer's Live FX switch controls its effects.");
+    fx.setComponentID ("compact-control");
+    fx.setTitle ("Edit track effects");
+    fx.setTooltip ("Open this track's FX stack in the mixer");
+    replayFx.setTooltip ("Apply this track's FX on loop playback. Turn off to hear the dry recording.");
 
     monitor.onClick = [this] { engine.trackParams (track).monitor.store (monitor.getToggleState()); };
-    print.onClick = [this] { engine.trackParams (track).printFx.store (print.getToggleState()); };
+    fx.onClick = [this] { if (onEditFx) onEditFx(); };
+    replayFx.onClick = [this]
+    {
+        engine.trackParams (track).replayFx.store (replayFx.getToggleState());
+        if (onEdited) onEdited();
+    };
     mute.onClick = [this] { engine.trackParams (track).mute.store (mute.getToggleState()); };
     solo.onClick = [this] { engine.trackParams (track).solo.store (solo.getToggleState()); };
-    for (auto* b : { &monitor, &print, &mute, &solo })
+    for (auto* b : { &monitor, &fx, &replayFx, &mute, &solo })
         addAndMakeVisible (b);
 
     volume.setRange (0.0, 1.0);
@@ -126,26 +124,7 @@ void TrackHeader::setChannelNames (const juce::StringArray& inputs, const juce::
 
 void TrackHeader::rebuildInputCombo()
 {
-    input.hidePopup();
-    input.clear (juce::dontSendNotification);
-    const auto channels = std::min (inputNames.size(), kMaxDeviceChannels);
-    for (int i = 0; i < channels; ++i)
-    {
-        const auto monoEnabled = activeInputChannels[i];
-        const auto monoId = i * 2 + 1;
-        auto monoLabel = inputRouteLabel (i, false);
-        if (! monoEnabled) monoLabel += " (off)";
-        if (inputNames[i].isNotEmpty()) monoLabel += "  " + inputNames[i];
-        input.addItem (monoLabel, monoId);
-        input.setItemEnabled (monoId, monoEnabled);
-        if (i + 1 < channels)
-        {
-            const auto stereoEnabled = monoEnabled && activeInputChannels[i + 1];
-            const auto stereoId = monoId + 1;
-            input.addItem (inputRouteLabel (i, true) + (stereoEnabled ? " (stereo)" : " (off)"), stereoId);
-            input.setItemEnabled (stereoId, stereoEnabled);
-        }
-    }
+    populateInputSelector (input, inputNames, activeInputChannels);
 }
 
 void TrackHeader::refreshInputSelection()
@@ -164,8 +143,7 @@ void TrackHeader::refreshInputSelection()
     }
 
     // A project can refer to a channel that is missing from the current interface.
-    const auto label = validChannel ? inputRouteLabel (channel, stereo) + " (off)"
-                                    : juce::String ("Input unavailable");
+    const auto label = inputRouteLabel (inputNames, activeInputChannels, channel, stereo);
     if (input.getText() != label)
         input.setText (label, juce::dontSendNotification);
 }
@@ -189,7 +167,10 @@ void TrackHeader::rebuildOutputCombo()
 void TrackHeader::refresh()
 {
     const auto& tp = engine.trackParams (track);
-    fxSummary.setText (engine.getTrackChain (track) != nullptr ? "Input FX" : "No effects", juce::dontSendNotification);
+    const auto effects = project.trackFxForScene (track, engine.transport().selectedScene.load()).size();
+    fxSummary.setText (effects == 0 ? juce::String ("No effects")
+                                    : juce::String ((int) effects) + (effects == 1 ? " effect" : " effects"),
+                       juce::dontSendNotification);
 
     if (name.getText() != project.trackNames[(size_t) track] && ! name.isBeingEdited())
         name.setText (project.trackNames[(size_t) track], juce::dontSendNotification);
@@ -203,7 +184,7 @@ void TrackHeader::refresh()
         output.setSelectedId (outId, juce::dontSendNotification);
 
     monitor.setToggleState (tp.monitor.load(), juce::dontSendNotification);
-    print.setToggleState (tp.printFx.load(), juce::dontSendNotification);
+    replayFx.setToggleState (tp.replayFx.load(), juce::dontSendNotification);
     mute.setToggleState (tp.mute.load(), juce::dontSendNotification);
     solo.setToggleState (tp.solo.load(), juce::dontSendNotification);
 
@@ -243,9 +224,11 @@ void TrackHeader::resized()
     fxSummary.setBounds (r.removeFromTop (14));
 
     auto buttons = r.removeFromTop (22);
-    const auto cell = buttons.getWidth() / 4;
-    for (auto* button : { &monitor, &mute, &solo, &print })
-        button->setBounds (buttons.removeFromLeft (cell).reduced (1, 0));
+    replayFx.setBounds (buttons.removeFromRight (juce::jmax (68, buttons.getWidth() / 3)).reduced (1, 0));
+    monitor.setBounds (buttons.removeFromLeft (buttons.getWidth() / 3).reduced (1, 0));
+    fx.setBounds (buttons.removeFromRight (buttons.getWidth() * 2 / 5).reduced (1, 0));
+    mute.setBounds (buttons.removeFromLeft (buttons.getWidth() / 2).reduced (1, 0));
+    solo.setBounds (buttons.reduced (1, 0));
 
     r.removeFromTop (2);
     auto channels = r.removeFromTop (20);

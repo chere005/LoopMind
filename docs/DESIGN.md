@@ -25,20 +25,18 @@ while playing. Clip editing and arrangement come later.
 5. **Record latency compensation**: recorded audio is written shifted by
    input + output latency reported by the device, plus a user calibration offset
    (ms) in settings, so overdubs line up with what the player heard.
-6. Small buffer sizes are the default target (64–128 samples). The settings dialog
+6. Small buffer sizes are the default target. The settings dialog
    shows the device-reported round-trip latency. Software input monitoring defaults
    to **on** for every track: the guitar (Focusrite Hi-Z instrument input) is heard
    through the track's input FX chain, so the interface's hardware Direct Monitor
    must be **off** in Focusrite Control (otherwise you hear the dry signal twice).
    Monitoring stays switchable per track.
-7. Record latency compensation also adds the reported latency of the track's input
-   FX chain (see "Input FX hook").
 
 ## Model
 
 - **Tracks = rows.** Each track has: name, input channel(s) (mono or stereo pair from
   the interface), output pair, volume, pan, mute, solo, monitor on/off (default on),
-  arm, Print FX (default on), and an input FX chain slot.
+  a shared FX stack, and optional scene-specific FX stacks.
 - **Scenes = columns** ("collections of loops"). Launching a column launches every
   clip in it and stops the other clips on those tracks.
 - **Cell / clip slot** = track × scene. One clip per slot.
@@ -108,16 +106,16 @@ A, B, C, D, TAP (hold = tuner on the board), the expression pedal and its toe sw
   connection status in the transport bar and settings.
 - Selected slot is highlighted on screen so the player sees what the feet target.
 
-## Input FX hook (prepared for the FX phase)
+## Track FX
 
-Each track has a pre-record insert point:
-`input → [InputProcessor chain] → monitor out + recorder`, with
-`prepare(sr, maxBlock)`, `process(float* const*, numCh, n) noexcept` and
-`latencySamples()`. The chain pointer is swapped with an atomic exchange; the old
-chain is released on the message thread once the audio thread has started a new
-block. **Print FX** (per track, default on) records the wet signal; when off the dry
-input is recorded and loop playback (plus monitored input) runs through the chain.
-The chain's latency is added to record latency compensation. No FX ship in v0.
+The recorder writes the input before effects. Live monitoring follows the selected
+scene's stack and uses a separate processor from loop playback. Each playing loop
+follows its own scene's stack. The mixer and track header can bypass these paths
+independently. A scene can use the shared track stack or define its own.
+
+On a new take, Capture FX changes saves timing and effect settings alongside the
+loop WAV. The loop can replay that motion through its own processor. Changing the
+audio sample rate rescales effect event positions along with the recording.
 
 ## Grid UI (the loop editor)
 

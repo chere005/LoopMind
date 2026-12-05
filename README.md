@@ -57,7 +57,7 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | UndoRedoLayer | partial layer (region swap), full layer (pointer swap), undo while overdubbing |
 | SceneLaunch | scene launch on the grid stops other clips on those tracks only; sample-accurate playback |
 | LatencyCompensation | recordings shifted by input + output latency + calibration |
-| InputFxHook | Print FX on/off, chain latency compensation, RT-safe chain swap |
+| InputFxHook | dry recording, independent live and replay FX, scene stacks and recorded effect changes |
 | MidiLearnCC | learned CC fires at the exact sample; momentary vs toggle detection; toggle = one stomp per action; continuous pedal smoothing; toe switch; direct track cycle; wizard exclusions; FBV defaults |
 | FbvPerformance | sample-accurate holds, independent LOOP and FX mappings, tuner input and monitor mute, mapping migration |
 | NoAllocationInCallback | guard self-check + 600-step randomised session |
@@ -73,7 +73,7 @@ exactly when it arrived. Every `process()` call runs under a counting global
 ### Your first loop
 
 1. Click **Start Click**. On a learned FBV Shortboard in **LOOP** mode, press **REVERB**.
-2. Click an empty cell or **Record Loop** for the selected cell. On the FBV, press **A**, **B**, **C** or **D** for tracks 1–4 in the selected scene. New projects start in Tempo mode and queue recording for the next bar when the click is already running.
+2. Click an empty cell or **Record Loop** for the selected cell. On the FBV, press **A** for the first track. Add tracks as you need them, then use **B**, **C** or **D** for tracks 2–4. New projects start with one track in Tempo mode and queue recording for the next bar when the click is already running.
 3. Near the end of the last bar, click **Finish Loop** or press the same FBV switch again. The loop closes to the nearest whole bar and starts playing.
 
 Use the arrow below **4/4** for recording presets. For a count-in, choose **4/4 with One-Bar Count-In**, leave the transport stopped, and go straight to **Record Loop** or your FBV track switch. **Free Loop** lets the first take set the tempo and length.
@@ -151,7 +151,11 @@ rescans for the FBV every two seconds and reopens it after a replug or sleep.
 
 ### Mixer and effects
 
-Open **Mixer** (F9) to choose each track's input, trim, output or group bus, and post-fader send. Group buses sum tracks and can feed another bus or a hardware output pair. Output strips and the master control the hardware mix. The click keeps its own destinations.
+Open **Mixer** (X) to choose each track's input, trim, output or group bus, and post-fader send. The track and mixer input menus group mono, stereo, and S/PDIF choices by the interface's channel names. Group buses sum tracks and can feed another bus or a hardware output pair. Output strips and the master control the hardware mix. The click keeps its own destinations.
+
+Click **FX** on a track to open its stack. **Live FX** in the mixer controls what you hear while playing. **Replay FX** on the track controls how its raw loops play. Each scene shares the track stack until you give that scene its own stack.
+
+Enable **Capture FX changes** before a new take to save moves such as bypass switches and wah sweeps with that loop. The raw audio is saved separately. **Replay captured moves** switches between those moves and the current scene stack. In the FBV's FX mode, the expression pedal sweeps a Wah in the current live stack.
 
 Select a track, group bus, or output to edit its serial FX stack. Use **Edit FX Stack** on the performance screen to jump to the selected track. Add, reorder, bypass, and adjust each effect and its wet/dry mix. Track, bus, output settings, and their FX stacks save with the project.
 
@@ -181,7 +185,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | T | tap tempo |
 | E | expression pedal target (volume / feedback) |
 | P | transport play / stop |
-| F9 | open the mixer |
+| X or F9 | open the mixer |
 | Delete | clear selected slot |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+O / Ctrl+N | save / save as / open / new project |
 

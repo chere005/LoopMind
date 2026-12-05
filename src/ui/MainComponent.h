@@ -50,7 +50,8 @@ private:
     void updateChannelNames();
     void showSettings();
     void showMidiPanel();
-    void showMixer (bool selectTrack = false);
+    void showMixer (int track = -1);
+    void selectMixerTrack (int track);
     void showMetronome();
     void showAbout();
     void toggleBoard();

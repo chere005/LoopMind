@@ -7,6 +7,8 @@ namespace lm
 constexpr int kMaxTracks = 16;
 constexpr int kMaxScenes = 16;
 constexpr int kMaxDeviceChannels = 64;
+constexpr int kDefaultTrackCount = 1;
+constexpr int kDefaultSceneCount = 8;
 
 /** Clip slot state machine (see docs/DESIGN.md). "Queued" variants are expressed by a
     non-None Pending value next to the state (ArmedRecord is the queued-record state). */

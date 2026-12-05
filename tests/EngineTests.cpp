@@ -598,58 +598,97 @@ public:
 
     void runTest() override
     {
-        bool destroyed0 = false, destroyed1 = false;
-        Rig r;
-        r.sizes = { 64 };
-        r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
-        r.engine->setTrackChain (0, std::make_unique<TestChain> (25, 2.0f, &destroyed0));
-        r.engine->setTrackChain (1, std::make_unique<TestChain> (25, 2.0f, &destroyed1));
-        r.engine->trackParams (1).printFx.store (false);
-        for (int t = 0; t < kMaxTracks; ++t)
-            r.engine->trackParams (t).monitor.store (false);
-        r.run (64);
-
-        beginTest ("Print FX on: wet recorded, chain latency compensated");
-        r.engine->trackParams (0).outputChannel.store (10); // Isolate the dry playback test on out 1/2.
-        r.cycle (0, 0);
-        r.cycle (1, 0);
-        r.run (1);
-        r.runTo (4800);
-        r.cycle (0, 0);
-        r.cycle (1, 0);
-        r.run (1);
-        r.run (200);
-        expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
-        int bad = 0;
-        for (int64_t w = 0; w < 4800; ++w)
-            if (r.sample (0, 0, w) != 2.0f * r.rampAt (r.anchor (0, 0) + 25 + w))
-                ++bad;
-        expectEquals (bad, 0);
-
-        beginTest ("Print FX off: dry recorded, playback through the chain");
-        bad = 0;
-        for (int64_t w = 0; w < 4800; ++w)
-            if (r.sample (1, 0, w) != r.rampAt (r.anchor (1, 0) + 25 + w))
-                ++bad;
-        expectEquals (bad, 0);
-
-        const auto start = r.pos();
-        r.block (64);
-        for (int i = 0; i < 64; ++i)
+        beginTest ("recording stays dry and uses device latency only");
         {
-            const auto idx = (start + i - r.anchor (1, 0)) % 4800;
-            expectEquals (r.out[0][(size_t) i], 2.0f * r.sample (1, 0, idx));
+            bool destroyed = false;
+            Rig r (48000.0, 5.0, 0, 1);
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.engine->setTrackChain (0, std::make_unique<TestChain> (25, 2.0f, &destroyed));
+            r.engine->trackParams (0).monitor.store (false);
+            r.block (64);
+            r.cycle (0, 0);
+            r.run (1);
+            r.runTo (4800);
+            r.cycle (0, 0);
+            r.run (200);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
+            int differences = 0;
+            for (int64_t sample = 0; sample < 4800; ++sample)
+                if (r.sample (0, 0, sample) != r.rampAt (r.anchor (0, 0) + sample))
+                    ++differences;
+            expectEquals (differences, 0);
+
+            beginTest ("chain swap releases the old chain on the message thread");
+            r.engine->setTrackChain (0, nullptr);
+            expect (! destroyed);
+            r.block (64);
+            r.block (64);
+            r.block (64);
+            expect (destroyed);
+            expect (r.engine->getTrackChain (0) == nullptr);
+            expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("chain swap releases the old chain on the message thread");
-        r.engine->setTrackChain (0, nullptr);
-        expect (! destroyed0);
-        r.block (64);
-        r.block (64);
-        r.block (64);
-        expect (destroyed0);
-        expect (r.engine->getTrackChain (0) == nullptr);
-        expectEquals (r.callbackAllocations, 0LL);
+        beginTest ("replay uses the playing clip's scene and bypasses independently of live FX");
+        {
+            Rig r (48000.0, 5.0, 0, 1);
+            r.source = [] (int64_t, int) { return 0.0f; };
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            auto shared = defaultFxSlot (FxType::Gain);
+            shared.values[0] = 0.0f;
+            auto custom = shared;
+            custom.values[0] = 6.0f;
+            r.engine->setTrackChain (0, std::make_unique<MixerFxStack> (FxStackConfig { shared }));
+            r.engine->setSceneTrackChain (0, 1, std::make_unique<MixerFxStack> (FxStackConfig { custom }));
+            auto& track = r.engine->trackParams (0);
+            track.liveFx.store (false);
+            track.monitor.store (false);
+            std::array<float, 4096> raw;
+            raw.fill (0.25f);
+            const float* inputs[] { raw.data() };
+            expect (r.engine->installClip (0, 1, inputs, 1, (int64_t) raw.size()));
+            r.block (64);
+            r.post (Command::Type::Launch, 0, 1);
+            r.block (1024);
+            expectWithinAbsoluteError (r.out[0][1023], 0.25f * std::pow (10.0f, 0.3f), 0.001f);
+            track.replayFx.store (false);
+            r.block (1024);
+            expectWithinAbsoluteError (r.out[0][1023], 0.25f, 0.001f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a new take saves FX moves but never prints them into its audio");
+        {
+            Rig r (48000.0, 5.0, 0, 1);
+            r.source = [] (int64_t, int) { return 0.25f; };
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            auto gain = defaultFxSlot (FxType::Gain);
+            gain.values[0] = 6.0f;
+            auto stack = std::make_unique<MixerFxStack> (FxStackConfig { gain });
+            auto* controls = stack.get();
+            r.engine->setTrackChain (0, std::move (stack));
+            auto& track = r.engine->trackParams (0);
+            track.captureFxChanges.store (true);
+            track.monitor.store (false);
+            r.cycle (0, 0);
+            r.run (1);
+            r.runTo (2400);
+            expect (controls->toggleEffect (FxType::Gain));
+            r.runTo (4800);
+            r.cycle (0, 0);
+            r.block (1024);
+            const auto clip = r.copyClip (0, 0);
+            expectEquals ((int) clip.size(), 4800);
+            expect (std::all_of (clip.begin(), clip.end(), [] (float value) { return value == 0.25f; }));
+            expectWithinAbsoluteError (r.out[0][1023], 0.25f * std::pow (10.0f, 0.3f), 0.001f);
+            r.engine->setTrackChain (0, nullptr);
+            r.block (2048);
+            expectWithinAbsoluteError (r.out[0][2047], 0.25f, 0.001f);
+            r.runTo (9600);
+            r.block (1024);
+            expectWithinAbsoluteError (r.out[0][1023], 0.25f * std::pow (10.0f, 0.3f), 0.001f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
 
         beginTest ("monitoring on for every track: a shared input is heard once, via the selected track");
         {

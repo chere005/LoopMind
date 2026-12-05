@@ -7,7 +7,7 @@
 
 namespace lm
 {
-/** Track header column: name, input, output, monitor, print FX, mute, solo,
+/** Track header column: name, input, output, monitor, edit and replay FX, mute, solo,
     volume, pan. Writes straight to the engine's TrackParams atomics. */
 class TrackHeader : public juce::Component
 {
@@ -23,6 +23,7 @@ public:
     void mouseDown (const juce::MouseEvent&) override;
 
     std::function<void()> onEdited;
+    std::function<void()> onEditFx;
 
 private:
     void rebuildInputCombo();
@@ -39,7 +40,7 @@ private:
 
     juce::Label name, fxSummary;
     juce::ComboBox input, output;
-    juce::TextButton monitor { "MON" }, print { "Print" }, mute { "M" }, solo { "S" };
+    juce::TextButton monitor { "MON" }, fx { "FX" }, replayFx { "Replay FX" }, mute { "M" }, solo { "S" };
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
 };

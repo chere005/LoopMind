@@ -17,7 +17,7 @@ using namespace lm;
     call runs inside an allocation guard. */
 struct Rig
 {
-    explicit Rig (double sampleRate = 48000.0, double maxClipSeconds = 20.0, int poolBuffers = 0)
+    explicit Rig (double sampleRate = 48000.0, double maxClipSeconds = 20.0, int poolBuffers = 0, int tracks = 4)
         : sr (sampleRate)
     {
         EngineConfig cfg;
@@ -28,9 +28,11 @@ struct Rig
         engine->prepare (sr, 4096, numIn, numOut);
         for (int t = 0; t < kMaxTracks; ++t)
             engine->trackParams (t).inputChannel.store (0);
-        engine->service();
+        // Use an explicit grid so multi-track fixtures are independent of the app's starting layout.
+        post (Command::Type::SetGridSize, tracks, kDefaultSceneCount);
         // the first callback after a (re)start drops queued MIDI as stale: start the "device" now
         engine->process (nullptr, 0, nullptr, 0, 0, nullptr);
+        engine->service();
         in.assign ((size_t) numIn, std::vector<float> (8192, 0.0f));
         out.assign ((size_t) numOut, std::vector<float> (8192, 0.0f));
         source = [] (int64_t clock, int) { return (float) (clock + 1); };

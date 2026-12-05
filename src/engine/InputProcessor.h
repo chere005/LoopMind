@@ -8,15 +8,12 @@ enum class FxType : uint8_t;
 
 /** Real-time insert for a track, group bus, or physical output pair.
 
-    Signal flow per track:
-        Print FX on  (default): input -> [chain] -> monitor out + recorder
-        Print FX off:            input -> recorder (dry);
-                                 (monitor input + loop playback) -> [chain] -> out
+    Tracks record the dry input. Monitoring and loop playback have independent
+    effects processing and join at the track output.
 
     prepare() is called on the message thread before the chain is swapped in (and again
     whenever the device restarts). process() runs on the audio thread and must obey the
-    engine's real-time rules (no allocation, locks, logging or I/O). A track insert's
-    latencySamples() is added to record latency compensation. */
+    engine's real-time rules (no allocation, locks, logging or I/O). */
 struct InputProcessor
 {
     virtual ~InputProcessor() = default;

@@ -110,14 +110,16 @@ void TrackInspector::paint (juce::Graphics& g)
     auto area = getLocalBounds().reduced (16, 14);
 
     const auto track = engine.transport().selectedTrack.load();
+    const auto scene = engine.transport().selectedScene.load();
+    const bool sceneOverride = project.sceneTrackFx[(size_t) track][(size_t) scene].has_value();
     g.setColour (Palette::track (track));
     g.setFont (monoFont (12.0f));
-    g.drawText ("FX CHAIN", area.removeFromTop (21), juce::Justification::centredLeft);
+    g.drawText (sceneOverride ? "SCENE FX" : "SHARED TRACK FX", area.removeFromTop (21), juce::Justification::centredLeft);
     g.setColour (Palette::text);
     g.setFont (uiFont (22.0f, true));
     g.drawFittedText (project.trackNames[(size_t) track], area.removeFromTop (41), juce::Justification::centredLeft, 1);
 
-    auto* chain = engine.getTrackChain (track);
+    const auto* chain = sceneOverride ? engine.getSceneTrackChain (track, scene) : engine.getTrackChain (track);
     const auto latency = chain != nullptr ? chain->latencySamples() : 0;
     g.setColour (Palette::textDim);
     g.setFont (monoFont (13.0f));
@@ -125,7 +127,7 @@ void TrackInspector::paint (juce::Graphics& g)
                       juce::Justification::centredLeft, 1);
 
     area.removeFromTop (56);
-    const auto& effects = project.trackFx[(size_t) track];
+    const auto& effects = project.trackFxForScene (track, scene);
     auto card = area.removeFromTop (effects.empty() ? 76 : 30 * (int) effects.size() + 30);
     g.setColour (Palette::panelLight);
     g.fillRoundedRectangle (card.toFloat(), 8.0f);
@@ -146,7 +148,7 @@ void TrackInspector::paint (juce::Graphics& g)
     }
     g.setColour (Palette::textDim);
     g.setFont (uiFont (14.0f));
-    g.drawFittedText (engine.trackParams (track).printFx.load() ? "Print FX on" : "Print FX off", card,
+    g.drawFittedText (engine.trackParams (track).replayFx.load() ? "Replay FX on" : "Dry playback", card,
                       juce::Justification::centredLeft, 1);
 }
 } // namespace lm

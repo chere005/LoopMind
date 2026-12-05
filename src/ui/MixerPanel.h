@@ -19,7 +19,7 @@ public:
 
     std::function<void()> onEdited;
     std::function<void()> onAudioSettings;
-    std::function<void (MixerStripKind, int)> onStackChanged;
+    std::function<void (MixerStripKind, int, int)> onStackChanged;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -34,6 +34,9 @@ private:
     void refreshSelectors();
     void layoutStrips();
     void refreshFx();
+    void refreshScenePicker();
+    void editSceneStack();
+    void relinkSceneStack();
     void layoutFx();
     void syncFxBypass();
     void notifyFxChange();
@@ -41,11 +44,10 @@ private:
     void setRouteMessage (const juce::String&);
 
     int outputCount() const;
-    bool inputAvailable (int channel, bool stereo) const;
-    juce::String inputName (int channel, bool stereo) const;
     juce::String outputName (int index) const;
     juce::String outputDescription (int index) const;
     juce::String stripName (MixerStripKind, int index) const;
+    int editedScene() const noexcept;
     FxStackConfig* selectedStack();
     Strip* findStrip (MixerStripKind, int index) const;
 
@@ -57,8 +59,12 @@ private:
     juce::TextButton audioInputs { "Audio Inputs" };
     juce::Component stripBank, fxList;
     juce::Viewport stripViewport, fxViewport;
-    juce::Label fxTitle { {}, "Effects" }, fxTarget, fxEmpty;
-    juce::ComboBox addFx;
+    juce::Label fxTitle { {}, "Effects" }, fxTarget, fxEmpty, sceneLabel { {}, "Scene" },
+                captureNote { {}, "The next new take stores effect moves and wah separately from its audio." };
+    juce::ComboBox addFx, scenePicker;
+    juce::TextButton sharedFx { "Shared Track FX" }, sceneFx { "This Scene" }, relinkFx { "Relink Scene to Shared" };
+    juce::ToggleButton liveFx { "Live FX" }, captureFx { "Capture FX changes" };
+    juce::ToggleButton replayMoves { "Replay captured moves" };
     std::vector<std::unique_ptr<Strip>> tracks, buses, outputs;
     std::unique_ptr<Strip> master;
     std::vector<std::unique_ptr<FxRow>> fxRows;
@@ -68,6 +74,10 @@ private:
     juce::BigInteger activeInputs, activeOutputs;
     MixerStripKind selectedKind = MixerStripKind::Track;
     int selectedIndex = 0;
+    int selectedFxScene = 0;
+    int knownSceneCount = 0;
+    std::array<juce::String, kMaxScenes> knownSceneNames;
+    bool editingSceneFx = false;
     int visibleTracks = 0;
     juce::Rectangle<int> fxBounds;
     bool useSuppliedChannelNames = false;

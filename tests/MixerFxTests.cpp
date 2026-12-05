@@ -12,7 +12,7 @@ namespace
 using namespace lm;
 
 template <size_t Samples>
-void process (MixerFxStack& stack, std::array<float, Samples>& first, std::array<float, Samples>* second = nullptr)
+void process (InputProcessor& stack, std::array<float, Samples>& first, std::array<float, Samples>* second = nullptr)
 {
     float* channels[] { first.data(), second != nullptr ? second->data() : nullptr };
     allocguard::Scope guard;
@@ -146,6 +146,35 @@ public:
             }
             expect (! stack.readSlot (-1).has_value());
             expect (! fxTypeFromId ("other").has_value());
+        }
+
+        beginTest ("live wah position and a captured replay state are independent");
+        {
+            auto wah = defaultFxSlot (FxType::Wah);
+            wah.values[0] = 0.0f;
+            MixerFxStack live ({ wah });
+            MixerFxPlayback playback;
+            live.prepare (48000.0, 64);
+            playback.prepare (48000.0, 64);
+            const auto heel = live.snapshot();
+            playback.setState (heel);
+            expect (live.setWahPosition (1.0f));
+            const auto toe = live.snapshot();
+            expectEquals (heel.slots[0].values[0], 0.0f);
+            expectEquals (toe.slots[0].values[0], 1.0f);
+
+            std::array<float, 512> reference {}, sweep {};
+            for (size_t i = 0; i < reference.size(); ++i)
+                reference[i] = sweep[i] = 0.5f * std::sin ((float) i * 0.07f);
+            const auto allocations = allocguard::count();
+            process (playback, reference);
+            {
+                allocguard::Scope guard;
+                playback.setState (toe);
+            }
+            process (playback, sweep);
+            expectEquals (allocguard::count() - allocations, 0LL);
+            expectGreaterThan (std::abs (reference[400] - sweep[400]), 0.01f);
         }
     }
 };
