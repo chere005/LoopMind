@@ -78,6 +78,7 @@ juce_add_gui_app(LoopMind
 
 target_sources(LoopMind PRIVATE
     ${LOOPMIND_CORE_SOURCES}
+    src/audio/AudioSetup.cpp
     src/Main.cpp
     src/midi/MidiInputRouter.cpp
     src/ui/MainComponent.cpp
@@ -138,6 +139,8 @@ if(LOOPMIND_BUILD_TESTS)
     juce_add_console_app(LoopMindTests PRODUCT_NAME "LoopMindTests")
     target_sources(LoopMindTests PRIVATE
         ${LOOPMIND_CORE_SOURCES}
+        src/audio/AudioSetup.cpp
+        tests/AudioSetupTests.cpp
         tests/TestMain.cpp
         tests/AllocGuard.cpp
         tests/EngineTests.cpp
@@ -151,12 +154,14 @@ if(LOOPMIND_BUILD_TESTS)
     target_link_libraries(LoopMindTests
         PRIVATE
             ${LOOPMIND_CORE_MODULES}
+            juce::juce_audio_devices
         PUBLIC
             juce::juce_recommended_config_flags
             juce::juce_recommended_warning_flags)
 
     # One ctest entry per test case (names must match UnitTest::getName()).
     set(LOOPMIND_TEST_NAMES
+        AudioDeviceSetup
         RecordLengthFreeMode
         RecordLengthTempoMode
         QuantizedStartAcrossBlocks

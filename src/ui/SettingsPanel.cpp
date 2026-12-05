@@ -1,206 +1,12 @@
 #include "SettingsPanel.h"
 #include "LoopMindLookAndFeel.h"
-
-#include <cmath>
-#include <optional>
+#include "../audio/AudioSetup.h"
 
 namespace lm
 {
-namespace
-{
-struct AudioRoute
-{
-    juce::String input, output;
-};
-
-juce::String endpointIdentity (const juce::String& name)
-{
-    if (name.endsWithChar (')'))
-        return name.fromLastOccurrenceOf (" (", false, false).dropLastCharacters (1).trim();
-    return {};
-}
-
-std::optional<AudioRoute> pairedRoute (const juce::String& selected, bool outputSelected,
-                                       const juce::StringArray& inputs, const juce::StringArray& outputs,
-                                       bool allowEndpointNames)
-{
-    if (selected.isEmpty())
-        return {};
-
-    const auto& from = outputSelected ? outputs : inputs;
-    const auto& opposite = outputSelected ? inputs : outputs;
-    const auto selectedIndex = from.indexOf (selected, true);
-    if (selectedIndex < 0)
-        return {};
-
-    auto oppositeIndex = opposite.indexOf (selected, true);
-    if (oppositeIndex < 0 && allowEndpointNames)
-    {
-        const auto identity = endpointIdentity (selected);
-        if (identity.isNotEmpty())
-        {
-            for (int i = 0; i < opposite.size(); ++i)
-            {
-                if (! identity.equalsIgnoreCase (endpointIdentity (opposite[i])))
-                    continue;
-
-                // Friendly names may collide when two identical interfaces are attached.
-                if (oppositeIndex >= 0)
-                    return {};
-                oppositeIndex = i;
-            }
-        }
-    }
-
-    if (oppositeIndex < 0)
-        return {};
-
-    return outputSelected ? AudioRoute { opposite[oppositeIndex], from[selectedIndex] }
-                          : AudioRoute { from[selectedIndex], opposite[oppositeIndex] };
-}
-
-bool isExternalInterface (const juce::String& name)
-{
-    for (const auto* excluded : { "Bluetooth", "AirPods", "BlackHole", "Loopback", "Aggregate", "Multi-Output" })
-        if (name.containsIgnoreCase (excluded))
-            return false;
-
-    for (const auto* interfaceName : { "USB", "Thunderbolt", "Scarlett", "Focusrite", "MOTU", "RME", "Audient",
-                                       "PreSonus", "Steinberg", "Behringer", "Apollo", "Universal Audio" })
-        if (name.containsIgnoreCase (interfaceName))
-            return true;
-
-    return false;
-}
-
-AudioRoute chooseRoute (const juce::AudioDeviceManager::AudioDeviceSetup& setup,
-                        juce::AudioIODeviceType& type, bool preferExternal)
-{
-    const auto inputs = type.getDeviceNames (true);
-    const auto outputs = type.getDeviceNames (false);
-    const bool separateEndpointNames = type.getTypeName().startsWithIgnoreCase ("Windows Audio");
-    const auto byOutput = pairedRoute (setup.outputDeviceName, true, inputs, outputs, separateEndpointNames);
-    const auto byInput = pairedRoute (setup.inputDeviceName, false, inputs, outputs, separateEndpointNames);
-
-    if (byOutput && (! preferExternal || isExternalInterface (byOutput->output)))
-        return *byOutput;
-    if (byInput && (! preferExternal || isExternalInterface (byInput->input)))
-        return *byInput;
-
-    for (const auto& output : outputs)
-        if (isExternalInterface (output))
-            if (const auto pair = pairedRoute (output, true, inputs, outputs, separateEndpointNames))
-                return *pair;
-
-    if (byOutput) return *byOutput;
-    if (byInput) return *byInput;
-    return { setup.inputDeviceName, setup.outputDeviceName };
-}
-
-juce::BigInteger activeChannels (juce::BigInteger channels, int count, bool sameEndpoint, int defaultCount)
-{
-    if (sameEndpoint)
-    {
-        const auto extras = channels.getHighestBit() + 1 - count;
-        if (extras > 0)
-            channels.setRange (count, extras, false);
-    }
-    else
-    {
-        channels.clear();
-    }
-
-    if (channels.isZero())
-        channels.setRange (0, std::min (count, defaultCount), true);
-    return channels;
-}
-
-bool splitDevices (const juce::AudioDeviceManager::AudioDeviceSetup& setup, const juce::String& type)
-{
-    if (setup.inputDeviceName.isEmpty() || setup.outputDeviceName.isEmpty()
-         || setup.inputDeviceName.equalsIgnoreCase (setup.outputDeviceName))
-        return false;
-    if (type.startsWithIgnoreCase ("Windows Audio"))
-    {
-        const auto input = endpointIdentity (setup.inputDeviceName);
-        if (input.isNotEmpty() && input.equalsIgnoreCase (endpointIdentity (setup.outputDeviceName)))
-            return false;
-    }
-    return true;
-}
-
-bool usableDuplex (juce::AudioIODevice* device)
-{
-    return device != nullptr && device->isOpen() && ! device->getActiveInputChannels().isZero()
-           && ! device->getActiveOutputChannels().isZero();
-}
-
-std::optional<double> driverTripMs (juce::AudioIODevice& device)
-{
-    const auto rate = device.getCurrentSampleRate();
-    const auto input = device.getInputLatencyInSamples();
-    const auto output = device.getOutputLatencyInSamples();
-    if (rate > 0.0 && input >= 0 && output >= 0 && input + output > 0)
-        return (input + output) * 1000.0 / rate;
-    return {};
-}
-
-bool improveDuplexLatency (juce::AudioDeviceManager& dm, const juce::Array<double>& supportedRates,
-                           const std::function<bool()>& canApply)
-{
-    auto* device = dm.getCurrentAudioDevice();
-    const auto initialLatency = driverTripMs (*device);
-    if (! initialLatency || *initialLatency < 5.0
-         || device->getCurrentSampleRate() != 48000.0 || device->getCurrentBufferSizeSamples() != 32)
-        return true;
-
-    const auto initial = dm.getAudioDeviceSetup();
-    auto best = initial;
-    auto bestLatency = *initialLatency;
-    // Trying the lower high rate first saves a restart on devices that are fastest at 96 kHz.
-    for (const auto rate : { 88200.0, 96000.0 })
-    {
-        if (! supportedRates.contains (rate))
-            continue;
-        if (canApply && ! canApply())
-            break;
-
-        auto trial = initial;
-        trial.sampleRate = rate;
-        if (dm.setAudioDeviceSetup (trial, true).isNotEmpty())
-            continue;
-
-        auto* tried = dm.getCurrentAudioDevice();
-        if (usableDuplex (tried) && tried->getCurrentSampleRate() == rate)
-        {
-            const auto latency = driverTripMs (*tried);
-            if (latency && *latency < bestLatency)
-            {
-                best = dm.getAudioDeviceSetup();
-                bestLatency = *latency;
-            }
-        }
-    }
-
-    // A rejected trial can close the device. Try the best setup, then the initial 48 kHz pair.
-    if (usableDuplex (dm.getCurrentAudioDevice())
-         && (dm.getAudioDeviceSetup() == best || (canApply && ! canApply())))
-        return true;
-    if (dm.setAudioDeviceSetup (best, true).isEmpty() && usableDuplex (dm.getCurrentAudioDevice()))
-        return true;
-    return best != initial && dm.setAudioDeviceSetup (initial, true).isEmpty()
-           && usableDuplex (dm.getCurrentAudioDevice());
-}
-
-juce::String firstErrorLine (const juce::String& error)
-{
-    return error.upToFirstOccurrenceOf ("\n", false, false);
-}
-} // namespace
-
 SettingsPanel::SettingsPanel (juce::AudioDeviceManager& dm, Engine& e, MidiInputRouter& router)
     : deviceManager (dm), engine (e), midiRouter (router),
-      selector (dm, 0, 32, 0, 32, true, false, false, false)
+      selector (dm, 0, kMaxDeviceChannels, 0, kMaxDeviceChannels, true, false, false, false)
 {
     addAndMakeVisible (selector);
 
@@ -217,7 +23,7 @@ SettingsPanel::SettingsPanel (juce::AudioDeviceManager& dm, Engine& e, MidiInput
     profileStatus.setFont (uiFont (14.0f));
     profileStatus.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (profileStatus);
-    lowLatency.setTooltip ("Use one interface for both directions and select a lower-latency buffer");
+    lowLatency.setTooltip ("Use the same interface for input and output, enable all its inputs, and select a small buffer");
     lowLatency.onClick = [this] { applyLowLatency(); };
     addAndMakeVisible (lowLatency);
 
@@ -272,144 +78,14 @@ juce::String SettingsPanel::latencySummary (juce::AudioDeviceManager& dm, const 
     if (sr <= 0)
         return "No audio device";
 
-    const auto in = d->getInputLatencyInSamples();
-    const auto out = d->getOutputLatencyInSamples();
     const auto buf = d->getCurrentBufferSizeSamples();
     auto ms = [sr] (double samples) { return juce::String (samples * 1000.0 / sr, 1) + " ms"; };
+    const auto trip = audio::driverRoundTripMs (*d);
     return dm.getCurrentAudioDeviceType() + "  " + juce::String (sr / 1000.0, 1) + " kHz  buffer " + juce::String (buf)
-           + "  |  driver round trip " + ms (in + out) + " (in " + ms (in) + ", out " + ms (out) + ")"
+           + (trip ? "  |  driver round trip " + juce::String (*trip, 2) + " ms (in "
+                     + ms (d->getInputLatencyInSamples()) + ", out " + ms (d->getOutputLatencyInSamples()) + ")"
+                   : juce::String ("  |  driver latency unavailable"))
            + "  |  record shift " + ms ((double) e.transport().latencySamples.load());
-}
-
-juce::String SettingsPanel::configureLowLatency (juce::AudioDeviceManager& dm, double requiredSampleRate,
-                                                   bool preferExternal, const std::function<bool()>& canApply,
-                                                   bool tryHigherRates)
-{
-    auto* type = dm.getCurrentDeviceTypeObject();
-    if (type == nullptr)
-        return "No audio device type is available.";
-
-    const auto previous = dm.getAudioDeviceSetup();
-    auto* existing = dm.getCurrentAudioDevice();
-    const bool hadOpenDevice = existing != nullptr && existing->isOpen();
-    type->scanForDevices();
-    const auto route = chooseRoute (previous, *type, preferExternal);
-    if (route.input.isEmpty() || route.output.isEmpty())
-        return "Choose an interface with both input and output channels.";
-
-    const bool sameInput = route.input == previous.inputDeviceName;
-    const bool sameOutput = route.output == previous.outputDeviceName;
-    const bool evaluateRates = tryHigherRates && requiredSampleRate <= 0.0;
-    if (evaluateRates && sameInput && sameOutput && usableDuplex (existing)
-         && ! splitDevices (previous, type->getTypeName()) && existing->getCurrentBufferSizeSamples() == 32)
-    {
-        const auto rate = existing->getCurrentSampleRate();
-        const auto latency = driverTripMs (*existing);
-        if (latency && *latency < 5.0 && (rate == 48000.0 || rate == 88200.0 || rate == 96000.0))
-            return {};
-    }
-    std::unique_ptr<juce::AudioIODevice> probe;
-    auto* device = dm.getCurrentAudioDevice();
-    if (device == nullptr || ! (sameInput && sameOutput))
-    {
-        probe.reset (type->createDevice (route.output, route.input));
-        device = probe.get();
-    }
-    if (device == nullptr)
-        return "The selected interface is unavailable.";
-
-    const auto inputs = device->getInputChannelNames().size();
-    const auto outputs = device->getOutputChannelNames().size();
-    const auto supportedRates = device->getAvailableSampleRates();
-    auto supportedBuffers = device->getAvailableBufferSizes();
-    probe.reset();
-    if (inputs == 0 || outputs == 0)
-        return "The selected interface needs input and output channels.";
-
-    juce::Array<double> rates;
-    if (requiredSampleRate > 0.0)
-    {
-        for (const auto rate : supportedRates)
-            if (std::abs (requiredSampleRate - rate) < 0.5)
-                rates.addIfNotAlreadyThere (rate);
-        if (rates.isEmpty())
-            return "Choose an interface that supports this project's " + juce::String (requiredSampleRate / 1000.0, 1)
-                   + " kHz sample rate.";
-    }
-    else
-    {
-        if (supportedRates.contains (48000.0))
-            rates.add (48000.0);
-        if (supportedRates.contains (previous.sampleRate))
-            rates.addIfNotAlreadyThere (previous.sampleRate);
-        if (rates.isEmpty())
-            rates.add (supportedRates.isEmpty() ? 0.0 : supportedRates[0]);
-    }
-
-    juce::Array<int> buffers;
-    for (const auto low : { 32, 64 })
-        if (supportedBuffers.contains (low))
-            buffers.add (low);
-
-    if (buffers.isEmpty())
-    {
-        supportedBuffers.sort();
-        for (auto size : supportedBuffers)
-            if (size >= 32)
-            {
-                buffers.add (size);
-                break;
-            }
-        if (buffers.isEmpty())
-            buffers.add (supportedBuffers.isEmpty() ? 0 : supportedBuffers.getLast());
-    }
-
-    auto candidate = previous;
-    candidate.inputDeviceName = route.input;
-    candidate.outputDeviceName = route.output;
-    candidate.inputChannels = activeChannels (candidate.inputChannels, inputs, sameInput, 2);
-    candidate.outputChannels = activeChannels (candidate.outputChannels, outputs, sameOutput, 8);
-    candidate.useDefaultInputChannels = sameInput && previous.useDefaultInputChannels
-                                     && candidate.inputChannels == previous.inputChannels;
-    candidate.useDefaultOutputChannels = sameOutput && previous.useDefaultOutputChannels
-                                      && candidate.outputChannels == previous.outputChannels;
-
-    if (canApply && ! canApply())
-        return "Stop the transport to change the audio setup.";
-
-    const auto restorePrevious = [&] (const juce::String& failure)
-    {
-        const auto restore = dm.setAudioDeviceSetup (previous, true);
-        auto* restored = dm.getCurrentAudioDevice();
-        if (restore.isNotEmpty() || (hadOpenDevice && (restored == nullptr || ! restored->isOpen())))
-            return "Could not reopen the previous audio setup. " + firstErrorLine (restore);
-        return "Restored the previous audio setup. " + firstErrorLine (failure);
-    };
-
-    juce::String failure;
-    for (const auto rate : rates)
-    {
-        candidate.sampleRate = rate;
-        for (const auto buffer : buffers)
-        {
-            candidate.bufferSize = buffer;
-            failure = dm.setAudioDeviceSetup (candidate, true);
-            auto* opened = dm.getCurrentAudioDevice();
-            if (failure.isNotEmpty())
-                continue;
-            if (usableDuplex (opened)
-                 && (requiredSampleRate <= 0.0 || std::abs (opened->getCurrentSampleRate() - requiredSampleRate) < 0.5))
-            {
-                if (! evaluateRates || splitDevices (dm.getAudioDeviceSetup(), type->getTypeName())
-                     || improveDuplexLatency (dm, supportedRates, canApply))
-                    return {};
-                return restorePrevious ("The interface could not reopen its successful low-latency setup.");
-            }
-            failure = "The interface rejected the requested input, output or sample rate.";
-        }
-    }
-
-    return restorePrevious (failure);
 }
 
 bool SettingsPanel::transportInUse() const noexcept
@@ -441,19 +117,20 @@ void SettingsPanel::applyLowLatency()
         for (int scene = 0; scene < kMaxScenes; ++scene)
             hasClips = hasClips || engine.slotStatus (t, scene).length.load() > 0;
 
-    lastProfileMessage = configureLowLatency (deviceManager, hasClips ? engine.getSampleRate() : 0.0, false,
-                                              [this] { return ! transportInUse(); }, true);
+    lastProfileMessage = audio::configureLowLatency (deviceManager, hasClips ? engine.getSampleRate() : 0.0, false,
+                                                     [this] { return ! transportInUse(); }, true);
     lastProfileSetup = deviceManager.getAudioDeviceSetup();
     lastProfileFailed = lastProfileMessage.isNotEmpty();
     if (! lastProfileFailed)
     {
         auto* current = deviceManager.getCurrentAudioDevice();
-        if (splitDevices (deviceManager.getAudioDeviceSetup(), deviceManager.getCurrentAudioDeviceType()))
+        const auto roundTrip = current != nullptr ? audio::driverRoundTripMs (*current) : std::nullopt;
+        if (audio::usesSplitDevices (deviceManager))
             lastProfileMessage = "Buffer set. Choose one interface for both directions to remove split-device latency.";
-        else if (current != nullptr && current->getCurrentBufferSizeSamples() > 64)
-            lastProfileMessage = "Paired input and output set. This interface requires a larger buffer.";
+        else if (roundTrip && *roundTrip >= 5.0)
+            lastProfileMessage = "All inputs enabled. Driver round trip is " + juce::String (*roundTrip, 1) + " ms.";
         else
-            lastProfileMessage = "Low-latency audio set.";
+            lastProfileMessage = "Paired input and output. All inputs enabled.";
     }
     timerCallback();
 }
@@ -468,15 +145,27 @@ void SettingsPanel::timerCallback()
         lastProfileFailed = false;
         lastProfileSetup.reset();
     }
-    const auto input = setup.inputDeviceName.isNotEmpty() ? setup.inputDeviceName : juce::String ("None");
+    auto input = setup.inputDeviceName.isNotEmpty() ? setup.inputDeviceName : juce::String ("None");
     const auto output = setup.outputDeviceName.isNotEmpty() ? setup.outputDeviceName : juce::String ("None");
-    routeLabel.setText ("Input: " + input + "    |    Output: " + output, juce::dontSendNotification);
+    if (auto* device = deviceManager.getCurrentAudioDevice(); device != nullptr && setup.inputDeviceName.isNotEmpty())
+    {
+        const auto active = device->getActiveInputChannels().countNumberOfSetBits();
+        const auto available = device->getInputChannelNames().size();
+        input += " (" + juce::String (active) + "/" + juce::String (available) + " inputs enabled)";
+    }
+    const auto route = "Input: " + input + "    |    Output: " + output;
+    routeLabel.setText (route, juce::dontSendNotification);
+    routeLabel.setTooltip (route);
 
     const auto busy = transportInUse();
+    const auto split = audio::usesSplitDevices (deviceManager);
+    const auto duplexDevice = split ? audio::recommendedDuplexDevice (deviceManager) : juce::String();
+    lowLatency.setButtonText (duplexDevice.isNotEmpty() ? "Use " + duplexDevice : "Use low-latency audio");
     lowLatency.setEnabled (! busy);
     profileStatus.setText (busy ? "Stop the transport to change the audio setup."
-                                : (lastProfileMessage.isEmpty() && splitDevices (setup, deviceManager.getCurrentAudioDeviceType())
-                                      ? juce::String ("Separate devices can add monitoring latency.")
+                                : (lastProfileMessage.isEmpty() && split
+                                      ? juce::String (duplexDevice.isNotEmpty() ? "Pairs input and output and enables every input."
+                                                                               : "Separate devices can add monitoring latency.")
                                       : lastProfileMessage),
                            juce::dontSendNotification);
     profileStatus.setColour (juce::Label::textColourId, lastProfileFailed && ! busy ? Palette::overdubbing
@@ -503,7 +192,7 @@ void SettingsPanel::resized()
     latencyLabel.setBounds (header.removeFromTop (26));
     routeLabel.setBounds (header.removeFromTop (22));
     auto actionRow = header.removeFromTop (32);
-    lowLatency.setBounds (actionRow.removeFromLeft (180));
+    lowLatency.setBounds (actionRow.removeFromLeft (juce::jmin (300, actionRow.getWidth() / 2)));
     actionRow.removeFromLeft (10);
     profileStatus.setBounds (actionRow);
     r.removeFromTop (6);

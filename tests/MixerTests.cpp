@@ -61,6 +61,51 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
+        beginTest ("Physical inputs 9 and 10 map to packed mono and stereo recordings");
+        {
+            Rig r (48000, 0.1);
+            silenceMonitors (r);
+            r.engine->audioStopped();
+            r.numIn = 3;
+            r.numOut = 4;
+            r.in.resize (3, std::vector<float> (8192, 0.0f));
+            r.out.resize (4, std::vector<float> (8192, 0.0f));
+            r.engine->setChannelMaps ({ 0, 8, 9 }, { 0, 1, 2, 3 });
+            r.source = [] (int64_t, int packedChannel)
+            {
+                constexpr std::array<float, 3> signals { 0.5f, 0.125f, -0.375f };
+                return signals[(size_t) packedChannel];
+            };
+
+            auto& stereo = r.engine->trackParams (0);
+            stereo.inputChannel.store (8);
+            stereo.stereoInput.store (true);
+            auto& mono = r.engine->trackParams (1);
+            mono.inputChannel.store (9);
+            mono.outputChannel.store (2);
+
+            r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.cycle (0, 0);
+            r.cycle (1, 0);
+            r.run (768);
+            r.cycle (0, 0);
+            r.cycle (1, 0);
+            r.block (64);
+
+            expect (r.state (0, 0) == ClipState::Playing);
+            expect (r.state (1, 0) == ClipState::Playing);
+            expectEquals (r.slot (0, 0).channels.load(), 2);
+            expectEquals (r.slot (1, 0).channels.load(), 1);
+            expectEquals (r.sample (0, 0, 10, 0), 0.125f);
+            expectEquals (r.sample (0, 0, 10, 1), -0.375f);
+            expectEquals (r.sample (1, 0, 10), -0.375f);
+            expectEquals (r.out[0][10], 0.125f);
+            expectEquals (r.out[1][10], -0.375f);
+            expectEquals (r.out[2][10], -0.375f);
+            expectEquals (r.out[3][10], -0.375f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
         beginTest ("Overdub layers average in playback and keep their raw audio and relative fader");
         {
             Rig r (48000, 0.1);

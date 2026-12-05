@@ -14,9 +14,11 @@ public:
     ~MixerPanel() override;
 
     void selectStrip (MixerStripKind, int index);
-    void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs);
+    void setPreviewChannels (const juce::String& inputDeviceName, const juce::StringArray& inputs,
+                             const juce::StringArray& outputs, const juce::BigInteger& enabledInputs);
 
     std::function<void()> onEdited;
+    std::function<void()> onAudioSettings;
     std::function<void (MixerStripKind, int)> onStackChanged;
 
     void paint (juce::Graphics&) override;
@@ -39,6 +41,7 @@ private:
     void setRouteMessage (const juce::String&);
 
     int outputCount() const;
+    bool inputAvailable (int channel, bool stereo) const;
     juce::String inputName (int channel, bool stereo) const;
     juce::String outputName (int index) const;
     juce::String outputDescription (int index) const;
@@ -49,8 +52,9 @@ private:
     Engine& engine;
     ProjectInfo& project;
     juce::AudioDeviceManager& deviceManager;
-    juce::Label title { {}, "Mixer" }, routeMessage;
+    juce::Label title { {}, "Mixer" }, routeMessage, inputDevice, inputCount;
     juce::TextButton goToTracks { "Tracks" }, goToBuses { "Group buses" }, goToOutputs { "Outputs" };
+    juce::TextButton audioInputs { "Audio Inputs" };
     juce::Component stripBank, fxList;
     juce::Viewport stripViewport, fxViewport;
     juce::Label fxTitle { {}, "Effects" }, fxTarget, fxEmpty;
@@ -60,6 +64,7 @@ private:
     std::vector<std::unique_ptr<FxRow>> fxRows;
 
     juce::StringArray inputNames, outputNames, knownBusNames;
+    juce::String inputDeviceName;
     juce::BigInteger activeInputs, activeOutputs;
     MixerStripKind selectedKind = MixerStripKind::Track;
     int selectedIndex = 0;

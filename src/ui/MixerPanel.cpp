@@ -198,9 +198,15 @@ public:
             input.clear (quiet);
             for (int channel = 0; channel < std::max (1, owner.inputNames.size()); ++channel)
             {
-                input.addItem (owner.inputName (channel, false), channel * 2 + 1);
+                const auto monoId = channel * 2 + 1;
+                input.addItem (owner.inputName (channel, false), monoId);
+                input.setItemEnabled (monoId, owner.inputAvailable (channel, false));
                 if (channel + 1 < owner.inputNames.size())
-                    input.addItem (owner.inputName (channel, true), channel * 2 + 2);
+                {
+                    const auto stereoId = monoId + 1;
+                    input.addItem (owner.inputName (channel, true), stereoId);
+                    input.setItemEnabled (stereoId, owner.inputAvailable (channel, true));
+                }
             }
 
             send.clear (quiet);
@@ -359,15 +365,19 @@ private:
     void configureTrack()
     {
         input.setTitle ("Record input");
-        input.setTooltip ("Mono or stereo hardware input recorded on this track");
+        input.setTooltip ("Mono or stereo hardware input recorded on this track. Enable more channels in Audio Inputs.");
         input.onChange = [this]
         {
             const auto id = input.getSelectedId();
             if (id <= 0)
                 return;
+            const auto channel = (id - 1) / 2;
+            const auto stereo = id % 2 == 0;
+            if (! owner.inputAvailable (channel, stereo))
+                return;
             auto& params = owner.engine.trackParams (index);
-            params.inputChannel.store ((id - 1) / 2);
-            params.stereoInput.store (id % 2 == 0);
+            params.inputChannel.store (channel);
+            params.stereoInput.store (stereo);
             edited();
         };
 
@@ -436,11 +446,10 @@ private:
         const auto& params = owner.engine.trackParams (index);
         const auto channel = params.inputChannel.load();
         const bool stereo = params.stereoInput.load();
-        const auto id = channel * 2 + (stereo ? 2 : 1);
         const bool present = channel >= 0 && channel < std::max (1, owner.inputNames.size())
                           && (! stereo || channel + 1 < owner.inputNames.size());
         if (present)
-            input.setSelectedId (id, quiet);
+            input.setSelectedId (channel * 2 + (stereo ? 2 : 1), quiet);
         else
             input.setText (owner.inputName (channel, stereo), quiet);
         inputMeter.update (params.inputMeter);
@@ -759,6 +768,9 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     configureLabel (routeMessage, 13.0f);
     routeMessage.setColour (juce::Label::textColourId, Palette::overdubbing);
     routeMessage.setJustificationType (juce::Justification::centredRight);
+    configureLabel (inputDevice, 15.0f);
+    configureLabel (inputCount, 14.0f, true);
+    inputCount.setJustificationType (juce::Justification::centredRight);
     configureLabel (fxTitle, 18.0f, true);
     configureLabel (fxTarget, 13.0f);
     configureLabel (fxEmpty, 13.0f);
@@ -772,7 +784,7 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     fxViewport.setScrollBarThickness (10);
 
     for (auto* component : std::initializer_list<juce::Component*> {
-             &title, &goToTracks, &goToBuses, &goToOutputs, &routeMessage,
+             &title, &goToTracks, &goToBuses, &goToOutputs, &routeMessage, &audioInputs, &inputDevice, &inputCount,
              &stripViewport, &fxViewport, &fxTitle, &fxTarget, &fxEmpty, &addFx })
         addAndMakeVisible (component);
 
@@ -784,6 +796,8 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     goToTracks.onClick = [jumpTo] { jumpTo (MixerStripKind::Track); };
     goToBuses.onClick = [jumpTo] { jumpTo (MixerStripKind::Bus); };
     goToOutputs.onClick = [jumpTo] { jumpTo (MixerStripKind::Output); };
+    audioInputs.setTooltip ("Open audio settings and choose which input channels are active");
+    audioInputs.onClick = [this] { if (onAudioSettings) onAudioSettings(); };
 
     master = std::make_unique<Strip> (*this, MixerStripKind::Master, 0);
     addAndMakeVisible (*master);
@@ -847,14 +861,15 @@ void MixerPanel::selectStrip (MixerStripKind kind, int index)
     }
 }
 
-void MixerPanel::setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputChannels)
+void MixerPanel::setPreviewChannels (const juce::String& deviceName, const juce::StringArray& inputs,
+                                     const juce::StringArray& outputChannels, const juce::BigInteger& enabledInputs)
 {
     useSuppliedChannelNames = true;
     inputNames = inputs;
+    inputDeviceName = deviceName;
     outputNames = outputChannels;
-    activeInputs.clear();
+    activeInputs = enabledInputs;
     activeOutputs.clear();
-    activeInputs.setRange (0, inputNames.size(), true);
     activeOutputs.setRange (0, outputNames.size(), true);
     syncStrips();
     timerCallback();
@@ -874,12 +889,16 @@ void MixerPanel::resized()
 {
     auto area = getLocalBounds().reduced (13, 10);
     auto header = area.removeFromTop (45);
+    audioInputs.setBounds (header.removeFromRight (140).reduced (2, 8));
     title.setBounds (header.removeFromLeft (95));
     goToTracks.setBounds (header.removeFromLeft (77).reduced (2, 8));
     goToBuses.setBounds (header.removeFromLeft (109).reduced (2, 8));
     goToOutputs.setBounds (header.removeFromLeft (85).reduced (2, 8));
     header.removeFromLeft (8);
     routeMessage.setBounds (header);
+    auto inputStatus = area.removeFromTop (27).withTrimmedBottom (4);
+    inputCount.setBounds (inputStatus.removeFromRight (150));
+    inputDevice.setBounds (inputStatus);
 
     if (area.getWidth() >= 920)
     {
@@ -956,12 +975,19 @@ void MixerPanel::timerCallback()
 void MixerPanel::refreshDeviceNames()
 {
     inputNames.clear();
+    inputDeviceName.clear();
     outputNames.clear();
     activeInputs.clear();
     activeOutputs.clear();
     if (auto* device = deviceManager.getCurrentAudioDevice())
     {
         inputNames = device->getInputChannelNames();
+        if (! inputNames.isEmpty())
+        {
+            inputDeviceName = deviceManager.getAudioDeviceSetup().inputDeviceName;
+            if (inputDeviceName.isEmpty())
+                inputDeviceName = device->getName();
+        }
         outputNames = device->getOutputChannelNames();
         activeInputs = device->getActiveInputChannels();
         activeOutputs = device->getActiveOutputChannels();
@@ -974,6 +1000,17 @@ void MixerPanel::syncStrips()
     for (auto* names : { &inputNames, &outputNames })
         if (names->size() > kMaxDeviceChannels)
             names->removeRange (kMaxDeviceChannels, names->size() - kMaxDeviceChannels);
+    const auto deviceText = inputDeviceName.isEmpty() ? juce::String ("No audio input device")
+                                                      : "Input device  " + inputDeviceName;
+    inputDevice.setText (deviceText, quiet);
+    inputDevice.setTooltip (deviceText);
+    const auto available = inputNames.size();
+    int enabled = 0;
+    for (int channel = 0; channel < available; ++channel)
+        if (activeInputs[channel])
+            ++enabled;
+    inputCount.setText (enabled != available ? juce::String (enabled) + " of " + juce::String (available) + " active"
+                                             : juce::String(), quiet);
     const auto ensure = [this] (auto& strips, MixerStripKind kind, int count)
     {
         while ((int) strips.size() < count)
@@ -1109,18 +1146,26 @@ int MixerPanel::outputCount() const
     return juce::jlimit (1, kMixerOutputCount, (outputNames.size() + 1) / 2);
 }
 
+bool MixerPanel::inputAvailable (int channel, bool stereo) const
+{
+    return channel >= 0 && channel < inputNames.size() && activeInputs[channel]
+           && (! stereo || (channel + 1 < inputNames.size() && activeInputs[channel + 1]));
+}
+
 juce::String MixerPanel::inputName (int channel, bool stereo) const
 {
-    auto label = "In " + juce::String (channel + 1);
+    if (channel < 0)
+        return "Input unavailable";
+    auto label = "In " + juce::String ((juce::int64) channel + 1);
     if (stereo)
-        label += "/" + juce::String (channel + 2);
-    if (channel >= 0 && channel < inputNames.size())
+        label += "/" + juce::String ((juce::int64) channel + 2);
+    if (channel < inputNames.size())
     {
         label += "  " + inputNames[channel];
         if (stereo && channel + 1 < inputNames.size())
             label += " / " + inputNames[channel + 1];
     }
-    if (channel < 0 || ! activeInputs[channel] || (stereo && ! activeInputs[channel + 1]))
+    if (! inputAvailable (channel, stereo))
         label += " (off)";
     return label;
 }

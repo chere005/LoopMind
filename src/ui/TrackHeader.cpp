@@ -3,6 +3,17 @@
 
 namespace lm
 {
+namespace
+{
+juce::String inputRouteLabel (int first, bool stereo)
+{
+    auto label = "In " + juce::String (first + 1);
+    if (stereo)
+        label += "+" + juce::String (first + 2);
+    return label;
+}
+} // namespace
+
 TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     : engine (e), project (info), track (trackIndex)
 {
@@ -23,13 +34,17 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     auto& tp = engine.trackParams (track);
 
     input.setTooltip ("Input channel(s) recorded on this track");
+    input.setTextWhenNoChoicesAvailable ("No input channels");
     input.onChange = [this]
     {
         const auto id = input.getSelectedId();
-        if (id <= 0) return;
+        if (! input.isItemEnabled (id)) return;
+        const auto channel = (id - 1) / 2;
+        const auto stereo = id % 2 == 0;
         auto& p = engine.trackParams (track);
-        p.inputChannel.store ((id - 1) / 2);
-        p.stereoInput.store (((id - 1) % 2) == 1);
+        if (channel == p.inputChannel.load() && stereo == p.stereoInput.load()) return;
+        p.inputChannel.store (channel);
+        p.stereoInput.store (stereo);
         if (onEdited) onEdited();
     };
     output.setTooltip ("Output pair");
@@ -92,27 +107,67 @@ void TrackHeader::styleToggle (juce::TextButton& b, juce::Colour onColour)
     b.setColour (juce::TextButton::buttonOnColourId, onColour);
 }
 
-void TrackHeader::setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs)
+void TrackHeader::setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
+                                  const juce::BigInteger& activeInputs)
 {
-    if (inputs == inputNames && outputs == outputNames)
-        return;
-    inputNames = inputs;
-    outputNames = outputs;
-    rebuildInputCombo();
-    rebuildOutputCombo();
+    if (inputs != inputNames || activeInputs != activeInputChannels)
+    {
+        inputNames = inputs;
+        activeInputChannels = activeInputs;
+        rebuildInputCombo();
+        refreshInputSelection();
+    }
+    if (outputs != outputNames)
+    {
+        outputNames = outputs;
+        rebuildOutputCombo();
+    }
 }
 
 void TrackHeader::rebuildInputCombo()
 {
+    input.hidePopup();
     input.clear (juce::dontSendNotification);
-    for (int i = 0; i < inputNames.size(); ++i)
+    const auto channels = std::min (inputNames.size(), kMaxDeviceChannels);
+    for (int i = 0; i < channels; ++i)
     {
-        input.addItem ("In " + juce::String (i + 1) + "  " + inputNames[i], i * 2 + 1);
-        if (i + 1 < inputNames.size())
-            input.addItem ("In " + juce::String (i + 1) + "+" + juce::String (i + 2) + " (stereo)", i * 2 + 2);
+        const auto monoEnabled = activeInputChannels[i];
+        const auto monoId = i * 2 + 1;
+        auto monoLabel = inputRouteLabel (i, false);
+        if (! monoEnabled) monoLabel += " (off)";
+        if (inputNames[i].isNotEmpty()) monoLabel += "  " + inputNames[i];
+        input.addItem (monoLabel, monoId);
+        input.setItemEnabled (monoId, monoEnabled);
+        if (i + 1 < channels)
+        {
+            const auto stereoEnabled = monoEnabled && activeInputChannels[i + 1];
+            const auto stereoId = monoId + 1;
+            input.addItem (inputRouteLabel (i, true) + (stereoEnabled ? " (stereo)" : " (off)"), stereoId);
+            input.setItemEnabled (stereoId, stereoEnabled);
+        }
     }
-    if (inputNames.isEmpty())
-        input.addItem ("In 1", 1);
+}
+
+void TrackHeader::refreshInputSelection()
+{
+    const auto& params = engine.trackParams (track);
+    const auto channel = params.inputChannel.load();
+    const auto stereo = params.stereoInput.load();
+    const auto channels = std::min (inputNames.size(), kMaxDeviceChannels);
+    const auto validChannel = channel >= 0 && channel < kMaxDeviceChannels;
+    if (validChannel && channel + (stereo ? 1 : 0) < channels)
+    {
+        const auto id = channel * 2 + (stereo ? 2 : 1);
+        if (input.getSelectedId() != id)
+            input.setSelectedId (id, juce::dontSendNotification);
+        return;
+    }
+
+    // A project can refer to a channel that is missing from the current interface.
+    const auto label = validChannel ? inputRouteLabel (channel, stereo) + " (off)"
+                                    : juce::String ("Input unavailable");
+    if (input.getText() != label)
+        input.setText (label, juce::dontSendNotification);
 }
 
 void TrackHeader::rebuildOutputCombo()
@@ -139,9 +194,7 @@ void TrackHeader::refresh()
     if (name.getText() != project.trackNames[(size_t) track] && ! name.isBeingEdited())
         name.setText (project.trackNames[(size_t) track], juce::dontSendNotification);
 
-    const auto inId = tp.inputChannel.load() * 2 + (tp.stereoInput.load() ? 2 : 1);
-    if (input.getSelectedId() != inId)
-        input.setSelectedId (inId, juce::dontSendNotification);
+    refreshInputSelection();
     if (busNames != project.busNames)
         rebuildOutputCombo();
     const auto bus = tp.outputBus.load();

@@ -20,7 +20,8 @@ public:
     ~GridComponent() override;
 
     void refresh();   // called by the UI timer
-    void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs);
+    void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
+                          const juce::BigInteger& activeInputs);
     static juce::Point<int> minimumContentSize (int tracks, int scenes);
 
     void paint (juce::Graphics&) override;

@@ -14,7 +14,8 @@ class TrackHeader : public juce::Component
 public:
     TrackHeader (Engine& e, ProjectInfo& info, int trackIndex);
 
-    void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs);
+    void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
+                          const juce::BigInteger& activeInputs);
     void refresh();   // pull state from the engine (e.g. volume moved by the expression pedal)
 
     void paint (juce::Graphics&) override;
@@ -25,6 +26,7 @@ public:
 
 private:
     void rebuildInputCombo();
+    void refreshInputSelection();
     void rebuildOutputCombo();
     static void styleToggle (juce::TextButton& b, juce::Colour onColour);
 
@@ -32,6 +34,7 @@ private:
     ProjectInfo& project;
     const int track;
     juce::StringArray inputNames, outputNames;
+    juce::BigInteger activeInputChannels;
     std::array<juce::String, kMixerBusCount> busNames;
 
     juce::Label name, fxSummary;

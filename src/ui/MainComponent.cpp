@@ -4,6 +4,7 @@
 #include "MixerPanel.h"
 #include "LoopMindAssets.h"
 #include "SettingsPanel.h"
+#include "../audio/AudioSetup.h"
 
 namespace lm
 {
@@ -137,7 +138,7 @@ void MainComponent::initialiseAudio()
     if (settings.audioDeviceState.isNotEmpty())
         saved = juce::parseXML (settings.audioDeviceState);
 
-    const auto error = deviceManager.initialise (8, 8, saved.get(), true);
+    const auto error = deviceManager.initialise (kMaxDeviceChannels, 8, saved.get(), true);
     if (error.isNotEmpty())
         statusMessage = "Audio: " + error;
 
@@ -174,23 +175,21 @@ void MainComponent::chooseDefaultDevice()
     }
    #endif
 
-    if (auto error = SettingsPanel::configureLowLatency (deviceManager, 0.0, true); error.isNotEmpty())
+    if (auto error = audio::configureLowLatency (deviceManager, 0.0, true); error.isNotEmpty())
         showError (error);
 }
 
 void MainComponent::updateChannelNames()
 {
     juce::StringArray ins, outs;
+    juce::BigInteger activeInputs;
     if (auto* d = deviceManager.getCurrentAudioDevice())
     {
         ins = d->getInputChannelNames();
         outs = d->getOutputChannelNames();
-        const auto activeIn = d->getActiveInputChannels();
-        for (int i = 0; i < ins.size(); ++i)
-            if (! activeIn[i])
-                ins.set (i, ins[i] + " (off)");
+        activeInputs = d->getActiveInputChannels();
     }
-    grid.setChannelNames (ins, outs);
+    grid.setChannelNames (ins, outs, activeInputs);
     applyDeviceMetronomeRoutes();
 }
 
@@ -514,6 +513,7 @@ void MainComponent::showMixer (bool selectTrack)
 
     auto* panel = new MixerPanel (engine, project, deviceManager);
     panel->selectStrip (MixerStripKind::Track, selected);
+    panel->onAudioSettings = [this] { showSettings(); };
     panel->onEdited = [this] { mixerEdited = true; };
     panel->onStackChanged = [this] (MixerStripKind kind, int index)
     {
@@ -581,7 +581,12 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
     else if (which == "mixer")
     {
         auto preview = std::make_unique<MixerPanel> (engine, project, deviceManager);
-        preview->setChannelNames ({ "Guitar Hi-Z", "Room microphone" }, { "Main left", "Main right", "Phones left", "Phones right" });
+        juce::BigInteger enabledInputs;
+        enabledInputs.setRange (0, 8, true);
+        preview->setPreviewChannels ("Scarlett 8i6 USB (rehearsal rack audio interface)",
+                                     { "Guitar Hi-Z", "Room microphone", "Bass DI", "Keys left", "Keys right",
+                                       "Percussion", "S/PDIF left", "S/PDIF right", "Loopback left", "Loopback right" },
+                                     { "Main left", "Main right", "Phones left", "Phones right" }, enabledInputs);
         preview->selectStrip (MixerStripKind::Track, 0);
         panel = std::move (preview);
     }
@@ -612,7 +617,9 @@ void MainComponent::prepareSnapshotDemo()
     project.sceneNames[2] = "Wide chorus";
     project.sceneNames[3] = "Breakdown";
     project.sceneNames[4] = "Long ambient bridge";
-    grid.setChannelNames ({ "Guitar Hi-Z", "Room Mic" }, { "Left", "Right" });
+    juce::BigInteger demoInputs;
+    demoInputs.setRange (0, 2, true);
+    grid.setChannelNames ({ "Guitar Hi-Z", "Room Mic" }, { "Left", "Right" }, demoInputs);
 
     std::vector<float> sample (96000);
     const float* channels[] { sample.data() };

@@ -215,10 +215,11 @@ bool GridComponent::columnIsEmpty (int s) const
     return true;
 }
 
-void GridComponent::setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs)
+void GridComponent::setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
+                                     const juce::BigInteger& activeInputs)
 {
     for (auto& h : headers)
-        h->setChannelNames (inputs, outputs);
+        h->setChannelNames (inputs, outputs, activeInputs);
 }
 
 void GridComponent::refresh()

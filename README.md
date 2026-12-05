@@ -66,6 +66,7 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | MixerFxStack | zero-latency effect stacks, bypass, mix, live edits and allocation-free processing |
 | TunerPitch | bass and guitar pitch with overtones, silence and unpitched noise |
 | ProjectRoundTrip | project folder (JSON + 32-bit float WAV) and settings round trip |
+| AudioDeviceSetup | simulated duplex interface, full input selection, small buffers and driver fallback |
 
 ## Run / first setup
 
@@ -79,18 +80,22 @@ Use the arrow below **4/4** for recording presets. For a count-in, choose **4/4 
 
 ### Audio setup
 
-1. **Audio / Settings**: pick the device type (ASIO for a Focusrite), device, a
-   64–128 sample buffer, and enable the input channels you use. The panel shows the
-   device-reported round-trip latency and the record shift actually applied.
+1. In **Audio Settings**, use the named interface button when input and output are
+   split, or **Use low-latency audio**. This pairs the interface and enables all
+   supported inputs. Select a driver manually when needed, such as ASIO on Windows.
+   The panel shows the driver-reported round trip and the recording shift.
 2. **Monitoring**: software monitoring is **on** by default, so your guitar (Hi-Z
    instrument input) is heard through the track's input FX chain. Turn **Direct Monitor
    off in Focusrite Control**, otherwise you hear the dry signal as well.
-3. Every track records input 1 by default (one guitar, many loop tracks); change it in
-   the track header (mono or stereo pair).
+3. Every track records input 1 by default. Pick a mono input or stereo pair in the
+   track header or Mixer. The Mixer shows the input device and opens Audio Settings
+   from **Audio Inputs**.
 4. **Calibration offset**: if overdubs land slightly early or late against what you
    heard, nudge the calibration (ms) in Settings. Positive shifts recordings earlier.
 
-**Use Low-Latency Audio** in Audio Settings pairs the input and output on the same duplex interface and tries a 32- or 64-frame buffer. The driver round trip depends on the interface and sample rate. An existing recording session keeps its sample rate.
+The low-latency profile tries a 16-frame buffer when the driver offers it, with
+32 and 64 as fallbacks. A session with recorded clips keeps its sample rate. Raise
+the buffer if live monitoring crackles.
 
 ### FBV Shortboard MkII setup (MIDI learn)
 

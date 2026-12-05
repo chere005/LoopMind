@@ -26,13 +26,6 @@ public:
 
     static juce::String latencySummary (juce::AudioDeviceManager& dm, const Engine& e);
 
-    /** Configure a duplex interface and a small buffer. An empty string denotes success.
-        Specify the existing project rate when changing it would resample recorded clips. */
-    static juce::String configureLowLatency (juce::AudioDeviceManager&, double requiredSampleRate = 0.0,
-                                             bool preferExternal = false,
-                                             const std::function<bool()>& canApply = {},
-                                             bool tryHigherRates = false);
-
 private:
     void timerCallback() override;
     bool transportInUse() const noexcept;
