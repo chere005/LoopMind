@@ -75,13 +75,13 @@ void LoopMindLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button&
 juce::Font LoopMindLookAndFeel::getTextButtonFont (juce::TextButton& button, int h)
 {
     if (button.getComponentID() == "compact-control")
-        return uiFont (12.0f, true);
-    return uiFont (juce::jmin (15.0f, (float) h * 0.54f), true);
+        return uiFont (juce::jlimit (12.0f, 14.0f, (float) h * 0.58f), true);
+    return uiFont (juce::jmin (18.0f, (float) h * 0.56f), true);
 }
 
 juce::Font LoopMindLookAndFeel::getComboBoxFont (juce::ComboBox& c)
 {
-    return uiFont (juce::jmin (14.0f, (float) c.getHeight() * 0.54f));
+    return uiFont (juce::jmin (17.0f, (float) c.getHeight() * 0.58f));
 }
 
 juce::Font LoopMindLookAndFeel::getLabelFont (juce::Label& l)
@@ -91,6 +91,6 @@ juce::Font LoopMindLookAndFeel::getLabelFont (juce::Label& l)
 
 juce::Font LoopMindLookAndFeel::getPopupMenuFont()
 {
-    return uiFont (16.0f);
+    return uiFont (18.0f);
 }
 } // namespace lm

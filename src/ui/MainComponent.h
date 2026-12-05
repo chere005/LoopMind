@@ -50,6 +50,7 @@ private:
     void updateChannelNames();
     void showSettings();
     void showMidiPanel();
+    void showMixer (bool selectTrack = false);
     void showMetronome();
     void showAbout();
     void toggleBoard();
@@ -80,9 +81,8 @@ private:
     TunerOverlay tuner { engine };
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Component::SafePointer<juce::DialogWindow> settingsWindow, midiWindow, metronomeWindow;
-    std::array<int, kMaxDeviceChannels> meterInputMap {};
-    std::atomic<float> inputPeak { 0.0f };
+    juce::Component::SafePointer<juce::DialogWindow> settingsWindow, midiWindow, metronomeWindow, mixerWindow;
+    bool mixerEdited = false;
     uint32_t boardRequests = 0;
     uint32_t fxRequests = 0;
     int gridTracks = 0;

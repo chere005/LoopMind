@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../engine/Engine.h"
+#include "../engine/MixerFx.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <array>
@@ -8,14 +9,21 @@
 
 namespace lm
 {
+enum class MixerStripKind { Track, Bus, Output, Master };
+
 /** Names and other non-audio project data owned by the message thread. */
 struct ProjectInfo
 {
     ProjectInfo();
+    void applyFxStack (Engine&, MixerStripKind, int index) const;
 
     std::array<juce::String, kMaxTracks> trackNames;
     std::array<juce::String, kMaxScenes> sceneNames;
     std::array<std::array<juce::String, kMaxScenes>, kMaxTracks> clipNames;
+    std::array<juce::String, kMixerBusCount> busNames;
+    std::array<FxStackConfig, kMaxTracks> trackFx;
+    std::array<FxStackConfig, kMixerBusCount> busFx;
+    std::array<FxStackConfig, kMixerOutputCount> outputFx;
     juce::File folder;   // empty until saved / loaded
 
     /** Clip entries of the loaded project whose audio could not be imported (locked or
@@ -41,6 +49,9 @@ namespace ProjectIO
         them at its next block. Clips are resampled to the engine's rate when the project
         was saved at another rate, keeping whole multiples of the master loop. */
     bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error);
+
+    /** Clear the mixer state that belongs to the previous project. Message thread only. */
+    void resetMixer (Engine&);
 
     /** Writes `file` (never deletes first) and verifies it by reading the header back. */
     bool writeWav (const juce::File& file, const float* const* data, int numChannels,

@@ -463,6 +463,7 @@ public:
         r.sizes = { 128 };
         for (int t = 0; t < kMaxTracks; ++t)
             r.engine->trackParams (t).monitor.store (false);
+        r.engine->trackParams (1).outputChannel.store (2); // Keep the timing-only clip on a separate mix.
         r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
         r.post (Command::Type::SetTempo, 0, 0, 0, 120.0);
         r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Bar);
@@ -609,6 +610,7 @@ public:
         r.run (64);
 
         beginTest ("Print FX on: wet recorded, chain latency compensated");
+        r.engine->trackParams (0).outputChannel.store (10); // Isolate the dry playback test on out 1/2.
         r.cycle (0, 0);
         r.cycle (1, 0);
         r.run (1);
@@ -631,7 +633,6 @@ public:
                 ++bad;
         expectEquals (bad, 0);
 
-        r.engine->trackParams (0).outputChannel.store (10); // route track 1 to a non-existent output
         const auto start = r.pos();
         r.block (64);
         for (int i = 0; i < 64; ++i)

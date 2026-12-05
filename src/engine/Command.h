@@ -29,6 +29,7 @@ struct Command
         TransportPlay,
         SetTempo,           // value = bpm
         SetTimeSignature,   // i64 = numerator, channels = denominator
+        SetRecordingPreset, // track = LoopMode, scene = count-in bars, i64 = numerator, channels = denominator
         SetQuantize,        // i64
         SetMode,            // i64
         SetCountIn,         // i64 bars

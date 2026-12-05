@@ -1,4 +1,5 @@
 #include "Engine.h"
+#include "MixerFx.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,27 @@ namespace
     {
         auto r = v % len;
         return r < 0 ? r + len : r;
+    }
+
+    int busDestination (uint32_t routes, int bus) noexcept
+    {
+        return (int) ((routes >> (4u * (unsigned) bus)) & 0x0fu) - 1;
+    }
+
+    bool isMixerBus (int bus) noexcept
+    {
+        return bus >= 0 && bus < kMixerBusCount;
+    }
+
+    float mixerGain (float gain, float maximum) noexcept
+    {
+        return std::isfinite (gain) ? std::clamp (gain, 0.0f, maximum) : 0.0f;
+    }
+
+    float mixerFader (const MixerOutputParams& params) noexcept
+    {
+        constexpr auto relaxed = std::memory_order_relaxed;
+        return params.mute.load (relaxed) ? 0.0f : mixerGain (params.volume.load (relaxed), 2.0f);
     }
 }
 
@@ -127,7 +149,13 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
         const auto pan = tp.pan.load();
         panLSm[(size_t) t].current = vol * std::min (1.0f, 1.0f - pan);
         panRSm[(size_t) t].current = vol * std::min (1.0f, 1.0f + pan);
+        inputTrimSm[(size_t) t].current = mixerGain (tp.inputTrim.load(), 4.0f);
+        sendSm[(size_t) t].current = mixerGain (tp.sendLevel.load(), 1.0f);
     }
+    for (size_t i = 0; i < buses.size(); ++i)
+        busGainSm[i].current = mixerFader (buses[i]);
+    for (size_t i = 0; i < outputPairs.size(); ++i)
+        outputGainSm[i].current = mixerFader (outputPairs[i]);
 
     // monitoring starts at its owners' full level (no fade-in from silence)
     computeMonitorOwners();
@@ -137,9 +165,15 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
         monRSm[(size_t) t].current = (monitorMask[(size_t) t] & 2) != 0 ? 1.0f : 0.0f;
     }
 
-    for (auto& c : ownedChains)
-        if (c != nullptr)
-            c->prepare (sampleRate, kChunk);
+    const auto prepareChains = [this] (auto& chains)
+    {
+        for (auto& chain : chains)
+            if (chain.owned != nullptr)
+                chain.owned->prepare (sampleRate, kChunk);
+    };
+    prepareChains (trackChains);
+    prepareChains (busChains);
+    prepareChains (outputChains);
 
     transportStatus.latencySamples.store (latencySamples);
 }
@@ -202,16 +236,73 @@ int64_t Engine::getMaxClipSamples() const noexcept
 
 void Engine::setTrackChain (int track, std::unique_ptr<InputProcessor> chain)
 {
-    if (track < 0 || track >= kMaxTracks)
-        return;
+    if (track >= 0 && track < kMaxTracks)
+        setChain (trackChains[(size_t) track], std::move (chain));
+}
 
+void Engine::setBusChain (int bus, std::unique_ptr<InputProcessor> chain)
+{
+    if (isMixerBus (bus))
+        setChain (busChains[(size_t) bus], std::move (chain));
+}
+
+void Engine::setOutputChain (int pair, std::unique_ptr<InputProcessor> chain)
+{
+    if (pair >= 0 && pair < kMixerOutputCount)
+        setChain (outputChains[(size_t) pair], std::move (chain));
+}
+
+void Engine::setChain (ChainSlot& slot, std::unique_ptr<InputProcessor> chain)
+{
     if (chain != nullptr)
         chain->prepare (sampleRateAtomic.load(), kChunk);
 
-    chainSlots[(size_t) track].exchange (chain.get());
-    retiredChains.push_back ({ std::move (ownedChains[(size_t) track]),
-                               transportStatus.blocksProcessed.load() + 2 });
-    ownedChains[(size_t) track] = std::move (chain);
+    if (slot.owned != nullptr)
+        retiredChains.push_back ({ nullptr, 0 });
+    slot.current.exchange (chain.get());
+    if (slot.owned != nullptr)
+        retiredChains.back() = { std::move (slot.owned), transportStatus.blocksProcessed.load() + 2 };
+    slot.owned = std::move (chain);
+}
+
+InputProcessor* Engine::getTrackChain (int track) const noexcept
+{
+    return track >= 0 && track < kMaxTracks ? trackChains[(size_t) track].current.load() : nullptr;
+}
+
+InputProcessor* Engine::getBusChain (int bus) const noexcept
+{
+    return isMixerBus (bus) ? busChains[(size_t) bus].current.load() : nullptr;
+}
+
+InputProcessor* Engine::getOutputChain (int pair) const noexcept
+{
+    return pair >= 0 && pair < kMixerOutputCount ? outputChains[(size_t) pair].current.load() : nullptr;
+}
+
+int Engine::getBusOutputBus (int bus) const noexcept
+{
+    return isMixerBus (bus) ? busDestination (busRoutes.load (std::memory_order_relaxed), bus) : kMixerHardware;
+}
+
+bool Engine::setBusOutputBus (int bus, int destination) noexcept
+{
+    if (! isMixerBus (bus) || (destination != kMixerHardware && ! isMixerBus (destination)))
+        return false;
+
+    constexpr auto relaxed = std::memory_order_relaxed;
+    const auto shift = 4u * (unsigned) bus;
+    auto routes = busRoutes.load (relaxed);
+    do
+    {
+        for (int next = destination; next != kMixerHardware; next = busDestination (routes, next))
+            if (next == bus)
+                return false;
+        const auto updated = (routes & ~(0x0fu << shift)) | ((uint32_t) (destination + 1) << shift);
+        if (busRoutes.compare_exchange_weak (routes, updated, std::memory_order_release, relaxed))
+            return true;
+    }
+    while (true);
 }
 
 //==============================================================================
@@ -631,7 +722,7 @@ TempoGrid Engine::grid() const noexcept
 int64_t Engine::trackLatency (int t) const noexcept
 {
     auto l = latencySamples;
-    if (auto* chain = activeChain[(size_t) t])
+    if (auto* chain = trackChains[(size_t) t].active)
         l += std::max (0, chain->latencySamples());
     return l;
 }
@@ -866,9 +957,6 @@ void Engine::cycle (int t, int s) noexcept
 
 void Engine::requestRecord (int t, int s) noexcept
 {
-    if (! tracks[(size_t) t].arm.load())
-        return;
-
     auto& c = slot (t, s);
     const bool haveBuffers = c.audio != nullptr || takeFromPool (c.audio, c.undo);
 
@@ -1013,6 +1101,7 @@ void Engine::endRecord (int t, int s, int64_t len, double exact) noexcept
     c.exactLen = (exact > 0.0 && std::abs (exact - (double) c.length) < 1.0) ? exact : (double) c.length;
     c.state = ClipState::Playing;
     c.layerCount = 1;
+    c.playbackGain.current = c.averageLevel();
     c.recEnd = pos + c.recLatency;   // keep capturing the latency tail
     c.pending = Pending::None;
     c.pendingAuto = false;
@@ -1048,6 +1137,7 @@ void Engine::startPlay (int t, int s) noexcept
     stopOthersOnTrack (t, s);
     auto& c = slot (t, s);
     c.state = ClipState::Playing;
+    c.playbackGain.current = c.averageLevel();
     c.anchor = pos;
     c.phase = gridPhase (pos);
     c.pending = Pending::None;
@@ -1449,7 +1539,17 @@ void Engine::doAction (Action a) noexcept
         case Action::PrevScene:       selScene = std::max (0, selScene - 1); break;
         case Action::NextScene:       selScene = std::min (numScenes - 1, selScene + 1); break;
         case Action::LaunchScene:     launchScene (selScene); break;
-        case Action::ToggleMetronome: metronomeOn = ! metronomeOn; break;
+        case Action::ToggleMetronome:
+            if (! running || stopping)
+            {
+                metronomeOn = true;
+                ensureRunning (false);
+            }
+            else
+            {
+                metronomeOn = ! metronomeOn;
+            }
+            break;
         case Action::TapTempo:        tapTempo(); break;
         case Action::ClearSlot:       clearSlot (selTrack, selScene); break;
         case Action::CycleTrack1:
@@ -1497,13 +1597,21 @@ void Engine::doAction (Action a) noexcept
         case Action::RecallPreset4:
         case Action::PrevPresetBank:
         case Action::NextPresetBank:
+        case Action::TapDelay:
+            fbvPerformance.requestFx();
+            break;
         case Action::ToggleDrive:
         case Action::ToggleChorus:
         case Action::ToggleDelay:
         case Action::ToggleReverb:
-        case Action::TapDelay:
-            fbvPerformance.requestFx();
+        {
+            constexpr std::array types { FxType::Drive, FxType::Chorus, FxType::Delay, FxType::Reverb };
+            const auto effect = types[(size_t) ((int) a - (int) Action::ToggleDrive)];
+            auto* chain = trackChains[(size_t) monitoredTrack()].active;
+            if (chain == nullptr || ! chain->toggleEffect (effect))
+                fbvPerformance.requestFx();
             break;
+        }
         case Action::Count: break;
     }
 }
@@ -1752,6 +1860,15 @@ void Engine::handleCommand (const Command& c) noexcept
             denominator = std::clamp (c.channels, 1, 32);
             setTempo (bpm);   // free mode: keep whole bars in the master loop
             break;
+        case Command::Type::SetRecordingPreset:
+            mode = (LoopMode) std::clamp (c.track, 0, 1);
+            countInBars = std::clamp (c.scene, 0, 4);
+            numerator = (int) std::clamp<int64_t> (c.i64, 1, 32);
+            denominator = std::clamp (c.channels, 1, 32);
+            quantize = Quantize::Bar;
+            freeBars = 0;
+            setTempo (bpm);
+            break;
         case Command::Type::SetQuantize:   quantize = (Quantize) std::clamp<int64_t> (c.i64, 0, 3); break;
         case Command::Type::SetMode:
             mode = (LoopMode) std::clamp<int64_t> (c.i64, 0, 1);
@@ -1973,31 +2090,96 @@ void Engine::computeMonitorOwners() noexcept
             claim (t);
 }
 
-void Engine::renderTrack (int t, int off, int n, bool anySolo) noexcept
+void Engine::prepareLoopMix (bool anySolo) noexcept
 {
-    auto& tp = tracks[(size_t) t];
-    const auto audible = ! tp.mute.load (std::memory_order_relaxed)
-                          && (! anySolo || tp.solo.load (std::memory_order_relaxed));
+    constexpr auto relaxed = std::memory_order_relaxed;
+    std::array<bool, kMixerBusCount> busAudible {};
+    // Downstream routing is already resolved when an upstream bus reads it.
+    for (auto bus = busOrder.rbegin(); bus != busOrder.rend(); ++bus)
+    {
+        const auto index = (size_t) *bus;
+        const auto destination = busDestination (activeBusRoutes, *bus);
+        const auto downstream = isMixerBus (destination);
+        busOutputChannels[index] = downstream ? busOutputChannels[(size_t) destination]
+                                              : buses[index].outputChannel.load (relaxed);
+        busAudible[index] = ! buses[index].mute.load (relaxed)
+                            && (! downstream || busAudible[(size_t) destination]);
+    }
+
+    std::array<int, kMaxDeviceChannels> stacks {};
+    std::array<int, kMaxTracks> destinations {};
+    std::array<bool, kMaxTracks> starting {};
+    destinations.fill (-1);
+    for (int track = 0; track < numTracks; ++track)
+    {
+        const auto index = (size_t) track;
+        const auto& params = tracks[index];
+        auto& mix = trackMix[index];
+        mix.bus = params.outputBus.load (std::memory_order_acquire);
+        mix.channel = params.outputChannel.load (relaxed);
+        mix.audible = ! params.mute.load (relaxed) && (! anySolo || params.solo.load (relaxed));
+        const auto wasPlaying = mix.playing;
+        mix.playing = false;
+        if (running && ! stopping)
+            for (int scene = 0; scene < numScenes && ! mix.playing; ++scene)
+            {
+                const auto& clip = slot (track, scene);
+                mix.playing = (clip.state == ClipState::Playing || clip.state == ClipState::Overdubbing) && clip.length > 0;
+            }
+        starting[index] = mix.playing && ! wasPlaying;
+
+        if (! mix.playing || ! mix.audible)
+            continue;
+        const auto grouped = isMixerBus (mix.bus);
+        const auto output = grouped ? busOutputChannels[(size_t) mix.bus] : mix.channel;
+        if (output >= 0 && output < kMaxDeviceChannels && (! grouped || busAudible[(size_t) mix.bus]))
+        {
+            destinations[index] = output;
+            ++stacks[(size_t) output];
+        }
+    }
+
+    for (int track = 0; track < numTracks; ++track)
+    {
+        const auto index = (size_t) track;
+        auto& mix = trackMix[index];
+        const auto output = destinations[index];
+        mix.level = output >= 0 ? 1.0f / (float) stacks[(size_t) output] : 1.0f;
+        if (starting[index] || ! mix.playing)
+            mix.gain.current = mix.level;
+    }
+}
+
+void Engine::renderTrack (int t, int off, int n) noexcept
+{
+    const auto index = (size_t) t;
+    auto& tp = tracks[index];
+    auto& mix = trackMix[index];
     const auto vol = tp.volume.load (std::memory_order_relaxed);
     const auto pan = tp.pan.load (std::memory_order_relaxed);
-    const auto targetL = audible ? vol * std::min (1.0f, 1.0f - pan) : 0.0f;
-    const auto targetR = audible ? vol * std::min (1.0f, 1.0f + pan) : 0.0f;
+    const auto targetL = mix.audible ? vol * std::min (1.0f, 1.0f - pan) : 0.0f;
+    const auto targetR = mix.audible ? vol * std::min (1.0f, 1.0f + pan) : 0.0f;
 
     const auto inCh = tp.inputChannel.load (std::memory_order_relaxed);
     const auto stereoIn = tp.stereoInput.load (std::memory_order_relaxed);
     const float* inL = inPtr (inCh);
     const float* inR = stereoIn ? inPtr (inCh + 1) : nullptr;
-    auto* chain = activeChain[(size_t) t];
+    auto* chain = trackChains[index].active;
     const auto printFx = tp.printFx.load (std::memory_order_relaxed);
 
-    // 1. input -> scratch (dry)
+    // 1. input -> trim -> scratch (dry)
     float* x0 = scratchIn[0].data();
     float* x1 = scratchIn[1].data();
+    auto& trim = inputTrimSm[index];
+    const auto trimTarget = mixerGain (tp.inputTrim.load (std::memory_order_relaxed), 4.0f);
+    auto& inputPeak = inputPeaks[index];
     for (int i = 0; i < n; ++i)
-        x0[i] = inL != nullptr ? inL[off + i] : 0.0f;
-    if (stereoIn)
-        for (int i = 0; i < n; ++i)
-            x1[i] = inR != nullptr ? inR[off + i] : 0.0f;
+    {
+        const auto gain = trim.next (trimTarget, smoothCoeff);
+        x0[i] = inL != nullptr ? inL[off + i] * gain : 0.0f;
+        x1[i] = stereoIn ? (inR != nullptr ? inR[off + i] * gain : 0.0f) : x0[i];
+        inputPeak.observe (x0[i], x1[i]);
+    }
 
     // 2. pre-record insert (Print FX on): input -> chain -> recorder + monitor
     if (chain != nullptr && printFx)
@@ -2044,6 +2226,7 @@ void Engine::renderTrack (int t, int off, int n, bool anySolo) noexcept
                 initCursor (c, pos - c.dubLatency, dubCur);
             }
             bool wrote = false;
+            auto averageLevel = c.averageLevel();
 
             for (int i = 0; i < n; ++i)
             {
@@ -2052,9 +2235,10 @@ void Engine::renderTrack (int t, int off, int n, bool anySolo) noexcept
                 if (playing)
                 {
                     const auto idx = fractional ? cursorIndex (c, playCur, p) : wrapIndex (p - c.anchor, c.length);
+                    const auto gain = c.playbackGain.next (averageLevel, smoothCoeff);
                     const auto v0 = a0[idx];
-                    b0[i] += v0;
-                    b1[i] += a1 != nullptr ? a1[idx] : v0;
+                    b0[i] += v0 * gain;
+                    b1[i] += (a1 != nullptr ? a1[idx] : v0) * gain;
                 }
 
                 if (rec && p >= c.recStart && p < c.recEnd)
@@ -2078,6 +2262,7 @@ void Engine::renderTrack (int t, int off, int n, bool anySolo) noexcept
                             c.layerStartIdx = w;
                             c.undoLayerCount = c.layerCount;
                             c.layerCount += c.layerCount < std::numeric_limits<int>::max();
+                            averageLevel = c.averageLevel();
                         }
                         if (u0 != nullptr) u0[w] = a0[w];
                         if (u1 != nullptr) u1[w] = a1[w];
@@ -2108,47 +2293,206 @@ void Engine::renderTrack (int t, int off, int n, bool anySolo) noexcept
     auto& smL = panLSm[(size_t) t];
     auto& smR = panRSm[(size_t) t];
 
-    if (chain != nullptr && ! printFx)
-    {
-        // Print FX off: loop playback and monitored dry input run through the chain
-        for (int i = 0; i < n; ++i)
-        {
-            const auto gl = smL.next (targetL, smoothCoeff);
-            const auto gr = smR.next (targetR, smoothCoeff);
-            const auto ml = monitorSilent ? 0.0f : monL.next (monTargetL, monitorStep) * level[i];
-            const auto mr = monitorSilent ? 0.0f : monR.next (monTargetR, monitorStep) * level[i];
-            b0[i] = b0[i] * gl + x0[i] * ml;
-            b1[i] = b1[i] * gr + x1[i] * mr;
-        }
-        float* chs[2] = { b0, b1 };
-        chain->process (chs, 2, n);
-
-        float* oL = outPtr (tp.outputChannel.load (std::memory_order_relaxed));
-        float* oR = outPtr (tp.outputChannel.load (std::memory_order_relaxed) + 1);
-        for (int i = 0; i < n; ++i)
-        {
-            if (oL != nullptr) oL[off + i] += b0[i];
-            if (oR != nullptr) oR[off + i] += b1[i];
-        }
-        return;
-    }
-
-    float* oL = outPtr (tp.outputChannel.load (std::memory_order_relaxed));
-    float* oR = outPtr (tp.outputChannel.load (std::memory_order_relaxed) + 1);
     for (int i = 0; i < n; ++i)
     {
+        const auto loopLevel = mix.gain.next (mix.level, smoothCoeff);
         const auto gl = smL.next (targetL, smoothCoeff);
         const auto gr = smR.next (targetR, smoothCoeff);
-        auto l = b0[i] * gl;
-        auto r = b1[i] * gr;
-        if (! monitorSilent)
-        {
-            l += x0[i] * monL.next (monTargetL, monitorStep) * level[i];
-            r += x1[i] * monR.next (monTargetR, monitorStep) * level[i];
-        }
-        if (oL != nullptr) oL[off + i] += l;
-        if (oR != nullptr) oR[off + i] += r;
+        const auto ml = monitorSilent ? 0.0f : monL.next (monTargetL, monitorStep) * level[i];
+        const auto mr = monitorSilent ? 0.0f : monR.next (monTargetR, monitorStep) * level[i];
+        b0[i] = b0[i] * loopLevel * gl + x0[i] * ml;
+        b1[i] = b1[i] * loopLevel * gr + x1[i] * mr;
     }
+    if (chain != nullptr && ! printFx)
+    {
+        // Print FX off: loop playback and monitored dry input run through the chain.
+        float* chs[2] = { b0, b1 };
+        chain->process (chs, 2, n);
+    }
+
+    auto& peak = trackPeaks[index];
+    for (int i = 0; i < n; ++i)
+        peak.observe (b0[i], b1[i]);
+
+    if (isMixerBus (mix.bus))
+        mixToBus (mix.bus, b0, b1, n);
+    else
+        mixToHardware (mix.channel, b0, b1, off, n);
+
+    const auto send = tp.sendBus.load (std::memory_order_relaxed);
+    const auto sendTarget = mixerGain (tp.sendLevel.load (std::memory_order_relaxed), 1.0f);
+    auto& sendGain = sendSm[index];
+    if (isMixerBus (send))
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const auto gain = sendGain.next (sendTarget, smoothCoeff);
+            scratchSendLeft[(size_t) i] = b0[i] * gain;
+            scratchSendRight[(size_t) i] = b1[i] * gain;
+        }
+        mixToBus (send, scratchSendLeft.data(), scratchSendRight.data(), n);
+    }
+    else
+    {
+        sendGain.current = sendTarget;
+    }
+}
+
+void Engine::syncBusRouting() noexcept
+{
+    const auto routes = busRoutes.load (std::memory_order_acquire);
+    if (routes == activeBusRoutes)
+        return;
+
+    // The graph is cycle-free. Buses with more downstream hops must render first.
+    activeBusRoutes = routes;
+    std::array<int, kMixerBusCount> depth {};
+    for (int bus = 0; bus < kMixerBusCount; ++bus)
+    {
+        busOrder[(size_t) bus] = bus;
+        for (auto next = busDestination (routes, bus); next != kMixerHardware; next = busDestination (routes, next))
+            ++depth[(size_t) bus];
+    }
+    std::sort (busOrder.begin(), busOrder.end(), [&depth] (int a, int b)
+    {
+        return depth[(size_t) a] > depth[(size_t) b];
+    });
+}
+
+void Engine::mixToHardware (int channel, const float* left, const float* right, int off, int n) noexcept
+{
+    if (channel < 0 || channel >= kMaxDeviceChannels)
+        return;
+    if (auto* out = outPtr (channel))
+        juce::FloatVectorOperations::add (out + off, left, n);
+    if (auto* out = outPtr (channel + 1))
+        juce::FloatVectorOperations::add (out + off, right, n);
+}
+
+void Engine::mixToBus (int bus, const float* left, const float* right, int n) noexcept
+{
+    const auto index = (size_t) bus;
+    auto& dest = groupBuffers[index];
+    if (groupHasSignal[index])
+    {
+        juce::FloatVectorOperations::add (dest[0].data(), left, n);
+        juce::FloatVectorOperations::add (dest[1].data(), right, n);
+    }
+    else
+    {
+        std::copy_n (left, n, dest[0].data());
+        std::copy_n (right, n, dest[1].data());
+        groupHasSignal[index] = true;
+    }
+}
+
+void Engine::renderBuses (int off, int n) noexcept
+{
+    for (const auto bus : busOrder)
+    {
+        const auto index = (size_t) bus;
+        const auto& params = buses[index];
+        auto& gain = busGainSm[index];
+        const auto target = mixerFader (params);
+        auto* chain = busChains[index].active;
+        auto& buffer = groupBuffers[index];
+        if (! groupHasSignal[index])
+        {
+            if (chain == nullptr)
+            {
+                gain.current = target;
+                continue;
+            }
+            for (auto& channel : buffer)
+                std::fill_n (channel.data(), n, 0.0f);
+        }
+
+        auto* left = buffer[0].data();
+        auto* right = buffer[1].data();
+        if (chain != nullptr)
+        {
+            float* channels[] { left, right };
+            chain->process (channels, 2, n);
+        }
+
+        auto& peak = groupPeaks[index];
+        for (int i = 0; i < n; ++i)
+        {
+            const auto value = gain.next (target, smoothCoeff);
+            left[i] *= value;
+            right[i] *= value;
+            peak.observe (left[i], right[i]);
+        }
+
+        const auto destination = busDestination (activeBusRoutes, bus);
+        if (isMixerBus (destination))
+            mixToBus (destination, left, right, n);
+        else
+            mixToHardware (busOutputChannels[index], left, right, off, n);
+    }
+}
+
+void Engine::renderOutputEffects (int off, int n) noexcept
+{
+    for (size_t pair = 0; pair < outputChains.size(); ++pair)
+    {
+        auto* chain = outputChains[pair].active;
+        if (chain == nullptr)
+            continue;
+        auto* left = outPtr ((int) pair * 2);
+        auto* right = outPtr ((int) pair * 2 + 1);
+        if (left == nullptr && right == nullptr)
+            continue;
+        auto* missing = scratchMissingOutput.data();
+        if (left == nullptr || right == nullptr)
+            std::fill_n (missing, n, 0.0f);
+        float* channels[] { left != nullptr ? left + off : missing, right != nullptr ? right + off : missing };
+        chain->process (channels, 2, n);
+    }
+}
+
+void Engine::renderOutputFaders (int off, int n) noexcept
+{
+    for (size_t pair = 0; pair < outputPairs.size(); ++pair)
+    {
+        auto* left = outPtr ((int) pair * 2);
+        auto* right = outPtr ((int) pair * 2 + 1);
+        if (left == nullptr && right == nullptr)
+            continue;
+        auto& gain = outputGainSm[pair];
+        auto& peak = outputPeaks[pair];
+        const auto target = mixerFader (outputPairs[pair]);
+        for (int i = 0; i < n; ++i)
+        {
+            const auto effectiveGain = gain.next (target, smoothCoeff) * scratchMaster[(size_t) i];
+            const auto l = left != nullptr ? (left[off + i] *= effectiveGain) : 0.0f;
+            const auto r = right != nullptr ? (right[off + i] *= effectiveGain) : 0.0f;
+            peak.observe (l, r);
+        }
+    }
+}
+
+void Engine::StereoPeaks::publish (MixerMeter& meter, float decay) const noexcept
+{
+    constexpr auto relaxed = std::memory_order_relaxed;
+    meter.peakLeft.store (std::max (left, meter.peakLeft.load (relaxed) * decay), relaxed);
+    meter.peakRight.store (std::max (right, meter.peakRight.load (relaxed) * decay), relaxed);
+}
+
+void Engine::publishMixerMeters (int n) noexcept
+{
+    if (n <= 0)
+        return;
+    const auto decay = (float) std::exp (-(double) n / (0.15 * sampleRate));
+    for (size_t i = 0; i < tracks.size(); ++i)
+    {
+        inputPeaks[i].publish (tracks[i].inputMeter, decay);
+        trackPeaks[i].publish (tracks[i].outputMeter, decay);
+    }
+    for (size_t i = 0; i < buses.size(); ++i)
+        groupPeaks[i].publish (buses[i].meter, decay);
+    for (size_t i = 0; i < outputPairs.size(); ++i)
+        outputPeaks[i].publish (outputPairs[i].meter, decay);
 }
 
 bool Engine::metronomeFollowsRecording() const noexcept
@@ -2293,16 +2637,17 @@ void Engine::render (int offset, int numSamples) noexcept
             scratchMonitor[(size_t) i] = inputMonitorSm.next (monitorTarget, smoothCoeff);
         }
 
+        groupHasSignal.fill (false);
+        prepareLoopMix (anySolo);
         computeMonitorOwners();
         for (int t = 0; t < numTracks; ++t)
-            renderTrack (t, off, n, anySolo);
+            renderTrack (t, off, n);
+        renderBuses (off, n);
 
+        // Keep the click out of the output inserts while honoring the hardware fader.
+        renderOutputEffects (off, n);
         renderMetronome (off, n);
-
-        for (int ch = 0; ch < curNumOut; ++ch)
-            if (auto* o = curOut[ch])
-                for (int i = 0; i < n; ++i)
-                    o[off + i] *= scratchMaster[(size_t) i];
+        renderOutputFaders (off, n);
 
         if (running)
         {
@@ -2331,8 +2676,19 @@ void Engine::process (const float* const* inputs, int numInputs,
         if (outputs[ch] != nullptr)
             std::fill (outputs[ch], outputs[ch] + numSamples, 0.0f);
 
-    for (int t = 0; t < kMaxTracks; ++t)
-        activeChain[(size_t) t] = chainSlots[(size_t) t].load (std::memory_order_acquire);
+    const auto snapshotChains = [] (auto& chains)
+    {
+        for (auto& chain : chains)
+            chain.active = chain.current.load (std::memory_order_acquire);
+    };
+    snapshotChains (trackChains);
+    snapshotChains (busChains);
+    snapshotChains (outputChains);
+    syncBusRouting();
+    inputPeaks.fill ({});
+    trackPeaks.fill ({});
+    groupPeaks.fill ({});
+    outputPeaks.fill ({});
 
     if (learnObserving >= 0 && learnEntry.load() != learnObserving)
         learnObserving = -1;
@@ -2421,6 +2777,7 @@ void Engine::process (const float* const* inputs, int numInputs,
         }
     }
 
+    publishMixerMeters (numSamples);
     publish();
 }
 

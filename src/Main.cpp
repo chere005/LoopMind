@@ -18,6 +18,8 @@ public:
             lm::MainComponent preview (true);
             if (args.contains ("--compact"))
                 preview.setSize (1000, 640);
+            else if (args.contains ("--wide"))
+                preview.setSize (2560, 1280);
             const auto panel = args.indexOf ("--panel");
             const auto image = panel >= 0 && panel + 1 < args.size()
                                    ? preview.snapshotPanel (args[panel + 1])

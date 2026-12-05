@@ -1,5 +1,6 @@
 #include "PerformancePanels.h"
 #include "LoopMindLookAndFeel.h"
+#include "PerformanceLabels.h"
 
 namespace lm
 {
@@ -24,6 +25,8 @@ juce::String FootswitchStrip::description (BoardSlot slot, BoardMode mode) const
     if (target.isContinuous()) return targetName (target);
 
     const auto action = target.getAction();
+    if (action == Action::ToggleMetronome)
+        return clickCommandLabel (engine.transport());
     if (action < Action::CycleTrack1 || action > Action::CycleTrack4)
         return targetName (target);
 
@@ -31,17 +34,7 @@ juce::String FootswitchStrip::description (BoardSlot slot, BoardMode mode) const
     const auto& transport = engine.transport();
     if (track >= transport.numTracks.load())
         return "No track";
-    const auto& clip = engine.slotStatus (track, transport.selectedScene.load());
-    switch (clip.getState())
-    {
-        case ClipState::Recording:
-        case ClipState::Overdubbing:
-        case ClipState::Stopped:     return "Play";
-        case ClipState::Playing:     return "Overdub";
-        case ClipState::ArmedRecord: return "Cancel";
-        case ClipState::Empty:       return "Record";
-    }
-    return {};
+    return loopCommandLabel (engine.slotStatus (track, transport.selectedScene.load()));
 }
 
 void FootswitchStrip::paint (juce::Graphics& g)
@@ -63,9 +56,9 @@ void FootswitchStrip::paint (juce::Graphics& g)
 
     row.removeFromLeft (5);
     constexpr BoardSlot slots[] {
-        BoardSlot::A, BoardSlot::B, BoardSlot::C, BoardSlot::D, BoardSlot::BankUp, BoardSlot::BankDown,
-        BoardSlot::Function1, BoardSlot::Function2, BoardSlot::Stomp, BoardSlot::Modulation,
-        BoardSlot::Delay, BoardSlot::Reverb, BoardSlot::Tap
+        BoardSlot::A, BoardSlot::B, BoardSlot::C, BoardSlot::D, BoardSlot::Reverb, BoardSlot::Tap,
+        BoardSlot::Function1, BoardSlot::Function2, BoardSlot::BankUp, BoardSlot::BankDown,
+        BoardSlot::Stomp, BoardSlot::Modulation, BoardSlot::Delay
     };
     const int columns = row.getWidth() >= 920 ? (int) std::size (slots) : 8;
     for (int i = 0; i < columns; ++i)
@@ -76,11 +69,11 @@ void FootswitchStrip::paint (juce::Graphics& g)
         g.setColour (Palette::panelLight);
         g.fillRoundedRectangle (box.toFloat(), 6.0f);
         g.setColour (i < 4 ? Palette::track (i) : Palette::textQuiet);
-        g.setFont (monoFont (11.0f));
+        g.setFont (monoFont (12.0f));
         g.drawFittedText (juce::String::fromUTF8 (boardSlotInfo (slot).label), text.removeFromTop (16),
                           juce::Justification::centred, 1);
         g.setColour (Palette::text);
-        g.setFont (uiFont (12.0f, true));
+        g.setFont (uiFont (14.0f, true));
         g.drawFittedText (description (slot, mode), text, juce::Justification::centred, 1);
     }
 }
@@ -91,6 +84,18 @@ void FootswitchStrip::resized()
     tuner.setBounds (row.removeFromRight (67));
     row.removeFromRight (5);
     board.setBounds (row.removeFromRight (67));
+}
+
+TrackInspector::TrackInspector (Engine& e, ProjectInfo& p) : engine (e), project (p)
+{
+    edit.setWantsKeyboardFocus (false);
+    edit.onClick = [this] { if (onEdit) onEdit(); };
+    addAndMakeVisible (edit);
+}
+
+void TrackInspector::resized()
+{
+    edit.setBounds (getLocalBounds().reduced (16, 14).withTrimmedTop (93).removeFromTop (35));
 }
 
 void TrackInspector::paint (juce::Graphics& g)
@@ -115,8 +120,9 @@ void TrackInspector::paint (juce::Graphics& g)
     g.drawFittedText ("Chain latency  " + juce::String (latency) + " samples", area.removeFromTop (21),
                       juce::Justification::centredLeft, 1);
 
-    area.removeFromTop (13);
-    auto card = area.removeFromTop (83);
+    area.removeFromTop (56);
+    const auto& effects = project.trackFx[(size_t) track];
+    auto card = area.removeFromTop (effects.empty() ? 76 : 30 * (int) effects.size() + 30);
     g.setColour (Palette::panelLight);
     g.fillRoundedRectangle (card.toFloat(), 8.0f);
     g.setColour (Palette::line);
@@ -124,10 +130,18 @@ void TrackInspector::paint (juce::Graphics& g)
     card.reduce (12, 10);
     g.setColour (Palette::text);
     g.setFont (uiFont (15.0f, true));
-    g.drawText (chain != nullptr ? "Input FX" : "No effects loaded", card.removeFromTop (25),
-                juce::Justification::centredLeft);
+    if (effects.empty())
+        g.drawText ("No effects loaded", card.removeFromTop (23), juce::Justification::centredLeft);
+    const auto* live = dynamic_cast<const MixerFxStack*> (chain);
+    for (int i = 0; i < (int) effects.size(); ++i)
+    {
+        const auto& stored = effects[(size_t) i];
+        const auto effect = live != nullptr ? live->readSlot (i).value_or (stored) : stored;
+        g.setColour (effect.bypassed ? Palette::textDim : Palette::text);
+        g.drawFittedText (fxTypeInfo (effect.type).name, card.removeFromTop (28), juce::Justification::centredLeft, 1);
+    }
     g.setColour (Palette::textDim);
-    g.setFont (uiFont (13.0f));
+    g.setFont (uiFont (14.0f));
     g.drawFittedText (engine.trackParams (track).printFx.load() ? "Print FX on" : "Print FX off", card,
                       juce::Justification::centredLeft, 1);
 }

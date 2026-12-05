@@ -62,10 +62,22 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | FbvPerformance | sample-accurate holds, independent LOOP and FX mappings, tuner input and monitor mute, mapping migration |
 | NoAllocationInCallback | guard self-check + 600-step randomised session |
 | Metronome | sample-accurate beat patterns and subdivisions, sparse multi-output routing, level smoothing, count-in |
+| MixerRouting | input trim, hardware and nested bus routing, sends, output faders, metering and no callback allocations |
+| MixerFxStack | zero-latency effect stacks, bypass, mix, live edits and allocation-free processing |
 | TunerPitch | bass and guitar pitch with overtones, silence and unpitched noise |
 | ProjectRoundTrip | project folder (JSON + 32-bit float WAV) and settings round trip |
 
 ## Run / first setup
+
+### Your first loop
+
+1. Click **Start Click**. On a learned FBV Shortboard in **LOOP** mode, press **REVERB**.
+2. Click an empty cell or **Record Loop** for the selected cell. On the FBV, press **A**, **B**, **C** or **D** for tracks 1–4 in the selected scene. New projects start in Tempo mode and queue recording for the next bar when the click is already running.
+3. Near the end of the last bar, click **Finish Loop** or press the same FBV switch again. The loop closes to the nearest whole bar and starts playing.
+
+Use the arrow below **4/4** for recording presets. For a count-in, choose **4/4 with One-Bar Count-In**, leave the transport stopped, and go straight to **Record Loop** or your FBV track switch. **Free Loop** lets the first take set the tempo and length.
+
+### Audio setup
 
 1. **Audio / Settings**: pick the device type (ASIO for a Focusrite), device, a
    64–128 sample buffer, and enable the input channels you use. The panel shows the
@@ -77,6 +89,8 @@ exactly when it arrived. Every `process()` call runs under a counting global
    the track header (mono or stereo pair).
 4. **Calibration offset**: if overdubs land slightly early or late against what you
    heard, nudge the calibration (ms) in Settings. Positive shifts recordings earlier.
+
+**Use Low-Latency Audio** in Audio Settings pairs the input and output on the same duplex interface and tries a 32- or 64-frame buffer. The driver round trip depends on the interface and sample rate. An existing recording session keeps its sample rate.
 
 ### FBV Shortboard MkII setup (MIDI learn)
 
@@ -105,15 +119,12 @@ on alternate stomps) works for press actions.
 | STOMP | Stop selected track | Drive on/off |
 | MODULATION | Stop all | Chorus on/off |
 | DELAY | Launch selected scene | Delay on/off |
-| REVERB | Metronome on/off | Reverb on/off |
+| REVERB | Start or mute the click | Reverb on/off |
 | TAP | Tap tempo. Hold to open the tuner. | Tap delay time. Hold to open the tuner. |
 | Expression pedal | Selected track volume or overdub feedback | Wah or volume |
 | Toe switch | Switch between volume and feedback | Switch between Wah and volume |
 
-FX presets, effects and pedal targets show a placeholder message until the FX
-engine is built. Use **Board** or **B** to see the physical layout, switch
-activity and pedal position. The board's mode preview leaves the real mode
-alone.
+In FX mode, **STOMP**, **MODULATION**, **DELAY**, and **REVERB** toggle the first matching effect in the monitored track's stack. Preset banks, tap delay and the FX pedal controls are reserved for later. Use **Board** or **B** to see the physical layout, switch activity and pedal position and preview either mode.
 
 Open **Tuner** from the toolbar or hold TAP. The tuner reads the monitored
 input before effects and fades down live monitoring while the loops keep
@@ -129,13 +140,21 @@ rescans for the FBV every two seconds and reopens it after a replug or sleep.
   import audio. Drag a clip to move it, **Alt**-drag to copy. Drop WAV/AIFF/FLAC/OGG
   files from the OS onto a cell to import (several files fill the following scenes).
 - Click a scene header to launch the scene; right-click to rename.
-- The yellow outline is the selected slot: what the feet (and keyboard) target.
-- Free mode (default): the first loop sets the master length and the tempo (auto or a
-  chosen bar count); later loops snap to multiples. Tempo mode: loops are whole bars.
+- The white outline marks the selected slot for the footswitch and keyboard. Each explicit record action targets its cell directly.
+- Tempo mode records whole bars. In Free mode, the first loop sets the master length
+  and the tempo, and later loops snap to multiples of the master.
+
+### Mixer and effects
+
+Open **Mixer** (F9) to choose each track's input, trim, output or group bus, and post-fader send. Group buses sum tracks and can feed another bus or a hardware output pair. Output strips and the master control the hardware mix. The click keeps its own destinations.
+
+Select a track, group bus, or output to edit its serial FX stack. Use **Edit FX Stack** on the performance screen to jump to the selected track. Add, reorder, bypass, and adjust each effect and its wet/dry mix. Track, bus, output settings, and their FX stacks save with the project.
+
+Overdub layers share their stack's playback level. Stacks feeding the same hardware mix share its loop playback level, while their faders set the relative balance. The click and live input monitor retain separate levels.
 
 ### Click and count-in
 
-Open **Click** in the transport to choose the time signature, accent pattern, click sound, and subdivisions.
+Click the time signature in the transport to choose the accent pattern, click sound, and subdivisions.
 Count-in uses the click even when the regular click is disabled. Send it to up to four mono or stereo
 destinations with separate levels. Scarlett 18i20 defaults to outputs 7/8, Scarlett 8i8 to 3/4, and other
 devices to 1/2 when available. Use **Audio / Settings** to enable the outputs you want to send to.
@@ -153,10 +172,11 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | ← → | previous / next scene |
 | Enter | launch selected scene |
 | B | show / hide the FBV board |
-| M | metronome on/off |
+| M | start or mute the click |
 | T | tap tempo |
 | E | expression pedal target (volume / feedback) |
 | P | transport play / stop |
+| F9 | open the mixer |
 | Delete | clear selected slot |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+O / Ctrl+N | save / save as / open / new project |
 
@@ -195,6 +215,8 @@ node ../MindSuite/tools/check-icons.mjs --root .
 ```
 
 ## Licences
+
+Open **About LoopMind** for notices from the built app, including JUCE, its bundled dependencies, and the fonts.
 
 JUCE 8 is dual-licensed (AGPLv3 or commercial) and the bundled Steinberg ASIO SDK is
 GPLv3, so a distributed Windows build with ASIO must use GPL-compatible terms (or a

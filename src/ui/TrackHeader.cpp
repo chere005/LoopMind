@@ -37,27 +37,33 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     {
         const auto id = output.getSelectedId();
         if (id <= 0) return;
-        engine.trackParams (track).outputChannel.store ((id - 1) * 2);
+        auto& params = engine.trackParams (track);
+        if (id <= kMixerOutputCount)
+        {
+            params.outputChannel.store ((id - 1) * 2);
+            params.outputBus.store (kMixerHardware);
+        }
+        else
+        {
+            params.outputBus.store (id - kMixerOutputCount - 1);
+        }
         if (onEdited) onEdited();
     };
     addAndMakeVisible (input);
     addAndMakeVisible (output);
 
-    styleToggle (arm, Palette::recording);
     styleToggle (monitor, Palette::accent);
     styleToggle (print, Palette::accent);
     styleToggle (mute, Palette::overdubbing);
     styleToggle (solo, Palette::stopped.darker (0.45f));
-    arm.setTooltip ("Armed tracks can record");
     monitor.setTooltip ("Software input monitoring through the track's FX (turn the interface's Direct Monitor off). Its level is the LIVE IN slider; this track's volume, mute and solo affect its loops only");
     print.setTooltip ("Print FX: record the processed (wet) signal. Off = record dry, play loops through the FX");
 
-    arm.onClick = [this] { engine.trackParams (track).arm.store (arm.getToggleState()); };
     monitor.onClick = [this] { engine.trackParams (track).monitor.store (monitor.getToggleState()); };
     print.onClick = [this] { engine.trackParams (track).printFx.store (print.getToggleState()); };
     mute.onClick = [this] { engine.trackParams (track).mute.store (mute.getToggleState()); };
     solo.onClick = [this] { engine.trackParams (track).solo.store (solo.getToggleState()); };
-    for (auto* b : { &arm, &monitor, &print, &mute, &solo })
+    for (auto* b : { &monitor, &print, &mute, &solo })
         addAndMakeVisible (b);
 
     volume.setRange (0.0, 1.0);
@@ -111,9 +117,18 @@ void TrackHeader::rebuildInputCombo()
 
 void TrackHeader::rebuildOutputCombo()
 {
+    busNames = project.busNames;
     output.clear (juce::dontSendNotification);
-    for (int i = 0; i + 1 < juce::jmax (2, outputNames.size()); i += 2)
-        output.addItem ("Out " + juce::String (i + 1) + "/" + juce::String (i + 2), i / 2 + 1);
+    const auto channels = juce::jlimit (2, kMaxDeviceChannels, outputNames.size());
+    for (int i = 0; i < channels; i += 2)
+    {
+        auto label = "Out " + juce::String (i + 1);
+        if (i + 1 < channels) label += "/" + juce::String (i + 2);
+        output.addItem (label, i / 2 + 1);
+    }
+    output.addSeparator();
+    for (int i = 0; i < kMixerBusCount; ++i)
+        output.addItem (busNames[(size_t) i], kMixerOutputCount + i + 1);
 }
 
 void TrackHeader::refresh()
@@ -127,11 +142,13 @@ void TrackHeader::refresh()
     const auto inId = tp.inputChannel.load() * 2 + (tp.stereoInput.load() ? 2 : 1);
     if (input.getSelectedId() != inId)
         input.setSelectedId (inId, juce::dontSendNotification);
-    const auto outId = tp.outputChannel.load() / 2 + 1;
+    if (busNames != project.busNames)
+        rebuildOutputCombo();
+    const auto bus = tp.outputBus.load();
+    const auto outId = bus == kMixerHardware ? tp.outputChannel.load() / 2 + 1 : kMixerOutputCount + bus + 1;
     if (output.getSelectedId() != outId)
         output.setSelectedId (outId, juce::dontSendNotification);
 
-    arm.setToggleState (tp.arm.load(), juce::dontSendNotification);
     monitor.setToggleState (tp.monitor.load(), juce::dontSendNotification);
     print.setToggleState (tp.printFx.load(), juce::dontSendNotification);
     mute.setToggleState (tp.mute.load(), juce::dontSendNotification);
@@ -173,8 +190,8 @@ void TrackHeader::resized()
     fxSummary.setBounds (r.removeFromTop (14));
 
     auto buttons = r.removeFromTop (22);
-    const auto cell = buttons.getWidth() / 5;
-    for (auto* button : { &monitor, &mute, &solo, &arm, &print })
+    const auto cell = buttons.getWidth() / 4;
+    for (auto* button : { &monitor, &mute, &solo, &print })
         button->setBounds (buttons.removeFromLeft (cell).reduced (1, 0));
 
     r.removeFromTop (2);

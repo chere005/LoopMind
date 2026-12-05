@@ -1,5 +1,6 @@
 #include "FbvBoard.h"
 #include "LoopMindLookAndFeel.h"
+#include "PerformanceLabels.h"
 
 namespace lm
 {
@@ -16,6 +17,49 @@ juce::Rectangle<int> place (juce::Rectangle<int> rect, BoardRect relative)
 juce::Colour modeColour (BoardMode mode)
 {
     return mode == BoardMode::Loop ? Palette::playing : Palette::overdubbing;
+}
+
+juce::Rectangle<int> verticalBand (juce::Rectangle<int> bounds, float start, float end)
+{
+    const auto top = juce::roundToInt ((float) bounds.getHeight() * start);
+    const auto bottom = juce::roundToInt ((float) bounds.getHeight() * end);
+    return bounds.withY (bounds.getY() + top).withHeight (bottom - top);
+}
+
+juce::String boardActionText (const Engine& engine, Target target, BoardMode mode, bool pedal)
+{
+    if (target.isContinuous())
+    {
+        if (pedal && target == Target::continuous (Continuous::Expression))
+            return engine.fbv().toeActive (mode) ? "Overdub feedback" : "Track volume";
+        if (pedal && target == Target::continuous (Continuous::FxExpression))
+            return engine.fbv().toeActive (mode) ? "Volume" : "Wah";
+        return targetName (target);
+    }
+
+    const auto& status = engine.transport();
+    const auto action = target.getAction();
+    if (action == Action::ToggleMetronome)
+        return clickCommandLabel (status);
+    if (action == Action::ToggleBoardMode)
+        return mode == BoardMode::Loop ? "Switch to FX" : "Switch to LOOP";
+
+    const auto scene = status.selectedScene.load();
+    if (action == Action::Cycle)
+        return loopCommandLabel (engine.slotStatus (status.selectedTrack.load(), scene));
+    if (action >= Action::CycleTrack1 && action <= Action::CycleTrack8)
+    {
+        const auto track = (int) action - (int) Action::CycleTrack1;
+        if (track < status.numTracks.load())
+            return loopCommandLabel (engine.slotStatus (track, scene));
+    }
+    return targetName (target);
+}
+
+float overlayScale (juce::Rectangle<int> bounds)
+{
+    return juce::jlimit (0.80f, 1.65f, std::min ((float) bounds.getWidth() / 1000.0f,
+                                              (float) bounds.getHeight() / 640.0f));
 }
 }
 
@@ -47,7 +91,13 @@ void FbvBoardDiagram::setHighlighted (BoardSlot slot)
 
 juce::Rectangle<int> FbvBoardDiagram::innerBounds() const
 {
-    return getLocalBounds().reduced (12, 12).withTrimmedBottom (24);
+    const auto bounds = getLocalBounds();
+    if (editing)
+        return bounds.reduced (12, 12).withTrimmedBottom (24);
+
+    const auto padding = juce::jlimit (12, 24, bounds.getWidth() / 74);
+    const auto footer = juce::jlimit (23, 39, bounds.getHeight() / 20);
+    return bounds.reduced (padding, 12).withTrimmedBottom (footer);
 }
 
 juce::Rectangle<int> FbvBoardDiagram::slotBounds (BoardSlot slot) const
@@ -84,21 +134,21 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
     auto display = place (innerBounds(), boardDisplayArea()).reduced (5, 3);
     g.setColour (modeColour (mode).withAlpha (0.13f));
     g.fillRoundedRectangle (display.toFloat(), 8.0f);
-    auto displayText = display.reduced (8, 5);
+    const auto displayText = display.reduced (8, 5);
     const auto live = engine.fbv().mode();
     const auto statusColour = modeColour (mode);
     g.setColour (statusColour);
-    g.setFont (monoFont (juce::jlimit (22.0f, 38.0f, (float) display.getHeight() / 3.0f)));
+    g.setFont (monoFont (juce::jlimit (24.0f, editing ? 42.0f : 78.0f, (float) display.getHeight() * 0.39f)));
     const auto isPreview = mode != live;
-    g.drawText (mode == BoardMode::Loop ? "LOOP" : "FX", isPreview ? displayText.removeFromTop (displayText.getHeight() * 2 / 3)
-                                                                 : displayText,
-                juce::Justification::centred);
+    g.drawFittedText (mode == BoardMode::Loop ? "LOOP" : "FX", isPreview ? verticalBand (displayText, 0.06f, 0.70f)
+                                                                      : displayText,
+                      juce::Justification::centred, 1);
     if (isPreview)
     {
         g.setColour (Palette::textDim);
-        g.setFont (uiFont (13.0f));
+        g.setFont (uiFont (juce::jlimit (13.0f, editing ? 16.0f : 24.0f, (float) display.getHeight() * 0.16f)));
         g.drawFittedText (live == BoardMode::Loop ? "Preview | board is in LOOP" : "Preview | board is in FX",
-                          displayText, juce::Justification::centredTop, 1);
+                          verticalBand (displayText, 0.70f, 0.94f), juce::Justification::centred, 1);
     }
 
     const auto now = juce::Time::getMillisecondCounterHiRes();
@@ -129,35 +179,38 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         bounds.reduce (6, 5);
         const auto switchTitle = juce::String (juce::CharPointer_UTF8 (info.label));
         g.setColour (Palette::text);
-        g.setFont (monoFont (juce::jlimit (12.0f, 18.0f, (float) bounds.getWidth() / 8.0f)));
-        g.drawFittedText (switchTitle, bounds.removeFromTop (editing ? 21 : 25),
-                          juce::Justification::centred, 1);
         if (editing)
+        {
+            g.setFont (monoFont (juce::jlimit (13.0f, 21.0f, (float) bounds.getWidth() / 7.8f)));
+            g.drawFittedText (switchTitle, bounds.removeFromTop (26), juce::Justification::centred, 1);
             continue;
+        }
 
+        const auto scale = std::min ((float) bounds.getWidth() / 128.0f, (float) bounds.getHeight() / 110.0f);
+        const bool hasFooter = hold != Action::Count || info.continuous || slot == BoardSlot::ToeSwitch;
+        g.setFont (monoFont (juce::jlimit (14.0f, 35.0f, 20.0f * scale)));
+        g.drawFittedText (switchTitle, verticalBand (bounds, hasFooter ? 0.08f : 0.16f, hasFooter ? 0.32f : 0.43f),
+                          juce::Justification::centred, 1);
         g.setColour (statusColour);
-        g.setFont (uiFont (15.0f, true));
-        auto actionBounds = bounds.removeFromTop (juce::jmin (33, bounds.getHeight() / 2));
-        auto actionLabel = juce::String (targetName (action));
-        if (showPedal && action == Target::continuous (Continuous::Expression))
-            actionLabel = engine.fbv().toeActive (mode) ? "Overdub feedback" : "Track volume";
-        else if (showPedal && action == Target::continuous (Continuous::FxExpression))
-            actionLabel = engine.fbv().toeActive (mode) ? "Volume" : "Wah";
-        g.drawFittedText (actionLabel, actionBounds, juce::Justification::centred, 2);
+        g.setFont (uiFont (juce::jlimit (17.0f, 44.0f, 26.0f * scale), true));
+        g.drawFittedText (boardActionText (engine, action, mode, showPedal),
+                          verticalBand (bounds, hasFooter ? 0.32f : 0.44f, hasFooter ? 0.70f : 0.84f),
+                          juce::Justification::centred, 2);
 
         g.setColour (Palette::textDim);
-        g.setFont (uiFont (13.0f));
+        g.setFont (uiFont (juce::jlimit (13.0f, 29.0f, 17.0f * scale), true));
+        const auto footer = verticalBand (bounds, 0.71f, 0.95f);
         if (hold != Action::Count)
         {
             const auto label = holdDisabled ? juce::String ("Hold unavailable")
-                                            : "Hold: " + juce::String (actionName (hold));
-            g.drawFittedText (label, bounds, juce::Justification::centred, 2);
+                                            : juce::String::fromUTF8 ("Hold · ") + actionName (hold);
+            g.drawFittedText (label, footer, juce::Justification::centred, 2);
         }
         else if (info.continuous)
         {
             const float position = engine.fbv().pedalPosition();
-            auto meter = bounds.reduced (4, 5).toFloat();
-            meter = meter.withSizeKeepingCentre (meter.getWidth(), juce::jmin (6.0f, meter.getHeight()));
+            auto meter = footer.toFloat().reduced (4.0f, 0.0f);
+            meter = meter.withSizeKeepingCentre (meter.getWidth(), juce::jmin (12.0f * scale, meter.getHeight()));
             g.setColour (Palette::line);
             g.fillRoundedRectangle (meter, 3.0f);
             g.setColour (statusColour);
@@ -166,13 +219,13 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         else if (slot == BoardSlot::ToeSwitch)
         {
             g.drawFittedText (engine.fbv().toeActive (live) ? "Toe on" : "Toe off",
-                              bounds, juce::Justification::centred, 1);
+                              footer, juce::Justification::centred, 1);
         }
     }
 
     g.setColour (Palette::textQuiet);
-    g.setFont (monoFont (12.0f));
-    g.drawText ("LINE 6  FBV SHORTBOARD MKII", getLocalBounds().reduced (14, 4).removeFromBottom (18),
+    g.setFont (monoFont (editing ? 12.0f : juce::jlimit (13.0f, 21.0f, (float) getWidth() / 65.0f)));
+    g.drawText ("LINE 6  FBV SHORTBOARD MKII", getLocalBounds().reduced (14, 4).removeFromBottom (editing ? 18 : 28),
                 juce::Justification::centredLeft);
 }
 
@@ -200,15 +253,19 @@ void FbvBoardOverlay::paint (juce::Graphics& g)
 
 void FbvBoardOverlay::resized()
 {
-    auto bounds = getLocalBounds().reduced (24, 18);
-    auto header = bounds.removeFromTop (46);
-    close.setBounds (header.removeFromRight (92).reduced (2, 5));
-    header.removeFromRight (12);
-    fx.setBounds (header.removeFromRight (72).reduced (2, 5));
-    loop.setBounds (header.removeFromRight (82).reduced (2, 5));
+    const auto scale = overlayScale (getLocalBounds());
+    const auto scaled = [scale] (int size) { return juce::roundToInt (scale * (float) size); };
+    heading.setFont (uiFont (30.0f * scale, true));
+    status.setFont (uiFont (17.0f * scale));
+    auto bounds = getLocalBounds().reduced (scaled (22), scaled (15));
+    auto header = bounds.removeFromTop (scaled (49));
+    close.setBounds (header.removeFromRight (scaled (92)).reduced (2, 5));
+    header.removeFromRight (scaled (12));
+    fx.setBounds (header.removeFromRight (scaled (72)).reduced (2, 5));
+    loop.setBounds (header.removeFromRight (scaled (82)).reduced (2, 5));
     heading.setBounds (header);
-    status.setBounds (bounds.removeFromTop (26));
-    bounds.removeFromTop (6);
+    status.setBounds (bounds.removeFromTop (scaled (27)));
+    bounds.removeFromTop (scaled (6));
     diagram.setBounds (bounds);
 }
 

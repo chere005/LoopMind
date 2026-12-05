@@ -11,10 +11,68 @@ ProjectInfo::ProjectInfo()
         trackNames[(size_t) t] = "Track " + juce::String (t + 1);
     for (int s = 0; s < kMaxScenes; ++s)
         sceneNames[(size_t) s] = "Scene " + juce::String (s + 1);
+    for (int i = 0; i < kMixerBusCount; ++i)
+        busNames[(size_t) i] = "Bus " + juce::String (i + 1);
+}
+
+void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index) const
+{
+    using GetChain = InputProcessor* (Engine::*) (int) const noexcept;
+    using SetChain = void (Engine::*) (int, std::unique_ptr<InputProcessor>);
+    const auto apply = [&] (const auto& stacks, GetChain get, SetChain set)
+    {
+        if (index < 0 || (size_t) index >= stacks.size())
+            return;
+        const auto& config = stacks[(size_t) index];
+        auto* chain = (engine.*get) (index);
+        if (config.empty() && chain == nullptr)
+            return;
+        if (auto* stack = dynamic_cast<MixerFxStack*> (chain); stack != nullptr && stack->updateConfig (config))
+            return;
+        (engine.*set) (index, config.empty() ? nullptr : std::make_unique<MixerFxStack> (config));
+    };
+
+    switch (kind)
+    {
+        case MixerStripKind::Track:  apply (trackFx, &Engine::getTrackChain, &Engine::setTrackChain); break;
+        case MixerStripKind::Bus:    apply (busFx, &Engine::getBusChain, &Engine::setBusChain); break;
+        case MixerStripKind::Output: apply (outputFx, &Engine::getOutputChain, &Engine::setOutputChain); break;
+        case MixerStripKind::Master: break;
+    }
 }
 
 namespace ProjectIO
 {
+void resetMixer (Engine& engine)
+{
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        auto& track = engine.trackParams (t);
+        track.inputTrim.store (1.0f);
+        track.outputBus.store (kMixerHardware);
+        track.sendBus.store (kMixerHardware);
+        track.sendLevel.store (0.5f);
+        if (engine.getTrackChain (t) != nullptr) engine.setTrackChain (t, nullptr);
+    }
+    for (int i = 0; i < kMixerBusCount; ++i)
+    {
+        auto& bus = engine.busParams (i);
+        bus.volume.store (1.0f);
+        bus.mute.store (false);
+        bus.outputChannel.store (0);
+        engine.setBusOutputBus (i, kMixerHardware);
+        if (engine.getBusChain (i) != nullptr) engine.setBusChain (i, nullptr);
+    }
+    for (int i = 0; i < kMixerOutputCount; ++i)
+    {
+        auto& output = engine.outputParams (i);
+        output.volume.store (1.0f);
+        output.mute.store (false);
+        if (engine.getOutputChain (i) != nullptr) engine.setOutputChain (i, nullptr);
+    }
+    engine.setMasterVolume (1.0f);
+}
+
 static juce::String clipFileName (int t, int s, const juce::String& stamp)
 {
     return "t" + juce::String (t + 1) + "_s" + juce::String (s + 1) + "_" + stamp + ".wav";
@@ -205,6 +263,62 @@ int64_t rescaledLength (int64_t length, double exactLength, int64_t oldMaster, i
     return len;
 }
 
+static juce::var fxStackToVar (const FxStackConfig& stack, const InputProcessor* processor)
+{
+    const auto* live = dynamic_cast<const MixerFxStack*> (processor);
+    juce::Array<juce::var> effects;
+    for (int i = 0; i < (int) stack.size(); ++i)
+    {
+        const auto& saved = stack[(size_t) i];
+        const auto slot = live != nullptr ? live->readSlot (i).value_or (saved) : saved;
+        const auto& spec = fxTypeInfo (slot.type);
+        auto* object = new juce::DynamicObject();
+        object->setProperty ("type", spec.id);
+        object->setProperty ("bypass", slot.bypassed);
+        object->setProperty ("mix", slot.mix);
+        juce::Array<juce::var> values;
+        for (int p = 0; p < spec.numParameters; ++p)
+            values.add (slot.values[(size_t) p]);
+        object->setProperty ("values", values);
+        effects.add (juce::var (object));
+    }
+    return juce::var (effects);
+}
+
+static float mixerValue (const juce::var& value, float fallback, float minimum, float maximum)
+{
+    if (! value.isInt() && ! value.isInt64() && ! value.isDouble())
+        return fallback;
+    const auto numeric = (double) value;
+    return std::isfinite (numeric) ? (float) std::clamp (numeric, (double) minimum, (double) maximum) : fallback;
+}
+
+static FxStackConfig fxStackFromVar (const juce::var& value)
+{
+    FxStackConfig stack;
+    if (const auto* effects = value.getArray())
+        for (const auto& effect : *effects)
+        {
+            const auto type = fxTypeFromId (effect.getProperty ("type", "").toString().toStdString());
+            if (! type || stack.size() >= kMaxFxSlots)
+                continue;
+            auto slot = defaultFxSlot (*type);
+            const auto& spec = fxTypeInfo (*type);
+            slot.bypassed = (bool) effect.getProperty ("bypass", false);
+            slot.mix = mixerValue (effect.getProperty ("mix", {}), slot.mix, 0.0f, 1.0f);
+            const auto parameterValues = effect.getProperty ("values", {});
+            if (const auto* values = parameterValues.getArray())
+                for (int i = 0; i < spec.numParameters && i < values->size(); ++i)
+                {
+                    const auto& parameter = spec.parameters[(size_t) i];
+                    auto& setting = slot.values[(size_t) i];
+                    setting = mixerValue (values->getReference (i), setting, parameter.minimum, parameter.maximum);
+                }
+            stack.push_back (slot);
+        }
+    return stack;
+}
+
 static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
 {
     const auto& tp = e.trackParams (t);
@@ -216,11 +330,55 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     o->setProperty ("solo", tp.solo.load());
     o->setProperty ("monitor", tp.monitor.load());
     o->setProperty ("printFx", tp.printFx.load());
-    o->setProperty ("arm", tp.arm.load());
     o->setProperty ("inputChannel", tp.inputChannel.load());
     o->setProperty ("stereoInput", tp.stereoInput.load());
     o->setProperty ("outputChannel", tp.outputChannel.load());
+    o->setProperty ("inputTrim", tp.inputTrim.load());
+    o->setProperty ("outputBus", tp.outputBus.load());
+    o->setProperty ("sendBus", tp.sendBus.load());
+    o->setProperty ("sendLevel", tp.sendLevel.load());
+    if (! info.trackFx[(size_t) t].empty())
+        o->setProperty ("fx", fxStackToVar (info.trackFx[(size_t) t], e.getTrackChain (t)));
     return juce::var (o);
+}
+
+static juce::var mixerToVar (const Engine& engine, const ProjectInfo& info)
+{
+    auto* mixer = new juce::DynamicObject();
+    mixer->setProperty ("masterVolume", engine.getMasterVolume());
+    juce::Array<juce::var> buses, outputs;
+    for (int i = 0; i < kMixerBusCount; ++i)
+    {
+        const auto& params = engine.busParams (i);
+        auto* bus = new juce::DynamicObject();
+        bus->setProperty ("name", info.busNames[(size_t) i]);
+        bus->setProperty ("volume", params.volume.load());
+        bus->setProperty ("mute", params.mute.load());
+        bus->setProperty ("outputChannel", params.outputChannel.load());
+        bus->setProperty ("outputBus", engine.getBusOutputBus (i));
+        if (! info.busFx[(size_t) i].empty())
+            bus->setProperty ("fx", fxStackToVar (info.busFx[(size_t) i], engine.getBusChain (i)));
+        buses.add (juce::var (bus));
+    }
+    for (int i = 0; i < kMixerOutputCount; ++i)
+    {
+        const auto& params = engine.outputParams (i);
+        const auto volume = params.volume.load();
+        const bool mute = params.mute.load();
+        const auto& fx = info.outputFx[(size_t) i];
+        if (std::abs (volume - 1.0f) < 1.0e-6f && ! mute && fx.empty())
+            continue;
+        auto* output = new juce::DynamicObject();
+        output->setProperty ("pair", i);
+        output->setProperty ("volume", volume);
+        output->setProperty ("mute", mute);
+        if (! fx.empty())
+            output->setProperty ("fx", fxStackToVar (fx, engine.getOutputChain (i)));
+        outputs.add (juce::var (output));
+    }
+    mixer->setProperty ("buses", buses);
+    mixer->setProperty ("outputs", outputs);
+    return juce::var (mixer);
 }
 
 static juce::StringArray referencedFiles (const juce::File& projectFile)
@@ -372,6 +530,7 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
     root->setProperty ("tracks", trackList);
     root->setProperty ("scenes", sceneList);
     root->setProperty ("clips", clipList);
+    root->setProperty ("mixer", mixerToVar (engine, info));
 
     // 3. JSON via a temporary file, swapped in only when fully written
     {
@@ -420,6 +579,45 @@ static void postSimple (Engine& e, Command::Type type, int64_t i64 = 0, double v
     e.post (c);
 }
 
+static int readBus (const juce::var& value)
+{
+    const auto bus = (int) value;
+    return bus >= 0 && bus < kMixerBusCount ? bus : kMixerHardware;
+}
+
+static void loadMixer (Engine& engine, ProjectInfo& info, const juce::var& mixer)
+{
+    engine.setMasterVolume (mixerValue (mixer.getProperty ("masterVolume", {}), 1.0f, 0.0f, 1.0f));
+    const auto busValues = mixer.getProperty ("buses", {});
+    if (const auto* buses = busValues.getArray())
+        for (int i = 0; i < kMixerBusCount && i < buses->size(); ++i)
+        {
+            const auto& value = buses->getReference (i);
+            auto& params = engine.busParams (i);
+            auto& name = info.busNames[(size_t) i];
+            name = value.getProperty ("name", name).toString();
+            params.volume.store (mixerValue (value.getProperty ("volume", {}), 1.0f, 0.0f, 2.0f));
+            params.mute.store ((bool) value.getProperty ("mute", false));
+            params.outputChannel.store (juce::jlimit (0, kMaxDeviceChannels - 1, (int) value.getProperty ("outputChannel", 0)));
+            engine.setBusOutputBus (i, readBus (value.getProperty ("outputBus", kMixerHardware)));
+            info.busFx[(size_t) i] = fxStackFromVar (value.getProperty ("fx", {}));
+            info.applyFxStack (engine, MixerStripKind::Bus, i);
+        }
+    const auto outputValues = mixer.getProperty ("outputs", {});
+    if (const auto* outputs = outputValues.getArray())
+        for (const auto& value : *outputs)
+        {
+            const auto i = (int) value.getProperty ("pair", -1);
+            if (i < 0 || i >= kMixerOutputCount)
+                continue;
+            auto& params = engine.outputParams (i);
+            params.volume.store (mixerValue (value.getProperty ("volume", {}), 1.0f, 0.0f, 2.0f));
+            params.mute.store ((bool) value.getProperty ("mute", false));
+            info.outputFx[(size_t) i] = fxStackFromVar (value.getProperty ("fx", {}));
+            info.applyFxStack (engine, MixerStripKind::Output, i);
+        }
+}
+
 bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error)
 {
     const auto file = folder.getChildFile (kProjectFileName);
@@ -450,6 +648,8 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
 
     info = ProjectInfo();
     info.folder = folder;
+    resetMixer (engine);
+    loadMixer (engine, info, root.getProperty ("mixer", {}));
 
     if (const auto* tracks = root.getProperty ("tracks", {}).getArray())
     {
@@ -464,10 +664,15 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             tp.solo.store ((bool) v.getProperty ("solo", false));
             tp.monitor.store ((bool) v.getProperty ("monitor", true));
             tp.printFx.store ((bool) v.getProperty ("printFx", true));
-            tp.arm.store ((bool) v.getProperty ("arm", true));
             tp.inputChannel.store ((int) v.getProperty ("inputChannel", t));
             tp.stereoInput.store ((bool) v.getProperty ("stereoInput", false));
             tp.outputChannel.store ((int) v.getProperty ("outputChannel", 0));
+            tp.inputTrim.store (mixerValue (v.getProperty ("inputTrim", {}), 1.0f, 0.0f, 4.0f));
+            tp.outputBus.store (readBus (v.getProperty ("outputBus", kMixerHardware)));
+            tp.sendBus.store (readBus (v.getProperty ("sendBus", kMixerHardware)));
+            tp.sendLevel.store (mixerValue (v.getProperty ("sendLevel", {}), 0.5f, 0.0f, 1.0f));
+            info.trackFx[(size_t) t] = fxStackFromVar (v.getProperty ("fx", {}));
+            info.applyFxStack (engine, MixerStripKind::Track, t);
         }
     }
 

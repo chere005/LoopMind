@@ -39,7 +39,7 @@ public:
     SlotEditor (Engine& e, BoardSlot s, std::function<void()> changed)
         : engine (e), slot (s), onChanged (std::move (changed))
     {
-        binding.setFont (uiFont (13.0f));
+        binding.setFont (uiFont (14.0f));
         binding.setJustificationType (juce::Justification::centred);
         addAndMakeVisible (binding);
 
@@ -129,15 +129,19 @@ public:
     void resized() override
     {
         auto r = getLocalBounds().reduced (9, 7);
-        r.removeFromTop (21); // physical switch label, drawn by the shared board
-        binding.setBounds (r.removeFromTop (17));
-        r.removeFromTop (2);
+        r.removeFromTop (27); // physical switch label, drawn by the shared board
+        binding.setBounds (r.removeFromTop (19));
+        r.removeFromTop (3);
 
-        const auto controlHeight = juce::jlimit (10, 25, (r.getHeight() - 4) / 3);
+        const auto rows = hold.isVisible() ? 3 : 2;
+        const auto controlHeight = juce::jlimit (12, 31, (r.getHeight() - 3 * (rows - 1)) / rows);
         target.setBounds (r.removeFromTop (controlHeight));
-        r.removeFromTop (2);
-        hold.setBounds (r.removeFromTop (controlHeight));
-        r.removeFromTop (2);
+        if (hold.isVisible())
+        {
+            r.removeFromTop (3);
+            hold.setBounds (r.removeFromTop (controlHeight));
+        }
+        r.removeFromTop (3);
         auto input = r.removeFromTop (controlHeight);
         learn.setBounds (input.removeFromRight (trigger.isVisible() ? input.getWidth() / 2 : input.getWidth()));
         trigger.setBounds (input.withTrimmedRight (2));
@@ -194,11 +198,11 @@ public:
         addAndMakeVisible (wizardButton);
         addAndMakeVisible (clearButton);
 
-        prompt.setFont (juce::Font (juce::FontOptions (26.0f, juce::Font::bold)));
+        prompt.setFont (uiFont (27.0f, true));
         prompt.setColour (juce::Label::textColourId, Palette::selected);
         prompt.setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (prompt);
-        info.setFont (juce::Font (juce::FontOptions (14.0f)));
+        info.setFont (uiFont (15.0f));
         info.setColour (juce::Label::textColourId, Palette::textDim);
         info.setJustificationType (juce::Justification::topLeft);
         addAndMakeVisible (info);

@@ -109,7 +109,7 @@ inline const char* actionName (Action a)
         case Action::PrevScene:       return "Select previous scene";
         case Action::NextScene:       return "Select next scene";
         case Action::LaunchScene:     return "Launch selected scene";
-        case Action::ToggleMetronome: return "Metronome on/off";
+        case Action::ToggleMetronome: return "Start / mute click";
         case Action::TapTempo:        return "Tap tempo";
         case Action::ClearSlot:       return "Clear selected slot";
         case Action::CycleTrack1:     return "Cycle track 1";

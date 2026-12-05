@@ -1,6 +1,7 @@
 #include "MainComponent.h"
 #include "MidiLearnPanel.h"
 #include "MetronomePanel.h"
+#include "MixerPanel.h"
 #include "LoopMindAssets.h"
 #include "SettingsPanel.h"
 
@@ -16,10 +17,9 @@ public:
         mark = juce::Drawable::createFromImageData (LoopMindAssets::logo_svg, LoopMindAssets::logo_svgSize);
         licenses.setMultiLine (true);
         licenses.setReadOnly (true);
-        licenses.setFont (monoFont (12.0f));
-        const auto inter = juce::String::fromUTF8 (LoopMindAssets::InterOFL_txt, LoopMindAssets::InterOFL_txtSize);
-        const auto mono = juce::String::fromUTF8 (LoopMindAssets::JetBrainsMonoOFL_txt, LoopMindAssets::JetBrainsMonoOFL_txtSize);
-        licenses.setText (inter + "\n\n" + mono, false);
+        licenses.setFont (uiFont (15.0f));
+        licenses.setText (juce::String::fromUTF8 (LoopMindAssets::ThirdPartyNotices_txt,
+                                                 LoopMindAssets::ThirdPartyNotices_txtSize), false);
         addAndMakeVisible (licenses);
     }
 
@@ -37,7 +37,7 @@ public:
         g.setFont (monoFont (13.0f));
         g.drawText (JUCE_APPLICATION_VERSION_STRING, heading, juce::Justification::centredLeft);
         g.setFont (uiFont (14.0f, true));
-        g.drawText ("Font licenses", 20, 83, getWidth() - 40, 24, juce::Justification::centredLeft);
+        g.drawText ("Third-party notices", 20, 83, getWidth() - 40, 24, juce::Justification::centredLeft);
     }
 
     void resized() override { licenses.setBounds (getLocalBounds().reduced (20).withTrimmedTop (90)); }
@@ -66,6 +66,9 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         c.type = Command::Type::SetFeedback;
         c.value = settings.feedback;
         engine.post (c);
+        c.type = Command::Type::SetMode;
+        c.i64 = (int) LoopMode::Tempo;
+        engine.post (c);
     }
 
     transportBar.onNew = [this] { newProject(); };
@@ -73,6 +76,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     transportBar.onSave = [this] { saveProject (false); };
     transportBar.onSettings = [this] { showSettings(); };
     transportBar.onMidi = [this] { showMidiPanel(); };
+    transportBar.onMixer = [this] { showMixer(); };
     transportBar.onMetronome = [this] { showMetronome(); };
     transportBar.onAbout = [this] { showAbout(); };
     transportBar.onInputMonitorLevelChanged = [this] (float v) { settings.inputMonitorLevel = v; };
@@ -83,6 +87,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     gridViewport.setScrollBarsShown (true, true);
     addAndMakeVisible (gridViewport);
     addAndMakeVisible (inspector);
+    inspector.onEdit = [this] { showMixer (true); };
 
     footswitches.onBoard = [this] { toggleBoard(); };
     footswitches.onTuner = [this]
@@ -118,6 +123,7 @@ MainComponent::~MainComponent()
     if (settingsWindow != nullptr) delete settingsWindow.getComponent();
     if (midiWindow != nullptr) delete midiWindow.getComponent();
     if (metronomeWindow != nullptr) delete metronomeWindow.getComponent();
+    if (mixerWindow != nullptr) delete mixerWindow.getComponent();
     deviceManager.removeChangeListener (this);
     deviceManager.removeAudioCallback (this);
     deviceManager.closeAudioDevice();
@@ -168,20 +174,8 @@ void MainComponent::chooseDefaultDevice()
     }
    #endif
 
-    // small buffers by default (64-128 samples)
-    if (auto* device = deviceManager.getCurrentAudioDevice())
-    {
-        auto setup = deviceManager.getAudioDeviceSetup();
-        int best = 0;
-        for (auto size : device->getAvailableBufferSizes())
-            if (size >= 64 && size <= 128)
-                best = size;   // largest of the low-latency sizes = 128 when available
-        if (best > 0 && setup.bufferSize != best)
-        {
-            setup.bufferSize = best;
-            deviceManager.setAudioDeviceSetup (setup, true);
-        }
-    }
+    if (auto error = SettingsPanel::configureLowLatency (deviceManager, 0.0, true); error.isNotEmpty())
+        showError (error);
 }
 
 void MainComponent::updateChannelNames()
@@ -235,16 +229,6 @@ void MainComponent::audioDeviceIOCallbackWithContext (const float* const* inputs
                                                       float* const* outputs, int numOutputs, int numSamples,
                                                       const juce::AudioIODeviceCallbackContext&)
 {
-    const auto track = engine.transport().selectedTrack.load();
-    const auto input = engine.trackParams (track).inputChannel.load();
-    const auto channel = input >= 0 && input < kMaxDeviceChannels ? meterInputMap[(size_t) input] : -1;
-    if (channel >= 0 && channel < numInputs && inputs[channel] != nullptr)
-    {
-        const auto peaks = juce::FloatVectorOperations::findMinAndMax (inputs[channel], numSamples);
-        const auto peak = juce::jmax (-peaks.getStart(), peaks.getEnd());
-        auto previous = inputPeak.load (std::memory_order_relaxed);
-        while (peak > previous && ! inputPeak.compare_exchange_weak (previous, peak, std::memory_order_relaxed)) {}
-    }
     engine.process (inputs, numInputs, outputs, numOutputs, numSamples);
 }
 
@@ -279,10 +263,6 @@ void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
         rateChangeBlock = engine.transport().blocksProcessed.load();
     }
     engine.setChannelMaps (ins, outs);
-    meterInputMap.fill (-1);
-    for (size_t i = 0; i < ins.size(); ++i)
-        if (ins[i] < kMaxDeviceChannels)
-            meterInputMap[(size_t) ins[i]] = (int) i;
 
     Command c;
     c.type = Command::Type::SetDeviceLatency;
@@ -304,8 +284,8 @@ juce::String MainComponent::latencyShort() const
         return "No audio device";
     const auto sr = d->getCurrentSampleRate();
     const auto rt = (d->getInputLatencyInSamples() + d->getOutputLatencyInSamples()) * 1000.0 / sr;
-    return d->getName() + "  " + juce::String (d->getCurrentBufferSizeSamples()) + " @ "
-           + juce::String (sr / 1000.0, 1) + " kHz  round trip " + juce::String (rt, 1) + " ms";
+    return juce::String (rt, 1) + " ms driver round trip  " + d->getName() + "  "
+           + juce::String (d->getCurrentBufferSizeSamples()) + " @ " + juce::String (sr / 1000.0, 1) + " kHz";
 }
 
 void MainComponent::convertClipsAfterRateChange()
@@ -345,7 +325,7 @@ void MainComponent::timerCallback()
     }
     if (const auto count = engine.fbv().fxRequests(); count != fxRequests)
     {
-        showError ("FX not built yet");
+        showError ("FBV action unavailable for this FX stack");
         latencyText = statusMessage;
         fxRequests = count;
     }
@@ -356,9 +336,10 @@ void MainComponent::timerCallback()
         if (tunerActive) tuner.toFront (false);
     }
 
+    const auto& input = engine.trackParams (engine.transport().selectedTrack.load()).inputMeter;
     transportBar.refresh (deviceManager.getCpuUsage(), latencyText, midiRouter.getSummary(),
                           ! midiRouter.isAnyWantedDisconnected() && ! midiRouter.getWantedNames().isEmpty(),
-                          inputPeak.exchange (0.0f));
+                          juce::jmax (input.peakLeft.load(), input.peakRight.load()));
     if (gridTracks != engine.transport().numTracks.load() || gridScenes != engine.transport().numScenes.load())
         layoutGrid();
     grid.refresh();
@@ -397,6 +378,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
     if (code == juce::KeyPress::escapeKey && tuner.isVisible()) { postAction (Action::DismissTuner); return true; }
     if (code == juce::KeyPress::escapeKey && board.isVisible()) { board.setVisible (false); return true; }
+    if (code == juce::KeyPress::F9Key) { showMixer(); return true; }
     if (ch == 'B') { toggleBoard(); return true; }
     if (code == juce::KeyPress::spaceKey)       { postAction (Action::Cycle); return true; }
     if (code == juce::KeyPress::escapeKey)      { postAction (Action::StopAll); return true; }
@@ -519,6 +501,36 @@ void MainComponent::showMetronome()
     metronomeWindow = options.launchAsync();
 }
 
+void MainComponent::showMixer (bool selectTrack)
+{
+    const auto selected = engine.transport().selectedTrack.load();
+    if (mixerWindow != nullptr)
+    {
+        if (selectTrack)
+            static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (MixerStripKind::Track, selected);
+        mixerWindow->toFront (true);
+        return;
+    }
+
+    auto* panel = new MixerPanel (engine, project, deviceManager);
+    panel->selectStrip (MixerStripKind::Track, selected);
+    panel->onEdited = [this] { mixerEdited = true; };
+    panel->onStackChanged = [this] (MixerStripKind kind, int index)
+    {
+        project.applyFxStack (engine, kind, index);
+        mixerEdited = true;
+    };
+
+    juce::DialogWindow::LaunchOptions options;
+    options.content.setOwned (panel);
+    options.dialogTitle = "LoopMind Mixer";
+    options.dialogBackgroundColour = Palette::background;
+    options.escapeKeyTriggersCloseButton = true;
+    options.useNativeTitleBar = true;
+    options.resizable = true;
+    mixerWindow = options.launchAsync();
+}
+
 void MainComponent::showAbout()
 {
     auto* panel = new AboutPanel();
@@ -546,6 +558,15 @@ void MainComponent::toggleBoard()
 
 juce::Image MainComponent::snapshotPanel (const juce::String& which)
 {
+    if (which == "first-loop")
+    {
+        Command clear;
+        clear.type = Command::Type::ResetAll;
+        engine.post (clear);
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        timerCallback();
+        return createComponentSnapshot (getLocalBounds());
+    }
     if (which == "board" || which == "tuner")
     {
         auto& overlay = which == "board" ? static_cast<juce::Component&> (board)
@@ -557,6 +578,13 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
     std::unique_ptr<juce::Component> panel;
     if (which == "midi")
         panel = std::make_unique<MidiLearnPanel> (engine);
+    else if (which == "mixer")
+    {
+        auto preview = std::make_unique<MixerPanel> (engine, project, deviceManager);
+        preview->setChannelNames ({ "Guitar Hi-Z", "Room microphone" }, { "Main left", "Main right", "Phones left", "Phones right" });
+        preview->selectStrip (MixerStripKind::Track, 0);
+        panel = std::move (preview);
+    }
     else if (which == "metronome")
         panel = std::make_unique<MetronomePanel> (engine, deviceManager);
     else if (which == "about")
@@ -603,11 +631,16 @@ void MainComponent::prepareSnapshotDemo()
     project.clipNames[0][0] = "Fingerpicked guitar";
     project.clipNames[1][0] = "Low bass";
     project.clipNames[0][1] = "Long name for the verse guitar take";
+    project.trackFx[0] = { defaultFxSlot (FxType::HighPass), defaultFxSlot (FxType::Chorus), defaultFxSlot (FxType::Delay) };
+    project.applyFxStack (engine, MixerStripKind::Track, 0);
+    project.busNames[0] = "Guitar and bass group";
+    engine.trackParams (0).outputBus.store (0);
+    engine.trackParams (1).outputBus.store (0);
 
     engine.postAction (Action::LaunchScene);
     for (int i = 0; i < 103; ++i)
         engine.process (nullptr, 0, nullptr, 0, 128);
-    inputPeak.store (0.3f);
+    engine.trackParams (0).inputMeter.peakLeft.store (0.3f);
     timerCallback();
 }
 
@@ -638,7 +671,15 @@ void MainComponent::newProject()
         c.track = 4;
         c.scene = 8;
         engine.post (c);
+        c.type = Command::Type::SetRecordingPreset;
+        c.track = (int) LoopMode::Tempo;
+        c.scene = 0;
+        c.i64 = 4;
+        c.channels = 4;
+        engine.post (c);
+        ProjectIO::resetMixer (engine);
         project = ProjectInfo();
+        mixerEdited = false;
     };
 
     bool anyClip = false;
@@ -646,14 +687,14 @@ void MainComponent::newProject()
         for (int s = 0; s < kMaxScenes; ++s)
             anyClip = anyClip || engine.slotStatus (t, s).getState() != ClipState::Empty;
 
-    if (! anyClip)
+    if (! anyClip && ! mixerEdited)
     {
         reset();
         return;
     }
 
     juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "New project",
-                                        "Discard all clips in the current project?", "Discard", "Cancel", this,
+                                        "Discard the current session's loops and mixer settings?", "Discard", "Cancel", this,
                                         juce::ModalCallbackFunction::create ([reset] (int r) { if (r == 1) reset(); }));
 }
 
@@ -673,6 +714,7 @@ void MainComponent::openProject()
             showError ("Open: " + err);
         else
         {
+            mixerEdited = false;
             for (int i = 0; i < kMetronomeRouteCount; ++i)
                 engine.postMetronomeRoute (i, settings.metronomeRoutes[(size_t) i]);
             showError ("Opened " + f.getParentDirectory().getFileName());
@@ -694,7 +736,10 @@ void MainComponent::saveProject (bool saveAs)
         if (! ProjectIO::save (engine, project, project.folder, err))
             showError ("Save: " + err);
         else
+        {
+            mixerEdited = false;
             showError ("Saved " + project.folder.getFullPathName());
+        }
         return;
     }
 
@@ -716,6 +761,7 @@ void MainComponent::saveProject (bool saveAs)
             return;
         }
         project.folder = folder;   // clips that failed to load were copied along and stay listed
+        mixerEdited = false;
         showError ("Saved " + folder.getFullPathName());
         saveSettings();
     });

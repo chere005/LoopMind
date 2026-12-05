@@ -24,6 +24,40 @@ public:
 
     void runTest() override
     {
+        beginTest ("REVERB starts the click and A records and finishes the first tempo loop");
+        {
+            Rig rig (1000, 4);
+            auto& engine = *rig.engine;
+            bindBoard (engine, BoardSlot::Reverb, 25);
+            bindBoard (engine, BoardSlot::A, 20);
+            Command preset;
+            preset.type = Command::Type::SetRecordingPreset;
+            preset.track = (int) LoopMode::Tempo;
+            preset.i64 = 4;
+            preset.channels = 4;
+            engine.post (preset);
+
+            ccAt (rig, 25, 127);
+            expect (engine.transport().running.load());
+            expect (engine.transport().metronomeOn.load());
+            ccAt (rig, 25, 0);
+            rig.run (498);
+            ccAt (rig, 20, 127);
+            expect (rig.state (0, 0) == ClipState::ArmedRecord);
+            ccAt (rig, 20, 0);
+            rig.run (2001 - rig.clock);
+            expect (rig.state (0, 0) == ClipState::Recording);
+            rig.run (3900 - rig.clock);
+            ccAt (rig, 20, 127);
+            rig.run (4001 - rig.clock);
+            expect (rig.state (0, 0) == ClipState::Playing);
+            expectEquals ((int) rig.length (0, 0), 2000);
+            ccAt (rig, 25, 127);
+            expect (! engine.transport().metronomeOn.load());
+            expect (engine.transport().running.load());
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
         beginTest ("momentary press fires at the edge and its hold clears the original scene at 600 ms");
         {
             Rig rig (1000, 4);

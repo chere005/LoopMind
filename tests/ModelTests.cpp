@@ -48,12 +48,30 @@ public:
             tp.stereoInput.store (true);
             tp.printFx.store (false);
             tp.monitor.store (false);
+            tp.inputTrim.store (1.5f);
+            tp.outputBus.store (2);
+            tp.sendBus.store (3);
+            tp.sendLevel.store (0.25f);
+            expect (r.engine->setBusOutputBus (2, 3));
+            r.engine->busParams (2).volume.store (0.8f);
+            r.engine->busParams (3).outputChannel.store (2);
+            r.engine->outputParams (1).mute.store (true);
+            r.engine->setMasterVolume (0.9f);
             r.run (64);
             expect (r.state (1, 2) == ClipState::Stopped);
 
             info.trackNames[1] = "Guitar";
             info.sceneNames[2] = "Chorus";
             info.clipNames[1][2] = "riff";
+            info.busNames[2] = "Guitar group";
+            info.trackFx[1] = { defaultFxSlot (FxType::Drive), defaultFxSlot (FxType::Delay) };
+            info.trackFx[1][0].bypassed = true;
+            info.trackFx[1][1].mix = 0.33f;
+            info.busFx[2] = { defaultFxSlot (FxType::HighPass) };
+            info.outputFx[1] = { defaultFxSlot (FxType::Gain) };
+            info.applyFxStack (*r.engine, MixerStripKind::Track, 1);
+            info.applyFxStack (*r.engine, MixerStripKind::Bus, 2);
+            info.applyFxStack (*r.engine, MixerStripKind::Output, 1);
 
             juce::String error;
             expect (ProjectIO::save (*r.engine, info, folder, error), error);
@@ -106,10 +124,31 @@ public:
             expect (tp.stereoInput.load());
             expect (! tp.printFx.load());
             expect (! tp.monitor.load());
+            expectEquals (tp.inputTrim.load(), 1.5f);
+            expectEquals (tp.outputBus.load(), 2);
+            expectEquals (tp.sendBus.load(), 3);
+            expectEquals (tp.sendLevel.load(), 0.25f);
+            expectEquals (loaded.busNames[2], juce::String ("Guitar group"));
+            expectEquals (r.engine->getBusOutputBus (2), 3);
+            expectWithinAbsoluteError (r.engine->busParams (2).volume.load(), 0.8f, 1.0e-6f);
+            expectEquals (r.engine->busParams (3).outputChannel.load(), 2);
+            expect (r.engine->outputParams (1).mute.load());
+            expectWithinAbsoluteError (r.engine->getMasterVolume(), 0.9f, 1.0e-6f);
+            expectEquals ((int) loaded.trackFx[1].size(), 2);
+            if (loaded.trackFx[1].size() == 2)
+            {
+                expect (loaded.trackFx[1][0].type == FxType::Drive);
+                expect (loaded.trackFx[1][0].bypassed);
+                expect (loaded.trackFx[1][1].type == FxType::Delay);
+                expectWithinAbsoluteError (loaded.trackFx[1][1].mix, 0.33f, 1.0e-6f);
+            }
+            expect (dynamic_cast<MixerFxStack*> (r.engine->getTrackChain (1)) != nullptr);
+            expect (dynamic_cast<MixerFxStack*> (r.engine->getBusChain (2)) != nullptr);
+            expect (dynamic_cast<MixerFxStack*> (r.engine->getOutputChain (1)) != nullptr);
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("legacy projects identify their flattened audio as one layer");
+        beginTest ("legacy projects identify one layer and use direct hardware routes by default");
         {
             const auto manifest = folder.getChildFile (ProjectIO::kProjectFileName);
             const auto root = juce::JSON::parse (manifest.loadFileAsString());
@@ -119,6 +158,11 @@ public:
             if (array != nullptr && array->size() == 1)
             {
                 array->getReference (0).getDynamicObject()->removeProperty ("layers");
+                root.getDynamicObject()->removeProperty ("mixer");
+                auto tracks = root.getProperty ("tracks", {});
+                auto* track = tracks.getArray()->getReference (1).getDynamicObject();
+                for (const auto* field : { "inputTrim", "outputBus", "sendBus", "sendLevel", "fx" })
+                    track->removeProperty (field);
                 expect (manifest.replaceWithText (juce::JSON::toString (root)));
 
                 Rig r;
@@ -127,6 +171,9 @@ public:
                 expect (ProjectIO::load (*r.engine, loaded, folder, error), error);
                 r.run (64);
                 expectEquals (r.slot (1, 2).layerCount.load(), 1);
+                expectEquals (r.engine->trackParams (1).inputTrim.load(), 1.0f);
+                expectEquals (r.engine->trackParams (1).outputBus.load(), kMixerHardware);
+                expect (loaded.trackFx[1].empty());
             }
         }
 

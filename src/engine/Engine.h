@@ -6,6 +6,7 @@
 #include "InputProcessor.h"
 #include "LatencyCompensation.h"
 #include "Metronome.h"
+#include "Mixer.h"
 #include "Transport.h"
 #include "Types.h"
 #include "../midi/MidiAction.h"
@@ -45,10 +46,14 @@ struct TrackParams
     std::atomic<bool> solo { false };
     std::atomic<bool> monitor { true };      // software monitoring through the FX hook (default on)
     std::atomic<bool> printFx { true };      // record wet (on) or dry (off, playback goes through chain)
-    std::atomic<bool> arm { true };
     std::atomic<int> inputChannel { 0 };     // first device input channel
     std::atomic<bool> stereoInput { false }; // pair (inputChannel, inputChannel + 1)
     std::atomic<int> outputChannel { 0 };    // first device output channel of the pair
+    std::atomic<float> inputTrim { 1.0f };   // pre-insert, pre-record
+    std::atomic<int> outputBus { kMixerHardware };
+    std::atomic<int> sendBus { kMixerHardware }; // off when no bus is selected
+    std::atomic<float> sendLevel { 0.5f };
+    MixerMeter inputMeter, outputMeter;
 };
 
 /** Audio thread -> UI: one per slot, published at the end of every block. */
@@ -200,7 +205,11 @@ public:
         in with an atomic exchange, and the previous one is released on the message thread
         once the audio thread can no longer be using it. */
     void setTrackChain (int track, std::unique_ptr<InputProcessor> chain);
-    InputProcessor* getTrackChain (int track) const noexcept { return chainSlots[(size_t) track].load(); }
+    void setBusChain (int bus, std::unique_ptr<InputProcessor> chain);
+    void setOutputChain (int pair, std::unique_ptr<InputProcessor> chain);
+    InputProcessor* getTrackChain (int track) const noexcept;
+    InputProcessor* getBusChain (int bus) const noexcept;
+    InputProcessor* getOutputChain (int pair) const noexcept;
 
     /** Copy `numChannels` x `length` samples into a new clip on (track, scene).
         `exactLength` is the loop period when it is not a whole number of samples (tempo
@@ -218,9 +227,17 @@ public:
     // ---- any thread -------------------------------------------------------------
     TrackParams& trackParams (int track) noexcept           { return tracks[(size_t) track]; }
     const TrackParams& trackParams (int track) const noexcept { return tracks[(size_t) track]; }
+    MixerBusParams& busParams (int bus) noexcept { return buses[(size_t) bus]; }
+    const MixerBusParams& busParams (int bus) const noexcept { return buses[(size_t) bus]; }
+    MixerOutputParams& outputParams (int pair) noexcept { return outputPairs[(size_t) pair]; }
+    const MixerOutputParams& outputParams (int pair) const noexcept { return outputPairs[(size_t) pair]; }
+    int getBusOutputBus (int bus) const noexcept;
+    /** Select hardware or a downstream bus. Rejects any route that would form a cycle. */
+    bool setBusOutputBus (int bus, int destination) noexcept;
     const SlotStatus& slotStatus (int track, int scene) const noexcept { return status[(size_t) track][(size_t) scene]; }
     const TransportStatus& transport() const noexcept        { return transportStatus; }
     void setMasterVolume (float v) noexcept                  { masterVolumeTarget.store (v); }
+    float getMasterVolume() const noexcept                   { return masterVolumeTarget.load(); }
     /** Live input monitoring level (independent of every track's mute/solo/volume). */
     void setInputMonitorLevel (float v) noexcept             { inputMonitorTarget.store (std::clamp (v, 0.0f, 1.0f)); }
     float getInputMonitorLevel() const noexcept              { return inputMonitorTarget.load(); }
@@ -267,6 +284,19 @@ private:
     static constexpr int64_t kForever = std::numeric_limits<int64_t>::max() / 4;
     static constexpr int kChunk = 512;
 
+    struct Smoothed
+    {
+        float current = 1.0f;
+        float next (float target, float coeff) noexcept
+        {
+            const auto d = target - current;
+            const auto next = current + coeff * d;
+            // Float precision can stall a small step before the residual reaches the threshold.
+            current = std::abs (d) < 1.0e-6f || next == current ? target : next;
+            return current;
+        }
+    };
+
     struct Slot
     {
         ClipState state = ClipState::Empty;
@@ -295,6 +325,8 @@ private:
         int64_t layerWritten = 0;
         int layerCount = 0;
         int undoLayerCount = 0;
+        Smoothed playbackGain;
+        float averageLevel() const noexcept { return 1.0f / (float) std::max (1, layerCount); }
         bool canUndo = false, canRedo = false;
         uint8_t undoPending = 0;      // 1 = undo, 2 = redo being built on the message thread
 
@@ -312,19 +344,6 @@ private:
     };
     static void initCursor (const Slot& c, int64_t p, LoopCursor& cur) noexcept;
     static int64_t cursorIndex (const Slot& c, LoopCursor& cur, int64_t p) noexcept;
-
-    struct Smoothed
-    {
-        float current = 1.0f;
-        float next (float target, float coeff) noexcept
-        {
-            const auto d = target - current;
-            const auto next = current + coeff * d;
-            // Float precision can stall a small step before the residual reaches the threshold.
-            current = std::abs (d) < 1.0e-6f || next == current ? target : next;
-            return current;
-        }
-    };
 
     struct Ramp
     {
@@ -398,7 +417,15 @@ private:
     void firePending() noexcept;
     int64_t earliestPending() const noexcept;
     void render (int offset, int numSamples) noexcept;
-    void renderTrack (int t, int offset, int numSamples, bool anySolo) noexcept;
+    void prepareLoopMix (bool anySolo) noexcept;
+    void renderTrack (int t, int offset, int numSamples) noexcept;
+    void syncBusRouting() noexcept;
+    void mixToHardware (int channel, const float* left, const float* right, int offset, int numSamples) noexcept;
+    void mixToBus (int bus, const float* left, const float* right, int numSamples) noexcept;
+    void renderBuses (int offset, int numSamples) noexcept;
+    void renderOutputEffects (int offset, int numSamples) noexcept;
+    void renderOutputFaders (int offset, int numSamples) noexcept;
+    void publishMixerMeters (int numSamples) noexcept;
     void computeMonitorOwners() noexcept;
     bool metronomeFollowsRecording() const noexcept;
     void publishWaveforms() noexcept;
@@ -463,6 +490,9 @@ private:
     Smoothed metroAccentSm, metroDivisionSm;
     std::array<Smoothed, kMetronomeRouteCount> metroRouteSm;
     std::array<Smoothed, kMaxTracks> panLSm {}, panRSm {};
+    std::array<Smoothed, kMaxTracks> inputTrimSm {}, sendSm {};
+    std::array<Smoothed, kMixerBusCount> busGainSm {};
+    std::array<Smoothed, kMixerOutputCount> outputGainSm {};
     std::array<Ramp, kMaxTracks> monLSm {}, monRSm {};   // monitor owner crossfade per bus side
     std::array<uint8_t, kMaxTracks> monitorMask {};      // bit 0 = left bus side, bit 1 = right
 
@@ -482,11 +512,35 @@ private:
     Metronome metronome;
     std::array<std::array<Slot, kMaxScenes>, kMaxTracks> slots {};
     std::array<TrackParams, kMaxTracks> tracks {};
+    std::array<MixerBusParams, kMixerBusCount> buses {};
+    std::array<MixerOutputParams, kMixerOutputCount> outputPairs {};
+    struct TrackMix
+    {
+        int bus = kMixerHardware;
+        int channel = 0;
+        bool audible = true;
+        bool playing = false;
+        float level = 1.0f;
+        Smoothed gain;
+    };
+    std::array<TrackMix, kMaxTracks> trackMix {};
+    std::array<int, kMixerBusCount> busOutputChannels {};
+    // Four bits per bus store destination + 1. The entire graph changes atomically.
+    std::atomic<uint32_t> busRoutes { 0 };
+    uint32_t activeBusRoutes = UINT32_MAX;
+    std::array<int, kMixerBusCount> busOrder {};
 
     // FX chain hook
-    std::array<std::atomic<InputProcessor*>, kMaxTracks> chainSlots {};
-    std::array<InputProcessor*, kMaxTracks> activeChain {};
-    std::array<std::unique_ptr<InputProcessor>, kMaxTracks> ownedChains;
+    struct ChainSlot
+    {
+        std::atomic<InputProcessor*> current { nullptr };
+        InputProcessor* active = nullptr;
+        std::unique_ptr<InputProcessor> owned;
+    };
+    void setChain (ChainSlot&, std::unique_ptr<InputProcessor>);
+    std::array<ChainSlot, kMaxTracks> trackChains {};
+    std::array<ChainSlot, kMixerBusCount> busChains {};
+    std::array<ChainSlot, kMixerOutputCount> outputChains {};
     struct RetiredChain { std::unique_ptr<InputProcessor> chain; uint32_t afterBlock; };
     std::vector<RetiredChain> retiredChains;
 
@@ -497,8 +551,25 @@ private:
     int curNumIn = 0, curNumOut = 0;
     std::array<int, kMaxDeviceChannels> inMap {};
     std::array<int, kMaxDeviceChannels> outMap {};
-    std::array<std::array<float, kChunk>, 2> scratchIn {}, scratchBus {};
+    using StereoBuffer = std::array<std::array<float, kChunk>, 2>;
+    StereoBuffer scratchIn {}, scratchBus {};
+    std::array<StereoBuffer, kMixerBusCount> groupBuffers {};
+    std::array<bool, kMixerBusCount> groupHasSignal {};
+    std::array<float, kChunk> scratchSendLeft {}, scratchSendRight {}, scratchMissingOutput {};
     std::array<float, kChunk> scratchFeedback {}, scratchMaster {}, scratchMonitor {};
+    struct StereoPeaks
+    {
+        float left = 0.0f, right = 0.0f;
+        void observe (float l, float r) noexcept
+        {
+            left = std::max (left, std::abs (l));
+            right = std::max (right, std::abs (r));
+        }
+        void publish (MixerMeter&, float decay) const noexcept;
+    };
+    std::array<StereoPeaks, kMaxTracks> inputPeaks {}, trackPeaks {};
+    std::array<StereoPeaks, kMixerBusCount> groupPeaks {};
+    std::array<StereoPeaks, kMixerOutputCount> outputPeaks {};
 
     // ---- status
     std::array<std::array<SlotStatus, kMaxScenes>, kMaxTracks> status {};

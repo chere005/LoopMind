@@ -7,7 +7,7 @@
 
 namespace lm
 {
-/** Track header column: name, input, output, arm, monitor, print FX, mute, solo,
+/** Track header column: name, input, output, monitor, print FX, mute, solo,
     volume, pan. Writes straight to the engine's TrackParams atomics. */
 class TrackHeader : public juce::Component
 {
@@ -32,10 +32,11 @@ private:
     ProjectInfo& project;
     const int track;
     juce::StringArray inputNames, outputNames;
+    std::array<juce::String, kMixerBusCount> busNames;
 
     juce::Label name, fxSummary;
     juce::ComboBox input, output;
-    juce::TextButton arm { "ARM" }, monitor { "MON" }, print { "FX" }, mute { "M" }, solo { "S" };
+    juce::TextButton monitor { "MON" }, print { "FX" }, mute { "M" }, solo { "S" };
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
 };

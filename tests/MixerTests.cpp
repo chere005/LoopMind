@@ -1,0 +1,233 @@
+#include "TestRig.h"
+
+namespace
+{
+using namespace lm;
+using namespace lmtest;
+using CommandType = Command::Type;
+
+class TestGain final : public InputProcessor
+{
+public:
+    explicit TestGain (float gain) : multiplier (gain) {}
+    void prepare (double, int) override {}
+    int latencySamples() const noexcept override { return 0; }
+    void process (float* const* channels, int count, int samples) noexcept override
+    {
+        for (int channel = 0; channel < count; ++channel)
+            for (int i = 0; i < samples; ++i)
+                channels[channel][i] *= multiplier;
+    }
+
+private:
+    float multiplier;
+};
+
+void silenceMonitors (Rig& rig)
+{
+    rig.source = [] (int64_t, int) { return 0.0f; };
+    for (int track = 0; track < kMaxTracks; ++track)
+        rig.engine->trackParams (track).monitor.store (false);
+}
+
+class MixerTests : public juce::UnitTest
+{
+public:
+    MixerTests() : juce::UnitTest ("MixerRouting", "LoopMind") {}
+
+    void runTest() override
+    {
+        beginTest ("Stereo input trim and meters precede the recorded insert");
+        {
+            Rig r (48000, 0.1);
+            silenceMonitors (r);
+            r.source = [] (int64_t, int channel) { return channel == 0 ? 0.125f : -0.25f; };
+            auto& track = r.engine->trackParams (0);
+            track.stereoInput.store (true);
+            track.inputTrim.store (2.0f);
+            r.engine->setTrackChain (0, std::make_unique<TestGain> (0.5f));
+            r.run (16000);
+            r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.cycle (0, 0);
+            r.block (64);
+            r.cycleNow (0, 0);
+            expect (r.state (0, 0) == ClipState::Playing);
+            expectEquals ((int) r.length (0, 0), 64);
+            expectWithinAbsoluteError (r.sample (0, 0, 10), 0.125f, 2.0e-6f);
+            expectWithinAbsoluteError (r.sample (0, 0, 10, 1), -0.25f, 2.0e-6f);
+            expectWithinAbsoluteError (track.inputMeter.peakLeft.load(), 0.25f, 2.0e-6f);
+            expectWithinAbsoluteError (track.inputMeter.peakRight.load(), 0.5f, 2.0e-6f);
+            expectWithinAbsoluteError (track.outputMeter.peakRight.load(), 0.25f, 2.0e-6f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("Overdub layers average in playback and keep their raw audio and relative fader");
+        {
+            Rig r (48000, 0.1);
+            silenceMonitors (r);
+            r.source = [] (int64_t, int) { return 0.25f; };
+            r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.cycle (0, 0);
+            r.run (768);
+            r.cycleNow (0, 0);
+            r.run (16000);
+            expectEquals (r.out[0][0], 0.25f);
+
+            r.cycle (0, 0);
+            r.run (768);
+            r.cycleNow (0, 0);
+            r.run (16000);
+            expectEquals (r.slot (0, 0).layerCount.load(), 2);
+            expectEquals (r.sample (0, 0, 10), 0.5f);
+            expectWithinAbsoluteError (r.out[0][0], 0.25f, 2.0e-6f);
+
+            r.engine->trackParams (0).volume.store (0.4f);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.1f, 2.0e-6f);
+            r.post (CommandType::Undo);
+            r.run (16000);
+            expectEquals (r.slot (0, 0).layerCount.load(), 1);
+            expectEquals (r.sample (0, 0, 10), 0.25f);
+            expectWithinAbsoluteError (r.out[0][0], 0.1f, 2.0e-6f);
+            r.post (CommandType::Redo);
+            r.run (16000);
+            expectEquals (r.slot (0, 0).layerCount.load(), 2);
+            expectEquals (r.sample (0, 0, 10), 0.5f);
+            expectWithinAbsoluteError (r.out[0][0], 0.1f, 2.0e-6f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("Nested buses sum tracks with a post-fader send and route to sparse hardware pairs");
+        {
+            Rig r (48000, 0.1);
+            silenceMonitors (r);
+            r.numOut = 4;
+            r.out.resize (4, std::vector<float> (8192, 0.0f));
+            r.engine->audioStopped();
+            r.engine->setChannelMaps ({ 0, 1 }, { 0, 1, 6, 7 });
+
+            auto& first = r.engine->trackParams (0);
+            first.volume.store (0.5f);
+            first.outputBus.store (4);
+            first.sendBus.store (2);
+            first.sendLevel.store (0.25f);
+            r.engine->trackParams (1).outputBus.store (1);
+            r.engine->busParams (4).volume.store (0.5f);
+            r.engine->busParams (1).outputChannel.store (6);
+            r.engine->busParams (1).volume.store (0.5f);
+            expect (r.engine->setBusOutputBus (4, 1));
+            expect (! r.engine->setBusOutputBus (1, 4));
+            expect (! r.engine->setBusOutputBus (1, 1));
+            expect (! r.engine->setBusOutputBus (1, kMixerBusCount));
+            expectEquals (r.engine->getBusOutputBus (1), kMixerHardware);
+            expectEquals (r.engine->getBusOutputBus (4), 1);
+
+            r.engine->setBusChain (4, std::make_unique<TestGain> (2.0f));
+            r.engine->setOutputChain (3, std::make_unique<TestGain> (0.5f));
+            r.engine->outputParams (3).volume.store (0.5f);
+            r.engine->setMasterVolume (0.5f);
+
+            std::array<float, 512> l, right, mono;
+            l.fill (0.25f);
+            right.fill (0.5f);
+            mono.fill (0.125f);
+            const float* stereo[] { l.data(), right.data() };
+            const float* second[] { mono.data() };
+            expect (r.engine->installClip (0, 0, stereo, 2, (int64_t) l.size()));
+            expect (r.engine->installClip (1, 0, second, 1, (int64_t) mono.size()));
+            r.run (16000);
+            r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.post (CommandType::LaunchScene);
+            r.block (64);
+            expectWithinAbsoluteError (r.engine->busParams (4).meter.peakRight.load(), 0.125f, 2.0e-6f);
+            expectWithinAbsoluteError (r.engine->busParams (1).meter.peakRight.load(), 0.09375f, 2.0e-6f);
+            expectWithinAbsoluteError (r.engine->outputParams (3).meter.peakRight.load(), 0.01171875f, 2.0e-6f);
+            expectWithinAbsoluteError (r.out[0][10], 0.0078125f, 2.0e-6f);
+            expectWithinAbsoluteError (r.out[1][10], 0.015625f, 2.0e-6f);
+            expectWithinAbsoluteError (r.out[2][10], 0.0078125f, 2.0e-6f);
+            expectWithinAbsoluteError (r.out[3][10], 0.01171875f, 2.0e-6f);
+
+            r.engine->setBusChain (4, nullptr);
+            r.block (64);
+            expectWithinAbsoluteError (r.out[3][10], 0.0078125f, 2.0e-6f);
+            r.engine->busParams (1).mute.store (true);
+            r.run (16000);
+            expectEquals (r.out[2][0], 0.0f);
+            expectEquals (r.out[3][0], 0.0f);
+            expectWithinAbsoluteError (r.out[1][0], 0.03125f, 2.0e-6f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("Stack count balances a shared destination without changing monitor or another mix");
+        {
+            Rig r (48000, 0.1);
+            silenceMonitors (r);
+            r.numOut = 4;
+            r.out.resize (4, std::vector<float> (8192, 0.0f));
+            r.engine->audioStopped();
+            r.engine->setChannelMaps ({ 0, 1 }, { 0, 1, 6, 7 });
+            r.source = [] (int64_t, int) { return 0.125f; };
+            r.engine->trackParams (3).monitor.store (true);
+            auto& second = r.engine->trackParams (1);
+            second.outputBus.store (4);
+            expect (r.engine->setBusOutputBus (4, 2));
+            r.engine->trackParams (2).outputBus.store (1);
+            r.engine->busParams (1).outputChannel.store (6);
+            r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
+
+            std::array<float, 512> shared, separate;
+            shared.fill (0.5f);
+            separate.fill (0.375f);
+            const float* samples[] { shared.data() };
+            const float* other[] { separate.data() };
+            expect (r.engine->installClip (0, 0, samples, 1, (int64_t) shared.size()));
+            expect (r.engine->installClip (1, 0, samples, 1, (int64_t) shared.size()));
+            expect (r.engine->installClip (2, 0, other, 1, (int64_t) separate.size()));
+            r.post (CommandType::Launch, 0, 0);
+            r.post (CommandType::Launch, 2, 0);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.625f, 2.0e-6f);
+            expectWithinAbsoluteError (r.out[2][0], 0.375f, 2.0e-6f);
+
+            r.post (CommandType::Launch, 1, 0);
+            r.block (64);
+            expect (r.out[0][0] > r.out[0][63]);
+            expectWithinAbsoluteError (r.out[2][0], 0.375f, 2.0e-6f);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.625f, 2.0e-6f);
+            expectWithinAbsoluteError (r.out[2][0], 0.375f, 2.0e-6f);
+
+            second.volume.store (0.5f);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.5f, 2.0e-6f);
+            expectWithinAbsoluteError (r.out[2][0], 0.375f, 2.0e-6f);
+            r.engine->busParams (2).mute.store (true);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.625f, 2.0e-6f);
+            expectWithinAbsoluteError (r.out[2][0], 0.375f, 2.0e-6f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("Click bypasses output inserts and follows the physical output fader");
+        {
+            Rig r (48000, 0.1);
+            silenceMonitors (r);
+            r.engine->setOutputChain (0, std::make_unique<TestGain> (0.0f));
+            r.post (CommandType::SetMetronome, 0, 0, 1);
+            r.post (CommandType::TransportPlay);
+            r.block (64);
+            expect (r.out[0][1] > 0.0f);
+            expect (r.engine->outputParams (0).meter.peakLeft.load() > 0.0f);
+
+            r.engine->outputParams (0).mute.store (true);
+            r.runTo (24000);
+            r.block (64);
+            expectEquals (r.out[0][1], 0.0f);
+            expectEquals (r.out[1][1], 0.0f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+    }
+};
+
+static MixerTests mixerTests;
+} // namespace

@@ -32,6 +32,7 @@ FetchContent_MakeAvailable(JUCE)
 set(LOOPMIND_CORE_SOURCES
     src/engine/Engine.cpp
     src/engine/Metronome.cpp
+    src/engine/MixerFx.cpp
     src/engine/Transport.cpp
     src/midi/MidiMapping.cpp
     src/model/Project.cpp
@@ -54,6 +55,8 @@ set(LOOPMIND_COMMON_DEFS
 # ---------------------------------------------------------------------------
 option(LOOPMIND_BUILD_APP "Build the LoopMind GUI app" ON)
 if(LOOPMIND_BUILD_APP)
+include(cmake/ThirdPartyNotices.cmake)
+loopmind_generate_third_party_notices("${juce_SOURCE_DIR}" LOOPMIND_THIRD_PARTY_NOTICES)
 juce_add_binary_data(LoopMindAssets
     HEADER_NAME LoopMindAssets.h
     NAMESPACE LoopMindAssets
@@ -62,8 +65,7 @@ juce_add_binary_data(LoopMindAssets
         assets/fonts/InterRegular.ttf
         assets/fonts/InterSemiBold.ttf
         assets/fonts/JetBrainsMonoRegular.ttf
-        assets/fonts/Inter-OFL.txt
-        assets/fonts/JetBrainsMono-OFL.txt)
+        "${LOOPMIND_THIRD_PARTY_NOTICES}")
 
 juce_add_gui_app(LoopMind
     PRODUCT_NAME "LoopMind"
@@ -85,6 +87,7 @@ target_sources(LoopMind PRIVATE
     src/ui/SettingsPanel.cpp
     src/ui/MidiLearnPanel.cpp
     src/ui/MetronomePanel.cpp
+    src/ui/MixerPanel.cpp
     src/ui/FbvBoard.cpp
     src/ui/PerformancePanels.cpp
     src/ui/TunerOverlay.cpp
@@ -139,6 +142,8 @@ if(LOOPMIND_BUILD_TESTS)
         tests/AllocGuard.cpp
         tests/EngineTests.cpp
         tests/FbvTests.cpp
+        tests/MixerTests.cpp
+        tests/MixerFxTests.cpp
         tests/ModelTests.cpp
         tests/PitchTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests)
@@ -164,6 +169,8 @@ if(LOOPMIND_BUILD_TESTS)
         FbvPerformance
         NoAllocationInCallback
         Metronome
+        MixerRouting
+        MixerFxStack
         TunerPitch
         ProjectRoundTrip)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
