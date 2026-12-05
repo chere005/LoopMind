@@ -7,7 +7,12 @@ class LoopMindApplication : public juce::JUCEApplication
 public:
     const juce::String getApplicationName() override    { return JUCE_APPLICATION_NAME_STRING; }
     const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
-    bool moreThanOneInstanceAllowed() override          { return false; }
+    bool moreThanOneInstanceAllowed() override
+    {
+        const auto args = getCommandLineParameterArray();
+        const auto snapshot = args.indexOf ("--snapshot");
+        return snapshot >= 0 && snapshot + 1 < args.size();
+    }
 
     void initialise (const juce::String& commandLine) override
     {
