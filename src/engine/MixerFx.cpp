@@ -606,7 +606,7 @@ struct MixerFxPlayback::Impl
 
             auto*& slot = selected[i];
             const auto type = (size_t) config.type;
-            if (config.bypassed || type >= kNumFxTypes || config.mix == 0.0f)
+            if (type >= kNumFxTypes)
             {
                 slot = nullptr;
                 continue;
@@ -616,6 +616,8 @@ struct MixerFxPlayback::Impl
             const auto activating = slot != next;
             if (activating)
                 next->resetHistory();
+            // Keep the selected effect running at zero wet level during bypass.
+            // Its mix ramps in both directions and its history stays in time.
             next->update (config);
             next->setTargets (activating);
             slot = next;

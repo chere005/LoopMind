@@ -270,7 +270,12 @@ public:
                 expectEquals (r.engine->trackParams (1).inputTrim.load(), 1.0f);
                 expectEquals (r.engine->trackParams (1).outputBus.load(), kMixerHardware);
                 expect (r.engine->trackParams (1).liveFx.load());
-                expect (! r.engine->trackParams (1).replayFx.load());
+                expect (r.engine->trackParams (1).replayFx.load());
+                ClipSnapshot legacyClip;
+                const auto hasLegacyClip = r.engine->readClip (1, 2, legacyClip);
+                expect (hasLegacyClip);
+                if (hasLegacyClip)
+                    expect (legacyClip.audio->legacyPrintedFx);
                 expect (loaded.trackFx[1].empty());
             }
         }

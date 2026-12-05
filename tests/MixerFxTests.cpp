@@ -176,6 +176,32 @@ public:
             expectEquals (allocguard::count() - allocations, 0LL);
             expectGreaterThan (std::abs (reference[400] - sweep[400]), 0.01f);
         }
+
+        beginTest ("captured bypass changes ramp from the wet signal to dry");
+        {
+            FxState state;
+            state.count = 1;
+            state.slots[0] = defaultFxSlot (FxType::Gain);
+            state.slots[0].values[0] = 6.0f;
+            MixerFxPlayback playback;
+            playback.prepare (48000.0, 64);
+            playback.setState (state);
+            std::array<float, 512> samples;
+            samples.fill (0.25f);
+            process (playback, samples);
+            const auto wet = samples.back();
+            state.slots[0].bypassed = true;
+            const auto allocations = allocguard::count();
+            {
+                allocguard::Scope guard;
+                playback.setState (state);
+            }
+            samples.fill (0.25f);
+            process (playback, samples);
+            expectWithinAbsoluteError (samples.front(), wet, 0.002f);
+            expectWithinAbsoluteError (samples.back(), 0.25f, 0.0001f);
+            expectEquals (allocguard::count() - allocations, 0LL);
+        }
     }
 };
 

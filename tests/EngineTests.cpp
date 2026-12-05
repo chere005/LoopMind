@@ -662,6 +662,7 @@ public:
             Rig r (48000.0, 5.0, 0, 1);
             r.source = [] (int64_t, int) { return 0.25f; };
             r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 31, 0.0, 49);
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = 6.0f;
             auto stack = std::make_unique<MixerFxStack> (FxStackConfig { gain });
@@ -680,6 +681,14 @@ public:
             const auto clip = r.copyClip (0, 0);
             expectEquals ((int) clip.size(), 4800);
             expect (std::all_of (clip.begin(), clip.end(), [] (float value) { return value == 0.25f; }));
+            ClipSnapshot recorded;
+            const auto read = r.engine->readClip (0, 0, recorded);
+            expect (read);
+            if (read)
+            {
+                expectEquals (recorded.audio->fxAutomation.count, 2);
+                expectEquals ((juce::int64) recorded.audio->fxAutomation.points[1].sample, (juce::int64) 2320);
+            }
             expectWithinAbsoluteError (r.out[0][1023], 0.25f * std::pow (10.0f, 0.3f), 0.001f);
             r.engine->setTrackChain (0, nullptr);
             r.block (2048);

@@ -550,6 +550,7 @@ void Engine::serviceUndo()
         try { na = new ClipBuffer (ch, len); }
         catch (const std::bad_alloc&) { ++it; continue; }
         copyFxPoints (na->fxAutomation, it->audio->fxAutomation, len);
+        na->legacyPrintedFx = it->audio->legacyPrintedFx;
 
         const auto start = std::clamp<int64_t> (it->start, 0, len - 1);
         const auto written = std::clamp<int64_t> (it->written, 0, len);
@@ -620,6 +621,7 @@ void Engine::serviceCompaction()
             auto* nu = new ClipBuffer (ch, len);
             copyFxPoints (na->fxAutomation, a->fxAutomation, len);
             nu->fxAutomation = na->fxAutomation;
+            na->legacyPrintedFx = nu->legacyPrintedFx = a->legacyPrintedFx;
             for (int c = 0; c < ch; ++c)
             {
                 std::memcpy (na->channel (c), a->channel (c), sizeof (float) * (size_t) len);
@@ -696,7 +698,7 @@ bool Engine::readClip (int t, int s, ClipSnapshot& out) const noexcept
 }
 
 bool Engine::installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                          double exactLength, int layerCount, const FxAutomation* automation)
+                          double exactLength, int layerCount, const FxAutomation* automation, bool legacyPrintedFx)
 {
     if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes || length <= 0 || numChannels <= 0)
         return false;
@@ -708,6 +710,7 @@ bool Engine::installClip (int track, int scene, const float* const* data, int nu
     {
         a = new ClipBuffer (ch, length);
         u = new ClipBuffer (ch, length);
+        a->legacyPrintedFx = u->legacyPrintedFx = legacyPrintedFx;
         if (automation != nullptr)
         {
             copyFxPoints (a->fxAutomation, *automation, length);
@@ -761,7 +764,7 @@ bool Engine::copyClip (int st, int ss, int dt, int ds)
     auto* a = snap.audio;
     const float* ptrs[2] = { a->channel (0), a->channel (std::min (1, a->numChannels - 1)) };
     return installClip (dt, ds, ptrs, snap.channels, snap.length, snap.exactLength, snap.layerCount,
-                        &snap.audio->fxAutomation);
+                        &snap.audio->fxAutomation, snap.audio->legacyPrintedFx);
 }
 
 bool Engine::moveClip (int st, int ss, int dt, int ds)
@@ -812,6 +815,7 @@ bool Engine::doubleClipLength (int track, int scene)
             appendFxPoint (automation, point.sample + second, point.state);
     }
     nu->fxAutomation = na->fxAutomation;
+    na->legacyPrintedFx = nu->legacyPrintedFx = snap.audio->legacyPrintedFx;
     for (int c = 0; c < snap.channels; ++c)
     {
         const auto* src = snap.audio->channel (c);
@@ -1131,8 +1135,12 @@ void Engine::startRecord (int t, int s) noexcept
     c.recEnd = kForever;
     c.recLatency = lat;
     c.audio->fxAutomation.count = 0;
+    c.audio->legacyPrintedFx = false;
     if (c.undo != nullptr)
+    {
         c.undo->fxAutomation.count = 0;
+        c.undo->legacyPrintedFx = false;
+    }
     c.capturingFx = tracks[(size_t) t].captureFxChanges.load (std::memory_order_relaxed);
     c.fxPointSpacing = std::max<int64_t> (1, (int64_t) (sampleRate / 60.0));
     if (c.capturingFx)
@@ -1238,7 +1246,7 @@ void Engine::endRecord (int t, int s, int64_t len, double exact) noexcept
     c.length = std::max<int64_t> (1, std::min (len, c.audio->capacity));
     c.exactLen = (exact > 0.0 && std::abs (exact - (double) c.length) < 1.0) ? exact : (double) c.length;
     c.state = ClipState::Playing;
-    c.capturingFx = false;
+    c.capturingFx = false; // publish immutable motion now, then finish the dry input tail
     trimFxPoints (c.audio->fxAutomation, c.length);
     if (c.undo != nullptr)
         trimFxPoints (c.undo->fxAutomation, c.length);
@@ -1276,6 +1284,7 @@ void Engine::requestPlay (int t, int s) noexcept
 
 void Engine::startPlay (int t, int s) noexcept
 {
+    selectReplayScene (t, -1);
     stopOthersOnTrack (t, s);
     auto& c = slot (t, s);
     c.state = ClipState::Playing;
@@ -1531,6 +1540,8 @@ void Engine::installUndo (const Command& cmd) noexcept
 
 void Engine::clearSlot (int t, int s) noexcept
 {
+    if (trackMix[(size_t) t].replayScene == s)
+        selectReplayScene (t, -1);
     auto& c = slot (t, s);
     retire (c.audio);
     retire (c.undo);
@@ -2419,6 +2430,18 @@ void Engine::renderReplayFx (int track, int scene, const FxAutomation* automatio
     renderPart (segmentStart, n);
 }
 
+void Engine::selectReplayScene (int track, int scene) noexcept
+{
+    const auto index = (size_t) track;
+    auto& replayScene = trackMix[index].replayScene;
+    if (scene == replayScene)
+        return;
+
+    if (auto* replay = static_cast<MixerFxPlayback*> (replayChains[index].active))
+        replay->setState ({});
+    replayScene = scene;
+}
+
 void Engine::renderTrack (int t, int off, int n) noexcept
 {
     const auto index = (size_t) t;
@@ -2468,11 +2491,15 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                 continue;
 
             if (c.state == ClipState::Recording && c.capturingFx)
-                captureTrackFx (c, pos - c.anchor, liveFx ? trackFxState (t, s) : FxState {});
+            {
+                const auto recordedSample = std::max (pos, c.recStart) - c.recLatency - c.anchor;
+                captureTrackFx (c, recordedSample, liveFx ? trackFxState (t, s) : FxState {});
+            }
 
             const bool playing = ! stopping && (c.state == ClipState::Playing || c.state == ClipState::Overdubbing)
                                   && c.length > 0;
-            const bool automated = playing && replayFx && replayChanges && c.audio->fxAutomation.count > 0;
+            const bool automated = playing && replayFx && replayChanges
+                                   && ! c.audio->legacyPrintedFx && c.audio->fxAutomation.count > 0;
             if (playing)
                 playingScene = s;
             const bool rec = c.recEnd > pos && c.recStart < pos + n;
@@ -2552,9 +2579,12 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     }
 
     // 3. Apply the independent playback rack before mixing in live monitoring.
-    if (replayFx && playingScene >= 0)
+    const auto* playing = playingScene >= 0 ? slot (t, playingScene).audio : nullptr;
+    const bool appliesReplay = replayFx && playing != nullptr && ! playing->legacyPrintedFx;
+    selectReplayScene (t, appliesReplay ? playingScene : -1);
+    if (appliesReplay)
     {
-        const auto* motion = replayChanges ? &slot (t, playingScene).audio->fxAutomation : nullptr;
+        const auto* motion = replayChanges ? &playing->fxAutomation : nullptr;
         renderReplayFx (t, playingScene, motion, b0, b1, n);
     }
 
@@ -2873,13 +2903,22 @@ void Engine::renderMetronome (int off, int n) noexcept
     }
 }
 
+const float* Engine::trackInput (int track) const noexcept
+{
+    const auto& params = tracks[(size_t) track];
+    const auto channel = params.inputChannel.load (std::memory_order_relaxed);
+    if (const auto* left = inPtr (channel))
+        return left;
+    return params.stereoInput.load (std::memory_order_relaxed) ? inPtr (channel + 1) : nullptr;
+}
+
 int Engine::monitoredTrack() const noexcept
 {
     const auto monitorsInput = [this] (int track)
     {
         const auto& params = tracks[(size_t) track];
         return params.monitor.load (std::memory_order_relaxed)
-            && inPtr (params.inputChannel.load (std::memory_order_relaxed)) != nullptr;
+            && trackInput (track) != nullptr;
     };
 
     if (monitorsInput (selTrack))
@@ -2901,8 +2940,7 @@ void Engine::render (int offset, int numSamples) noexcept
     const auto tunerRevision = fbvPerformance.tunerRevision();
     const bool tuning = (tunerRevision & 1u) != 0;
     const auto monitorTarget = tuning ? 0.0f : inputMonitorTarget.load (std::memory_order_relaxed);
-    const auto* tunerInput = tuning ? inPtr (tracks[(size_t) monitoredTrack()].inputChannel.load (std::memory_order_relaxed))
-                                   : nullptr;
+    const auto* tunerInput = tuning ? trackInput (monitoredTrack()) : nullptr;
 
     int done = 0;
     while (done < numSamples)

@@ -222,7 +222,8 @@ public:
         `exactLength` is the loop period when it is not a whole number of samples (tempo
         mode); 0 = length. The engine refuses to replace a slot that is capturing. */
     bool installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                      double exactLength = 0.0, int layerCount = 1, const FxAutomation* automation = nullptr);
+                      double exactLength = 0.0, int layerCount = 1, const FxAutomation* automation = nullptr,
+                      bool legacyPrintedFx = false);
     bool copyClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
     bool moveClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
     /** Copies the clip to the next empty scene on the same track. Returns the scene or -1. */
@@ -380,6 +381,7 @@ private:
     void handleMidi (const uint8_t* data, int size) noexcept;
     void fireFbvHolds() noexcept;
     int monitoredTrack() const noexcept;
+    const float* trackInput (int track) const noexcept;
     void finishLearn (TriggerMode mode) noexcept;
     void applyContinuous (Continuous c, float value01) noexcept;
     void doAction (Action a) noexcept;
@@ -428,6 +430,7 @@ private:
     void prepareLoopMix (bool anySolo) noexcept;
     void renderTrack (int t, int offset, int numSamples) noexcept;
     void renderReplayFx (int track, int scene, const FxAutomation*, float* left, float* right, int numSamples) noexcept;
+    void selectReplayScene (int track, int scene) noexcept;
     InputProcessor* activeTrackChain (int track, int scene) const noexcept;
     InputProcessor* liveTrackChain (int track) const noexcept;
     FxState trackFxState (int track, int scene) const noexcept;
@@ -533,6 +536,7 @@ private:
         int channel = 0;
         bool audible = true;
         bool playing = false;
+        int replayScene = -1;
         float level = 1.0f;
         Smoothed gain;
     };

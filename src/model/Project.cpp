@@ -628,6 +628,8 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             c->setProperty ("file", "audio/" + name);
             c->setProperty ("length", (juce::int64) snap.length);
             c->setProperty ("layers", snap.layerCount);
+            if (snap.audio->legacyPrintedFx)
+                c->setProperty ("legacyPrintedFx", true);
             const auto fxChanges = fxAutomationToVar (snap.audio->fxAutomation, snap.length);
             if (! fxChanges.isEmpty())
                 c->setProperty ("fxChanges", fxChanges);
@@ -793,6 +795,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
     resetMixer (engine);
     loadMixer (engine, info, root.getProperty ("mixer", {}));
 
+    std::array<bool, kMaxTracks> legacyPrintedTracks {};
     if (const auto* tracks = root.getProperty ("tracks", {}).getArray())
     {
         for (int t = 0; t < tracks->size() && t < kMaxTracks; ++t)
@@ -805,11 +808,11 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             tp.mute.store ((bool) v.getProperty ("mute", false));
             tp.solo.store ((bool) v.getProperty ("solo", false));
             tp.monitor.store ((bool) v.getProperty ("monitor", true));
-            // Legacy Print FX could already be baked into the WAV. Avoid doubling
-            // those effects by default when the older project first loads.
-            const bool legacyPrinted = v.hasProperty ("printFx") && (bool) v.getProperty ("printFx", true);
+            // Migrate previously printed WAVs clip by clip. New takes on these
+            // tracks still record dry and can use scene FX on playback.
+            legacyPrintedTracks[(size_t) t] = v.hasProperty ("printFx") && (bool) v.getProperty ("printFx", true);
             tp.liveFx.store ((bool) v.getProperty ("liveFx", true));
-            tp.replayFx.store ((bool) v.getProperty ("replayFx", ! legacyPrinted));
+            tp.replayFx.store ((bool) v.getProperty ("replayFx", true));
             tp.captureFxChanges.store ((bool) v.getProperty ("captureFxChanges", false));
             tp.replayFxChanges.store ((bool) v.getProperty ("replayFxChanges", true));
             tp.inputChannel.store ((int) v.getProperty ("inputChannel", t));
@@ -877,8 +880,9 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
                 const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
                 const auto length = (int64_t) data[0].size();
                 const auto motion = fxAutomationFromVar (c.getProperty ("fxChanges", {}), length);
+                const auto legacyPrinted = (bool) c.getProperty ("legacyPrintedFx", legacyPrintedTracks[(size_t) t]);
                 ok = engine.installClip (t, s, ptrs, (int) data.size(), length, exact, layers,
-                                         motion.count > 0 ? &motion : nullptr);
+                                         motion.count > 0 ? &motion : nullptr, legacyPrinted);
                 if (! ok)
                     err = "Engine command queue is full (or not enough memory): " + audioFile.getFileName();
             }
@@ -963,7 +967,7 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
                 const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
                 const auto motion = rescaleFxAutomation (snap.audio->fxAutomation, snap.length, len);
                 if (! engine.installClip (t, s, ptrs, snap.channels, len, exact, snap.layerCount,
-                                          motion.count > 0 ? &motion : nullptr))
+                                          motion.count > 0 ? &motion : nullptr, snap.audio->legacyPrintedFx))
                 {
                     error += "Could not convert track " + juce::String (t + 1) + " scene " + juce::String (s + 1) + "\n";
                     ok = false;

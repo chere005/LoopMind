@@ -45,6 +45,7 @@ struct ClipBuffer
     const int numChannels;
     const int64_t capacity;
     FxAutomation fxAutomation;
+    bool legacyPrintedFx = false; // an older take already has the track rack baked into its audio
 
 private:
     std::vector<std::vector<float>> data;

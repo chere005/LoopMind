@@ -666,8 +666,8 @@ public:
     void showWahPosition (float position)
     {
         auto& control = params[0].control;
-        if (! control.hasKeyboardFocus (true))
-            updateSlider (control, position);
+        if (! control.hasKeyboardFocus (true) && ! control.isMouseButtonDown (true))
+            control.setValue (position, quiet);
     }
 
     void showBypass (bool bypassed)
