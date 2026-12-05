@@ -576,7 +576,7 @@ public:
         bypass.onClick = [this]
         {
             const bool pressed = bypass.getToggleState();
-            owner.syncFxBypass();
+            owner.syncLiveFx();
             if (auto* slot = config())
             {
                 slot->bypassed = pressed;
@@ -587,7 +587,7 @@ public:
         remove.setTooltip ("Remove effect from this stack");
         remove.onClick = [this]
         {
-            owner.syncFxBypass();
+            owner.syncLiveFx();
             if (auto* stack = owner.selectedStack(); stack != nullptr && index < (int) stack->size())
             {
                 stack->erase (stack->begin() + index);
@@ -602,7 +602,7 @@ public:
         mix.setTooltip ("0% dry, 100% wet");
         mix.onValueChange = [this]
         {
-            owner.syncFxBypass();
+            owner.syncLiveFx();
             if (auto* slot = config())
             {
                 slot->mix = (float) mix.getValue() * 0.01f;
@@ -619,7 +619,7 @@ public:
             addChildComponent (param.control);
             param.control.onValueChange = [this, p]
             {
-                owner.syncFxBypass();
+                owner.syncLiveFx();
                 if (auto* slot = config())
                 {
                     slot->values[p] = (float) params[p].control.getValue();
@@ -662,6 +662,13 @@ public:
     }
 
     int rowHeight() const { return 70 + 28 * parameterCount; }
+
+    void showWahPosition (float position)
+    {
+        auto& control = params[0].control;
+        if (! control.hasKeyboardFocus (true))
+            updateSlider (control, position);
+    }
 
     void showBypass (bool bypassed)
     {
@@ -730,7 +737,7 @@ private:
 
     void move (int offset)
     {
-        owner.syncFxBypass();
+        owner.syncLiveFx();
         auto* stack = owner.selectedStack();
         const auto next = index + offset;
         if (stack != nullptr && next >= 0 && next < (int) stack->size() && index < (int) stack->size())
@@ -846,7 +853,7 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     {
         const auto type = addFx.getSelectedId() - 1;
         addFx.setSelectedId (0, quiet);
-        syncFxBypass();
+        syncLiveFx();
         if (auto* stack = selectedStack(); stack != nullptr && type >= 0 && (int) stack->size() < kMaxFxSlots)
         {
             stack->push_back (defaultFxSlot ((FxType) type));
@@ -991,7 +998,7 @@ void MixerPanel::timerCallback()
     refresh (buses, MixerStripKind::Bus, kMixerBusCount);
     refresh (outputs, MixerStripKind::Output, outputCount());
     master->refresh (selectedKind == MixerStripKind::Master);
-    syncFxBypass();
+    syncLiveFx (true);
     if (selectedKind == MixerStripKind::Track)
     {
         const auto& params = engine.trackParams (selectedIndex);
@@ -1171,7 +1178,7 @@ void MixerPanel::editSceneStack()
     if (selectedKind != MixerStripKind::Track)
         return;
 
-    syncFxBypass();
+    syncLiveFx();
     editingSceneFx = true;
     auto& sceneStack = project.sceneTrackFx[(size_t) selectedIndex][(size_t) selectedFxScene];
     if (! sceneStack)
@@ -1255,7 +1262,7 @@ void MixerPanel::layoutFx()
     fxList.setSize (width, y);
 }
 
-void MixerPanel::syncFxBypass()
+void MixerPanel::syncLiveFx (bool refreshWah)
 {
     auto* stack = selectedStack();
     if (stack == nullptr || stack->empty())
@@ -1282,6 +1289,12 @@ void MixerPanel::syncFxBypass()
         {
             (*stack)[i].bypassed = slot->bypassed;
             fxRows[i]->showBypass (slot->bypassed);
+            if (slot->type == FxType::Wah)
+            {
+                (*stack)[i].values[0] = slot->values[0];
+                if (refreshWah)
+                    fxRows[i]->showWahPosition (slot->values[0]);
+            }
         }
 }
 

@@ -38,7 +38,7 @@ private:
     void editSceneStack();
     void relinkSceneStack();
     void layoutFx();
-    void syncFxBypass();
+    void syncLiveFx (bool refreshWah = false);
     void notifyFxChange();
     void commitFx();
     void setRouteMessage (const juce::String&);
