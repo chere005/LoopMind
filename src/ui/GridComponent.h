@@ -1,0 +1,89 @@
+#pragma once
+
+#include "TrackHeader.h"
+#include "../engine/Engine.h"
+#include "../model/Project.h"
+
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
+#include <memory>
+
+namespace lm
+{
+/** The loop grid: rows = tracks, columns = scenes, scene launch row on top, track headers
+    on the left. Painted from the engine's lock-free status at ~30 Hz. */
+class GridComponent : public juce::Component,
+                      public juce::FileDragAndDropTarget
+{
+public:
+    GridComponent (Engine& e, ProjectInfo& info);
+    ~GridComponent() override;
+
+    void refresh();   // called by the UI timer
+    void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs);
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragMove (const juce::StringArray&, int x, int y) override;
+    void fileDragExit (const juce::StringArray&) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+
+    std::function<void (const juce::String&)> onError;
+    std::function<void()> onProjectEdited;
+
+private:
+    struct Cell { int track = -1, scene = -1; bool valid() const { return track >= 0 && scene >= 0; } };
+    struct Wave
+    {
+        uint32_t version = 0xffffffffu;
+        const ClipBuffer* buffer = nullptr;
+        int64_t length = -1;
+        double lastUpdate = 0;
+        std::array<float, 96> peaks {};
+    };
+
+    Cell cellAt (juce::Point<int> p) const;
+    int sceneHeaderAt (juce::Point<int> p) const;
+    juce::Rectangle<float> cellBounds (int t, int s) const;
+    juce::Rectangle<float> sceneBounds (int s) const;
+    void paintCell (juce::Graphics&, int t, int s, double now);
+    void updateWave (int t, int s, double now);
+    void showCellMenu (Cell c);
+    void showSceneMenu (int scene);
+    void renameDialog (const juce::String& title, const juce::String& current, std::function<void (juce::String)> apply);
+    void post (Command::Type type, int t = 0, int s = 0);
+    void setGridSize (int tracks, int scenes);
+    bool rowIsEmpty (int t) const;
+    bool columnIsEmpty (int s) const;
+
+    // guarded clip placement (never overwrite an occupied slot silently)
+    enum class Occupancy { Empty, Occupied, Busy };
+    Occupancy occupancy (int t, int s) const;
+    void confirmReplace (const juce::String& question, std::function<void()> onReplace);
+    void dropClip (Cell from, Cell to, bool copy);
+    /** Decode on the import thread, then install on the message thread. */
+    void importInBackground (Cell target, const juce::File& file);
+
+    Engine& engine;
+    ProjectInfo& project;
+    std::array<std::unique_ptr<TrackHeader>, kMaxTracks> headers;
+    std::array<std::array<Wave, kMaxScenes>, kMaxTracks> waves {};
+    juce::TextButton addTrack { "+Track" }, addScene { "+Scene" }, removeTrack { "-Track" }, removeScene { "-Scene" };
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    int numTracks = 0, numScenes = 0;
+    int headerWidth = 300, sceneRowHeight = 56;
+    float cellW = 100, cellH = 100;
+
+    Cell pressCell, dragTarget, fileDropTarget;
+    bool dragging = false;
+
+    juce::ThreadPool importPool { 1 };   // file decoding / resampling, off the message thread
+};
+} // namespace lm

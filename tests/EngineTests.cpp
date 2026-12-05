@@ -1,0 +1,1019 @@
+// Offline, sample-accurate engine tests. Every process() call runs under the allocation
+// guard (see TestRig.h); each test also asserts that the callback never allocated.
+
+#include "TestRig.h"
+#include "midi/FbvShortboard.h"
+
+#include <cmath>
+
+using namespace lm;
+using namespace lmtest;
+
+namespace
+{
+const juce::String kCategory = "LoopMind";
+
+juce::MidiBuffer ccAt (int cc, int value, int offset, int channel = 1)
+{
+    juce::MidiBuffer mb;
+    mb.addEvent (juce::MidiMessage::controllerEvent (channel, cc, value), offset);
+    return mb;
+}
+
+void pushCC (Engine& e, int cc, int value, int channel = 1)
+{
+    const uint8_t d[3] = { (uint8_t) (0xb0 | (channel - 1)), (uint8_t) cc, (uint8_t) value };
+    e.pushMidi (d, 3);
+}
+
+int64_t barLen (double sr, double bpm, int num = 4, int den = 4)
+{
+    juce::ignoreUnused (num);
+    return (int64_t) std::llround (sr * 60.0 / bpm * 4.0 / den * num);
+}
+
+double barLenD (double sr, double bpm, int num = 4, int den = 4)
+{
+    return sr * 60.0 / bpm * 4.0 / den * num;
+}
+} // namespace
+
+//==============================================================================
+class RecordLengthFreeModeTest : public juce::UnitTest
+{
+public:
+    RecordLengthFreeModeTest() : juce::UnitTest ("RecordLengthFreeMode", kCategory) {}
+
+    void runTest() override
+    {
+        for (int bs : { 32, 64, 100, 128, 441, 512, 1000 })
+        {
+            beginTest ("free mode, block size " + juce::String (bs));
+            Rig r;
+            r.sizes = { bs };
+            r.run (1000);
+            expect (! r.engine->transport().running.load());
+
+            // first recording defines the master loop, starts immediately
+            r.cycle (0, 0);
+            r.run (bs);
+            expect (r.state (0, 0) == ClipState::Recording);
+            expectEquals ((juce::int64) r.anchor (0, 0), (juce::int64) 0);
+
+            const int64_t len = 100003;
+            r.runTo (len);
+            r.cycle (0, 0);
+            r.run (bs);
+            expect (r.state (0, 0) == ClipState::Playing);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) len);
+            expectEquals ((juce::int64) r.engine->transport().masterLength.load(), (juce::int64) len);
+
+            const auto bars = TempoGrid::autoBarsForLength (r.sr, len, 4, 4);
+            expectWithinAbsoluteError (r.engine->transport().bpm.load(),
+                                       TempoGrid::bpmForLength (r.sr, len, bars, 4, 4), 1.0e-9);
+            expectEquals (r.sample (0, 0, 0), r.rampAt (0));
+            expectEquals (r.sample (0, 0, 12345), r.rampAt (12345));
+            expectEquals (r.sample (0, 0, len - 1), r.rampAt (len - 1));
+
+            // later recordings snap to multiples of the master (quantize off to test the snap)
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            const auto p1 = r.pos() + 777;
+            r.runTo (p1);
+            r.cycle (1, 0);
+            r.run (bs);
+            expectEquals ((juce::int64) r.anchor (1, 0), (juce::int64) p1);
+
+            // 1.4 x master -> rounds down to 1 x master, ends immediately
+            r.runTo (p1 + (int64_t) std::llround (1.4 * (double) len));
+            r.cycle (1, 0);
+            r.run (bs);
+            expect (r.state (1, 0) == ClipState::Playing);
+            expectEquals ((juce::int64) r.length (1, 0), (juce::int64) len);
+
+            // 1.6 x master -> keeps recording until exactly 2 x master
+            const auto p2 = r.pos() + 333;
+            r.runTo (p2);
+            r.cycle (2, 0);
+            r.run (bs);
+            r.runTo (p2 + (int64_t) std::llround (1.6 * (double) len));
+            r.cycle (2, 0);
+            r.run (bs);
+            expect (r.state (2, 0) == ClipState::Recording);
+            expect (r.slot (2, 0).getPending() == Pending::EndRecord);
+            r.runTo (p2 + 2 * len - 1);
+            expect (r.state (2, 0) == ClipState::Recording);
+            r.runTo (p2 + 2 * len);
+            expect (r.state (2, 0) == ClipState::Playing);
+            expectEquals ((juce::int64) r.length (2, 0), (juce::int64) (2 * len));
+            expectEquals (r.sample (2, 0, 0), r.rampAt (p2));
+            expectEquals (r.sample (2, 0, 2 * len - 1), r.rampAt (p2 + 2 * len - 1));
+
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+    }
+};
+
+//==============================================================================
+class RecordLengthTempoModeTest : public juce::UnitTest
+{
+public:
+    RecordLengthTempoModeTest() : juce::UnitTest ("RecordLengthTempoMode", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("120 BPM 4/4 @ 48 kHz, quantize bar");
+        {
+            Rig r;
+            r.sizes = { 128 };
+            r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            r.post (Command::Type::SetTempo, 0, 0, 0, 120.0);
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Bar);
+            r.post (Command::Type::TransportPlay);
+            r.run (128);
+            const auto bar = barLen (r.sr, 120.0);
+            expectEquals ((juce::int64) bar, (juce::int64) 96000);
+
+            r.runTo (50000);
+            r.cycle (0, 0);
+            r.run (128);
+            expect (r.state (0, 0) == ClipState::ArmedRecord);
+            expect (r.slot (0, 0).getPending() == Pending::Record);
+            r.runTo (bar - 1);
+            expect (r.state (0, 0) == ClipState::ArmedRecord);
+            r.runTo (bar);
+            expect (r.state (0, 0) == ClipState::Recording);
+            expectEquals ((juce::int64) r.anchor (0, 0), (juce::int64) bar);
+
+            // 2.3 bars -> 2 bars, immediately
+            r.runTo (bar + (int64_t) std::llround (2.3 * (double) bar));
+            r.cycle (0, 0);
+            r.run (128);
+            expect (r.state (0, 0) == ClipState::Playing);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) (2 * bar));
+            expectEquals (r.sample (0, 0, 0), r.rampAt (bar));
+            expectEquals (r.sample (0, 0, 2 * bar - 1), r.rampAt (3 * bar - 1));
+
+            // 1.7 bars -> keeps recording to exactly 2 bars
+            r.cycle (1, 0);
+            r.run (1);
+            const auto start = ((r.pos() + bar - 1) / bar) * bar;
+            r.runTo (start);
+            expect (r.state (1, 0) == ClipState::Recording);
+            expectEquals ((juce::int64) r.anchor (1, 0), (juce::int64) start);
+            r.runTo (start + (int64_t) std::llround (1.7 * (double) bar));
+            r.cycle (1, 0);
+            r.run (128);
+            expect (r.state (1, 0) == ClipState::Recording);
+            r.runTo (start + 2 * bar);
+            expect (r.state (1, 0) == ClipState::Playing);
+            expectEquals ((juce::int64) r.length (1, 0), (juce::int64) (2 * bar));
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("non-integer bar length: 133 BPM @ 44.1 kHz");
+        {
+            Rig r (44100.0);
+            r.sizes = { 441 };
+            r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            r.post (Command::Type::SetTempo, 0, 0, 0, 133.0);
+            r.post (Command::Type::TransportPlay);
+            r.run (441);
+            const auto bar = barLenD (r.sr, 133.0);
+
+            r.runTo (1000);
+            r.cycle (0, 0);
+            r.runTo ((int64_t) std::llround (bar) + 10);
+            expectEquals ((juce::int64) r.anchor (0, 0), (juce::int64) std::llround (bar));
+
+            r.runTo (r.anchor (0, 0) + (int64_t) std::llround (2.6 * bar));
+            r.cycle (0, 0);
+            r.runTo (r.anchor (0, 0) + (int64_t) std::llround (3.0 * bar) + 5);
+            expect (r.state (0, 0) == ClipState::Playing);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) std::llround (3.0 * bar));
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("count-in: recording starts after the count-in bars");
+        {
+            Rig r;
+            r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            r.post (Command::Type::SetTempo, 0, 0, 0, 120.0);
+            r.post (Command::Type::SetCountIn, 0, 0, 1);
+            r.cycle (0, 0);
+            r.run (64);
+            expect (r.state (0, 0) == ClipState::ArmedRecord);
+            expect (r.engine->transport().countingIn.load());
+            r.runTo (96000);
+            expect (r.state (0, 0) == ClipState::Recording);
+            expectEquals ((juce::int64) r.anchor (0, 0), (juce::int64) 96000);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+    }
+};
+
+//==============================================================================
+class QuantizedStartAcrossBlocksTest : public juce::UnitTest
+{
+public:
+    QuantizedStartAcrossBlocksTest() : juce::UnitTest ("QuantizedStartAcrossBlocks", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("bar boundaries inside irregular blocks");
+        Rig r (44100.0);
+        r.sizes = { 333, 97, 512, 1, 1000 };
+        r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+        r.post (Command::Type::SetTempo, 0, 0, 0, 133.0);
+        r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Bar);
+        r.post (Command::Type::TransportPlay);
+        r.run (333);
+        const auto bar = barLenD (r.sr, 133.0);
+
+        const int64_t presses[] = { 12345, 100001, 222222 };
+        for (int t = 0; t < 3; ++t)
+        {
+            r.runTo (presses[t]);
+            const auto k = std::ceil ((double) presses[t] / bar);
+            const auto expected = (int64_t) std::llround (k * bar);
+            r.cycle (t, 0);
+            r.runTo (expected + 700);
+            expectEquals ((juce::int64) r.anchor (t, 0), (juce::int64) expected);
+            expect (r.state (t, 0) == ClipState::Recording);
+            expectEquals (r.sample (t, 0, 0), r.rampAt (expected));     // first sample = boundary sample
+            expectEquals (r.sample (t, 0, 699), r.rampAt (expected + 699));
+        }
+
+        beginTest ("beat quantize");
+        r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Beat);
+        const auto beat = bar / 4.0;
+        r.runTo (400000);
+        r.cycle (3, 0);
+        const auto expectedBeat = (int64_t) std::llround (std::ceil (400000.0 / beat) * beat);
+        r.runTo (expectedBeat + 50);
+        expectEquals ((juce::int64) r.anchor (3, 0), (juce::int64) expectedBeat);
+
+        beginTest ("loop quantize uses the master loop");
+        r.post (Command::Type::SetGridSize, 8, 8);
+        r.cycle (0, 0); // ends the first recording -> master loop (whole bars)
+        r.runTo (r.pos() + (int64_t) bar + 10);
+        expect (r.state (0, 0) == ClipState::Playing);
+        const auto master = r.engine->transport().masterLength.load();
+        const auto masterBars = std::llround ((double) master / bar);
+        expect (masterBars >= 1);
+        expectEquals ((juce::int64) master, (juce::int64) std::llround ((double) masterBars * bar));
+        r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Loop);
+        r.runTo (r.pos() + 5000);
+        const auto expectedLoop = (int64_t) std::llround (std::ceil ((double) r.pos() / (double) master) * (double) master);
+        r.cycle (4, 0);
+        r.runTo (expectedLoop + 10);
+        expectEquals ((juce::int64) r.anchor (4, 0), (juce::int64) expectedLoop);
+        expectEquals (r.callbackAllocations, 0LL);
+    }
+};
+
+//==============================================================================
+namespace
+{
+/** Record a free-mode master loop of length n on (0,0) with quantize off. */
+void recordMaster (Rig& r, int64_t n)
+{
+    r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+    r.cycle (0, 0);
+    r.run (1);
+    r.runTo (n);
+    r.cycle (0, 0);
+    r.run (1);
+    r.run (2000); // latency tail
+}
+
+float dubSource (int64_t clock) { return (float) (500000 + clock % 13); }
+
+/** Overdub from transport position s for d samples; returns expected clip after the layer. */
+std::vector<float> overdubAndExpect (Rig& r, const std::vector<float>& before, int64_t s, int64_t d, int64_t latency)
+{
+    auto expected = before;
+    const auto n = (int64_t) before.size();
+    const auto anchor = r.anchor (0, 0);
+    r.source = [] (int64_t clock, int) { return dubSource (clock); };
+    r.runTo (s);
+    r.cycle (0, 0);
+    r.run (1);
+    r.runTo (s + d);
+    r.cycle (0, 0);
+    r.run (1);
+    r.run (latency + 600);
+
+    for (auto p = s + latency; p < s + d + latency; ++p)
+    {
+        auto w = (p - latency - anchor) % n;
+        if (w < 0) w += n;
+        expected[(size_t) w] += dubSource (r.clockAt (p));
+    }
+    r.source = [] (int64_t clock, int) { return (float) (clock + 1); };
+    return expected;
+}
+
+int64_t nextPhase (const Rig& r, int64_t phase, int64_t n)
+{
+    const auto a = r.anchor (0, 0);
+    auto p = a + ((r.pos() - a) / n + 1) * n + phase;
+    return p;
+}
+} // namespace
+
+class OverdubSumWraparoundTest : public juce::UnitTest
+{
+public:
+    OverdubSumWraparoundTest() : juce::UnitTest ("OverdubSumWraparound", kCategory) {}
+
+    void runTest() override
+    {
+        for (int latency : { 0, 90 })
+        {
+            beginTest ("overdub across the loop end, latency " + juce::String (latency));
+            Rig r;
+            r.sizes = { 100, 37, 256 };
+            r.post (Command::Type::SetDeviceLatency, 0, 0, latency / 2, 0.0, latency - latency / 2);
+            const int64_t n = 4800;
+            recordMaster (r, n);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) n);
+
+            const auto orig = r.copyClip (0, 0);
+            const auto s = nextPhase (r, n - 1000, n);
+            const auto expected = overdubAndExpect (r, orig, s, 2500, latency);
+            expect (r.state (0, 0) == ClipState::Playing);
+
+            const auto got = r.copyClip (0, 0);
+            int mismatches = 0;
+            for (size_t i = 0; i < got.size(); ++i)
+                if (got[i] != expected[i])
+                    ++mismatches;
+            expectEquals (mismatches, 0);
+            expect (got[(size_t) (n - 1)] != orig[(size_t) (n - 1)]);  // end of loop was dubbed
+            expect (got[100] != orig[100]);                            // ...and wrapped to the start
+            expect (got[2000] == orig[2000]);                          // untouched middle
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+    }
+};
+
+//==============================================================================
+class UndoRedoLayerTest : public juce::UnitTest
+{
+public:
+    UndoRedoLayerTest() : juce::UnitTest ("UndoRedoLayer", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("partial layer (region swap)");
+        Rig r;
+        r.sizes = { 64, 300 };
+        const int64_t n = 4800;
+        recordMaster (r, n);
+        const auto orig = r.copyClip (0, 0);
+        expect (! r.slot (0, 0).canUndo.load());
+
+        const auto dub1 = overdubAndExpect (r, orig, nextPhase (r, 3000, n), 2500, 0);
+        expect (r.copyClip (0, 0) == dub1);
+        expect (r.slot (0, 0).canUndo.load());
+
+        r.post (Command::Type::Undo, 0, 0);
+        r.run (64 + 300);   // undo is rebuilt by service(), installed at the next block
+        expect (r.copyClip (0, 0) == orig);
+        expect (r.slot (0, 0).canRedo.load());
+        expect (! r.slot (0, 0).canUndo.load());
+
+        r.post (Command::Type::Redo, 0, 0);
+        r.run (64 + 300);
+        expect (r.copyClip (0, 0) == dub1);
+
+        beginTest ("full layer longer than the loop (pointer swap)");
+        const auto dub2 = overdubAndExpect (r, dub1, nextPhase (r, 123, n), 2 * n + 777, 0);
+        expect (r.copyClip (0, 0) == dub2);
+        r.post (Command::Type::Undo, 0, 0);
+        r.run (64);
+        expect (r.copyClip (0, 0) == dub1);
+        r.post (Command::Type::Redo, 0, 0);
+        r.run (64);
+        expect (r.copyClip (0, 0) == dub2);
+
+        beginTest ("undo while overdubbing stops the overdub");
+        r.source = [] (int64_t clock, int) { return dubSource (clock); };
+        r.cycle (0, 0);
+        r.run (1);
+        r.run (1000);
+        expect (r.state (0, 0) == ClipState::Overdubbing);
+        r.post (Command::Type::Undo, 0, 0);
+        r.run (64);
+        expect (r.state (0, 0) == ClipState::Playing);
+        r.run (2000);
+        expect (r.copyClip (0, 0) == dub2);
+        expectEquals (r.callbackAllocations, 0LL);
+    }
+};
+
+//==============================================================================
+class SceneLaunchTest : public juce::UnitTest
+{
+public:
+    SceneLaunchTest() : juce::UnitTest ("SceneLaunch", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("launch scene 1 starts its clips on the grid");
+        Rig r;
+        r.sizes = { 128 };
+        for (int t = 0; t < kMaxTracks; ++t)
+            r.engine->trackParams (t).monitor.store (false);
+        r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+        r.post (Command::Type::SetTempo, 0, 0, 0, 120.0);
+        r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Bar);
+
+        const int64_t len = 48000;
+        std::vector<float> ramp ((size_t) len), twos ((size_t) len, 2.0f), zeros ((size_t) len, 0.0f);
+        for (int64_t i = 0; i < len; ++i)
+            ramp[(size_t) i] = (float) (i + 1);
+        const float* pr[1] = { ramp.data() };
+        const float* p2[1] = { twos.data() };
+        const float* pz[1] = { zeros.data() };
+        expect (r.engine->installClip (0, 0, pr, 1, len));
+        expect (r.engine->installClip (0, 1, p2, 1, len));
+        expect (r.engine->installClip (1, 0, pz, 1, len));
+        r.run (1024);   // also lets the monitor fade-out (8 ms) finish
+        expect (r.state (0, 0) == ClipState::Stopped);
+
+        r.post (Command::Type::LaunchScene, 0, 0);
+        const auto blockStart = r.pos();
+        r.block (128);
+        expect (r.state (0, 0) == ClipState::Playing);
+        expect (r.state (1, 0) == ClipState::Playing);
+        expectEquals ((juce::int64) r.anchor (0, 0), (juce::int64) blockStart);
+        // sample-accurate playback: output = clip[(pos - anchor) % len]
+        for (int i = 0; i < 128; ++i)
+            expectEquals (r.out[0][(size_t) i], ramp[(size_t) ((blockStart + i - r.anchor (0, 0)) % len)]);
+
+        beginTest ("launch scene 2 stops the other clip on track 1 only");
+        r.runTo (30000);
+        r.post (Command::Type::LaunchScene, 0, 1);
+        r.run (128);
+        expect (r.slot (0, 1).getPending() == Pending::Play);
+        expect (r.state (0, 0) == ClipState::Playing);
+        r.runTo (96000);
+        expect (r.state (0, 1) == ClipState::Playing);
+        expectEquals ((juce::int64) r.anchor (0, 1), (juce::int64) 96000);
+        expect (r.state (0, 0) == ClipState::Stopped);
+        expect (r.state (1, 0) == ClipState::Playing); // track 2 has no clip in scene 2
+        r.block (128);
+        expectEquals (r.out[0][0], 2.0f);
+
+        beginTest ("launching a single clip stops the others on its track");
+        r.post (Command::Type::Launch, 0, 0);
+        r.runTo (2 * 96000);
+        expect (r.state (0, 0) == ClipState::Playing);
+        expect (r.state (0, 1) == ClipState::Stopped);
+
+        beginTest ("stop all");
+        r.post (Command::Type::StopAll);
+        r.run (128);
+        expect (r.state (0, 0) == ClipState::Stopped);
+        expect (r.state (1, 0) == ClipState::Stopped);
+        expect (! r.engine->transport().running.load());
+        expectEquals (r.callbackAllocations, 0LL);
+    }
+};
+
+//==============================================================================
+class LatencyCompensationTest : public juce::UnitTest
+{
+public:
+    LatencyCompensationTest() : juce::UnitTest ("LatencyCompensation", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("record shifted by input + output latency + calibration");
+        {
+            Rig r;
+            r.sizes = { 64, 13 };
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 37, 0.0, 53);
+            r.post (Command::Type::SetCalibration, 0, 0, 0, 1.0); // 1 ms = 48 samples
+            r.run (64);
+            expectEquals ((juce::int64) r.engine->transport().latencySamples.load(), (juce::int64) 138);
+
+            r.cycle (0, 0);
+            r.run (1);
+            r.runTo (48000);
+            r.cycle (0, 0);
+            r.run (1);
+            expect (r.state (0, 0) == ClipState::Playing);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 48000);
+            expect (r.slot (0, 0).capturing.load()); // tail still being captured
+            r.run (500);
+            expect (! r.slot (0, 0).capturing.load());
+
+            const auto clip = r.copyClip (0, 0);
+            int bad = 0;
+            for (int64_t w = 0; w < 48000; ++w)
+                if (clip[(size_t) w] != r.rampAt (r.anchor (0, 0) + 138 + w))
+                    ++bad;
+            expectEquals (bad, 0);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("negative calibration clamps at zero");
+        {
+            Rig r;
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 40, 0.0, 50);
+            r.post (Command::Type::SetCalibration, 0, 0, 0, -10.0);
+            r.run (64);
+            expectEquals ((juce::int64) r.engine->transport().latencySamples.load(), (juce::int64) 0);
+        }
+    }
+};
+
+//==============================================================================
+namespace
+{
+struct TestChain final : InputProcessor
+{
+    TestChain (int lat, float g, bool* destroyedFlag) : latency (lat), gain (g), destroyed (destroyedFlag) {}
+    ~TestChain() override { if (destroyed != nullptr) *destroyed = true; }
+    void prepare (double, int) override {}
+    void process (float* const* ch, int numCh, int n) noexcept override
+    {
+        for (int c = 0; c < numCh; ++c)
+            for (int i = 0; i < n; ++i)
+                ch[c][i] *= gain;
+    }
+    int latencySamples() const noexcept override { return latency; }
+
+    int latency;
+    float gain;
+    bool* destroyed;
+};
+} // namespace
+
+class InputFxHookTest : public juce::UnitTest
+{
+public:
+    InputFxHookTest() : juce::UnitTest ("InputFxHook", kCategory) {}
+
+    void runTest() override
+    {
+        bool destroyed0 = false, destroyed1 = false;
+        Rig r;
+        r.sizes = { 64 };
+        r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+        r.engine->setTrackChain (0, std::make_unique<TestChain> (25, 2.0f, &destroyed0));
+        r.engine->setTrackChain (1, std::make_unique<TestChain> (25, 2.0f, &destroyed1));
+        r.engine->trackParams (1).printFx.store (false);
+        for (int t = 0; t < kMaxTracks; ++t)
+            r.engine->trackParams (t).monitor.store (false);
+        r.run (64);
+
+        beginTest ("Print FX on: wet recorded, chain latency compensated");
+        r.cycle (0, 0);
+        r.cycle (1, 0);
+        r.run (1);
+        r.runTo (4800);
+        r.cycle (0, 0);
+        r.cycle (1, 0);
+        r.run (1);
+        r.run (200);
+        expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
+        int bad = 0;
+        for (int64_t w = 0; w < 4800; ++w)
+            if (r.sample (0, 0, w) != 2.0f * r.rampAt (r.anchor (0, 0) + 25 + w))
+                ++bad;
+        expectEquals (bad, 0);
+
+        beginTest ("Print FX off: dry recorded, playback through the chain");
+        bad = 0;
+        for (int64_t w = 0; w < 4800; ++w)
+            if (r.sample (1, 0, w) != r.rampAt (r.anchor (1, 0) + 25 + w))
+                ++bad;
+        expectEquals (bad, 0);
+
+        r.engine->trackParams (0).outputChannel.store (10); // route track 1 to a non-existent output
+        const auto start = r.pos();
+        r.block (64);
+        for (int i = 0; i < 64; ++i)
+        {
+            const auto idx = (start + i - r.anchor (1, 0)) % 4800;
+            expectEquals (r.out[0][(size_t) i], 2.0f * r.sample (1, 0, idx));
+        }
+
+        beginTest ("chain swap releases the old chain on the message thread");
+        r.engine->setTrackChain (0, nullptr);
+        expect (! destroyed0);
+        r.block (64);
+        r.block (64);
+        r.block (64);
+        expect (destroyed0);
+        expect (r.engine->getTrackChain (0) == nullptr);
+        expectEquals (r.callbackAllocations, 0LL);
+
+        beginTest ("monitoring on for every track: a shared input is heard once, via the selected track");
+        {
+            Rig m;
+            m.source = [] (int64_t, int) { return 0.25f; };
+            bool d = false;
+            m.engine->setTrackChain (2, std::make_unique<TestChain> (0, 2.0f, &d));
+            m.block (64);
+            expectEquals (m.out[0][10], 0.25f);          // track 1 selected, all tracks monitor input 1
+            m.post (Command::Type::Select, 2, 0);
+            m.block (64);
+            expect (m.out[0][10] > 0.25f && m.out[0][10] < 0.5f);   // ~8 ms crossfade, no click
+            m.block (512);
+            expectEquals (m.out[0][511], 0.5f);          // now heard through track 3's chain only
+            m.engine->trackParams (1).inputChannel.store (1);
+            m.block (512);
+            expectEquals (m.out[0][511], 0.75f);         // a track on another input is heard too
+            expectEquals (m.callbackAllocations, 0LL);
+        }
+    }
+};
+
+//==============================================================================
+class MidiLearnCCTest : public juce::UnitTest
+{
+public:
+    MidiLearnCCTest() : juce::UnitTest ("MidiLearnCC", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("learn a momentary CC (release follows within 400 ms)");
+        Rig r;
+        r.sizes = { 128 };
+        r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+        auto& map = r.engine->mapping();
+        const auto e = map.prepareEntry (Target::action (Action::Cycle), BoardSlot::None);
+        expect (e >= 0);
+        r.engine->beginLearn (e);
+        pushCC (*r.engine, 20, 127);
+        r.block (128);
+        expect (r.engine->isLearning());
+        r.run ((int64_t) (0.1 * r.sr));
+        pushCC (*r.engine, 20, 0);
+        r.block (128);
+        expect (! r.engine->isLearning());
+        Engine::Learned learned {};
+        expect (r.engine->popLearned (learned));
+        expectEquals (learned.entry, e);
+        auto entry = map.getEntry (e);
+        expect (entry.valid);
+        expect (entry.binding.type == MidiBinding::Type::CC);
+        expectEquals ((int) entry.binding.number, 20);
+        expectEquals ((int) entry.binding.channel, 1);
+        expect (entry.binding.mode == TriggerMode::Press);
+        expect (r.state (0, 0) == ClipState::Empty); // learning never triggers the action
+
+        beginTest ("timestamped CC press starts recording at the exact sample");
+        r.post (Command::Type::TransportPlay);
+        r.block (128);
+        auto mb = ccAt (20, 127, 77);
+        const auto p = r.pos();
+        r.block (128, &mb);
+        expect (r.state (0, 0) == ClipState::Recording);
+        expectEquals ((juce::int64) r.anchor (0, 0), (juce::int64) (p + 77));
+
+        auto rel = ccAt (20, 0, 10);
+        r.block (128, &rel);
+        expect (r.state (0, 0) == ClipState::Recording); // release ignored in press mode
+
+        r.run (10000);
+        auto mb2 = ccAt (20, 127, 5);
+        const auto p2 = r.pos();
+        r.block (128, &mb2);
+        expect (r.state (0, 0) == ClipState::Playing);
+        expectEquals ((juce::int64) r.length (0, 0), (juce::int64) (p2 + 5 - (p + 77)));
+        r.run (1000);
+        expectEquals (r.sample (0, 0, 0), r.rampAt (p + 77));
+
+        beginTest ("queued (device) MIDI applies at the start of the next block");
+        r.post (Command::Type::Select, 1, 0);
+        pushCC (*r.engine, 20, 127);
+        const auto p3 = r.pos();
+        r.block (128);
+        expect (r.state (1, 0) == ClipState::Recording);
+        expectEquals ((juce::int64) r.anchor (1, 0), (juce::int64) p3);
+        pushCC (*r.engine, 20, 0);
+        r.block (128);
+
+        beginTest ("wizard learn: other board switches are ignored, a generic mapping is taken over");
+        const auto eA = map.bind (Target::action (Action::Undo), { MidiBinding::Type::CC, 1, 24, TriggerMode::Press }, BoardSlot::A);
+        expect (eA >= 0);
+        { Engine::Learned drop; while (r.engine->popLearned (drop)) {} }
+        const auto e2 = map.prepareEntry (Target::action (Action::StopAll), BoardSlot::Stomp);
+        r.engine->beginLearn (e2, true);
+        pushCC (*r.engine, 24, 127);
+        r.block (128);
+        pushCC (*r.engine, 24, 0);
+        r.block (128);
+        expect (r.engine->isLearning());                       // switch A keeps its control
+        expect (map.getEntry (eA).valid);
+        pushCC (*r.engine, 20, 127);
+        r.block (128);
+        pushCC (*r.engine, 20, 0);
+        r.block (128);
+        expect (! r.engine->isLearning());
+        expectEquals ((int) map.getEntry (e2).binding.number, 20);
+        expect (! map.getEntry (e).valid);                     // the generic Cycle mapping lost CC 20...
+        Engine::Learned wizardLearned {};
+        expect (r.engine->popLearned (wizardLearned));
+        expectEquals (wizardLearned.entry, e2);
+        expectEquals (wizardLearned.stolen, e);                      // ...and the panel is told about it
+
+        beginTest ("Note and Program Change learn instantly");
+        const auto e3 = map.prepareEntry (Target::action (Action::TapTempo), BoardSlot::None);
+        r.engine->beginLearn (e3);
+        const uint8_t note[3] = { 0x90, 60, 100 };
+        r.engine->pushMidi (note, 3);
+        r.block (128);
+        expect (map.getEntry (e3).binding.type == MidiBinding::Type::Note);
+        const auto e4 = map.prepareEntry (Target::action (Action::NextScene), BoardSlot::None);
+        r.engine->beginLearn (e4);
+        const uint8_t pc[2] = { 0xc1, 5 };
+        r.engine->pushMidi (pc, 2);
+        r.block (128);
+        expect (map.getEntry (e4).binding.type == MidiBinding::Type::Program);
+        expectEquals ((int) map.getEntry (e4).binding.channel, 2);
+
+        beginTest ("mapping persistence round trip");
+        MidiMapping copy;
+        copy.fromVar (map.toVar());
+        for (int i = 0; i < MidiMapping::kMaxEntries; ++i)
+            expect (copy.getEntry (i).pack() == map.getEntry (i).pack());
+        expectEquals (r.callbackAllocations, 0LL);
+
+        beginTest ("toggle switch (no release): learned as 'any change', one stomp per action");
+        {
+            Rig t;
+            t.sizes = { 128 };
+            auto& m = t.engine->mapping();
+            const auto te = m.prepareEntry (Target::action (Action::Cycle), BoardSlot::A);
+            t.engine->beginLearn (te);
+            pushCC (*t.engine, 21, 127);
+            t.block (128);
+            expect (t.engine->isLearning());
+            t.run ((int64_t) (0.45 * t.sr));
+            expect (t.engine->isLearning());                   // a slow release is still a momentary switch
+            t.run ((int64_t) ((Engine::kToggleDetectSeconds - 0.45 + 0.1) * t.sr));
+            expect (! t.engine->isLearning());
+            expect (m.getEntry (te).binding.mode == TriggerMode::AnyChange);
+
+            // the toggle now sends 0 on the next stomp: that alone must start recording
+            t.run ((int64_t) ((Engine::kHeldReleaseGraceSeconds + 0.1) * t.sr));
+            pushCC (*t.engine, 21, 0);
+            t.block (128);
+            expect (t.state (0, 0) == ClipState::Recording);
+            t.run (4800);
+            pushCC (*t.engine, 21, 127);
+            t.block (128);
+            expect (t.state (0, 0) == ClipState::Playing);
+            pushCC (*t.engine, 21, 0);
+            t.block (128);
+            expect (t.state (0, 0) == ClipState::Overdubbing);
+
+            // manual override back to press mode: 0 is then ignored
+            m.setTriggerMode (te, TriggerMode::Press);
+            pushCC (*t.engine, 21, 0);
+            t.block (128);
+            expect (t.state (0, 0) == ClipState::Overdubbing);
+            expectEquals (t.callbackAllocations, 0LL);
+        }
+
+        beginTest ("toggle switch whose first message is 0 is detected immediately");
+        {
+            Rig t;
+            auto& m = t.engine->mapping();
+            const auto te = m.prepareEntry (Target::action (Action::StopAll), BoardSlot::None);
+            t.engine->beginLearn (te);
+            pushCC (*t.engine, 22, 0);
+            t.block (64);
+            expect (! t.engine->isLearning());
+            expect (m.getEntry (te).binding.mode == TriggerMode::AnyChange);
+        }
+
+        beginTest ("direct track cycle acts on its own track and selects it");
+        {
+            Rig t;
+            auto& m = t.engine->mapping();
+            m.bind (Target::action (Action::CycleTrack3), { MidiBinding::Type::CC, 1, 30, TriggerMode::Press });
+            pushCC (*t.engine, 30, 127);
+            t.block (64);
+            expect (t.state (2, 0) == ClipState::Recording);
+            expectEquals (t.engine->transport().selectedTrack.load(), 2);
+        }
+
+        beginTest ("expression pedal: continuous, smoothed, switchable by the toe switch");
+        {
+            Rig t;
+            t.sizes = { 64 };
+            // track volume shapes the loops (live monitoring has its own level): play a 0.5 clip
+            for (int k = 0; k < kMaxTracks; ++k)
+                t.engine->trackParams (k).monitor.store (false);
+            t.source = [] (int64_t, int) { return 0.0f; };
+            std::vector<float> half (4800, 0.5f);
+            const float* ph[1] = { half.data() };
+            expect (t.engine->installClip (0, 0, ph, 1, 4800));
+            t.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            t.post (Command::Type::LaunchScene, 0, 0);
+            t.block (64);
+            expect (t.state (0, 0) == ClipState::Playing);
+            auto& m = t.engine->mapping();
+            const auto pe = m.prepareEntry (Target::continuous (Continuous::Expression), BoardSlot::ExpressionPedal);
+            t.engine->beginLearn (pe, true);
+            const uint8_t noteOn[3] = { 0x90, 64, 100 };
+            t.engine->pushMidi (noteOn, 3); // notes can't drive a continuous target
+            t.block (64);
+            expect (t.engine->isLearning());
+            pushCC (*t.engine, 7, 90);
+            t.block (64);
+            expect (! t.engine->isLearning());
+            expect (m.getEntry (pe).target.isContinuous());
+
+            pushCC (*t.engine, 7, 127);
+            t.run (20000);
+            expectWithinAbsoluteError (t.engine->trackParams (0).volume.load(), 1.0f, 1.0e-6f);
+            expectWithinAbsoluteError (t.out[0][(size_t) t.lastBlock - 1], 0.5f, 1.0e-4f);
+
+            float maxStep = 0.0f, prev = t.out[0][(size_t) t.lastBlock - 1];
+            t.onBlock = [&] (int n)
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    maxStep = std::max (maxStep, std::abs (t.out[0][(size_t) i] - prev));
+                    prev = t.out[0][(size_t) i];
+                }
+            };
+            pushCC (*t.engine, 7, 0);
+            t.run (20000);
+            t.onBlock = nullptr;
+            expectWithinAbsoluteError (t.engine->trackParams (0).volume.load(), 0.0f, 1.0e-6f);
+            expectWithinAbsoluteError (prev, 0.0f, 1.0e-4f);
+            expect (maxStep < 0.01f, "zipper step " + juce::String (maxStep));
+
+            const auto toe = m.prepareEntry (Target::action (Action::ToggleExpressionTarget), BoardSlot::ToeSwitch);
+            auto toeEntry = m.getEntry (toe);
+            toeEntry.valid = true;
+            toeEntry.binding = { MidiBinding::Type::CC, 1, 8, TriggerMode::AnyChange };
+            m.setEntry (toe, toeEntry);
+            pushCC (*t.engine, 8, 127);
+            t.block (64);
+            expectEquals (t.engine->transport().expressionTarget.load(), (int) ExpressionTarget::Feedback);
+            pushCC (*t.engine, 7, 127);
+            t.block (64);
+            expectWithinAbsoluteError (t.engine->transport().feedback.load(), 1.0f, 1.0e-6f);
+            pushCC (*t.engine, 7, 0);
+            t.block (64);
+            expectWithinAbsoluteError (t.engine->transport().feedback.load(), 0.0f, 1.0e-6f);
+            expectWithinAbsoluteError (t.engine->trackParams (0).volume.load(), 0.0f, 1.0e-6f);
+            pushCC (*t.engine, 8, 0); // toggle switch: next message flips back
+            t.block (64);
+            expectEquals (t.engine->transport().expressionTarget.load(), (int) ExpressionTarget::TrackVolume);
+            expectEquals (t.callbackAllocations, 0LL);
+        }
+
+        beginTest ("FBV Shortboard default layout only fills captured slots");
+        {
+            MidiMapping m;
+            m.bind (Target::action (Action::Cycle), { MidiBinding::Type::CC, 1, 40, TriggerMode::Press }, BoardSlot::A);
+            m.bind (Target::action (Action::Cycle), { MidiBinding::Type::CC, 1, 41, TriggerMode::Press }, BoardSlot::BankUp);
+            m.applyShortboardDefaults();
+            expect (m.getEntry (m.findBoardEntry (BoardSlot::A)).target == Target::action (Action::CycleTrack1));
+            expect (m.getEntry (m.findBoardEntry (BoardSlot::BankUp)).target == Target::action (Action::PrevScene));
+            expectEquals (m.findBoardEntry (BoardSlot::B), -1);
+        }
+    }
+};
+
+//==============================================================================
+class MetronomeTest : public juce::UnitTest
+{
+public:
+    MetronomeTest() : juce::UnitTest ("Metronome", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("clicks on every beat, accented downbeat");
+        Rig r;
+        r.sizes = { 100, 333 };
+        for (int t = 0; t < kMaxTracks; ++t)
+            r.engine->trackParams (t).monitor.store (false);
+        r.source = [] (int64_t, int) { return 0.0f; };   // silence (monitoring fades out over 8 ms)
+        r.post (Command::Type::SetTempo, 0, 0, 0, 120.0);
+        r.post (Command::Type::SetMetronome, 0, 0, 1);
+        r.post (Command::Type::TransportPlay);
+
+        std::vector<float> rec;
+        r.onBlock = [&] (int n) { rec.insert (rec.end(), r.out[0].begin(), r.out[0].begin() + n); };
+        r.run (48000 * 2 + 10);
+        r.onBlock = nullptr;
+
+        for (int k = 0; k < 4; ++k)
+        {
+            const auto b = (size_t) (k * 24000);
+            expectEquals (rec[b], 0.0f);   // sine starts at zero
+            expect (rec[b + 1] != 0.0f);
+            if (k > 0)
+                expectEquals (rec[b - 1], 0.0f);
+        }
+
+        auto peak = [&] (size_t from)
+        {
+            float m = 0;
+            for (size_t i = from; i < from + 1000; ++i)
+                m = std::max (m, std::abs (rec[i]));
+            return m;
+        };
+        expect (peak (0) > peak (24000) * 1.2f);
+        expect (peak (96000) > peak (72000) * 1.2f);
+        expectEquals (r.callbackAllocations, 0LL);
+    }
+};
+
+//==============================================================================
+class NoAllocationInCallbackTest : public juce::UnitTest
+{
+public:
+    NoAllocationInCallbackTest() : juce::UnitTest ("NoAllocationInCallback", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("guard detects allocations");
+        {
+            const auto before = allocguard::count();
+            {
+                allocguard::Scope guard;
+                auto* p = new int (3);
+                delete p;
+            }
+            expectEquals (allocguard::count() - before, 2LL);
+        }
+
+        beginTest ("randomised session never allocates in process()");
+        bool destroyed = false;
+        Rig r;
+        r.sizes = { 1, 17, 64, 128, 333, 512, 1024, 4096 };
+        auto& map = r.engine->mapping();
+        map.bind (Target::action (Action::Cycle), { MidiBinding::Type::CC, 1, 20, TriggerMode::Press });
+        map.bind (Target::action (Action::Undo), { MidiBinding::Type::CC, 1, 21, TriggerMode::AnyChange });
+        map.bind (Target::continuous (Continuous::Expression), { MidiBinding::Type::CC, 1, 7, TriggerMode::Press });
+
+        juce::Random rng (1234);
+        juce::MidiBuffer timed;
+
+        for (int step = 0; step < 600; ++step)
+        {
+            const auto t = rng.nextInt (4);
+            const auto s = rng.nextInt (4);
+            switch (rng.nextInt (22))
+            {
+                case 0: case 1: case 2: r.cycle (t, s); break;
+                case 3: r.post (Command::Type::LaunchScene, 0, s); break;
+                case 4: r.post (Command::Type::StopTrack, t, s); break;
+                case 5: r.post (Command::Type::Undo, t, s); break;
+                case 6: r.post (Command::Type::Redo, t, s); break;
+                case 7: r.post (Command::Type::Select, t, s); break;
+                case 8: r.engine->postAction ((Action) rng.nextInt (kNumActions)); break;
+                case 9: if (rng.nextInt (4) == 0) r.post (Command::Type::Clear, t, s); break;
+                case 10: r.post (Command::Type::Halve, t, s); break;
+                case 11: pushCC (*r.engine, 20, 127); pushCC (*r.engine, 20, 0); break;
+                case 12: pushCC (*r.engine, 7, rng.nextInt (128)); break;
+                case 13: r.post (Command::Type::SetQuantize, 0, 0, rng.nextInt (4)); break;
+                case 14: r.engine->doubleClipLength (t, s); break;
+                case 15: r.engine->duplicateClip (t, s); break;
+                case 16: r.engine->moveClip (t, s, rng.nextInt (4), rng.nextInt (4)); break;
+                case 17: r.engine->setTrackChain (t, rng.nextBool() ? std::make_unique<TestChain> (rng.nextInt (64), 1.0f, &destroyed) : nullptr); break;
+                case 18: r.post (Command::Type::SetDeviceLatency, 0, 0, rng.nextInt (200), 0.0, rng.nextInt (200)); break;
+                case 19: r.post (Command::Type::SetMode, 0, 0, rng.nextInt (2)); break;
+                case 20: if (rng.nextInt (10) == 0) r.post (Command::Type::StopAll); break;
+                case 21: r.engine->beginLearn (map.prepareEntry (Target::action (Action::TapTempo), BoardSlot::None)); pushCC (*r.engine, 50 + rng.nextInt (5), 127); break;
+                default: break;
+            }
+
+            if (rng.nextInt (5) == 0)
+            {
+                timed.clear();
+                timed.addEvent (juce::MidiMessage::controllerEvent (1, 20, 127), rng.nextInt (64));
+                timed.addEvent (juce::MidiMessage::controllerEvent (1, 7, rng.nextInt (128)), rng.nextInt (64));
+                r.block (64, &timed);
+            }
+            r.run (1 + rng.nextInt (6000));
+        }
+
+        expectEquals (r.callbackAllocations, 0LL);
+    }
+};
+
+static RecordLengthFreeModeTest recordLengthFreeModeTest;
+static RecordLengthTempoModeTest recordLengthTempoModeTest;
+static QuantizedStartAcrossBlocksTest quantizedStartAcrossBlocksTest;
+static OverdubSumWraparoundTest overdubSumWraparoundTest;
+static UndoRedoLayerTest undoRedoLayerTest;
+static SceneLaunchTest sceneLaunchTest;
+static LatencyCompensationTest latencyCompensationTest;
+static InputFxHookTest inputFxHookTest;
+static MidiLearnCCTest midiLearnCCTest;
+static MetronomeTest metronomeTest;
+static NoAllocationInCallbackTest noAllocationInCallbackTest;

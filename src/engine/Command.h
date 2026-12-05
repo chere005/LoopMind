@@ -1,0 +1,59 @@
+#pragma once
+
+#include "ClipBuffer.h"
+#include <cstdint>
+
+namespace lm
+{
+/** Message thread -> audio thread command. Trivially copyable, travels through a
+    fixed-size lock-free FIFO. Buffer pointers transfer ownership to the engine. */
+struct Command
+{
+    enum class Type : uint8_t
+    {
+        None,
+        Action,             // i64 = lm::Action (keyboard shortcuts mirror footswitch actions)
+        Cycle,              // track, scene
+        Launch,             // track, scene: play a stopped clip
+        StopTrack,          // track
+        StopAll,
+        LaunchScene,        // scene
+        Undo,               // track, scene
+        Redo,               // track, scene
+        Select,             // track, scene
+        Clear,              // track, scene
+        Halve,              // track, scene
+        Install,            // track, scene, a = audio, b = undo, i64 = length, channels, value = exact loop period (0 = length)
+        SwapBuffers,        // track, scene, a/b = new buffers, expected = old audio, gen, i64 = length, flag = keep undo, value = exact period (0 = unchanged)
+        UndoInstall,        // track, scene, a = rebuilt audio for a partial-layer undo/redo, expected = current audio, gen
+        TransportPlay,
+        SetTempo,           // value = bpm
+        SetTimeSignature,   // i64 = numerator, channels = denominator
+        SetQuantize,        // i64
+        SetMode,            // i64
+        SetCountIn,         // i64 bars
+        SetFreeBars,        // i64 (0 = auto)
+        SetMetronome,       // i64 = on
+        SetMetronomeLevel,  // value
+        SetMetronomeOutput, // i64 = first device channel of pair
+        SetFeedback,        // value
+        SetDeviceLatency,   // i64 = input, channels = output (samples)
+        SetCalibration,     // value = ms
+        SetGridSize,        // track = num tracks, scene = num scenes
+        SetMasterLength,    // i64
+        ResetAll
+    };
+
+    Type type = Type::None;
+    int track = 0;
+    int scene = 0;
+    int channels = 1;
+    int64_t i64 = 0;
+    double value = 0.0;
+    ClipBuffer* a = nullptr;
+    ClipBuffer* b = nullptr;
+    ClipBuffer* expected = nullptr;
+    uint64_t gen = 0;
+    bool flag = false;
+};
+} // namespace lm

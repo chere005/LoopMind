@@ -1,0 +1,42 @@
+#pragma once
+
+#include "../engine/Engine.h"
+#include "../model/Project.h"
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+namespace lm
+{
+/** Track header column: name, input, output, arm, monitor, print FX, mute, solo,
+    volume, pan. Writes straight to the engine's TrackParams atomics. */
+class TrackHeader : public juce::Component
+{
+public:
+    TrackHeader (Engine& e, ProjectInfo& info, int trackIndex);
+
+    void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs);
+    void refresh();   // pull state from the engine (e.g. volume moved by the expression pedal)
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+    std::function<void()> onEdited;
+
+private:
+    void rebuildInputCombo();
+    void rebuildOutputCombo();
+    static void styleToggle (juce::TextButton& b, juce::Colour onColour);
+
+    Engine& engine;
+    ProjectInfo& project;
+    const int track;
+    juce::StringArray inputNames, outputNames;
+
+    juce::Label name;
+    juce::ComboBox input, output;
+    juce::TextButton arm { "ARM" }, monitor { "MON" }, print { "PRINT FX" }, mute { "M" }, solo { "S" };
+    juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
+    juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
+};
+} // namespace lm
