@@ -38,7 +38,7 @@ public:
         g.setFont (monoFont (13.0f));
         g.drawText (JUCE_APPLICATION_VERSION_STRING, heading, juce::Justification::centredLeft);
         g.setFont (uiFont (14.0f, true));
-        g.drawText ("Third-party notices", 20, 83, getWidth() - 40, 24, juce::Justification::centredLeft);
+        g.drawText ("Software licenses", 20, 83, getWidth() - 40, 24, juce::Justification::centredLeft);
     }
 
     void resized() override { licenses.setBounds (getLocalBounds().reduced (20).withTrimmedTop (90)); }

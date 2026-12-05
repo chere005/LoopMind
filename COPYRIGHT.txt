@@ -1,0 +1,4 @@
+LoopMind
+Copyright (c) 2026 Sean Cheren. All rights reserved.
+
+Third-party components are subject to their respective licenses.

@@ -26,8 +26,8 @@ the CMake and Ninja that ship with it, so nothing has to be on `PATH`.
 
 App: `build\LoopMind_artefacts\Release\LoopMind.exe`
 
-**ASIO:** nothing to download. JUCE 8.0.11+ bundles the Steinberg ASIO SDK headers,
-which Steinberg relicensed under GPLv3 in 2025; the build sets `JUCE_ASIO=1`.
+**ASIO:** nothing to download. JUCE bundles the Steinberg ASIO SDK headers, and
+the Windows build sets `JUCE_ASIO=1`. See the licensing section for its terms.
 
 ### macOS / Linux
 
@@ -225,8 +225,12 @@ node ../MindSuite/tools/check-icons.mjs --root .
 
 ## Licences
 
-Open **About LoopMind** for notices from the built app, including JUCE, its bundled dependencies, and the fonts.
+[LoopMind copyright](COPYRIGHT.txt) and the third-party notices are accessible
+from **About LoopMind**. The `ThirdPartyNotices.txt` file ships in
+`LoopMind.app/Contents/Resources/Licenses` on macOS and in the `Licenses`
+folder beside the executable on Windows and Linux.
 
-JUCE 8 is dual-licensed (AGPLv3 or commercial) and the bundled Steinberg ASIO SDK is
-GPLv3, so a distributed Windows build with ASIO must use GPL-compatible terms (or a
-JUCE commercial licence plus a separate Steinberg ASIO licence).
+JUCE 8 is available under AGPLv3 or the commercial JUCE licence. Steinberg's
+ASIO SDK is available under GPLv3 or a separate proprietary Steinberg licence.
+Before distributing LoopMind, establish the applicable JUCE and ASIO rights
+and satisfy their distribution terms.

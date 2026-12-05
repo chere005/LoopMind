@@ -76,6 +76,16 @@ juce_add_gui_app(LoopMind
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "LoopMind records audio from your interface inputs.")
 
+if(APPLE)
+    juce_add_bundle_resources_directory(LoopMind "${CMAKE_CURRENT_BINARY_DIR}/Licenses")
+else()
+    add_custom_target(LoopMindLicenses
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory
+            "${CMAKE_CURRENT_BINARY_DIR}/Licenses" "$<TARGET_FILE_DIR:LoopMind>/Licenses"
+        VERBATIM)
+    add_dependencies(LoopMind LoopMindLicenses)
+endif()
+
 target_sources(LoopMind PRIVATE
     ${LOOPMIND_CORE_SOURCES}
     src/audio/AudioSetup.cpp
