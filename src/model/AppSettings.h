@@ -40,7 +40,8 @@ struct AppSettings
     /** The input most recently chosen in any track's input selector. New tracks (+Track,
         the board adding one) and the app-open project start on it. */
     std::optional<TrackInput> lastTrackInput;
-    /** Board A-D: SCENES (else TRACKS) and each mode's page of four (Engine::BoardSwitches). */
+    /** Board A-D: SCENES (else TRACKS) and each mode's page of four (Engine::BoardSwitches).
+        The pages are saved; the mode is not: A-D start on TRACKS at every launch. */
     bool boardSwitchScenes = false;
     int boardTrackPage = 0, boardScenePage = 0;
     /** The board mode (LOOPER / PEDALBOARD: FUNCTION 2, the screen switch, Tab) and which

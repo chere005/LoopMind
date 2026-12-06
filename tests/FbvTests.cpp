@@ -1186,7 +1186,7 @@ public:
                 }
         }
 
-        beginTest ("A-D mode and page persist in the app settings");
+        beginTest ("A-D pages persist in the app settings; the mode starts on TRACKS");
         {
             Engine::BoardSwitches switches;
             switches.scenes = true;
@@ -1201,13 +1201,13 @@ public:
             AppSettings restored;
             expect (restored.load (file));
             file.deleteFile();
-            expect (restored.boardSwitchScenes);
+            expect (! restored.boardSwitchScenes);
             expectEquals (restored.boardTrackPage, 2);
             expectEquals (restored.boardScenePage, 1);
 
             Rig rig (1000, 4, 0, 9);
             rig.engine->setBoardSwitches ({ restored.boardSwitchScenes, restored.boardTrackPage, restored.boardScenePage });
-            expect (rig.engine->boardSwitches() == switches);
+            expect (rig.engine->boardSwitches() == Engine::BoardSwitches { false, 2, 1 });
             expectEquals (Engine::switchPage (switches, 9, 8), 1);                                // scenes 5-8
             expectEquals (Engine::switchPage ({ false, 2, 1 }, 9, 8), 2);                         // tracks 9-12
             expectEquals (Engine::switchPage ({ false, 3, 0 }, 2, 8), 0);                         // clamped to what exists
@@ -2008,27 +2008,28 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("A-D on SCENES (saved by a hold of BANK UP) select scenes and record nothing; hold BANK UP: A records again");
+        beginTest ("A-D start on TRACKS even when an older settings file saved SCENES; hold BANK UP: SCENES select scenes and record nothing");
         {
             Rig rig (1000, 4);
             apply (*rig.engine, settingsFrom (R"({ "midiMappings": { "profile": "loopmind-6", "entries": [] },
                                                    "boardSwitchScenes": true, "boardMode": "looper", "pressMode": "mute" })"));
-            expect (rig.engine->boardSwitches().scenes);
+            expect (! rig.engine->boardSwitches().scenes);
             Board board { rig };
+            board.press (28);   // A: records on TRACKS straight away
+            rig.run (1200);
+            expect (rig.state (0, 0) == ClipState::Recording);
+            board.press (28);   // close it
+            rig.run (1200);
+
+            board.send (22, 127);   // HOLD BANK UP: SCENES
+            rig.run (700);
+            board.send (22, 0);
+            expect (rig.engine->boardSwitches().scenes);
             board.press (29);   // B: scene 2 is empty, so it becomes the selected scene
             rig.run (1200);
             expectEquals (rig.engine->transport().selectedScene.load(), 1);
             for (int t = 0; t < 4; ++t)
-                for (int s = 0; s < 4; ++s)
-                    expect (rig.state (t, s) == ClipState::Empty);
-
-            board.send (22, 127);   // HOLD BANK UP: back to TRACKS
-            rig.run (700);
-            board.send (22, 0);
-            expect (! rig.engine->boardSwitches().scenes);
-            board.press (28);
-            rig.run (1200);
-            expect (rig.state (0, 1) == ClipState::Recording);
+                expect (rig.state (t, 1) == ClipState::Empty);
             expectEquals (rig.callbackAllocations, 0LL);
         }
     }

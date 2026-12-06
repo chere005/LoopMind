@@ -104,7 +104,7 @@ bool AppSettings::load (const juce::File& file)
             && (int) channel >= 0 && (int) channel + (stereo ? 1 : 0) < kMaxDeviceChannels)
             lastTrackInput = TrackInput { (int) channel, stereo };
     }
-    boardSwitchScenes = (bool) v.getProperty ("boardSwitchScenes", false);
+    boardSwitchScenes = false;   // A-D start on TRACKS (an older file's saved SCENES is ignored)
     boardTrackPage = juce::jlimit (0, kMaxTracks / 4 - 1, (int) v.getProperty ("boardTrackPage", 0));
     boardScenePage = juce::jlimit (0, kMaxScenes / 4 - 1, (int) v.getProperty ("boardScenePage", 0));
     boardMode = v.getProperty ("boardMode", "looper").toString() == "pedalboard" ? BoardMode::Pedalboard : BoardMode::Loop;
@@ -212,7 +212,6 @@ bool AppSettings::save (const juce::File& file) const
         input->setProperty ("stereo", lastTrackInput->stereo);
         o->setProperty ("lastTrackInput", juce::var (input));
     }
-    o->setProperty ("boardSwitchScenes", boardSwitchScenes);
     o->setProperty ("boardTrackPage", boardTrackPage);
     o->setProperty ("boardScenePage", boardScenePage);
     o->setProperty ("boardMode", boardMode == BoardMode::Pedalboard ? "pedalboard" : "looper");

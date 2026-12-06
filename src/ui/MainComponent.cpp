@@ -553,10 +553,8 @@ void MainComponent::timerCallback()
         saveSettings();
     }
     if (const auto switches = engine.boardSwitches();
-        ! snapshotMode && (switches.scenes != settings.boardSwitchScenes || switches.trackPage != settings.boardTrackPage
-                           || switches.scenePage != settings.boardScenePage))
+        ! snapshotMode && (switches.trackPage != settings.boardTrackPage || switches.scenePage != settings.boardScenePage))
     {
-        settings.boardSwitchScenes = switches.scenes;
         settings.boardTrackPage = switches.trackPage;
         settings.boardScenePage = switches.scenePage;
         saveSettings();
