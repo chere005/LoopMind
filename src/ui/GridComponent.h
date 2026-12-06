@@ -31,6 +31,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    bool keyPressed (const juce::KeyPress&) override;
 
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
     void fileDragMove (const juce::StringArray&, int x, int y) override;
@@ -39,6 +40,12 @@ public:
 
     std::function<void (const juce::String&)> onError;
     std::function<void()> onProjectEdited;
+    /** A clip / scene drag left the grid: the drag image, then each move / the end, with screen
+        coordinates (`what` = {kind, track, scene}). onLoopDragMove returns whether the point is
+        over a drop target; onLoopDragEnd's `drop` is false on Escape or a release outside. */
+    std::function<void (const juce::Image&)> onLoopDragBegin;
+    std::function<bool (const juce::var& what, juce::Point<int> screenPos)> onLoopDragMove;
+    std::function<void (const juce::var& what, juce::Point<int> screenPos, bool drop)> onLoopDragEnd;
     std::function<void (int)> onEditTrackFx;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (int channel, bool stereo)> onTrackInputChosen;
@@ -93,6 +100,9 @@ private:
     bool leftViewport (const juce::MouseEvent&) const;
     /** Drag a clip cell (scene < 0 is not used) or a scene header (track < 0) to the SONG view. */
     void startExternalDrag (int track, int scene, juce::Rectangle<float> source);
+    void endExternalDrag (juce::Point<int> screenPos, bool drop);
+    juce::var externalWhat;
+    juce::Point<int> externalPos;
 
     juce::ThreadPool importPool { 1 };   // file decoding / resampling, off the message thread
     std::unique_ptr<LoopRegionWindow> regionWindow;   // "Fix loop region" (one at a time, non-modal)

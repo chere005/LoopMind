@@ -15,10 +15,9 @@ namespace lm
 {
 /** The SONG pane: a multitrack timeline. Header (play, position, snap, zoom), bar / beat
     ruler, one lane per track with the track's items. Loops and scenes are dragged in from the
-    LOOPER (DragAndDropTarget: {kind: "clip", track, scene} / {kind: "scene", scene}); every edit
+    LOOPER (loopDragOver / loopDrop: {kind: "clip", track, scene} / {kind: "scene", scene}); every edit
     goes through SongModel, a mouse drag being one undo step. Message thread only. */
 class SongView : public juce::Component,
-                 public juce::DragAndDropTarget,
                  private juce::Timer,
                  private juce::ScrollBar::Listener
 {
@@ -53,11 +52,13 @@ public:
     void mouseMagnify (const juce::MouseEvent&, float scaleFactor) override;
     bool keyPressed (const juce::KeyPress&) override;
 
-    bool isInterestedInDragSource (const SourceDetails&) override;
-    void itemDragEnter (const SourceDetails&) override;
-    void itemDragMove (const SourceDetails&) override;
-    void itemDragExit (const SourceDetails&) override;
-    void itemDropped (const SourceDetails&) override;
+    /** A loop ({kind: "clip", track, scene} / {kind: "scene", scene}) is dragged from the LOOPER
+        (tracked directly by the grid; screen coordinates). Over the view: shows the ghost
+        placement and returns true; elsewhere clears it and returns false. */
+    bool loopDragOver (const juce::var& what, juce::Point<int> screenPos);
+    void loopDragExit();
+    /** Drop it at `screenPos`: true if it landed (the new items are then selected). */
+    bool loopDrop (const juce::var& what, juce::Point<int> screenPos);
 
 private:
     enum class Part { None, Body, EdgeLeft, EdgeRight, FadeIn, FadeOut };

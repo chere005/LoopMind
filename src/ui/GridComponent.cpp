@@ -533,21 +533,49 @@ bool GridComponent::leftViewport (const juce::MouseEvent& e) const
 
 void GridComponent::startExternalDrag (int track, int scene, juce::Rectangle<float> source)
 {
-    auto* container = juce::DragAndDropContainer::findParentDragContainerFor (this);
-    if (container == nullptr || container->isDragAndDropActive())
+    if (externalDrag || ! onLoopDragMove)
         return;
     auto* object = new juce::DynamicObject();
     object->setProperty ("kind", track >= 0 ? "clip" : "scene");
     object->setProperty ("track", track);
     object->setProperty ("scene", scene);
+    externalWhat = juce::var (object);
     const auto scale = juce::Component::getApproximateScaleFactorForComponent (this);
     auto image = createComponentSnapshot (source.reduced (3.0f).toNearestInt(), true, scale);
     image.multiplyAllAlphas (0.75f);
     externalDrag = true;
     dragging = false;
     dragTarget = {};
-    container->startDragging (juce::var (object), this, juce::ScaledImage (image, scale), false);
+    if (onLoopDragBegin)
+        onLoopDragBegin (image);
+    setWantsKeyboardFocus (true);
+    grabKeyboardFocus();
     repaint();
+}
+
+void GridComponent::endExternalDrag (juce::Point<int> screenPos, bool drop)
+{
+    const auto what = externalWhat;
+    externalDrag = false;
+    dragging = false;
+    pressCell = {};
+    pressScene = -1;
+    dragTarget = {};
+    externalWhat = juce::var();
+    setMouseCursor (juce::MouseCursor::NormalCursor);
+    if (onLoopDragEnd)
+        onLoopDragEnd (what, screenPos, drop);
+    repaint();
+}
+
+bool GridComponent::keyPressed (const juce::KeyPress& key)
+{
+    if (externalDrag && key == juce::KeyPress::escapeKey)
+    {
+        endExternalDrag (externalPos, false);
+        return true;
+    }
+    return false;
 }
 
 void GridComponent::mouseDown (const juce::MouseEvent& e)
@@ -582,11 +610,20 @@ void GridComponent::mouseDown (const juce::MouseEvent& e)
 void GridComponent::mouseDrag (const juce::MouseEvent& e)
 {
     if (externalDrag)
+    {
+        externalPos = e.getScreenPosition();
+        const auto over = onLoopDragMove ? onLoopDragMove (externalWhat, externalPos) : false;
+        setMouseCursor (over ? juce::MouseCursor::CopyingCursor : juce::MouseCursor::NormalCursor);
         return;
+    }
     if (pressScene >= 0)
     {
         if (e.getDistanceFromDragStart() > 8 && leftViewport (e))
+        {
             startExternalDrag (-1, pressScene, sceneBounds (pressScene));
+            if (externalDrag)
+                mouseDrag (e);
+        }
         return;
     }
     if (! pressCell.valid())
@@ -602,6 +639,8 @@ void GridComponent::mouseDrag (const juce::MouseEvent& e)
         if (leftViewport (e))
         {
             startExternalDrag (pressCell.track, pressCell.scene, cellBounds (pressCell.track, pressCell.scene));
+            if (externalDrag)
+                mouseDrag (e);
             return;
         }
         dragTarget = cellAt (e.getPosition());
@@ -613,12 +652,7 @@ void GridComponent::mouseUp (const juce::MouseEvent& e)
 {
     if (externalDrag)
     {
-        externalDrag = false;
-        dragging = false;
-        pressCell = {};
-        pressScene = -1;
-        dragTarget = {};
-        repaint();
+        endExternalDrag (e.getScreenPosition(), true);
         return;
     }
     if (pressScene >= 0)

@@ -28,12 +28,14 @@
 namespace lm
 {
 class MainComponent : public juce::Component,
-                      public juce::DragAndDropContainer,
                       private juce::Timer,
                       private juce::AudioIODeviceCallback,
                       private juce::ChangeListener
 {
 public:
+    /** Open the project file `f` (project.loopmind); the --open launch option. */
+    void openProjectFile (const juce::File& f);
+
     explicit MainComponent (bool snapshot = false);
     ~MainComponent() override;
 
@@ -133,6 +135,17 @@ private:
     TunerOverlay tuner { engine };
     KeysOverlay keys { engine, project };
     SongView songView { engine, project, song };
+    /** The image that follows the mouse while a loop is dragged from the LOOPER to the SONG. */
+    struct DragGhost : juce::Component
+    {
+        DragGhost() { setInterceptsMouseClicks (false, false); }
+        void paint (juce::Graphics& g) override { g.drawImage (image, getLocalBounds().toFloat()); }
+        juce::Image image;
+    };
+    DragGhost dragGhost;
+    void loopDragBegin (const juce::Image&);
+    bool loopDragMove (const juce::var& what, juce::Point<int> screenPos);
+    void loopDragEnd (const juce::var& what, juce::Point<int> screenPos, bool drop);
     StemEditor stemEditor { engine, project, song };
     PaneSlot looperPane;   // the grid's viewport and the track inspector
     PaneArea panes;        // Looper, Song | Pedalboard, Keys, Edit with draggable dividers

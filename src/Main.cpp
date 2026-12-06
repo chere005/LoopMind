@@ -55,6 +55,15 @@ public:
         }
 
         mainWindow = std::make_unique<MainWindow> (getApplicationName());
+        // --open <folder or project.loopmind>: open a project at launch (scripted checks)
+        if (const auto open = args.indexOf ("--open"); open >= 0 && open + 1 < args.size())
+        {
+            auto target = juce::File (args[open + 1].unquoted());
+            if (target.isDirectory())
+                target = target.getChildFile (lm::ProjectIO::kProjectFileName);
+            if (auto* main = dynamic_cast<lm::MainComponent*> (mainWindow->getContentComponent()))
+                main->openProjectFile (target);
+        }
     }
 
     void shutdown() override

@@ -1210,47 +1210,49 @@ bool SongView::computeGhosts (juce::Point<int> p, const juce::var& description)
     return ! ghosts.empty();
 }
 
-bool SongView::isInterestedInDragSource (const SourceDetails& d)
+bool SongView::loopDragOver (const juce::var& what, juce::Point<int> screenPos)
 {
+    const auto p = getLocalPoint (nullptr, screenPos);
     juce::String kind;
     int t = 0, s = 0;
-    return parse (d.description, kind, t, s);
-}
-
-void SongView::itemDragEnter (const SourceDetails& d)
-{
+    if (! isShowing() || ! getLocalBounds().contains (p) || ! parse (what, kind, t, s))
+    {
+        loopDragExit();
+        return false;
+    }
     dropActive = true;
-    dropDescription = d.description;
-    dropPosition = d.localPosition;
-    computeGhosts (d.localPosition, d.description);
+    dropDescription = what;
+    dropPosition = p;
+    computeGhosts (p, what);
     repaint();
+    return true;
 }
 
-void SongView::itemDragMove (const SourceDetails& d)
+void SongView::loopDragExit()
 {
-    dropPosition = d.localPosition;
-    computeGhosts (d.localPosition, d.description);
-    repaint();
-}
-
-void SongView::itemDragExit (const SourceDetails&)
-{
+    if (! dropActive && ghosts.empty())
+        return;
     dropActive = false;
     ghosts.clear();
     repaint();
 }
 
-void SongView::itemDropped (const SourceDetails& d)
+bool SongView::loopDrop (const juce::var& what, juce::Point<int> screenPos)
 {
+    const auto p = getLocalPoint (nullptr, screenPos);
+    juce::String kind;
+    int track = 0, scene = 0;
     dropActive = false;
-    const bool ok = computeGhosts (d.localPosition, d.description);
+    if (! isShowing() || ! getLocalBounds().contains (p) || ! parse (what, kind, track, scene))
+    {
+        loopDragExit();
+        return false;
+    }
+    const bool ok = computeGhosts (p, what);
     const auto drop = ghosts;
     ghosts.clear();
     if (ok)
     {
-        juce::String kind;
-        int track = 0, scene = 0;
-        parse (d.description, kind, track, scene);
         std::vector<int> ids;
         if (kind == "clip")
         {
@@ -1263,5 +1265,6 @@ void SongView::itemDropped (const SourceDetails& d)
             setSelection (ids);
     }
     repaint();
+    return ok;
 }
 } // namespace lm

@@ -122,6 +122,10 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     grid.onProjectEdited = [this] { mixerEdited = true; };
+    grid.onLoopDragBegin = [this] (const juce::Image& i) { loopDragBegin (i); };
+    grid.onLoopDragMove = [this] (const juce::var& w, juce::Point<int> p) { return loopDragMove (w, p); };
+    grid.onLoopDragEnd = [this] (const juce::var& w, juce::Point<int> p, bool d) { loopDragEnd (w, p, d); };
+    addChildComponent (dragGhost);
     gridViewport.setViewedComponent (&grid, false);
     gridViewport.setScrollBarsShown (true, true);
     looperPane.addAndMakeVisible (gridViewport);
@@ -1422,7 +1426,13 @@ void MainComponent::openProject()
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                           [this] (const juce::FileChooser& fc)
     {
-        const auto f = fc.getResult();
+        openProjectFile (fc.getResult());
+    });
+}
+
+void MainComponent::openProjectFile (const juce::File& f)
+{
+    {
         if (! f.existsAsFile())
             return;
         juce::String err;
@@ -1443,7 +1453,7 @@ void MainComponent::openProject()
                 message << " - " << project.fxNotes.joinIntoString ("; ");
             showError (message);
         }
-    });
+    }
 }
 
 void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> done)
@@ -1547,6 +1557,33 @@ update::SessionState MainComponent::updateSession() const
 void MainComponent::paint (juce::Graphics& g)
 {
     g.fillAll (Palette::background);
+}
+
+void MainComponent::loopDragBegin (const juce::Image& image)
+{
+    const auto scale = juce::jmax (1.0f, juce::Component::getApproximateScaleFactorForComponent (&grid));
+    dragGhost.image = image;
+    dragGhost.setSize (juce::roundToInt ((float) image.getWidth() / scale), juce::roundToInt ((float) image.getHeight() / scale));
+    dragGhost.setVisible (true);
+    dragGhost.toFront (false);
+}
+
+bool MainComponent::loopDragMove (const juce::var& what, juce::Point<int> screenPos)
+{
+    const auto local = getLocalPoint (nullptr, screenPos);
+    dragGhost.setCentrePosition (local);
+    dragGhost.toFront (false);
+    return songView.loopDragOver (what, screenPos);
+}
+
+void MainComponent::loopDragEnd (const juce::var& what, juce::Point<int> screenPos, bool drop)
+{
+    dragGhost.setVisible (false);
+    dragGhost.image = {};
+    if (drop)
+        songView.loopDrop (what, screenPos);
+    else
+        songView.loopDragExit();
 }
 
 void MainComponent::layoutGrid()
