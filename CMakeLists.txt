@@ -311,6 +311,7 @@ if(LOOPMIND_BUILD_TESTS)
         SoakEngine
         SourceText
         FbvTwoModes
+        BoardKeys
         Freeze
         UpdateVersion
         UpdateFeed
