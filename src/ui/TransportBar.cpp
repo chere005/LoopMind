@@ -72,6 +72,19 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     tempo.setNumDecimalPlacesToDisplay (1);
     tempo.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 55, 27);
     tempo.setTooltip ("Tempo in BPM");
+    countIn.setTooltip ("Count-in before recording a loop (Tempo mode): click to turn it on or off, right-click for 1-4 bars");
+    countIn.setClickingTogglesState (false);
+    countIn.setColour (juce::TextButton::buttonOnColourId, Palette::accent);
+    countIn.onClick = [this]
+    {
+        if (juce::ModifierKeys::currentModifiers.isPopupMenu())
+            return;
+        const auto bars = engine.transport().countInBars.load();
+        if (bars > 0)
+            lastCountIn = bars;
+        post (Command::Type::SetCountIn, bars > 0 ? 0 : std::max (1, lastCountIn));
+    };
+    countIn.addMouseListener (this, false);
     tempo.onValueChange = [this] { post (Command::Type::SetTempo, 0, tempo.getValue()); };
 
     timeSig.setTooltip ("Metronome settings, accents and routing");
@@ -146,7 +159,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     layoutButton.onClick = [this] { if (onLayoutMenu) onLayoutMenu (layoutButton); };
 
     for (juce::Component* child : std::initializer_list<juce::Component*> {
-             &brand, &play, &record, &tempo, &timeSig, &metronome, &modeButton, &sceneLoop, &position,
+             &brand, &play, &record, &tempo, &timeSig, &countIn, &metronome, &modeButton, &sceneLoop, &position,
              &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel,
              &looperView, &songView, &keysView, &pedalboardView, &editView, &layoutButton })
     {
@@ -154,6 +167,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
         child->setWantsKeyboardFocus (false);
         child->setMouseClickGrabsKeyboardFocus (false);
     }
+    countIn.setVisible (false);   // Tempo mode only (refresh shows it)
     refresh (0.0, 0.0f, 0, {}, {}, false, 0.0f);
 }
 
@@ -258,6 +272,17 @@ void TransportBar::mouseUp (const juce::MouseEvent& e)
 {
     if (e.eventComponent == &sceneLoop && e.mouseWasClicked())
         showRecordingMenu (sceneLoop);
+    if (e.eventComponent == &countIn && e.mods.isPopupMenu())
+    {
+        juce::PopupMenu menu;
+        for (int bars = 0; bars <= 4; ++bars)
+            menu.addItem (kCountInBase + bars, countInText (bars), true, engine.transport().countInBars.load() == bars);
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (countIn),
+                            [safe = juce::Component::SafePointer<TransportBar> (this)] (int item)
+        {
+            if (safe != nullptr && item > 0) safe->recordingChosen (item);
+        });
+    }
 }
 
 void TransportBar::applyPreset (int index)
@@ -337,10 +362,15 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
                             : "Quantize " + juce::String (quantizeNames[juce::jlimit (0, 3, ts.quantize.load())]).toLowerCase()
                                   + dot + countInText (ts.countInBars.load()),
                        juce::dontSendNotification);
+    const auto bars = ts.countInBars.load();
+    countIn.setButtonText (bars <= 0 ? juce::String ("No count") : "Count " + juce::String (bars));
+    countIn.setToggleState (bars > 0, juce::dontSendNotification);
     if (free != freeShown)
     {
         freeShown = free;
         modeButton.repaint();
+        countIn.setVisible (! free);
+        resized();
     }
 
     beatCount = juce::jlimit (1, 32, numerator);
@@ -442,7 +472,8 @@ void TransportBar::paintOverChildren (juce::Graphics& g)
     g.setColour (Palette::text);
     drawChevron (g, brandBounds.removeFromRight (10.0f));
     g.setFont (uiFont (Type::label, true));
-    g.drawText ("LoopMind", brandBounds.withTrimmedLeft (5.0f), juce::Justification::centredLeft);
+    if (brandBounds.getWidth() > 80.0f)   // a narrow bar: the mark and the chevron
+        g.drawText ("LoopMind", brandBounds.withTrimmedLeft (5.0f), juce::Justification::centredLeft);
 
     const auto icon = play.getBounds().toFloat().withSizeKeepingCentre (12.0f, 12.0f);
     if (playing)
@@ -502,18 +533,22 @@ void TransportBar::resized()
         row.removeFromRight (10);
     }
 
-    brand.setBounds (row.removeFromLeft (134));
+    // a narrow window: the brand and Record give some room to the click and the count-in
+    const bool tight = getWidth() < 1200;
+    brand.setBounds (row.removeFromLeft (tight ? 60 : 134));
     row.removeFromLeft (8);
     play.setBounds (row.removeFromLeft (40));
     row.removeFromLeft (2);
-    record.setBounds (row.removeFromLeft (112).reduced (2, 0));
-    position.setBounds (row.removeFromLeft (90).withTrimmedBottom (9));
-    tempo.setBounds (row.removeFromLeft (88).reduced (2, 3));
+    record.setBounds (row.removeFromLeft (tight ? 96 : 112).reduced (2, 0));
+    position.setBounds (row.removeFromLeft (tight ? 80 : 90).withTrimmedBottom (9));
+    tempo.setBounds (row.removeFromLeft (tight ? 78 : 88).reduced (2, 3));
     timeSig.setBounds (row.removeFromLeft (50).reduced (2, 0));
     row.removeFromLeft (6);
-    modeButton.setBounds (row.removeFromLeft (92).reduced (1, 0));
+    modeButton.setBounds (row.removeFromLeft (tight ? 86 : 92).reduced (1, 0));
     row.removeFromLeft (4);
-    metronome.setBounds (row.removeFromLeft (106).reduced (2, 0));
+    if (countIn.isVisible())
+        countIn.setBounds (row.removeFromLeft (tight ? 80 : 86).reduced (1, 0));
+    metronome.setBounds (row.removeFromLeft (tight ? 96 : 106).reduced (2, 0));
     row.removeFromLeft (8);
 
     // the live input: its meter over its monitoring level

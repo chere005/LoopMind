@@ -51,6 +51,9 @@ private:
     juce::TextButton brand;
     juce::TextButton play, record { "Record Loop" }, metronome { "Start Click" }, timeSig;
     MenuButton modeButton { "Free", MenuButton::Glyph::Chevron };
+    /** Tempo mode only: the count-in before a recording (click: on / off, right-click: bars). */
+    juce::TextButton countIn { "No count" };
+    int lastCountIn = 1;   // the bars a click turns the count-in back on to
     juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" }, keysView { "KEYS" }, songView { "SONG" }, editView { "EDIT" };
     MenuButton layoutButton { {}, MenuButton::Glyph::Chevron };
     PaneLayout shownPanes;
