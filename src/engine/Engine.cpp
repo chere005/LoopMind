@@ -3757,11 +3757,18 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const bool pedalL = pedalInstrument || (instrument == nullptr && (inCh == pedalChannel || inCh == pedalChannel2));
     const bool pedalR = pedalInstrument || (stereoIn && instrument == nullptr && (inCh + 1 == pedalChannel || inCh + 1 == pedalChannel2));
     const auto* pedal = scratchPedal.data();
+    // The guitar's level before the pedal keys the live chain's amp gate: a swell or a pedal
+    // left part way down must not close it on a ringing note.
+    auto* gateKey = pedalL || pedalR ? scratchGateKey.data() : nullptr;
     for (int i = 0; i < n; ++i)
     {
         const auto gain = trim.next (trimTarget, smoothCoeff);
-        x0[i] = inL != nullptr ? inL[readOff + i] * gain * (pedalL ? pedal[i] : 1.0f) : 0.0f;
-        x1[i] = stereoIn ? (inR != nullptr ? inR[readOff + i] * gain * (pedalR ? pedal[i] : 1.0f) : 0.0f) : x0[i];
+        const auto l = inL != nullptr ? inL[readOff + i] * gain : 0.0f;
+        const auto r = stereoIn && inR != nullptr ? inR[readOff + i] * gain : 0.0f;
+        x0[i] = l * (pedalL ? pedal[i] : 1.0f);
+        x1[i] = stereoIn ? r * (pedalR ? pedal[i] : 1.0f) : x0[i];
+        if (gateKey != nullptr)
+            gateKey[i] = std::max (std::abs (l), std::abs (r));
         inputPeak.observe (x0[i], x1[i]);
     }
 
@@ -3945,6 +3952,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         float* live[] { scratchLive[0].data(), scratchLive[1].data() };
         std::copy_n (x0, n, live[0]);
         std::copy_n (stereoIn ? x1 : x0, n, live[1]);
+        if (chain != nullptr && gateKey != nullptr)
+            chain->setGateKey (gateKey);
         runFx (chain, livePlugins, live, 2, n);
         liveL = live[0];
         liveR = live[1];

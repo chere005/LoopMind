@@ -93,6 +93,90 @@ inline Programme programme (double rate, float humDb = -62.0f, bool compact = fa
     return p;
 }
 
+/** When sustainedNote() picks its note (seconds): the noise floor plays alone before it, as in a pause. */
+constexpr double kNoteStart = 2.0;
+
+/** One long, slowly decaying note (A2 and its partials, the fundamental's T60 `t60` seconds, the
+    upper partials faster, through the pickup), peaking at `peakDb`: a ringing note whose tail
+    should fade out on its own. Silence before kNoteStart. */
+inline std::vector<float> sustainedNote (double rate, double seconds, float peakDb, double t60 = 12.0)
+{
+    std::vector<float> out ((size_t) (rate * seconds), 0.0f);
+    const auto start = (size_t) (kNoteStart * rate);
+    const auto hz = 110.0;
+    for (int n = 1; n <= 14; ++n)
+    {
+        const auto partial = hz * n * (1.0 + 0.0004 * n * n);   // slight string stiffness
+        if (partial > rate * 0.45)
+            break;
+        // plucked near 1/8 of the string: harmonics fall about 1/n, the 8th is weak
+        const auto amplitude = std::abs (std::sin (tonerig::pi * n / 8.0)) / n;
+        const auto decay = std::log (1000.0) / (t60 / (1.0 + 0.3 * (n - 1)));
+        const auto omega = 2.0 * tonerig::pi * partial / rate;
+        for (size_t i = start; i < out.size(); ++i)
+        {
+            const auto t = (double) (i - start) / rate;
+            const auto attack = std::min (1.0, t / 0.001);
+            out[i] += (float) (attack * amplitude * std::exp (-decay * t) * std::sin (omega * (double) (i - start) + 0.3 * n));
+        }
+    }
+    tonerig::pickupFilter (out, rate);
+    float peak = 1.0e-9f;
+    for (const auto v : out)
+        peak = std::max (peak, std::abs (v));
+    const auto gain = std::pow (10.0f, peakDb / 20.0f) / peak;
+    for (auto& v : out)
+        v *= gain;
+    return out;
+}
+
+/** Adds an input noise floor: below -80 dB white hiss at `levelDb` RMS, otherwise the soak
+    programme's mains hum at `levelDb` (and its hiss). */
+inline void addNoiseFloor (std::vector<float>& signal, double rate, float levelDb)
+{
+    const auto level = std::pow (10.0f, levelDb / 20.0f);
+    tonerig::Noise noise;
+    for (size_t i = 0; i < signal.size(); ++i)
+    {
+        if (levelDb < -80.0f)
+        {
+            signal[i] += level * 1.7320508f * noise.next();   // uniform: RMS = amplitude / sqrt 3
+            continue;
+        }
+        const auto t = (double) i / rate;
+        const auto h = 0.7 * std::sin (2.0 * tonerig::pi * 50.0 * t) + 0.4 * std::sin (2.0 * tonerig::pi * 150.0 * t + 0.3)
+                       + 0.25 * std::sin (2.0 * tonerig::pi * 250.0 * t + 1.1);
+        signal[i] += level * (float) h + 0.16f * level * noise.next();
+    }
+}
+
+/** Runs `config` over the mono `input` (fed to both channels) at `block` samples with the
+    volume pedal's gain `pedalGain` applied before the chain, as the engine does; the chain
+    is told the input's level before the pedal. Returns the left output. */
+inline std::vector<float> renderWithPedal (const FxStackConfig& config, const std::vector<float>& input, double rate,
+                                           int block, float pedalGain)
+{
+    MixerFxStack stack (config);
+    stack.prepare (rate, block);
+    std::vector<float> left ((size_t) block), right ((size_t) block), key ((size_t) block), out;
+    out.reserve (input.size());
+    for (size_t offset = 0; offset < input.size(); offset += (size_t) block)
+    {
+        const auto n = (int) std::min<size_t> ((size_t) block, input.size() - offset);
+        for (int i = 0; i < n; ++i)
+        {
+            const auto x = input[offset + (size_t) i];
+            key[(size_t) i] = std::abs (x);
+            left[(size_t) i] = right[(size_t) i] = x * pedalGain;
+        }
+        float* channels[] { left.data(), right.data() };
+        stack.setGateKey (key.data());
+        stack.process (channels, 2, n);
+        out.insert (out.end(), left.begin(), left.begin() + n);
+    }
+    return out;
+}
+
 struct Options
 {
     double seconds = 180.0;
@@ -336,7 +420,7 @@ inline std::vector<std::pair<std::string, FxStackConfig>> extremeStacks (uint32_
                 for (const auto knobs : { 10.0f, 0.0f })
                 {
                     auto slot = defaultFxSlot (FxType::Amp);
-                    slot.values = { (float) voicing, knobs, knobs, knobs, knobs, knobs > 0.0f ? 12.0f : -30.0f, (float) namModel };
+                    slot.values = { (float) voicing, knobs, knobs, knobs, knobs, knobs > 0.0f ? 12.0f : -30.0f, (float) namModel, knobs };
                     out.push_back ({ std::string ("Amp ") + kAmpVoicingNames[voicing] + (knobs > 0.0f ? " max" : " min"), { slot } });
                 }
             continue;

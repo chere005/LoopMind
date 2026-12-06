@@ -259,11 +259,22 @@ static_assert (std::size (voicings) == (size_t) kNumNativeVoicings);
 constexpr float kLevellerReference = 0.24f;     // detector level of that DI (calibrated)
 constexpr float kLevellerMaxBoostDb = 18.0f, kLevellerMaxCutDb = 6.0f;
 constexpr float kLevellerGate = 0.002f;         // about -54 dBFS: below it the detector holds
-// Input noise gate: the amp would amplify the hum and hiss of an idle guitar (by the leveller's
-// held trim, a pre-amp compressor's make-up and the amp's own gain). It closes when the input's
-// peak envelope stays under kGateClose (about -56 dBFS DI) for the hold time and opens again
-// within a millisecond above kGateOpen (about -52 dBFS); a soft release, no chatter.
-constexpr float kGateOpen = 0.0025f, kGateClose = 0.0016f;
+// Input gate: the amp would amplify the hum and hiss of an idle guitar (by the leveller's held
+// trim, a pre-amp compressor's make-up and the amp's own gain). It is a downward expander keyed
+// by the guitar's own level (AmpSim::process's key: the chain input before the volume pedal),
+// with its threshold over the input's measured noise floor rather than at a fixed level, so a
+// ringing note fades on its own until it sinks into the hum and hiss.
+// Noise floor: any 1.5 s stretch whose 20 ms powers stay within 3 dB (hum and hiss; a decaying
+// note falls faster than that) and under kGateFloorCeilingDb sets it, up or down.
+constexpr float kGateInitialFloorDb = -84.0f;            // until a steady stretch was heard
+constexpr float kGateFloorCeilingDb = -54.0f;            // RMS; anything steadier and louder is playing
+constexpr float kGateStableDb = 3.0f;
+constexpr int kGateSegments = 75;                        // 20 ms each: 1.5 s
+// Gate amount a (0..10, 0 = off): threshold 2 + a dB over the floor (RMS), within these bounds;
+// under it the input is turned down 2 dB per dB for 3 dB (a gentle 1:3 expander), then 6 dB per
+// dB (1:7), at most 20 + 4 a dB: at the default (5) the floor itself is about 30 dB down.
+constexpr float kGateMinThresholdDb = -90.0f, kGateMaxThresholdDb = -50.0f;
+constexpr float kGateHoldSeconds = 0.25f, kGateReleaseSeconds = 0.35f, kGateAttackSeconds = 0.0005f;
 // The NAM voicing's output: the model's metadata loudness is brought to this level.
 constexpr float kNamTargetLoudnessDb = -5.0f;
 
@@ -341,10 +352,18 @@ struct AmpSim::Impl
     float levelling = 1.0f;
     float detector = kLevellerReference, fastEnvelope = 0.0f;
     float detectAttack = 0.0f, detectRelease = 0.0f, fastRelease = 0.0f;
-    float gate = 1.0f, gateAttack = 1.0f, gateRelease = 0.0f;
+
+    // Input gate (expander).
+    float gateAmount = -1.0f;
+    float gate = 1.0f, gateAttack = 1.0f, gateRelease = 0.0f, gateDetect = 0.0f;
     int gateHoldSamples = 0, gateHold = 0;
-    bool gateOpen = false;
-    float gateEnvelope = 0.0f;
+    float gatePower = 0.0f;                     // the key's power envelope (10 ms)
+    float gateThreshold = 0.0f;                 // threshold power; 0: the gate is off
+    float gateDepth = 0.0f;                     // the lowest gain
+    float gateFloorDb = kGateInitialFloorDb;    // the measured noise floor (RMS dBFS)
+    std::array<float, kGateSegments> gateSegments {};   // 20 ms mean powers (dB), a ring
+    int gateSegment = 0, gateSegmentsFilled = 0, gateSegmentLength = 960, gateSegmentCount = 0;
+    double gateSegmentSum = 0.0;
     int holdSamples = 0, hold = 0, acquireSamples = 0, acquire = 0, silentSamples = 0, silence = 0;
     float levelDb = 0.0f;
 
@@ -381,10 +400,11 @@ struct AmpSim::Impl
         hold = 0;
         acquire = 0;
         silence = silentSamples;     // re-acquire the guitar's level on the first note
-        gate = 0.0f;
+        gate = 0.0f;     // closed: the first pick opens it within a millisecond
         gateHold = 0;
-        gateOpen = false;
-        gateEnvelope = 0.0f;
+        gatePower = 0.0f;
+        gateSegmentsFilled = gateSegmentCount = 0;   // the floor itself is kept
+        gateSegmentSum = 0.0;
         levelDb = 0.0f;
         if (nam.bound())
             nam.reset();
@@ -493,27 +513,84 @@ struct AmpSim::Impl
         return levelDb;
     }
 
-    /** The input gate's gain for one sample keyed by `magnitude` (the chain input's level). */
+    /** Threshold and depth from the gate amount and the measured floor. */
+    void updateGate() noexcept
+    {
+        if (gateAmount <= 0.0f)
+        {
+            gateThreshold = 0.0f;
+            gateDepth = 1.0f;
+            return;
+        }
+        const auto thresholdDb = std::clamp (gateFloorDb + 2.0f + gateAmount, kGateMinThresholdDb, kGateMaxThresholdDb);
+        gateThreshold = std::pow (10.0f, thresholdDb / 10.0f);
+        gateDepth = dbToGain (-(20.0f + 4.0f * gateAmount));
+    }
+
+    /** One 20 ms segment of key power done: a steady 1.5 s under the ceiling is the noise floor. */
+    void measureFloor (float segmentDb) noexcept
+    {
+        gateSegments[(size_t) gateSegment] = segmentDb;
+        gateSegment = (gateSegment + 1) % kGateSegments;
+        if (gateSegmentsFilled < kGateSegments)
+        {
+            ++gateSegmentsFilled;
+            return;
+        }
+        float lowest = segmentDb, highest = segmentDb;
+        double power = 0.0;
+        for (const auto db : gateSegments)
+        {
+            lowest = std::min (lowest, db);
+            highest = std::max (highest, db);
+            power += std::pow (10.0, (double) db / 10.0);
+        }
+        const auto meanDb = (float) (10.0 * std::log10 (power / kGateSegments + 1.0e-30));
+        if (highest - lowest <= kGateStableDb && meanDb <= kGateFloorCeilingDb && std::abs (meanDb - gateFloorDb) > 0.1f)
+        {
+            gateFloorDb = std::max (meanDb, -140.0f);
+            updateGate();
+        }
+    }
+
+    /** The input gate's gain for one sample keyed by `magnitude` (the guitar's level). */
     float gateGain (float magnitude) noexcept
     {
-        gateEnvelope = magnitude > gateEnvelope ? magnitude : gateEnvelope * fastRelease;
-        if (gateEnvelope >= kGateOpen)
+        const auto power = std::isfinite (magnitude) ? magnitude * magnitude : 0.0f;
+        gateSegmentSum += (double) power;
+        if (++gateSegmentCount >= gateSegmentLength)
         {
-            gateOpen = true;
+            measureFloor ((float) (10.0 * std::log10 (gateSegmentSum / gateSegmentCount + 1.0e-30)));
+            gateSegmentSum = 0.0;
+            gateSegmentCount = 0;
+        }
+        gatePower += gateDetect * (power - gatePower);
+        if (gateThreshold <= 0.0f)
+        {
+            gate += gateAttack * (1.0f - gate);
+            return gate;
+        }
+        // a pick opens it at once (its first samples are far over the envelope)
+        const auto level = std::max (gatePower, 0.25f * power);
+        float target = 1.0f;
+        if (level >= gateThreshold)
+        {
             gateHold = gateHoldSamples;
         }
-        else if (gateEnvelope < kGateClose)
+        else
         {
-            if (gateHold > 0)
-                --gateHold;
-            else
-                gateOpen = false;
+            // As an amplitude: 2 dB down per dB under for the first 3 dB (where a tail fades into
+            // the floor), then 6 dB per dB: the floor itself (2 + amount dB under) goes deep.
+            const auto ratio = level / gateThreshold;     // power under the threshold
+            const auto steep = 2.0f * ratio;              // 1 at 3 dB under
+            target = std::max (gateDepth, ratio >= 0.5f ? ratio : 0.5f * steep * steep * steep);
         }
-        else if (gateOpen)
-        {
-            gateHold = gateHoldSamples;   // between the thresholds an open gate stays open
-        }
-        gate += (gateOpen ? gateAttack : gateRelease) * ((gateOpen ? 1.0f : 0.0f) - gate);
+        if (target >= gate)
+            gate += gateAttack * (target - gate);
+        else if (gateHold > 0)
+            --gateHold;
+        else
+            gate += gateRelease * (target - gate);
         if (gate < 1.0e-6f)
             gate = 0.0f;
         return gate;
@@ -545,9 +622,15 @@ void AmpSim::prepare (double sampleRate, int maxBlock)
     s.holdSamples = (int) (sampleRate * 1.5);
     s.acquireSamples = (int) (sampleRate * 0.1);
     s.silentSamples = (int) (sampleRate * 8.0);
-    s.gateAttack = 1.0f - std::exp (-1.0f / (float) (sampleRate * 0.0005));
-    s.gateRelease = 1.0f - std::exp (-1.0f / (float) (sampleRate * 0.06));
-    s.gateHoldSamples = (int) (sampleRate * 0.08);
+    s.gateAttack = 1.0f - std::exp (-1.0f / (float) (sampleRate * kGateAttackSeconds));
+    s.gateRelease = 1.0f - std::exp (-1.0f / (float) (sampleRate * kGateReleaseSeconds));
+    s.gateDetect = 1.0f - std::exp (-1.0f / (float) (sampleRate * 0.01));
+    s.gateHoldSamples = (int) (sampleRate * kGateHoldSeconds);
+    s.gateSegmentLength = std::max (1, (int) (sampleRate * 0.02));
+    s.gateFloorDb = kGateInitialFloorDb;
+    if (s.gateAmount < 0.0f)
+        s.gateAmount = kAmpGateDefault;
+    s.updateGate();
     s.switchStep = 1.0f / (float) std::max (1.0, sampleRate * 0.01);
     // NAM state for the largest model in the library (the library was scanned by the owner).
     s.nam.prepare (NamLibrary::instance().maxStateFloats());
@@ -640,6 +723,19 @@ void AmpSim::setParameters (int voicing, float gainKnob, float bassKnob, float m
         s.namTrim.finish();
     }
 }
+
+void AmpSim::setGate (float amount) noexcept
+{
+    auto& s = *impl;
+    amount = std::isfinite (amount) ? std::clamp (amount, 0.0f, 10.0f) : kAmpGateDefault;
+    if (amount == s.gateAmount)
+        return;
+    s.gateAmount = amount;
+    s.updateGate();
+}
+
+float AmpSim::gateFloorDb() const noexcept { return impl->gateFloorDb; }
+float AmpSim::gateGainDb() const noexcept { return 20.0f * std::log10 (std::max (1.0e-6f, impl->gate)); }
 
 bool AmpSim::usingFallback() const noexcept { return impl->voicing == kNamVoicing && impl->requested == nullptr; }
 float AmpSim::levellerDb() const noexcept { return impl->levelDb; }

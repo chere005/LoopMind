@@ -884,7 +884,26 @@ public:
             param.control.setDoubleClickReturnValue (true, spec.initial);
             const juce::String unit (spec.unit);
             param.control.setTextValueSuffix (unit.isEmpty() || unit == "%" ? unit : " " + unit);
+            if (spec.offAtMinimum)
+            {
+                // e.g. the Amp's Gate: its minimum switches it off
+                const auto minimum = (double) spec.minimum;
+                auto& control = param.control;
+                control.textFromValueFunction = [minimum, &control] (double v)
+                { return v <= minimum ? juce::String ("Off") : juce::String (v, control.getNumDecimalPlacesToDisplay()); };
+                control.valueFromTextFunction = [minimum] (const juce::String& text)
+                { return text.trim().equalsIgnoreCase ("off") ? minimum : text.getDoubleValue(); };
+                control.setTooltip ("Amp input gate: turns hum and hiss down between phrases, set over the measured "
+                                    "noise floor so ringing notes fade on their own. Higher closes sooner; Off at the left.");
+            }
+            else
+            {
+                param.control.textFromValueFunction = nullptr;
+                param.control.valueFromTextFunction = nullptr;
+                param.control.setTooltip ({});
+            }
             param.control.setValue (slot.values[p], quiet);
+            param.control.updateText();
         }
 
         const bool namAmp = slot.type == FxType::Amp && (int) std::lround (slot.values[AmpParam::Voicing]) == kNamVoicing;
