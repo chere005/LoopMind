@@ -64,6 +64,10 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | FbvOneMode | built-in LoopMind profile maps CC20–36 with no saved mappings and yields to learned bindings; both modes' default layouts; A cycles rec/play/mute/unmute (MUTE, never overdubbing) and rec/play/overdub/play (OVERDUB); holding A undoes (taking back its press's mute or overdub) then clears; hold BANK ▼ toggles MUTE / OVERDUB without paging; the press mode and mute timing persist in the settings; a new live track inherits the previous live track's FX; a preset recall changes the live track only; FUNCTION 2 tap switches LOOPER / PEDALBOARD on release and its LOOPER hold stops all / plays all; FUNCTION 1 adds a live empty track with the live track's chain and records nothing, says so at 16 tracks, and its hold undoes; SCENES (hold BANK ▲): A–D launch a scene at the playing scene's loop end, select an empty one, holds do nothing; tap BANK pages A–D (A = track 5) and clamps, hold BANK ▲ toggles TRACKS / SCENES, each keeps its page; A–D start on TRACKS at launch and their pages persist in the settings; the pedal through `Engine::pushMidi`: VOL scales the recorded input (heel silent, toe unity, audio taper), WAH switches the chain's wah on and CC35 off, the toe switch never double-toggles, PEDAL 2 is loop volume; pre-fix learned pedal overrides dropped; append-only ids |
 | FbvTwoModes | PEDALBOARD (Logic layout): each of the twelve switches' default, the stompboxes toggle on the live track in place (TAP on release, its hold the tuner), a switch assigned the Wah latches it, one assigned nothing does nothing, Plugin 1 with no plugin says so; HOLD FUNCTION 2 records / closes / mutes (MUTE) or overdubs (OVERDUB) the live track through the shared press cycle exactly 600 ms after the press (the loop is press to press), HOLD FUNCTION 1 undoes then clears without aiming the Whammy, tap FUNCTION 2 returns to LOOPER; pedal targets: GAIN sets Drive 1's drive 0–36 dB in the WAH position (VOL stays volume, the wah out), DLY TIME sets the delay time 100–800 ms, WHAMMY and WAH turn each other off, GAIN leaves an on Whammy where it is, pressing a target again releases it back to the wah, the screen aims like the switch; hold BANK ▲ / ▼ steps the live track's preset and wraps without aiming; LOOPER's four preset switches and one reassigned to an effect; the board mode and every switch's effect persist in the settings; 1.1.0 settings: switches on the 1.1.0 defaults take the Logic layout, edited ones stay; no callback allocations |
 | LooperPresets | LOOPER: STOMP / MODULATION / DELAY / REVERB recall presets 1–4 of the preset page on the live track, the playing one lit, other tracks untouched; the screen's page arrows move the page and the page follows the live track's preset; a preset saved by 1.7.0 with its switch table keeps the preset switches; an empty slot changes nothing and says how to save one; PEDALBOARD unchanged (its STOMP–REVERB still toggle Tremolo / Chorus / Delay / Reverb; a PEDALBOARD switch can be set to a preset); 1.7.0 settings: LOOPER switches still on Drive 1 / Drive 2 / Delay / Reverb become preset switches, edited ones stay, PEDALBOARD exactly as saved, the 1.7.0 mapping loads unchanged; no callback allocations |
+| PedalboardMapping | Pedalboard plugin: every switch resolves to the effect its assignment names by id; a reorder, insert or remove (the two Drives swapped included) keeps each switch on the same effect and a removed effect points nowhere; the live switches act on the same effect after the chain is reordered and reinstalled |
+| PedalboardPresets | Pedalboard plugin: a preset saved by the app's code loads in the plugin and exports back as identical JSON (fx, board, name); plugin state text round trip, the app reads it as a preset; export lists in the app's folder; a reordered chain, the app's FBV mapping and user plugins survive; garbage is refused |
+| PedalboardLive | Pedalboard plugin: the first instance is live and a new one is not; Live button moves it and the direct port answers only the live one; host MIDI at a non-live instance plays it and makes it live (a note does not); closing the live one hands live to the most recent; every instance keeps its own sound |
+| PedalboardRealtime | Pedalboard plugin: processing with host MIDI, switches, pedal moves and commands, and a chain swapped in while playing, allocate nothing; the pedal moves the volume, the latched wah and the GAIN target |
 | PedalboardLayout | the Pedalboard view's layout at four pane sizes: thirteen equal tiles inside the pane, apart from each other, the display, the pedal and the bottom strip; the strip is always reserved (at least 60 px) whatever the mode or the rack holds, so the tiles are the same in LOOPER and PEDALBOARD |
 | NoAllocationInCallback | guard self-check + 600-step randomised session |
 | Metronome | sample-accurate beat patterns and subdivisions, sparse multi-output routing, level smoothing, count-in |
@@ -582,6 +586,27 @@ setting shared by every Stack in the project instead of a Gain and a Limiter on 
   `~/Library/Audio/Plug-Ins/VST3`; Windows `%COMMONPROGRAMFILES%\VST3` or
   `%LOCALAPPDATA%\Programs\Common\VST3`.
 
+## LoopMind Pedalboard (AU / VST3)
+
+Pedalboard is the PEDALBOARD of this app as an effect plugin for Logic and other DAWs: the guitar chain
+(amp, cab, your own NAM capture, the 16 effects), the thirteen footswitches and the expression pedal of
+the FBV Shortboard MkII, on the same screen. No looping, no tracks. It exists because a DAW's controller
+assignments stick to one track and plugin slot and break when the FX stack changes: here the footswitch
+assignments live inside the plugin, by effect id, never as host parameters.
+
+- **FBV.** On macOS the plugin opens the FBV's MIDI port itself (CoreMIDI shares ports) and answers
+  whichever track is selected ("Listen to the FBV directly", on by default there); host MIDI always works
+  (the only way on Windows, where a MIDI port is exclusive, and off by default there).
+- **Instances link** like Stack's: one is LIVE and answers the FBV's port, the others keep their own sound.
+  The Live button, a click on one of its switches or host MIDI from a board control arriving at it moves
+  live; closing the live one hands live to the most recent.
+- **Presets** are the app's: its factory sounds and presets folder, Import / Export, switch table included,
+  and the FBV mapping can be taken from LoopMind. NAM captures are yours; none is bundled.
+- **Download / build:** its own project with its own version and releases (tag `pedalboard-v<version>`),
+  not part of a LoopMind release. See `plugins/pedalboard/README.md`;
+  `cmake --build build --target LoopMindPedalboard_AU LoopMindPedalboard_VST3` with the app
+  (`-DLOOPMIND_BUILD_PEDALBOARD=OFF` turns it off).
+
 ## Files
 
 - Project = folder: `project.loopmind` (JSON) + `audio/*.wav` (32-bit float).
@@ -637,6 +662,7 @@ src/ui       MainComponent, GridComponent, TrackHeader, TransportBar, SettingsPa
              (board strip footer and overlay), look and feel
 src/stems    Split stems: model file + download, the stem job, the Demucs separator
 plugins/stack  LoopMind Stack plugin, its own CMake project: StackGroup (shared groups), StackDsp, processor, editor
+plugins/pedalboard  LoopMind Pedalboard plugin, its own CMake project: PedalboardCore (chain + FBV logic), Chain, State, Live, FbvPort, processor, editor
 cmake/       LoopMindJuce (JUCE fetch), LoopMindShared (library the app and plugins link)
 src/update   updater: UpdateCore (feed, versions, URL allowlist, minisign/Ed25519, eligibility
              and gating rules - pure, tested everywhere), Updater (download, verify, controller),

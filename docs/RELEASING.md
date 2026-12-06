@@ -160,16 +160,22 @@ rolls back on failure, and reopens LoopMind.
 
 ## Plugins
 
-LoopMind Stack (and later Pedalboard) are independent plugins, not parts of the app. Each lives in
+LoopMind Stack and LoopMind Pedalboard are independent plugins, not parts of the app. Each lives in
 `plugins/<name>/` with its own CMake project and **own version** (`project(... VERSION x.y.z)` in
 its `CMakeLists.txt`), release notes (`plugins/<name>/docs/releases/<v>.md`), tag
-`<name>-v<x.y.z>` (`stack-v1.0.0`) and GitHub release with its own assets. A plugin is built and
+`<name>-v<x.y.z>` (`stack-v1.0.0`, `pedalboard-v1.0.0`) and GitHub release with its own assets. A plugin is built and
 released without building or bumping the app, and an app release carries no plugin assets.
 
 ```
 sh plugins/stack/tools/release-mac.sh <v> --identity "Developer ID Application: ..." --notary-profile <profile>   # Mac: sign, notarize, zip
 .\plugins\stack\tools\release-win.ps1 -Version <v>                                                            # Windows: VST3 zip + signature
 ```
+
+LoopMind Pedalboard is the same with `plugins/pedalboard/tools/` (tag `pedalboard-v<v>`, assets
+`LoopMind-Pedalboard_<v>_macOS_arm64.zip` / `..._Windows_x64.zip`, tests `^Pedalboard(Mapping|Presets|Live|Realtime)$`).
+On a Mac, before releasing, check the Audio Unit: copy the built `.component` to
+`~/Library/Audio/Plug-Ins/Components` and run `auval -v aumf Lpbd Lpmd`; on Windows load the VST3 in a
+host and press a switch with host MIDI (the FBV's own port is the DAW's there).
 
 Both print the `gh release create <name>-v<v>` / `gh release upload` commands (the plugin release
 is not marked Latest) and upload nothing; the Mac and Windows zips go to the same release. Add
