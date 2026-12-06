@@ -112,6 +112,7 @@ In Free mode every scene keeps its own loop length L. The transport bar shows it
 - If you close before that end, it keeps recording to it. If you close a little past it, the clip ends right away and what you played past the end wraps to the loop's start: it completes a phrase you started late (filling the silent start, crossfaded in), and where the start already has your playing it is crossfaded out at the loop point instead of doubling up.
 - Overdubs work as before. Launching another scene waits for the playing scene's next boundary.
 - Projects saved before this give each scene with clips the length of its shortest clip.
+- Right-click a scene header and choose **Duplicate scene** to copy its loops, names and scene effects into the next empty scene (one is added when none is left).
 
 ### Audio setup
 
@@ -481,7 +482,7 @@ on macOS (no VST2, no CLAP). It never downloads anything.
 ### Click and count-in
 
 Click the time signature in the transport to choose the accent pattern, click sound, and subdivisions.
-Count-in uses the click even when the regular click is disabled. Send it to up to four mono or stereo
+In Tempo mode the **Count** button beside the mode turns the count-in before a recording on or off (right-click it for 1-4 bars). Count-in uses the click even when the regular click is disabled. Send it to up to four mono or stereo
 destinations with separate levels. They are saved per audio interface and stay across restarts, new or opened projects and device restarts. Scarlett 18i20 defaults to outputs 7/8, Scarlett 8i8 to 3/4, and other
 devices to 1/2 when available. Use **Audio / Settings** to enable the outputs you want to send to.
 
