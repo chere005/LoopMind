@@ -307,6 +307,22 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     for (size_t i = 0; i < outputPairs.size(); ++i)
         outputGainSm[i].current = mixerFader (outputPairs[i]);
 
+    for (int st = 0; st < kMaxSongTracks; ++st)
+    {
+        const auto& tp = songTracks[(size_t) st];
+        auto& strip = songStrips[(size_t) st];
+        const auto vol = VolumeLaw::clampTrackGain (tp.volume.load());
+        const auto pan = tp.pan.load();
+        strip.panL.current = vol * std::min (1.0f, 1.0f - pan);
+        strip.panR.current = vol * std::min (1.0f, 1.0f + pan);
+        strip.trim.current = mixerGain (tp.inputTrim.load(), 4.0f);
+        strip.send.current = mixerGain (tp.sendLevel.load(), 1.0f);
+        strip.mute.current = tp.mute.load() ? 0.0f : 1.0f;
+        strip.monL.current = strip.monR.current = 0.0f;
+        strip.tailLeft = 0;
+    }
+    resetSongRecorder();
+
     // monitoring starts at its owners' full level (no fade-in from silence)
     computeMonitorOwners();
     for (int t = 0; t < kMaxTracks; ++t)
@@ -322,6 +338,8 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
                 chain.owned->prepare (sampleRate, kChunk);
     };
     prepareChains (trackChains);
+    prepareChains (songMonitorChains);
+    prepareChains (songPlaybackChains);
     for (auto& chains : sceneTrackChains)
         prepareChains (chains);
     prepareChains (replayChains);
@@ -416,6 +434,35 @@ void Engine::ensureReplayChain (int track)
     auto& replay = replayChains[(size_t) track];
     if (replay.owned == nullptr)
         setChain (replay, std::make_unique<MixerFxPlayback>());
+}
+
+void Engine::setSongTrackChain (int st, std::unique_ptr<InputProcessor> chain)
+{
+    if (st < 0 || st >= kMaxSongTracks)
+        return;
+    const bool isStack = dynamic_cast<MixerFxStack*> (chain.get()) != nullptr;
+    auto& playback = songPlaybackChains[(size_t) st];
+    if (isStack && playback.owned == nullptr)
+        setChain (playback, std::make_unique<MixerFxPlayback>());
+    else if (chain == nullptr && dynamic_cast<MixerFxPlayback*> (playback.owned.get()) != nullptr)
+        setChain (playback, nullptr);
+    setChain (songMonitorChains[(size_t) st], std::move (chain));
+}
+
+void Engine::setSongTrackPlaybackChain (int st, std::unique_ptr<InputProcessor> chain)
+{
+    if (st >= 0 && st < kMaxSongTracks)
+        setChain (songPlaybackChains[(size_t) st], std::move (chain));
+}
+
+InputProcessor* Engine::getSongTrackChain (int st) const noexcept
+{
+    return st >= 0 && st < kMaxSongTracks ? songMonitorChains[(size_t) st].current.load() : nullptr;
+}
+
+InputProcessor* Engine::getSongTrackPlaybackChain (int st) const noexcept
+{
+    return st >= 0 && st < kMaxSongTracks ? songPlaybackChains[(size_t) st].current.load() : nullptr;
 }
 
 void Engine::setBusChain (int bus, std::unique_ptr<InputProcessor> chain)
@@ -1031,6 +1078,7 @@ void Engine::service()
 
     serviceCompaction();
     serviceFreeze();
+    serviceSongRecorder();
 }
 
 //==============================================================================
@@ -3421,6 +3469,13 @@ void Engine::handleCommand (const Command& c) noexcept
             setTempo (bpm);
             break;
         case Command::Type::ResetAll:        resetAll(); break;
+        case Command::Type::SongRecordStart: startSongRecordNow (c.track); break;
+        case Command::Type::SongRecordStop:
+            if (songRec.state == SongRecAudio::State::Armed)
+                endSongRecord (SongRecordEnd::Cancelled);
+            else if (songRec.state == SongRecAudio::State::Recording)
+                songRec.stopPending = true;
+            break;
         case Command::Type::SetSceneLoop:
             if (c.scene >= 0 && c.scene < kMaxScenes)
                 setSceneLoop (c.scene, c.i64, c.value);
@@ -3542,6 +3597,8 @@ void Engine::computeMonitorOwners() noexcept
     // A stereo track whose one channel is already heard elsewhere monitors only the other.
     std::array<bool, kMaxDeviceChannels> claimed {};
     monitorMask.fill (0);
+    if (appMode() == AppMode::Song)
+        return;   // the selected song track monitors the input (renderSongTrack); the LOOPER live monitor is off
 
     auto claim = [this, &claimed] (int t)
     {
@@ -3970,40 +4027,21 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         }
     }
 
-    // 2b. The song's items on this track (SONG view), dry like the loops.
-    int songScene = -1;
-    const bool songSounds = songPlayer.renderTrack (t, b0, b1, n, songScene);
-
     // 3. Apply the independent playback rack before mixing in live monitoring.
+    //    (Song items play on the SONG tracks: renderSongTrack.)
     const auto* playing = playingScene >= 0 ? slot (t, playingScene).audio : nullptr;
     const bool appliesReplay = replayFx && playing != nullptr && ! playing->legacyPrintedFx;
     if (appliesReplay)
     {
         selectReplayScene (t, playingScene);
         const auto* motion = replayChanges ? &playing->fxAutomation : nullptr;
-        // a song item on the same track shares the loop's rack (no frozen render: it would
-        // replace the dry sum)
-        if (songSounds || ! renderFrozenReplay (t, playingScene, playingCount, motion, b0, b1, n))
+        if (! renderFrozenReplay (t, playingScene, playingCount, motion, b0, b1, n))
             renderReplayFx (t, playingScene, motion, b0, b1, n);
-    }
-    else if (songSounds && replayFx)
-    {
-        // no loop plays here: the item plays through its scene's replay effects
-        const auto scene = songScene >= 0 && songScene < numScenes ? songScene : selScene;
-        selectReplayScene (t, scene);
-        dropFreeze (t);
-        renderReplayFx (t, scene, nullptr, b0, b1, n);
     }
     else
     {
         selectReplayScene (t, -1);
         dropFreeze (t);
-    }
-    // 3b. Song items that carry their own source's replay effects (a scene stack) join after
-    //     the rack, at the track's volume / pan like the rest.
-    {
-        int printedScene = -1;
-        songPlayer.renderTrack (t, b0, b1, n, printedScene, true);
     }
 
     // 4. Mix loops at the track's volume/pan/mute/solo and input at the monitor level.
@@ -4056,18 +4094,22 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         b1[i] = b1[i] * loopLevel * gr + liveR[i] * mr;
     }
 
-    auto& peak = trackPeaks[index];
+    routeStrip (tp, mix.bus, mix.channel, sendSm[index], trackPeaks[index], b0, b1, off, n);
+}
+
+void Engine::routeStrip (const TrackParams& tp, int bus, int channel, Smoothed& sendGain, StereoPeaks& peak,
+                         float* b0, float* b1, int off, int n) noexcept
+{
     for (int i = 0; i < n; ++i)
         peak.observe (b0[i], b1[i]);
 
-    if (isMixerBus (mix.bus))
-        mixToBus (mix.bus, b0, b1, n);
+    if (isMixerBus (bus))
+        mixToBus (bus, b0, b1, n);
     else
-        mixToHardware (mix.channel, b0, b1, off, n);
+        mixToHardware (channel, b0, b1, off, n);
 
     const auto send = tp.sendBus.load (std::memory_order_relaxed);
     const auto sendTarget = mixerGain (tp.sendLevel.load (std::memory_order_relaxed), 1.0f);
-    auto& sendGain = sendSm[index];
     if (isMixerBus (send))
     {
         for (int i = 0; i < n; ++i)
@@ -4082,6 +4124,481 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     {
         sendGain.current = sendTarget;
     }
+}
+
+//==============================================================================
+// SONG tracks
+
+void Engine::renderSongTrack (int st, int off, int n) noexcept
+{
+    constexpr auto relaxed = std::memory_order_relaxed;
+    const auto index = (size_t) st;
+    auto& tp = songTracks[index];
+    auto& strip = songStrips[index];
+
+    const auto vol = VolumeLaw::clampTrackGain (tp.volume.load (relaxed));
+    const auto pan = tp.pan.load (relaxed);
+    const bool audible = ! songSoloActive || tp.solo.load (relaxed);   // solo among song tracks only
+    const auto targetL = audible ? vol * std::min (1.0f, 1.0f - pan) : 0.0f;
+    const auto targetR = audible ? vol * std::min (1.0f, 1.0f + pan) : 0.0f;
+
+    // The live input is monitored through this strip in Song mode, when it is the selected one.
+    const bool monitorOwner = appMode() == AppMode::Song && st == selectedSongTrack() && tp.monitor.load (relaxed);
+    const auto monTarget = monitorOwner ? 1.0f : 0.0f;
+    const bool monitorSilent = ! monitorOwner && strip.monL.current == 0.0f && strip.monR.current == 0.0f;
+    const bool recording = songRec.state != SongRecAudio::State::Idle && songRec.track == st;
+
+    // 1. input -> trim (dry), only when something listens
+    float* x0 = scratchIn[0].data();
+    float* x1 = scratchIn[1].data();
+    const auto trimTarget = mixerGain (tp.inputTrim.load (relaxed), 4.0f);
+    const bool stereoIn = tp.stereoInput.load (relaxed);
+    if (monitorOwner || ! monitorSilent || recording)
+    {
+        const auto inCh = tp.inputChannel.load (relaxed);
+        const float* inL = inPtr (inCh);
+        const float* inR = stereoIn ? inPtr (inCh + 1) : nullptr;
+        for (int i = 0; i < n; ++i)
+        {
+            const auto gain = strip.trim.next (trimTarget, smoothCoeff);
+            x0[i] = inL != nullptr ? inL[off + i] * gain : 0.0f;
+            x1[i] = stereoIn ? (inR != nullptr ? inR[off + i] * gain : 0.0f) : x0[i];
+            strip.inputPeak.observe (x0[i], x1[i]);
+        }
+    }
+    else
+    {
+        strip.trim.current = trimTarget;
+    }
+
+    // 2. the strip's items, through its playback chain (it keeps running while its tail rings out)
+    float* b0 = scratchBus[0].data();
+    float* b1 = scratchBus[1].data();
+    std::fill (b0, b0 + n, 0.0f);
+    std::fill (b1, b1 + n, 0.0f);
+    const bool sounded = songPlayer.renderTrack (st, b0, b1, n);
+    if (sounded)
+        strip.tailLeft = (int64_t) std::llround (kSongTailSeconds * sampleRate);
+    if (auto* playback = songPlaybackChains[index].active; playback != nullptr && strip.tailLeft > 0)
+    {
+        if (auto* mirror = dynamic_cast<MixerFxPlayback*> (playback))
+            if (const auto* monitorStack = dynamic_cast<const MixerFxStack*> (songMonitorChains[index].active))
+                mirror->setState (monitorStack->snapshot());
+        float* channels[] { b0, b1 };
+        playback->process (channels, 2, n);
+        if (! sounded)
+            strip.tailLeft -= n;
+    }
+
+    // 3. the live monitor through the monitor chain
+    const float* liveL = x0;
+    const float* liveR = x1;
+    if (auto* chain = ! monitorSilent ? songMonitorChains[index].active : nullptr)
+    {
+        float* live[] { scratchLive[0].data(), scratchLive[1].data() };
+        std::copy_n (x0, n, live[0]);
+        std::copy_n (x1, n, live[1]);
+        runFx (chain, nullptr, live, 2, n);
+        liveL = live[0];
+        liveR = live[1];
+    }
+
+    // 4. recording takes the dry trimmed input
+    if (recording)
+        songRecordChunk (st, x0, x1, n);
+
+    // 5. volume / pan / mute (all smoothed), the monitor at the monitor level
+    const auto muteTarget = tp.mute.load (relaxed) ? 0.0f : 1.0f;
+    const auto* level = scratchMonitor.data();
+    for (int i = 0; i < n; ++i)
+    {
+        const auto muteLevel = strip.mute.next (muteTarget, muteStep);
+        const auto gl = strip.panL.next (targetL, smoothCoeff);
+        const auto gr = strip.panR.next (targetR, smoothCoeff);
+        const auto ml = monitorSilent ? 0.0f : strip.monL.next (monTarget, monitorStep) * level[i];
+        const auto mr = monitorSilent ? 0.0f : strip.monR.next (monTarget, monitorStep) * level[i];
+        b0[i] = b0[i] * muteLevel * gl + liveL[i] * ml;
+        b1[i] = b1[i] * muteLevel * gr + liveR[i] * mr;
+    }
+
+    routeStrip (tp, tp.outputBus.load (std::memory_order_acquire), tp.outputChannel.load (relaxed),
+                strip.send, strip.peak, b0, b1, off, n);
+}
+
+//==============================================================================
+// Song recorder
+
+void Engine::resetSongRecorder()
+{
+    auto& m = songRecMsg;
+    SongRecChunk* chunk = nullptr;
+    while (songRecFree.pop (chunk)) {}
+    SongRecMsg msg;
+    while (songRecMsgs.pop (msg)) {}
+    if (m.active || songRecRequested.load())
+    {
+        SongRecording r;
+        r.songTrack = m.active ? m.track : m.requestedTrack;
+        r.end = SongRecordEnd::Cancelled;
+        m.finished.push_back (std::move (r));
+    }
+    m.spare.clear();
+    m.store.clear();
+    m.active = false;
+    m.data[0].clear();
+    m.data[1].clear();
+    m.peaks.clear();
+    m.liveHave = 0;
+    m.binSamples = std::max (1, (int) std::llround (sampleRate / 20.0));
+    m.chunkSamples = m.binSamples * SongRecChunk::kBins;
+    songRec = {};
+    songRecActive.store (false);
+    songRecRequested.store (false);
+    songRecTrackStatus.store (-1);
+    songRecLengthStatus.store (0);
+    songRecLiveCount.store (0);
+}
+
+void Engine::songRecTopUp()
+{
+    auto& m = songRecMsg;
+    while (songRecFree.getNumReady() < kSongFreeTarget)
+    {
+        SongRecChunk* chunk = nullptr;
+        if (! m.spare.empty())
+        {
+            chunk = m.spare.back();
+            m.spare.pop_back();
+        }
+        else if ((int) m.store.size() < kSongMaxChunks)
+        {
+            try
+            {
+                auto fresh = std::make_unique<SongRecChunk>();
+                fresh->channel[0].assign ((size_t) m.chunkSamples, 0.0f);
+                fresh->channel[1].assign ((size_t) m.chunkSamples, 0.0f);
+                fresh->binSamples = m.binSamples;
+                chunk = fresh.get();
+                m.store.push_back (std::move (fresh));
+            }
+            catch (const std::bad_alloc&)
+            {
+                break;
+            }
+        }
+        else
+        {
+            break;
+        }
+        chunk->used = 0;
+        if (! songRecFree.push (chunk))
+        {
+            m.spare.push_back (chunk);
+            break;
+        }
+    }
+}
+
+bool Engine::startSongRecord (int st)
+{
+    if (st < 0 || st >= numSongTracksValue.load() || songRecRequested.load())
+        return false;
+    songRecMsg.requestedTrack = st;
+    songRecRequested.store (true);
+    songRecTopUp();
+    Command c;
+    c.type = Command::Type::SongRecordStart;
+    c.track = st;
+    if (! post (c))
+    {
+        songRecRequested.store (false);
+        return false;
+    }
+    return true;
+}
+
+void Engine::stopSongRecord()
+{
+    if (! songRecRequested.load())
+        return;
+    Command c;
+    c.type = Command::Type::SongRecordStop;
+    post (c);
+}
+
+void Engine::songRecDrainLiveBins()
+{
+    auto& m = songRecMsg;
+    const auto count = songRecLiveCount.load (std::memory_order_acquire);
+    auto have = m.liveHave;
+    if (count - have > kSongLiveBins)
+        have = count - kSongLiveBins;   // the message thread fell far behind: the oldest bins are lost
+    if (count > have)
+    {
+        if ((int64_t) m.peaks.size() < count)
+            m.peaks.resize ((size_t) count, 0.0f);
+        for (auto b = have; b < count; ++b)
+            m.peaks[(size_t) b] = songRecLiveBins[(size_t) (b % kSongLiveBins)].load (std::memory_order_relaxed);
+    }
+    m.liveHave = count;
+}
+
+void Engine::serviceSongRecorder()
+{
+    auto& m = songRecMsg;
+    SongRecMsg msg;
+    while (songRecMsgs.pop (msg))
+    {
+        switch (msg.type)
+        {
+            case SongRecMsg::Type::Started:
+                m.active = true;
+                m.track = msg.songTrack;
+                m.start = msg.start;
+                m.stereo = msg.stereo;
+                m.data[0].clear();
+                m.data[1].clear();
+                m.peaks.clear();
+                m.liveHave = 0;
+                break;
+            case SongRecMsg::Type::Chunk:
+                if (msg.chunk != nullptr)
+                {
+                    if (m.active)
+                    {
+                        const auto used = (size_t) std::clamp (msg.chunk->used, 0, (int) msg.chunk->channel[0].size());
+                        m.data[0].insert (m.data[0].end(), msg.chunk->channel[0].begin(), msg.chunk->channel[0].begin() + (std::ptrdiff_t) used);
+                        if (m.stereo)
+                            m.data[1].insert (m.data[1].end(), msg.chunk->channel[1].begin(), msg.chunk->channel[1].begin() + (std::ptrdiff_t) used);
+                    }
+                    m.spare.push_back (msg.chunk);
+                }
+                break;
+            case SongRecMsg::Type::Ended:
+            {
+                if (m.active)
+                    songRecDrainLiveBins();
+                SongRecording r;
+                r.songTrack = m.active ? m.track : m.requestedTrack;
+                r.start = m.active ? m.start : 0;
+                r.end = msg.end;
+                if (m.active && ! m.data[0].empty())
+                {
+                    auto take = std::make_shared<SongTake>();
+                    if (m.stereo)
+                    {
+                        const auto len = std::min (m.data[0].size(), m.data[1].size());
+                        m.data[0].resize (len);
+                        m.data[1].resize (len);
+                        take->channels.push_back (std::move (m.data[0]));
+                        take->channels.push_back (std::move (m.data[1]));
+                    }
+                    else
+                    {
+                        take->channels.push_back (std::move (m.data[0]));
+                    }
+                    r.take = std::move (take);
+                }
+                m.finished.push_back (std::move (r));
+                m.data[0].clear();
+                m.data[1].clear();
+                m.active = false;
+                songRecRequested.store (false);
+                break;
+            }
+        }
+    }
+    if (m.active)
+        songRecDrainLiveBins();
+    if (songRecRequested.load() || m.active)
+        songRecTopUp();
+}
+
+bool Engine::pollSongRecording (SongRecording& out)
+{
+    auto& list = songRecMsg.finished;
+    if (list.empty())
+        return false;
+    out = std::move (list.front());
+    list.erase (list.begin());
+    return true;
+}
+
+SongRecordStatus Engine::songRecordStatus() const noexcept
+{
+    SongRecordStatus s;
+    s.active = songRecActive.load();
+    s.requested = songRecRequested.load();
+    s.songTrack = songRecTrackStatus.load();
+    s.start = songRecStartStatus.load();
+    s.length = songRecLengthStatus.load();
+    return s;
+}
+
+void Engine::startSongRecordNow (int st) noexcept
+{
+    if (songRec.state != SongRecAudio::State::Idle)
+        return;
+    SongRecMsg refused;
+    refused.type = SongRecMsg::Type::Ended;
+    refused.end = SongRecordEnd::Cancelled;
+    if (st < 0 || st >= numSongTracksValue.load (std::memory_order_relaxed))
+    {
+        songRecMsgs.push (refused);
+        return;
+    }
+    songRec = {};
+    songRec.state = SongRecAudio::State::Armed;
+    songRec.track = st;
+    songPlayer.play();   // the song transport runs while it records
+}
+
+void Engine::endSongRecord (SongRecordEnd reason) noexcept
+{
+    if (songRec.state == SongRecAudio::State::Idle)
+        return;
+    const bool started = songRec.state == SongRecAudio::State::Recording;
+    if (started)
+    {
+        // the last, partial peak bin joins the live view
+        const auto bin = songRec.written / std::max (1, songRec.binSamples);
+        if (songRec.written % std::max (1, songRec.binSamples) != 0)
+        {
+            songRecLiveBins[(size_t) (bin % kSongLiveBins)].store (songRec.binPeak, std::memory_order_relaxed);
+            songRecLiveCount.store (bin + 1, std::memory_order_release);
+            if (songRec.chunk != nullptr && songRec.fill > 0)
+                songRec.chunk->peaks[(size_t) std::min ((songRec.fill - 1) / songRec.binSamples, SongRecChunk::kBins - 1)] = songRec.binPeak;
+        }
+        if (songRec.chunk != nullptr)
+        {
+            if (songRec.fill > 0)
+            {
+                songRec.chunk->used = songRec.fill;
+                SongRecMsg m;
+                m.type = SongRecMsg::Type::Chunk;
+                m.chunk = songRec.chunk;
+                songRecMsgs.push (m);
+            }
+            else
+            {
+                songRecFree.push (songRec.chunk);   // untouched: give it back
+            }
+        }
+    }
+    SongRecMsg m;
+    m.type = SongRecMsg::Type::Ended;
+    m.end = reason;
+    m.length = songRec.written;
+    songRecMsgs.push (m);
+    songRecLengthStatus.store (songRec.written);
+    songRecActive.store (false);
+    songRec = {};
+}
+
+void Engine::songRecordChunk (int st, const float* x0, const float* x1, int n) noexcept
+{
+    const int64_t p0 = songPlayer.audioPosition();
+    if (songRec.state == SongRecAudio::State::Armed)
+    {
+        songRec.state = SongRecAudio::State::Recording;
+        songRec.start = songRec.expected = p0;
+        songRec.stereo = songTracks[(size_t) st].stereoInput.load (std::memory_order_relaxed);
+        songRecLiveCount.store (0, std::memory_order_release);
+        songRecTrackStatus.store (st);
+        songRecStartStatus.store (p0);
+        songRecLengthStatus.store (0);
+        songRecActive.store (true);
+        SongRecMsg m;
+        m.type = SongRecMsg::Type::Started;
+        m.songTrack = st;
+        m.start = p0;
+        m.stereo = songRec.stereo;
+        if (! songRecMsgs.push (m))
+        {
+            songRec.state = SongRecAudio::State::Idle;
+            songRecActive.store (false);
+            return;
+        }
+    }
+
+    if (p0 != songRec.expected)
+    {
+        endSongRecord (SongRecordEnd::Located);   // the playhead jumped: the take stops where it was
+        return;
+    }
+    if (! songPlayer.audioPlaying())
+    {
+        endSongRecord (SongRecordEnd::TransportStopped);
+        return;
+    }
+    if (songRec.stopPending || (! songPlayer.isPlaying() && ! songRec.stopRequested))
+    {
+        songRec.stopRequested = true;   // punch-out (or a transport stop) lands at this chunk's start
+        songRec.stopAt = p0;
+        songRec.stopPending = false;
+    }
+
+    // Input that arrives at song position P was played against position P - L (the same
+    // compensation LOOPER recording uses): it is written at take sample (P - L) - start, and
+    // capture goes on for L samples after the punch-out.
+    const int64_t latencyShift = latencySamples;
+    for (int i = 0; i < n; ++i)
+    {
+        const int64_t t = p0 + i - latencyShift;
+        if (songRec.stopRequested && t >= songRec.stopAt)
+        {
+            endSongRecord (SongRecordEnd::Punched);
+            return;
+        }
+        const int64_t j = t - songRec.start;
+        if (j < 0)
+            continue;
+
+        if (songRec.chunk == nullptr)
+        {
+            if (! songRecFree.pop (songRec.chunk))
+            {
+                songRec.chunk = nullptr;
+                endSongRecord (SongRecordEnd::Starved);   // no free chunk: stop cleanly, never glitch
+                return;
+            }
+            songRec.fill = 0;
+            songRec.chunk->peaks.fill (0.0f);
+            songRec.binSamples = songRec.chunk->binSamples;
+            songRec.chunkSamples = (int) songRec.chunk->channel[0].size();
+        }
+        auto& chunk = *songRec.chunk;
+        chunk.channel[0][(size_t) songRec.fill] = x0[i];
+        if (songRec.stereo)
+            chunk.channel[1][(size_t) songRec.fill] = x1[i];
+        songRec.binPeak = std::max (songRec.binPeak, std::max (std::abs (x0[i]), songRec.stereo ? std::abs (x1[i]) : 0.0f));
+        ++songRec.fill;
+        ++songRec.written;
+        if (songRec.written % songRec.binSamples == 0)
+        {
+            const auto bin = songRec.written / songRec.binSamples - 1;
+            chunk.peaks[(size_t) ((songRec.fill - 1) / songRec.binSamples)] = songRec.binPeak;
+            songRecLiveBins[(size_t) (bin % kSongLiveBins)].store (songRec.binPeak, std::memory_order_relaxed);
+            songRecLiveCount.store (bin + 1, std::memory_order_release);
+            songRec.binPeak = 0.0f;
+        }
+        if (songRec.fill >= songRec.chunkSamples)
+        {
+            chunk.used = songRec.fill;
+            SongRecMsg m;
+            m.type = SongRecMsg::Type::Chunk;
+            m.chunk = songRec.chunk;
+            songRec.chunk = nullptr;
+            songRec.fill = 0;
+            if (! songRecMsgs.push (m))
+            {
+                endSongRecord (SongRecordEnd::Starved);
+                return;
+            }
+        }
+    }
+    songRec.expected = p0 + n;
+    songRecLengthStatus.store (songRec.written, std::memory_order_relaxed);
 }
 
 void Engine::syncBusRouting() noexcept
@@ -4290,6 +4807,11 @@ void Engine::publishMixerMeters (int n) noexcept
         inputPeaks[i].publish (tracks[i].inputMeter, decay);
         trackPeaks[i].publish (tracks[i].outputMeter, decay);
     }
+    for (size_t i = 0; i < songTracks.size(); ++i)
+    {
+        songStrips[i].inputPeak.publish (songTracks[i].inputMeter, decay);
+        songStrips[i].peak.publish (songTracks[i].outputMeter, decay);
+    }
     for (size_t i = 0; i < buses.size(); ++i)
         groupPeaks[i].publish (buses[i].meter, decay);
     for (size_t i = 0; i < outputPairs.size(); ++i)
@@ -4422,6 +4944,13 @@ int Engine::monitoredTrack() const noexcept
 
 void Engine::render (int offset, int numSamples) noexcept
 {
+    bool anySongSolo = false;
+    {
+        const auto songCount = numSongTracksValue.load (std::memory_order_relaxed);
+        for (int st = 0; st < songCount; ++st)
+            anySongSolo = anySongSolo || songTracks[(size_t) st].solo.load (std::memory_order_relaxed);
+    }
+    songSoloActive = anySongSolo;
     bool anySolo = false;
     for (int t = 0; t < numTracks; ++t)
         anySolo = anySolo || tracks[(size_t) t].solo.load (std::memory_order_relaxed);
@@ -4465,6 +4994,14 @@ void Engine::render (int offset, int numSamples) noexcept
         computeMonitorOwners();
         for (int t = 0; t < numTracks; ++t)
             renderTrack (t, off, n);
+        {
+            const auto songCount = numSongTracksValue.load (std::memory_order_relaxed);
+            for (int st = 0; st < songCount; ++st)
+                renderSongTrack (st, off, n);
+            if (songRec.state != SongRecAudio::State::Idle && songRec.track >= songCount)
+                endSongRecord (SongRecordEnd::Cancelled);   // its strip went away
+            songPlayer.setHoldOpen (songRec.state != SongRecAudio::State::Idle);
+        }
         songPlayer.advance (n);
         renderBuses (off, n);
 
@@ -4511,6 +5048,8 @@ void Engine::process (const float* const* inputs, int numInputs,
             chain.active = chain.current.load (std::memory_order_acquire);
     };
     snapshotChains (trackChains);
+    snapshotChains (songMonitorChains);
+    snapshotChains (songPlaybackChains);
     for (auto& chains : sceneTrackChains)
         snapshotChains (chains);
     snapshotChains (replayChains);
@@ -4528,6 +5067,8 @@ void Engine::process (const float* const* inputs, int numInputs,
                 chain.active->setHostTempo (bpm);
     };
     hostTempo (trackChains);
+    hostTempo (songMonitorChains);
+    hostTempo (songPlaybackChains);
     for (auto& chains : sceneTrackChains)
         hostTempo (chains);
     hostTempo (replayChains);
@@ -4541,6 +5082,8 @@ void Engine::process (const float* const* inputs, int numInputs,
     syncBusRouting();
     inputPeaks.fill ({});
     trackPeaks.fill ({});
+    for (auto& strip : songStrips)
+        strip.inputPeak = strip.peak = {};
     groupPeaks.fill ({});
     outputPeaks.fill ({});
     streamPeaks = {};

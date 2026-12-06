@@ -404,7 +404,7 @@ public:
             expectEquals (SongLayout::gainToDb (0.0f), SongLayout::kMinDb);
         }
 
-        beginTest ("song items honour the track's own volume, pan, mute and solo, like loops do");
+        beginTest ("song items honour their song track's own volume, pan, mute and solo");
         {
             // plays a 0.5 item on track 0 and returns the settled left / right levels
             const auto levels = [&] (auto setup)
@@ -416,6 +416,7 @@ public:
                 ProjectInfo info;
                 SongModel song (*r.engine, info);
                 song.addClip (0, 0, 0, 0);
+                r.engine->setNumSongTracks (2);
                 setup (*r.engine);
                 r.block (2048);   // let the smoothed gains settle
                 r.engine->song().locate (0);
@@ -433,21 +434,21 @@ public:
             const auto base = levels ([] (Engine&) {});
             expect (base.first > 0.1f, "the song item is audible at unity");
 
-            const auto quiet = levels ([] (Engine& e) { e.trackParams (0).volume.store (0.5f); });
+            const auto quiet = levels ([] (Engine& e) { e.songTrackParams (0).volume.store (0.5f); });
             expectWithinAbsoluteError (quiet.first, base.first * 0.5f, 0.02f);
 
-            const auto left = levels ([] (Engine& e) { e.trackParams (0).pan.store (-1.0f); });
+            const auto left = levels ([] (Engine& e) { e.songTrackParams (0).pan.store (-1.0f); });
             expect (left.first > 0.1f && left.second < 1e-3f, "pan hard left silences the right side");
-            const auto right = levels ([] (Engine& e) { e.trackParams (0).pan.store (1.0f); });
+            const auto right = levels ([] (Engine& e) { e.songTrackParams (0).pan.store (1.0f); });
             expect (right.second > 0.1f && right.first < 1e-3f, "pan hard right silences the left side");
 
-            const auto muted = levels ([] (Engine& e) { e.trackParams (0).mute.store (true); });
+            const auto muted = levels ([] (Engine& e) { e.songTrackParams (0).mute.store (true); });
             expectWithinAbsoluteError (muted.first, 0.0f, 1e-3f);
             expectWithinAbsoluteError (muted.second, 0.0f, 1e-3f);
 
-            const auto otherSolo = levels ([] (Engine& e) { e.trackParams (1).solo.store (true); });
+            const auto otherSolo = levels ([] (Engine& e) { e.songTrackParams (1).solo.store (true); });
             expectWithinAbsoluteError (otherSolo.first, 0.0f, 1e-3f);
-            const auto ownSolo = levels ([] (Engine& e) { e.trackParams (0).solo.store (true); });
+            const auto ownSolo = levels ([] (Engine& e) { e.songTrackParams (0).solo.store (true); });
             expectWithinAbsoluteError (ownSolo.first, base.first, 0.02f);
         }
 
@@ -479,7 +480,7 @@ public:
 
             const auto play = [&] (float laneVolume)
             {
-                r.engine->trackParams (2).volume.store (laneVolume);
+                r.engine->songTrackParams (2).volume.store (laneVolume);   // the lane is song track 2
                 r.engine->trackParams (0).mute.store (true);   // the LOOPER loops stay out of it
                 r.engine->trackParams (1).mute.store (true);
                 r.block (2048);

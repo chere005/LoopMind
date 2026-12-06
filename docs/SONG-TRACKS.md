@@ -61,3 +61,23 @@ some kind of toggle between being in loop mode and song mode".
   volume, pan, FX (opens the song track's chain in the existing chain editor), selected-track
   highlight; addClip / addScene / addSceneStack print; LOOP | SONG switch, Record / space / FBV in
   Song mode; growing take; mixer strips; README; snapshot panels for both modes.
+
+## Phase 1 API (engine, `src/engine/Engine.h`, `SongRecorder.h`)
+
+Song strips (`kMaxSongTracks = 16`, `Types.h`; `SongItem::track` and `SongSnapshot` index them):
+
+- `setNumSongTracks (int)` / `getNumSongTracks()`: how many strips run (items on a strip that does not run are silent). `SongModel::publish` grows it to cover the items' tracks until Phase 2 owns the list.
+- `TrackParams& songTrackParams (int st)`: volume, pan, mute, solo (among song tracks only), monitor, inputChannel / stereoInput / inputTrim, outputChannel / outputBus / sendBus / sendLevel, input / output meters. `liveFx`, `replayFx`, the scene flags and `instrumentOn` are unused.
+- `setSongTrackChain (int st, unique_ptr<InputProcessor>)`: the MONITOR chain (a `MixerFxStack` built from the same 16-slot `FxStackConfig` a LOOPER track uses; edit it live with `updateSlot` / `setEffectBypassed`). A stack also creates the PLAYBACK instance (a `MixerFxPlayback` with its own DSP history, set from the monitor chain's snapshot every block, so both always sound the same; it keeps running 4 s after the last item for tails). `getSongTrackChain (st)`, `getSongTrackPlaybackChain (st)`, and `setSongTrackPlaybackChain (st, chain)` for an explicit playback processor (tests). No plugin inserts on song strips yet.
+- `enum class AppMode { Loop, Song }`; `setAppMode / appMode()`; `setSelectedSongTrack / selectedSongTrack()`. Loop: the live LOOPER track monitors, song strips never do. Song: only the selected strip monitors (its MON on), the LOOPER live monitor is off. The volume pedal still swells the LOOPER live track only.
+- `LOOPER renderTrack` no longer plays song items. Song items play from `Engine::render` via `renderSongTrack` in either mode (the song transport is independent of `appMode`).
+
+Recording (message thread unless noted):
+
+- `bool startSongRecord (int st)`: punch in at the song position (the song transport starts if stopped); false if a take is already requested or `st` is not a running strip. `void stopSongRecord()`: punch out.
+- Latency: input arriving at song position P is placed at P minus (input + output latency + calibration), as LOOPER recording does; capture continues that long after the punch-out. A take is dry, with the strip's input trim applied; mono input gives a 1-channel `SongTake`, stereo gives 2.
+- `serviceSongRecorder()` (also called by `Engine::service()`): tops up free chunks (10 s each, 6 kept free, allocated on first use), appends filled chunks to the growing take, delivers finished takes.
+- `bool pollSongRecording (SongRecording&)`: `{ songTrack, start, take, end }` oldest first. `take` is null when nothing was recorded; `end` is `Punched`, `TransportStopped`, `Located` (the playhead jumped), `Starved` (free chunks ran out: the take stops cleanly at what it has) or `Cancelled`. The Phase 2 model adds the item at `start` on `songTrack` (one undo step).
+- `SongRecordStatus songRecordStatus()` (any thread: active, requested, songTrack, start, length so far); `songRecordPeaks()` + `songRecordPeakBinSamples()` (one peak per 50 ms of the running take, for drawing it growing red); `songRecordChunkSamples()`.
+- The song plays on past its last item while a take runs; it stops at its end after the punch-out.
+- Not done in Phase 1: record-arm UI, FBV routing, saving song tracks, undo of a take (all Phase 2).

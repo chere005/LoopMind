@@ -514,6 +514,11 @@ void SongModel::rescale (double ratio)
 
 void SongModel::publish()
 {
+    // Phase 1 stand-in (Phase 2 owns the song track list): a strip runs for every track an item uses.
+    int needed = engine.getNumSongTracks();
+    for (const auto& item : info.songItems)
+        needed = std::max (needed, item.track + 1);
+    engine.setNumSongTracks (needed);
     engine.song().publish (SongSnapshot::build (info.songItems));
 }
 

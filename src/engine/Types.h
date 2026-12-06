@@ -6,6 +6,8 @@ namespace lm
 {
 constexpr int kMaxTracks = 16;
 constexpr int kMaxScenes = 16;
+/** SONG tracks: their own strips, independent of the LOOPER tracks (docs/SONG-TRACKS.md). */
+constexpr int kMaxSongTracks = 16;
 constexpr int kMaxDeviceChannels = 64;
 constexpr int kDefaultTrackCount = 1;
 constexpr int kDefaultSceneCount = 8;

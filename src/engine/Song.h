@@ -98,14 +98,14 @@ struct SongItem
 /** What the audio thread plays: items per track, sorted by start. Built on the message thread. */
 struct SongSnapshot
 {
-    std::array<std::vector<SongItem>, kMaxTracks> tracks;
+    std::array<std::vector<SongItem>, kMaxSongTracks> tracks;   // indexed by SONG track
     int64_t end = 0;   // where the last item ends
 
     static std::unique_ptr<SongSnapshot> build (const std::vector<SongItem>& items)
     {
         auto s = std::make_unique<SongSnapshot>();
         for (const auto& item : items)
-            if (item.track >= 0 && item.track < kMaxTracks && item.length > 0 && item.take != nullptr
+            if (item.track >= 0 && item.track < kMaxSongTracks && item.length > 0 && item.take != nullptr
                 && item.take->length() > 0)
             {
                 s->tracks[(size_t) item.track].push_back (item);
@@ -184,21 +184,19 @@ public:
         }
     }
 
-    /** Add track `t`'s items for the chunk [pos, pos + n) into left / right: the dry ones
-        (`printedPass` false: they go through the track's replay rack) or the printed ones (after
-        it). Returns whether any item sounded; `scene` = the replay scene of the last item heard
-        (-1 when none). Each item plays at its gain and pan (the pan law of the track's own pan). */
-    bool renderTrack (int t, float* left, float* right, int n, int& scene, bool printedPass = false) const noexcept
+    /** Add SONG track `t`'s items for the chunk [pos, pos + n) into left / right (every item,
+        printed or not: the song track's own chain applies on top). Returns whether any item
+        sounded. Each item plays at its gain and pan (the pan law of the track's own pan). */
+    bool renderTrack (int t, float* left, float* right, int n) const noexcept
     {
-        scene = -1;
-        if (! playing || current == nullptr || t < 0 || t >= kMaxTracks)
+        if (! playing || current == nullptr || t < 0 || t >= kMaxSongTracks)
             return false;
         bool any = false;
         for (const auto& item : current->tracks[(size_t) t])
         {
             if (item.start >= pos + n)
                 break;
-            if (item.end() <= pos || item.muted || item.printed != printedPass)
+            if (item.end() <= pos || item.muted)
                 continue;
             const auto panL = std::min (1.0f, 1.0f - item.pan);
             const auto panR = std::min (1.0f, 1.0f + item.pan);
@@ -216,10 +214,14 @@ public:
                 right[i] += s1[idx] * g * panR;
             }
             any = true;
-            scene = item.sourceScene;
         }
         return any;
     }
+
+    /** Audio thread: the song position at the start of the current chunk (a recording's punch-in). */
+    int64_t audioPosition() const noexcept { return pos; }
+    /** Audio thread: while true (a take is being recorded) the song plays on past its last item. */
+    void setHoldOpen (bool hold) noexcept { holdOpen = hold; }
 
     /** End of a chunk of n samples: move the playhead. */
     void advance (int n) noexcept
@@ -237,7 +239,7 @@ public:
             }
         }
         pos += n;
-        if (stopAtEnd.load (std::memory_order_relaxed) && current != nullptr && pos >= current->end && fadeOutLeft == 0)
+        if (! holdOpen && stopAtEnd.load (std::memory_order_relaxed) && current != nullptr && pos >= current->end && fadeOutLeft == 0)
         {
             playRequest.store (false, std::memory_order_relaxed);
             playing = false;
@@ -282,6 +284,7 @@ private:
     SongSnapshot* current = nullptr;
     int64_t pos = 0;
     bool playing = false;
+    bool holdOpen = false;
     int fadeInLeft = 0, fadeOutLeft = 0;
 };
 } // namespace lm
