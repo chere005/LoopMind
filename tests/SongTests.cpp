@@ -4,6 +4,7 @@
 #include "AllocGuard.h"
 #include "TestRig.h"
 #include "model/SongLayout.h"
+#include "model/FxPresets.h"
 #include "model/SongModel.h"
 
 #include <juce_core/juce_core.h>
@@ -578,6 +579,42 @@ public:
             expect (song.items().empty());
             expect (song.undo());
             expectEquals ((int) song.stackMembers (stack).size(), 2);
+        }
+
+        beginTest ("duplicate scene copies every loop, its scene effects and its name into the next empty scene");
+        {
+            Rig r;
+            putClip (r, 0, 0, 3000, 0.25f);
+            putClip (r, 1, 0, 3000, 0.5f);
+            putClip (r, 0, 1, 3000, 0.1f);   // scene 2 is taken: the copy goes to scene 3
+            ProjectInfo info;
+            ProjectIO::installTrackChains (*r.engine, info);
+            info.sceneNames[0] = "Verse";
+            info.clipNames[1][0] = "Bass";
+            info.sceneTrackFx[0][0] = FxPresets::factory()[2].stack;
+            int copied = 0;
+            const auto target = ProjectIO::duplicateScene (*r.engine, info, 0, copied);
+            r.block (64);
+            r.engine->service();
+            expectEquals (target, 2);
+            expectEquals (copied, 2);
+            expect (r.engine->slotStatus (0, 2).getState() != ClipState::Empty);
+            expect (r.engine->slotStatus (1, 2).getState() != ClipState::Empty);
+            expectEquals (info.sceneNames[2], juce::String ("Verse 2"));
+            expectEquals (info.clipNames[1][2], juce::String ("Bass"));
+            expect (info.sceneTrackFx[0][2].has_value() && *info.sceneTrackFx[0][2] == *info.sceneTrackFx[0][0]);
+            expect (! info.sceneTrackFx[1][2].has_value());
+
+            // no empty scene after it: one is added at the end
+            const auto scenes = r.engine->transport().numScenes.load();
+            for (int s = 3; s < scenes; ++s)
+                putClip (r, 2, s, 1000, 0.1f);
+            const auto added = ProjectIO::duplicateScene (*r.engine, info, 0, copied);
+            r.block (64);
+            r.engine->service();
+            expectEquals (added, scenes);
+            expectEquals (r.engine->transport().numScenes.load(), scenes + 1);
+            expect (r.engine->slotStatus (1, scenes).getState() != ClipState::Empty);
         }
 
         beginTest ("the model reports loop and scene lengths and its beat for the view");

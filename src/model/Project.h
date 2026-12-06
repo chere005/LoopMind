@@ -110,6 +110,10 @@ namespace ProjectIO
     /** Message thread. Installs every track's chain (ProjectInfo::trackFx) in the engine, so
         the board and the mixer switch slots on the audio thread from the start. */
     void installTrackChains (Engine&, const ProjectInfo&);
+    /** Message thread: copy every loop of `scene` (its scene effects, its name + " 2") into the
+        first empty scene after it, adding a scene at the end when there is none. Returns that
+        scene, -1 when there is no room; `copied` = loops copied (one still recording is skipped). */
+    int duplicateScene (Engine&, ProjectInfo&, int scene, int& copied);
     FxStackConfig fxStackFromJson (const juce::var&);
 
     /** The stack a track's live chain uses in `scene`, with the live bypass and wah moves. */

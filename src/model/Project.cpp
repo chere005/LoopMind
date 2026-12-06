@@ -1163,6 +1163,52 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
     return ok;
 }
 
+int duplicateScene (Engine& engine, ProjectInfo& info, int scene, int& copied)
+{
+    copied = 0;
+    const auto& ts = engine.transport();
+    const auto numTracks = ts.numTracks.load(), numScenes = ts.numScenes.load();
+    if (scene < 0 || scene >= numScenes)
+        return -1;
+    const auto empty = [&engine] (int s)
+    {
+        for (int t = 0; t < kMaxTracks; ++t)
+            if (engine.slotStatus (t, s).getState() != ClipState::Empty)
+                return false;
+        return true;
+    };
+    int target = -1;
+    for (int s = scene + 1; s < numScenes && target < 0; ++s)
+        if (empty (s))
+            target = s;
+    if (target < 0)
+    {
+        if (numScenes >= kMaxScenes)
+            return -1;
+        target = numScenes;
+        Command grow;   // applied before the copies: commands keep their order
+        grow.type = Command::Type::SetGridSize;
+        grow.track = numTracks;
+        grow.scene = numScenes + 1;
+        engine.post (grow);
+    }
+    for (int t = 0; t < numTracks; ++t)
+    {
+        if (engine.slotStatus (t, scene).getState() == ClipState::Empty)
+            continue;
+        if (engine.copyClip (t, scene, t, target))
+            ++copied;
+        info.clipNames[(size_t) t][(size_t) target] = info.clipNames[(size_t) t][(size_t) scene];
+        if (const auto& fx = info.sceneTrackFx[(size_t) t][(size_t) scene]; fx.has_value())
+        {
+            info.sceneTrackFx[(size_t) t][(size_t) target] = *fx;   // the copy's own scene effects
+            info.applyFxStack (engine, MixerStripKind::Track, t, target);
+        }
+    }
+    info.sceneNames[(size_t) target] = info.sceneNames[(size_t) scene] + " 2";
+    return target;
+}
+
 void installTrackChains (Engine& engine, const ProjectInfo& info)
 {
     for (int t = 0; t < kMaxTracks; ++t)

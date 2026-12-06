@@ -872,6 +872,7 @@ void GridComponent::showSceneMenu (int scene)
     juce::PopupMenu m;
     m.addItem (1, "Launch scene");
     m.addItem (2, "Rename scene...");
+    m.addItem (4, "Duplicate scene", ! columnIsEmpty (scene));
     m.addSeparator();
     m.addItem (3, "Remove the last scene (when empty)", numScenes > 1);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (sceneBounds (scene).toNearestInt())),
@@ -881,6 +882,8 @@ void GridComponent::showSceneMenu (int scene)
             post (Command::Type::LaunchScene, 0, scene);
         else if (result == 3)
             removeScene.triggerClick();
+        else if (result == 4)
+            duplicateScene (scene);
         else if (result == 2)
             renameDialog ("Rename scene", project.sceneNames[(size_t) scene], [this, scene] (juce::String n)
             {
@@ -888,6 +891,19 @@ void GridComponent::showSceneMenu (int scene)
                 if (onProjectEdited) onProjectEdited();
             });
     });
+}
+
+void GridComponent::duplicateScene (int scene)
+{
+    int copied = 0;
+    if (ProjectIO::duplicateScene (engine, project, scene, copied) < 0)
+    {
+        if (onError) onError ("No room for another scene: clear one first.");
+        return;
+    }
+    if (copied == 0 && onError)
+        onError ("Nothing to copy: the scene's loops are still recording.");
+    if (onProjectEdited) onProjectEdited();
 }
 
 bool GridComponent::isInterestedInFileDrag (const juce::StringArray& files)

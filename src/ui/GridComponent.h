@@ -74,6 +74,8 @@ private:
     void setGridSize (int tracks, int scenes);
     bool rowIsEmpty (int t) const;
     bool columnIsEmpty (int s) const;
+    /** Copy every loop of `scene` (and its scene effects, its name + " 2") into the next empty scene. */
+    void duplicateScene (int scene);
 
     // guarded clip placement (never overwrite an occupied slot silently)
     enum class Occupancy { Empty, Occupied, Busy };
