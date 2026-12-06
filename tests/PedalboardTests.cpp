@@ -293,6 +293,25 @@ public:
             expectWithinAbsoluteError (cents (fifth, 220.0 * std::pow (2.0, 7.0 / 12.0)), 0.0, 10.0);
         }
 
+        beginTest ("the Mix knob: 0 % is the dry input at the toe, 50 % holds both the note and its octave");
+        {
+            auto slot = defaultFxSlot (FxType::Whammy);
+            expectWithinAbsoluteError (slot.values[WhammyParam::Mix], 100.0f, 1e-6f);   // older saves: fully wet
+            slot.values[WhammyParam::Mode] = 0.0f;   // +1 oct
+            slot.values[WhammyParam::Pedal] = 1.0f;
+            slot.values[WhammyParam::Mix] = 0.0f;
+            const auto dry = settled (run (slot, input));
+            const auto in = settled (input);
+            float worst = 0.0f;
+            for (size_t i = 0; i < std::min (dry.size(), in.size()); ++i)
+                worst = std::max (worst, std::abs (dry[i] - in[i]));
+            expectLessThan (worst, 1.0e-3f);
+            slot.values[WhammyParam::Mix] = 50.0f;
+            const auto both = settled (run (slot, input));
+            expectWithinAbsoluteError (cents (peakFrequency (both, rate, 220.0, 15.0), 220.0), 0.0, 10.0);
+            expectWithinAbsoluteError (cents (peakFrequency (both, rate, 440.0, 15.0), 440.0), 0.0, 10.0);
+        }
+
         beginTest ("heel down is the unshifted, undelayed input");
         {
             auto slot = defaultFxSlot (FxType::Whammy);

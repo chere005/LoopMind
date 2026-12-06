@@ -72,7 +72,7 @@ namespace DelayParam { enum { Time, Feedback, Damping }; }
 namespace PhaserParam { enum { Rate, Depth, Feedback, Stages, Stereo }; }
 namespace TremoloParam { enum { Rate, Depth, Shape, Sync, Stereo }; }
 namespace AutoFunkParam { enum { Filter, Sensitivity, Attack, Release, Low, High, Resonance }; }
-namespace WhammyParam { enum { Mode, Pedal, Smoothing }; }
+namespace WhammyParam { enum { Mode, Pedal, Smoothing, Mix }; }   // Mix: appended (older saves get 100 %)
 
 /** Whammy intervals in semitones at full pedal, by Mode choice. */
 float whammySemitones (int mode) noexcept;

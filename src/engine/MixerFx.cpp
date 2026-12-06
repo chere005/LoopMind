@@ -118,7 +118,8 @@ constexpr std::array<FxTypeInfo, kNumFxTypes> effects {{
     { "whammy", "Whammy", {{
         { "Mode", "", 0.0f, 8.0f, 0.0f, 1.0f, kWhammyModeNames, 9 },
         { "Pedal", "", 0.0f, 1.0f, 0.0f, 0.005f },
-        { "Smoothing", "ms", 1.0f, 200.0f, 30.0f, 1.0f } }}, 3, 1.0f },
+        { "Smoothing", "ms", 1.0f, 200.0f, 30.0f, 1.0f },
+        { "Mix", "%", 0.0f, 100.0f, 100.0f, 1.0f } }}, 4, 1.0f },
 }};
 
 // Tremolo sync: LFO cycles per quarter note for each choice (0 = free rate).
@@ -549,6 +550,7 @@ private:
         whammyTaps = {};
         whammySemis = 0.0f;
         whammyWet = 0.0f;
+        whammyMix = 1.0f;
         whammyStarted = false;
     }
 
@@ -651,12 +653,14 @@ private:
         const auto minDelay = (float) kWhammyWindow + 2.0f;
         const auto sr = (float) sampleRate;
         const auto wetCoeff = 1.0f - std::exp (-1.0f / (0.005f * sr));   // ~5 ms dry <-> shifted
+        const auto mixTarget = std::clamp (value (WhammyParam::Mix) * 0.01f, 0.0f, 1.0f);   // the wet / dry knob
         for (int i = 0; i < samples; ++i)
         {
             for (int channel = 0; channel < 2; ++channel)
                 whammyBuffer[(size_t) channel][whammyWrite] = data[std::min (channel, channels - 1)][i];
 
             whammySemis += smoothing * (interval * pedal - whammySemis);
+            whammyMix += wetCoeff * (mixTarget - whammyMix);
             // heel down (no shift): the dry input itself, so the heel adds no latency
             const auto wetTarget = std::abs (whammySemis) > 0.01f || std::abs (interval * pedal) > 0.01f ? 1.0f : 0.0f;
             whammyWet += wetCoeff * (wetTarget - whammyWet);
@@ -696,7 +700,7 @@ private:
             {
                 const auto dry = data[channel][i];
                 const auto shifted = mode == kWhammyDetuneMode ? 0.5f * (dry + out[channel]) : out[channel];
-                data[channel][i] = dry + whammyWet * (shifted - dry);
+                data[channel][i] = dry + whammyWet * whammyMix * (shifted - dry);
             }
         }
     }
@@ -1045,6 +1049,7 @@ private:
     size_t whammyWrite = 0, whammyMask = 0;
     float whammySemis = 0.0f;
     float whammyWet = 0.0f;   // 0 at the heel: the dry input, no shift and no delay
+    float whammyMix = 1.0f;   // the Mix knob, smoothed
     bool whammyStarted = false;
     std::atomic<float> hostBpm { 0.0f };
     std::array<float, 2> wahLowState {};
