@@ -50,6 +50,7 @@ set(LOOPMIND_CORE_SOURCES
     src/model/AppSettings.cpp
     src/model/InstrumentTracks.cpp
     src/model/PaneLayout.cpp
+    src/model/SongModel.cpp
     src/instruments/Instrument.cpp
     src/instruments/PianoInstrument.cpp
     src/instruments/FmKeysInstrument.cpp
@@ -254,7 +255,8 @@ if(LOOPMIND_BUILD_TESTS)
         tests/InstrumentSlotTests.cpp
         tests/SoakTests.cpp
         tests/SourceTextTests.cpp
-        tests/FreezeTests.cpp)
+        tests/FreezeTests.cpp
+        tests/SongTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS}
         LOOPMIND_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -321,6 +323,7 @@ if(LOOPMIND_BUILD_TESTS)
         FbvTwoModes
         BoardKeys
         Freeze
+        Song
         UpdateVersion
         UpdateFeed
         UpdateUrlAllowlist

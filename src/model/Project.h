@@ -33,6 +33,10 @@ struct ProjectInfo
     std::array<juce::String, kMaxTracks> trackMidiInputs;
     juce::File folder;   // empty until saved / loaded
 
+    /** The multitrack song (SONG view, SongModel): items with their audio. */
+    std::vector<SongItem> songItems;
+    int songNextId = 1;
+
     /** Clip entries of the loaded project whose audio could not be imported (locked or
         cloud-only file, unreadable...). Saving keeps them (and never deletes their WAVs) so
         a failed open can never turn into lost recordings. */

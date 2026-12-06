@@ -1,0 +1,87 @@
+#pragma once
+
+#include "Project.h"
+
+#include <functional>
+#include <vector>
+
+namespace lm
+{
+/** The multitrack song on the message thread: what the SONG view shows and edits, kept in
+    ProjectInfo::songItems (saved with the project) and published to the engine's SongPlayer
+    after every change. Items copy loop audio when they are made (a loop's later overdubs do
+    not change them). One undo history for song edits (Ctrl+Z while the SONG or EDIT view has
+    focus). */
+class SongModel
+{
+public:
+    SongModel (Engine&, ProjectInfo&);
+
+    const std::vector<SongItem>& items() const noexcept { return info.songItems; }
+    const SongItem* find (int id) const noexcept;
+    int64_t end() const noexcept;
+
+    /** One bar at the current tempo / time signature, in samples (2 s when there is no tempo). */
+    int64_t barSamples() const noexcept;
+    /** `sample` snapped to the nearest bar line (or beat when `beats`). */
+    int64_t snap (int64_t sample, bool beats = false) const noexcept;
+
+    // ---- edits (each is one undo step unless inside begin/endGesture). They return false
+    //      (and change nothing) when the input is unusable.
+    /** Copy loop (track, scene) to `toTrack` at `start`; `length` 0 = one pass of the loop. */
+    int addClip (int track, int scene, int toTrack, int64_t start, int64_t length = 0);
+    /** Every loop of `scene` onto its own track at `start`, as long as the scene's longest loop. */
+    std::vector<int> addScene (int scene, int64_t start);
+    /** Replace the item with the same id (move, trim, fades, gain, reverse...). */
+    bool update (const SongItem&);
+    bool remove (int id);
+    /** A copy of item `id` at `start` on `track` (-1: the same track). Returns the new id. */
+    int duplicate (int id, int64_t start, int track = -1);
+    /** Cut item `id` in two at timeline sample `at`. Returns the right half's id. */
+    int split (int id, int64_t at);
+    void clear();
+
+    /** A drag: every update until endGesture is one undo step. */
+    void beginGesture();
+    void endGesture();
+
+    bool canUndo() const noexcept { return ! undoStack.empty(); }
+    bool canRedo() const noexcept { return ! redoStack.empty(); }
+    bool undo();
+    bool redo();
+
+    /** The project changed underneath (load, new): forget the history, publish. */
+    void projectLoaded();
+    /** The device rate changed by `ratio` (new / old): rescale positions and takes. */
+    void rescale (double ratio);
+
+    /** Send the current items to the engine. */
+    void publish();
+
+    std::function<void()> onChanged;   // any change (the views repaint, the project is unsaved)
+
+private:
+    void remember();
+    void changed();
+    int nextId() { return info.songNextId++; }
+
+    Engine& engine;
+    ProjectInfo& info;
+    std::vector<std::vector<SongItem>> undoStack, redoStack;
+    int gestureDepth = 0;
+    static constexpr size_t kMaxUndo = 200;
+};
+
+namespace SongIO
+{
+    /** Save: every take to a new uniquely named WAV under audio/ (added to `written` and
+        `referenced`), the items as JSON. Returns void on a write error (`error` set). */
+    juce::var save (const ProjectInfo&, const juce::File& audioDir, const juce::String& stamp, double sampleRate,
+                    juce::Array<juce::File>& written, juce::StringArray& referenced, juce::String& error);
+    /** Load the song saved by save(); takes are resampled by `rate` / their saved rate. */
+    void load (ProjectInfo&, const juce::var& song, const juce::File& folder, double rate, double savedRate,
+               juce::StringArray& problems);
+    /** The audio files a saved song refers to (for the save's cleanup). */
+    void referencedFiles (const juce::var& song, juce::StringArray& out);
+}
+} // namespace lm

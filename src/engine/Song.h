@@ -1,0 +1,270 @@
+#pragma once
+
+#include "Fifo.h"
+#include "Types.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace lm
+{
+/** The multitrack song (the SONG view): audio items laid out on a timeline per track, played
+    by their own transport beside the loop grid. Items are copies of loops (dragged from the
+    grid, a clip or a whole scene) or of other items; editing an item never touches its loop.
+
+    Threading: the message thread owns the song (SongModel, src/model) and publishes an
+    immutable SongSnapshot after every change. The audio thread swaps the newest snapshot in at
+    its next block and hands the old one back through a FIFO; the message thread deletes it
+    (collectGarbage). Nothing on the audio thread allocates, locks or frees. */
+
+/** One recording an item plays: immutable once published, shared by items that copy it. */
+struct SongTake
+{
+    std::vector<std::vector<float>> channels;   // 1 or 2, all the same length
+    int64_t length() const noexcept { return channels.empty() ? 0 : (int64_t) channels[0].size(); }
+    int numChannels() const noexcept { return (int) channels.size(); }
+};
+
+/** One item on a track. It plays [start, start + length) of the timeline from its take,
+    beginning `offset` samples into the take; an item longer than its take loops it (a loop
+    dragged in and stretched to repeat). Fades are linear-in-power (raised cosine). */
+struct SongItem
+{
+    int id = 0;
+    int track = 0;
+    int64_t start = 0;
+    int64_t length = 0;
+    int64_t offset = 0;
+    int64_t fadeIn = 0;
+    int64_t fadeOut = 0;
+    float gain = 1.0f;
+    bool reverse = false;
+    bool muted = false;
+    int sourceScene = -1;   // the scene whose replay effects it plays through (-1: the track's)
+    std::shared_ptr<const SongTake> take;
+
+    int64_t end() const noexcept { return start + length; }
+
+    /** The take sample that plays at `local` samples into the item. */
+    int64_t sourceIndex (int64_t local) const noexcept
+    {
+        const auto n = take != nullptr ? take->length() : 0;
+        if (n <= 0)
+            return 0;
+        auto i = (offset + local) % n;
+        if (i < 0)
+            i += n;
+        return reverse ? n - 1 - i : i;
+    }
+
+    /** Fade and gain at `local` samples into the item. */
+    float envelope (int64_t local) const noexcept
+    {
+        auto g = gain;
+        if (fadeIn > 0 && local < fadeIn)
+            g *= curve ((double) local / (double) fadeIn);
+        const auto fromEnd = length - 1 - local;
+        if (fadeOut > 0 && fromEnd < fadeOut)
+            g *= curve ((double) fromEnd / (double) fadeOut);
+        return g;
+    }
+
+    static float curve (double x) noexcept
+    {
+        x = std::clamp (x, 0.0, 1.0);
+        const auto s = std::sin (0.5 * 3.14159265358979323846 * x);
+        return (float) (s * s);
+    }
+};
+
+/** What the audio thread plays: items per track, sorted by start. Built on the message thread. */
+struct SongSnapshot
+{
+    std::array<std::vector<SongItem>, kMaxTracks> tracks;
+    int64_t end = 0;   // where the last item ends
+
+    static std::unique_ptr<SongSnapshot> build (const std::vector<SongItem>& items)
+    {
+        auto s = std::make_unique<SongSnapshot>();
+        for (const auto& item : items)
+            if (item.track >= 0 && item.track < kMaxTracks && item.length > 0 && item.take != nullptr
+                && item.take->length() > 0)
+            {
+                s->tracks[(size_t) item.track].push_back (item);
+                s->end = std::max (s->end, item.end());
+            }
+        for (auto& t : s->tracks)
+            std::stable_sort (t.begin(), t.end(), [] (const SongItem& a, const SongItem& b) { return a.start < b.start; });
+        return s;
+    }
+};
+
+/** The song's transport and renderer. */
+class SongPlayer
+{
+public:
+    static constexpr int kDeclickSamples = 256;
+
+    ~SongPlayer()
+    {
+        delete current;
+        delete next.exchange (nullptr);
+        collectGarbage();
+    }
+
+    // ---- message thread
+    /** Make `snapshot` the song the audio thread plays from its next block. */
+    void publish (std::unique_ptr<SongSnapshot> snapshot)
+    {
+        collectGarbage();
+        delete next.exchange (snapshot.release());   // a snapshot the audio thread never took
+        published.store (true);
+    }
+
+    /** Delete snapshots the audio thread has let go of. Call from a timer. */
+    void collectGarbage()
+    {
+        SongSnapshot* old = nullptr;
+        while (garbage.pop (old))
+            delete old;
+    }
+
+    /** Is a snapshot waiting? Tests: no audio thread runs. */
+    void adoptForTest() { swapIn(); collectGarbage(); }
+
+    // ---- any thread
+    void play() noexcept { playRequest.store (true); }
+    void stop() noexcept { playRequest.store (false); }
+    void locate (int64_t sample) noexcept { locateRequest.store (std::max<int64_t> (0, sample)); }
+    bool isPlaying() const noexcept { return playRequest.load (std::memory_order_relaxed); }
+    int64_t position() const noexcept { return shownPosition.load (std::memory_order_relaxed); }
+    /** Play until the end of the last item, then stop (false: play on through silence). */
+    void setStopAtEnd (bool b) noexcept { stopAtEnd.store (b); }
+
+    // ---- audio thread
+    /** Start of a block: take the newest song, a locate, a play / stop. */
+    void beginBlock() noexcept
+    {
+        swapIn();
+        if (const auto at = locateRequest.exchange (-1); at >= 0)
+        {
+            if (playing)
+                fadeOutLeft = 0;   // jump: a short fade in at the new place
+            pos = at;
+            fadeInLeft = kDeclickSamples;
+        }
+        const bool want = playRequest.load (std::memory_order_relaxed);
+        if (want && ! playing)
+        {
+            playing = true;
+            fadeInLeft = kDeclickSamples;
+            fadeOutLeft = 0;
+        }
+        else if (! want && playing && fadeOutLeft == 0)
+        {
+            fadeOutLeft = kDeclickSamples;   // finish the fade, then stop
+        }
+    }
+
+    /** Add track `t`'s items for the chunk [pos, pos + n) into left / right. Returns whether any
+        item sounded; `scene` = the replay scene of the last item heard (-1 when none). */
+    bool renderTrack (int t, float* left, float* right, int n, int& scene) const noexcept
+    {
+        scene = -1;
+        if (! playing || current == nullptr || t < 0 || t >= kMaxTracks)
+            return false;
+        bool any = false;
+        for (const auto& item : current->tracks[(size_t) t])
+        {
+            if (item.start >= pos + n)
+                break;
+            if (item.end() <= pos || item.muted)
+                continue;
+            const auto& take = *item.take;
+            const auto* s0 = take.channels[0].data();
+            const auto* s1 = take.numChannels() > 1 ? take.channels[1].data() : s0;
+            const auto from = (int) std::max<int64_t> (0, item.start - pos);
+            const auto to = (int) std::min<int64_t> (n, item.end() - pos);
+            for (int i = from; i < to; ++i)
+            {
+                const auto local = pos + i - item.start;
+                const auto idx = item.sourceIndex (local);
+                const auto g = item.envelope (local) * declick (i);
+                left[i] += s0[idx] * g;
+                right[i] += s1[idx] * g;
+            }
+            any = true;
+            scene = item.sourceScene;
+        }
+        return any;
+    }
+
+    /** End of a chunk of n samples: move the playhead. */
+    void advance (int n) noexcept
+    {
+        if (! playing)
+            return;
+        fadeInLeft = std::max (0, fadeInLeft - n);
+        if (fadeOutLeft > 0)
+        {
+            fadeOutLeft -= n;
+            if (fadeOutLeft <= 0)
+            {
+                fadeOutLeft = 0;
+                playing = false;
+            }
+        }
+        pos += n;
+        if (stopAtEnd.load (std::memory_order_relaxed) && current != nullptr && pos >= current->end && fadeOutLeft == 0)
+        {
+            playRequest.store (false, std::memory_order_relaxed);
+            playing = false;
+        }
+        shownPosition.store (pos, std::memory_order_relaxed);
+    }
+
+    /** End of a block: publish the playhead for the UI. */
+    void endBlock() noexcept { shownPosition.store (pos, std::memory_order_relaxed); }
+
+    bool audioPlaying() const noexcept { return playing; }
+
+private:
+    void swapIn() noexcept
+    {
+        if (garbage.getFreeSpace() == 0)
+            return;   // the message thread is behind: keep the current song one more block
+        if (auto* fresh = next.exchange (nullptr))
+        {
+            if (current != nullptr)
+                garbage.push (current);
+            current = fresh;
+        }
+    }
+
+    float declick (int i) const noexcept
+    {
+        float g = 1.0f;
+        if (fadeInLeft > 0)
+            g *= 1.0f - (float) std::max (0, fadeInLeft - i) / (float) kDeclickSamples;
+        if (fadeOutLeft > 0)
+            g *= (float) std::max (0, fadeOutLeft - i) / (float) kDeclickSamples;
+        return g;
+    }
+
+    std::atomic<SongSnapshot*> next { nullptr };
+    SpscFifo<SongSnapshot*, 64> garbage;
+    std::atomic<bool> playRequest { false }, stopAtEnd { true }, published { false };
+    std::atomic<int64_t> locateRequest { -1 }, shownPosition { 0 };
+
+    // audio thread
+    SongSnapshot* current = nullptr;
+    int64_t pos = 0;
+    bool playing = false;
+    int fadeInLeft = 0, fadeOutLeft = 0;
+};
+} // namespace lm

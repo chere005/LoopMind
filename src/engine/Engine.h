@@ -14,6 +14,7 @@
 #include "../midi/FbvPerformance.h"
 #include "../midi/BoardStomps.h"
 #include "MixerFx.h"
+#include "Song.h"
 #include "FxInserts.h"
 #include "../instruments/Instrument.h"
 #include "../instruments/KeyboardHub.h"
@@ -340,6 +341,9 @@ public:
     bool setBusOutputBus (int bus, int destination) noexcept;
     const SlotStatus& slotStatus (int track, int scene) const noexcept { return status[(size_t) track][(size_t) scene]; }
     const TransportStatus& transport() const noexcept        { return transportStatus; }
+    /** The multitrack song's player (SONG view): its own transport beside the loop grid. */
+    SongPlayer& song() noexcept                               { return songPlayer; }
+    const SongPlayer& song() const noexcept                   { return songPlayer; }
     void setMasterVolume (float v) noexcept                  { masterVolumeTarget.store (v); }
     float getMasterVolume() const noexcept                   { return masterVolumeTarget.load(); }
     /** Live input monitoring level (independent of every track's mute/solo/volume). */
@@ -933,6 +937,7 @@ private:
         Smoothed gain;
     };
     std::array<TrackMix, kMaxTracks> trackMix {};
+    SongPlayer songPlayer;
     std::array<int, kMixerBusCount> busOutputChannels {};
     // Four bits per bus store destination + 1. The entire graph changes atomically.
     std::atomic<uint32_t> busRoutes { 0 };

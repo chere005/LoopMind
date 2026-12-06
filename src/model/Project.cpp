@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "SongModel.h"
 #include "InstrumentTracks.h"
 #include "../engine/Resampler.h"
 #include "../engine/VolumeLaw.h"
@@ -594,6 +595,7 @@ static juce::StringArray referencedFiles (const juce::File& projectFile)
     if (const auto* clips = root.getProperty ("clips", {}).getArray())
         for (const auto& c : *clips)
             files.addIfNotAlreadyThere (c.getProperty ("file", "").toString());
+    SongIO::referencedFiles (root.getProperty ("song", {}), files);
     return files;
 }
 
@@ -753,6 +755,16 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
     root->setProperty ("scenes", sceneList);
     root->setProperty ("clips", clipList);
     root->setProperty ("mixer", mixerToVar (engine, info));
+    if (! info.songItems.empty())
+    {
+        const auto song = SongIO::save (info, audioDir, stamp, engine.getSampleRate(), written, referenced, error);
+        if (song.isVoid())
+        {
+            rollback();
+            return false;
+        }
+        root->setProperty ("song", song);
+    }
 
     // 3. JSON via a temporary file, swapped in only when fully written
     {
@@ -1012,6 +1024,13 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
                 info.unloadedClips.add (c);   // kept in the project, file never deleted
             }
         }
+    }
+
+    {
+        juce::StringArray problems;
+        SongIO::load (info, root.getProperty ("song", {}), folder, rate, savedRate, problems);
+        for (const auto& p : problems)
+            error += p + "\n";
     }
 
     // transport settings last (installs may derive a tempo when no master exists yet). The

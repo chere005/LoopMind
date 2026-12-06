@@ -3928,18 +3928,33 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         }
     }
 
+    // 2b. The song's items on this track (SONG view), dry like the loops.
+    int songScene = -1;
+    const bool songSounds = songPlayer.renderTrack (t, b0, b1, n, songScene);
+
     // 3. Apply the independent playback rack before mixing in live monitoring.
     const auto* playing = playingScene >= 0 ? slot (t, playingScene).audio : nullptr;
     const bool appliesReplay = replayFx && playing != nullptr && ! playing->legacyPrintedFx;
-    selectReplayScene (t, appliesReplay ? playingScene : -1);
     if (appliesReplay)
     {
+        selectReplayScene (t, playingScene);
         const auto* motion = replayChanges ? &playing->fxAutomation : nullptr;
-        if (! renderFrozenReplay (t, playingScene, playingCount, motion, b0, b1, n))
+        // a song item on the same track shares the loop's rack (no frozen render: it would
+        // replace the dry sum)
+        if (songSounds || ! renderFrozenReplay (t, playingScene, playingCount, motion, b0, b1, n))
             renderReplayFx (t, playingScene, motion, b0, b1, n);
+    }
+    else if (songSounds && replayFx)
+    {
+        // no loop plays here: the item plays through its scene's replay effects
+        const auto scene = songScene >= 0 && songScene < numScenes ? songScene : selScene;
+        selectReplayScene (t, scene);
+        dropFreeze (t);
+        renderReplayFx (t, scene, nullptr, b0, b1, n);
     }
     else
     {
+        selectReplayScene (t, -1);
         dropFreeze (t);
     }
 
@@ -4376,6 +4391,7 @@ void Engine::render (int offset, int numSamples) noexcept
         pedalChannel2 = ! instrumentLive && live.stereoInput.load (std::memory_order_relaxed) ? pedalChannel + 1 : -1;
     }
 
+    songPlayer.beginBlock();
     int done = 0;
     while (done < numSamples)
     {
@@ -4399,6 +4415,7 @@ void Engine::render (int offset, int numSamples) noexcept
         computeMonitorOwners();
         for (int t = 0; t < numTracks; ++t)
             renderTrack (t, off, n);
+        songPlayer.advance (n);
         renderBuses (off, n);
 
         // Keep the click out of the output inserts while honoring the hardware fader.
