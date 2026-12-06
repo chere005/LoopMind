@@ -28,7 +28,6 @@ public:
     std::function<void (int channel, bool stereo)> onInputChosen;   // the user picked an input
 
 private:
-    static constexpr int kInstrumentItemBase = 1000;   // input selector ids of the instrument presets
     static constexpr int kChangeBase = 2000, kAddBase = 3000;
     void chooseInstrument (int preset);
     void showInstrumentPanel();

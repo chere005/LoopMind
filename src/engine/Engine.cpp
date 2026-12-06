@@ -2876,6 +2876,15 @@ void Engine::doAction (Action a) noexcept
         case Action::TogglePressMode:
             setPressMode (pressMode() == PressMode::Mute ? PressMode::Overdub : PressMode::Mute);
             break;
+        case Action::NextInstrument:
+        case Action::PrevInstrument:
+        {
+            // a new instrument is built on the message thread: it steps the keys' track (the
+            // keyboard's focus track, else the selected one) and swaps the instrument in
+            const auto focus = keyboard.getFocusTrack();
+            uiRequests.push ({ a, focus >= 0 ? focus : selTrack, selScene });
+            break;
+        }
         case Action::Count: break;
     }
 }
@@ -3737,6 +3746,9 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         // trim / record / monitor / FX path as an audio input
         float* rendered[] { scratchInstrument[0].data(), scratchInstrument[1].data() };
         instrument->process (rendered, 2, n);
+        if (! tp.instrumentOn.load (std::memory_order_relaxed))
+            for (auto* channel : rendered)
+                std::fill (channel, channel + n, 0.0f);   // the slot is off: silent, voices kept
         inL = rendered[0];
         inR = rendered[1];
     }

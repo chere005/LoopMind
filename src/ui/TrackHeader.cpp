@@ -3,6 +3,7 @@
 #include "InputSelector.h"
 #include "VolumeSlider.h"
 #include "InstrumentPanel.h"
+#include "InstrumentSlotView.h"
 #include "../model/InstrumentTracks.h"
 
 namespace lm
@@ -27,22 +28,17 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
 
     auto& tp = engine.trackParams (track);
 
-    input.setTooltip ("What this track records: an input channel (or pair), or a built-in instrument played from a MIDI keyboard");
+    input.setTooltip ("The input channel (or pair) this track records. An instrument track shows its instrument here: "
+                      "choose instruments in the track's FX panel (Instrument slot) or the Keys view");
     input.setTextWhenNoChoicesAvailable ("No input channels");
     input.onChange = [this]
     {
         const auto id = input.getSelectedId();
-        if (! input.isItemEnabled (id)) return;
-        if (id >= kInstrumentItemBase)
-        {
-            chooseInstrument (id - kInstrumentItemBase);
-            return;
-        }
+        if (id <= 0 || ! input.isItemEnabled (id)) return;
         if (engine.getTrackInstrument (track) != nullptr)
         {
-            InstrumentTracks::clearInstrument (engine, track);
-            project.trackMidiInputs[(size_t) track].clear();
-            engine.trackParams (track).inputChannel.store (-1);   // force the store below
+            refreshInputSelection();   // read-only while the instrument slot is in use
+            return;
         }
         const auto channel = (id - 1) / 2;
         const auto stereo = id % 2 == 0;
@@ -141,30 +137,22 @@ void TrackHeader::setChannelNames (const juce::StringArray& inputs, const juce::
 
 void TrackHeader::rebuildInputCombo()
 {
+    // audio inputs only: an instrument is chosen in the track's instrument slot (FX panel, Keys)
     populateInputSelector (input, inputNames, activeInputChannels);
-    InstrumentUi::addPresetItems (input, kInstrumentItemBase);
 }
 
 void TrackHeader::chooseInstrument (int preset)
 {
-    if (preset >= InstrumentUi::kPluginItemOffset)
+    const bool wasAudio = engine.getTrackInstrument (track) == nullptr;
+    if (! InstrumentSlotView::choose (engine, project, track, preset))
     {
-        // a plugin instrument (src/plugins) in the same instrument-track slot
-        if (InstrumentUi::choosePlugin && InstrumentUi::choosePlugin (engine, project, track, preset - InstrumentUi::kPluginItemOffset))
-        {
-            refresh();
-            if (onEdited) onEdited();
-        }
-        else
-            refreshInputSelection();
+        refreshInputSelection();
         return;
     }
-    const bool wasAudio = engine.getTrackInstrument (track) == nullptr;
-    InstrumentTracks::setInstrument (engine, project, track, preset, nullptr, wasAudio);
-    if (InstrumentUi::presetChosen) InstrumentUi::presetChosen (preset);
     refresh();
     if (onEdited) onEdited();
-    showInstrumentPanel();
+    if (wasAudio && preset >= 0 && preset < InstrumentUi::kPluginItemOffset)
+        showInstrumentPanel();
 }
 
 void TrackHeader::showInstrumentPanel()
@@ -177,18 +165,16 @@ void TrackHeader::showInstrumentPanel()
 
 void TrackHeader::refreshInputSelection()
 {
-    if (const auto* instrument = engine.getTrackInstrument (track))
+    const auto* instrument = engine.getTrackInstrument (track);
+    if (input.isEnabled() != (instrument == nullptr))
+        input.setEnabled (instrument == nullptr);
+    if (instrument != nullptr)
     {
-        if (instrument->isPlugin())
-        {
-            const auto label = juce::String::fromUTF8 (instrument->displayName());
-            if (input.getText() != label)
-                input.setText (label, juce::dontSendNotification);
-            return;
-        }
-        const auto id = kInstrumentItemBase + instrument->getPresetIndex();
-        if (input.getSelectedId() != id)
-            input.setSelectedId (id, juce::dontSendNotification);
+        // read-only: the instrument slot is the source (None there returns to the input)
+        const auto label = "Instrument: " + juce::String::fromUTF8 (instrument->displayName())
+                           + (InstrumentTracks::isSlotOn (engine, track) ? juce::String() : juce::String (" (off)"));
+        if (input.getText() != label || input.getSelectedId() != 0)
+            input.setText (label, juce::dontSendNotification);
         return;
     }
     const auto& params = engine.trackParams (track);
@@ -321,12 +307,7 @@ void TrackHeader::mouseDown (const juce::MouseEvent& e)
         if (result == 3)
             safe->showInstrumentPanel();
         if (result == 4)
-        {
-            InstrumentTracks::clearInstrument (safe->engine, safe->track);
-            safe->project.trackMidiInputs[(size_t) safe->track].clear();
-            safe->refresh();
-            if (safe->onEdited) safe->onEdited();
-        }
+            safe->chooseInstrument (InstrumentTracks::kNoInstrument);
         if (result >= kChangeBase && result < kAddBase)
             safe->chooseInstrument (result - kChangeBase);
         if (result == 5 || result >= kAddBase)

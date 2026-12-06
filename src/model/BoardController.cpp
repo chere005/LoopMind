@@ -1,4 +1,5 @@
 #include "BoardController.h"
+#include "InstrumentTracks.h"
 
 #include <algorithm>
 
@@ -495,6 +496,21 @@ bool BoardController::handle (const Engine::UiRequest& request)
         case Action::PrevPreset:
             stepPreset (request.action == Action::NextPreset ? 1 : -1, request.track, request.scene);
             return true;
+        case Action::NextInstrument:
+        case Action::PrevInstrument:
+        {
+            // a learned keyboard control (or board switch): the keys' track steps its instrument
+            const auto preset = InstrumentTracks::stepPreset (engine, project, request.track,
+                                                              request.action == Action::NextInstrument ? 1 : -1);
+            if (preset >= 0)
+            {
+                status (juce::String (InstrumentPresets::get (preset).name) + " on " + trackLabel (request.track));
+                if (onFxChanged) onFxChanged();   // the project changed: the UI refreshes, the session is unsaved
+            }
+            else
+                status (trackLabel (request.track) + " plays no built-in instrument: choose one in Keys or its FX panel");
+            return true;
+        }
         default: return false;
     }
 }

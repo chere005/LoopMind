@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../engine/Engine.h"
+#include "../model/PaneLayout.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -21,8 +22,12 @@ public:
 
     std::function<void()> onNew, onOpen, onSave, onSettings, onMidi, onMixer, onMetronome, onAbout, onPlugins;
     std::function<void (float)> onInputMonitorLevelChanged;
-    /** The LOOPER | PEDALBOARD switch was clicked (the board mode follows at once). */
-    std::function<void (BoardMode)> onBoardMode;
+    /** A view toggle (LOOPER | KEYS | PEDALBOARD) was clicked: show or hide that pane. */
+    std::function<void (Pane)> onPaneToggle;
+    /** The Layout button: the arrangement menu. */
+    std::function<void (juce::Component&)> onLayoutMenu;
+    /** The panes on screen (the toggles light up) and the board mode (marked under its view). */
+    void setPanes (const PaneLayout&);
 
 private:
     void post (Command::Type type, int64_t i64 = 0, double value = 0.0);
@@ -34,7 +39,9 @@ private:
     juce::TextButton brand { "LoopMind" };
     juce::TextButton play, record { "Record Loop" }, tap { "Tap" }, metronome { "Start Click" }, timeSig, presets;
     juce::TextButton modeButton { "Tempo" };
-    juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" };
+    juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" }, keysView { "KEYS" }, layoutButton { "Layout" };
+    PaneLayout shownPanes;
+    BoardMode markedMode = BoardMode::Loop;
     juce::Slider tempo { juce::Slider::IncDecButtons, juce::Slider::TextBoxLeft };
     juce::Slider inputMonitor { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Label inputMonitorLabel { {}, "Live In" };

@@ -112,7 +112,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     transportBar.onMetronome = [this] { showMetronome(); };
     transportBar.onAbout = [this] { showAbout(); };
     transportBar.onInputMonitorLevelChanged = [this] (float v) { settings.inputMonitorLevel = v; };
-    transportBar.onBoardMode = [this] (BoardMode m) { setBoardMode (m); };
+    transportBar.onPaneToggle = [this] (Pane p) { togglePane (p); };
+    transportBar.onLayoutMenu = [this] (juce::Component& target) { showLayoutMenu (target); };
     addAndMakeVisible (transportBar);
 
     grid.onError = [this] (const juce::String& m) { showError (m); };
@@ -122,9 +123,9 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onProjectEdited = [this] { mixerEdited = true; };
     gridViewport.setViewedComponent (&grid, false);
     gridViewport.setScrollBarsShown (true, true);
-    addAndMakeVisible (gridViewport);
-    addAndMakeVisible (inspector);
-    addChildComponent (pedalboard);
+    looperPane.addAndMakeVisible (gridViewport);
+    looperPane.addAndMakeVisible (inspector);
+    looperPane.onResized = [this] { layoutLooperPane(); };
     pedalboard.onAssignmentsChanged = [this]
     {
         settings.boardStomps = engine.stompAssignments();
@@ -152,7 +153,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     board.onClose = [this] { board.setVisible (false); };
     tuner.onClose = [this] { postAction (Action::DismissTuner); };
     boardStrip.onKeys = [this] { toggleKeys(); };
-    keys.onClose = [this] { keys.setVisible (false); };
+    boardStrip.onToggleBoardMode = [this] { setBoardMode (otherBoardMode (engine.fbv().mode())); };
+    keys.onClose = [this] { togglePane (Pane::Keys); };
     keys.onEdited = [this] { mixerEdited = true; saveSettings(); };
     keys.keyboards = [this]
     {
@@ -163,10 +165,21 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         return list;
     };
     installInstrumentHooks();
+    // the main area: any combination of the Looper, Keys and Pedalboard (saved last time).
+    // Each has a usable minimum size: a pane given less scrolls.
+    panes.setContent (Pane::Looper, looperPane, {}, { 420, 240 });
+    panes.setContent (Pane::Pedalboard, pedalboard, { 600, 280 }, { 600, 240 });
+    panes.setContent (Pane::Keys, keys, { 600, 400 }, { 600, 240 });
+    panes.onLayoutChanged = [this]
+    {
+        settings.panes = panes.getLayout();
+        saveSettings();
+    };
+    addAndMakeVisible (panes);
     addChildComponent (board);
-    addChildComponent (keys);
     addChildComponent (tuner);
-    showModeView();   // the board mode saved last time
+    shownMode = engine.fbv().mode();   // the board mode saved last time; the panes as saved
+    setPanes (settings.panes);
 
     if (snapshotMode)
         prepareSnapshotDemo();
@@ -558,7 +571,6 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
     if (code == juce::KeyPress::escapeKey && tuner.isVisible()) { postAction (Action::DismissTuner); return true; }
     if (code == juce::KeyPress::escapeKey && board.isVisible()) { board.setVisible (false); return true; }
-    if (code == juce::KeyPress::escapeKey && keys.isVisible()) { keys.setVisible (false); return true; }
     if (code == juce::KeyPress::F9Key) { showMixer(); return true; }
     if (ch == 'X' && ! mods.isAnyModifierKeyDown())
     {
@@ -576,7 +588,10 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     }
     if (boardKeyPressed (key)) return true;
     if (ch == 'B') { toggleBoard(); return true; }
-    if (code == juce::KeyPress::F8Key) { toggleKeys(); return true; }
+    if (code == juce::KeyPress::F8Key) { togglePane (Pane::Keys); return true; }
+    if (code == juce::KeyPress::F6Key) { togglePane (Pane::Looper); return true; }
+    if (code == juce::KeyPress::F7Key) { togglePane (Pane::Pedalboard); return true; }
+    if (code == juce::KeyPress::F5Key) { cycleArrangement(); return true; }
     if (code == juce::KeyPress::spaceKey)       { postAction (Action::Cycle); return true; }
     if (code == juce::KeyPress::escapeKey)      { postAction (Action::StopAll); return true; }
     if (code == juce::KeyPress::upKey)          { postAction (Action::PrevTrack); return true; }
@@ -881,24 +896,94 @@ void MainComponent::setBoardMode (BoardMode mode)
 
 void MainComponent::showModeView()
 {
-    shownMode = engine.fbv().mode();
-    const bool pedal = shownMode == BoardMode::Pedalboard;
-    pedalboard.setVisible (pedal);
-    gridViewport.setVisible (! pedal);
-    inspector.setVisible (! pedal && getWidth() >= 1250);
-    boardStrip.refresh();   // the transport bar's switch follows on the next tick
+    // the board mode changed (Tab, FUNCTION 2, the screen): a single board view follows it,
+    // other panes stay where they are; the footswitches follow the mode whatever is on screen
+    if (const auto mode = engine.fbv().mode(); mode != shownMode)
+    {
+        shownMode = mode;
+        auto layout = panes.getLayout();
+        layout.boardModeChanged (mode);
+        if (! (layout == panes.getLayout()))
+            setPanes (layout);
+    }
+    transportBar.setPanes (panes.getLayout());
+    boardStrip.refresh();   // the transport bar's mode mark follows on the next tick
 }
 
-void MainComponent::toggleKeys()
+void MainComponent::togglePane (Pane pane)
 {
-    const bool open = ! keys.isVisible();
-    keys.setVisible (open);
-    if (open)
+    auto layout = panes.getLayout();
+    if (! layout.toggle (pane))
     {
-        keys.toFront (true);
-        if (tuner.isVisible())
-            tuner.toFront (false);
+        showError ("One view stays on screen: show another view before hiding " + juce::String (paneName (pane)));
+        return;
     }
+    setPanes (layout);
+}
+
+void MainComponent::setPanes (const PaneLayout& layout)
+{
+    panes.setLayout (layout);
+    transportBar.setPanes (layout);
+    resized();   // the board strip gives the views more room when several are up
+    if (layout.isVisible (Pane::Keys) && tuner.isVisible())
+        tuner.toFront (false);
+    if (! snapshotMode && ! (settings.panes == layout))
+    {
+        settings.panes = layout;
+        saveSettings();
+    }
+}
+
+void MainComponent::cycleArrangement()
+{
+    auto layout = panes.getLayout();
+    layout.arrangement = (PaneArrangement) (((int) layout.arrangement + 1) % (int) PaneArrangement::Count);
+    setPanes (layout);
+    showError (juce::String ("Views: ") + paneArrangementName (layout.arrangement));
+}
+
+void MainComponent::showLayoutMenu (juce::Component& target)
+{
+    const auto layout = panes.getLayout();
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Arrange the views");
+    for (int a = 0; a < (int) PaneArrangement::Count; ++a)
+        menu.addItem (10 + a, paneArrangementName ((PaneArrangement) a), true, (int) layout.arrangement == a);
+    menu.addItem (20, "Centre the dividers");
+    menu.addSeparator();
+    menu.addSectionHeader ("One view, full size");
+    for (int p = 0; p < kPaneCount; ++p)
+        menu.addItem (30 + p, juce::String (paneName ((Pane) p)) + " only", true,
+                      layout.visibleCount() == 1 && layout.isVisible ((Pane) p));
+    menu.addItem (40, "All three");
+    const juce::Component::SafePointer<MainComponent> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target), [safe] (int result)
+    {
+        if (safe == nullptr || result == 0)
+            return;
+        auto l = safe->panes.getLayout();
+        if (result >= 10 && result < 10 + (int) PaneArrangement::Count)
+            l.arrangement = (PaneArrangement) (result - 10);
+        else if (result == 20)
+            l.setSplits (PaneLayout().mainSplit, PaneLayout().stackSplit);
+        else if (result >= 30 && result < 30 + kPaneCount)
+            l.showOnly ((Pane) (result - 30));
+        else if (result == 40)
+            l.visible = { true, true, true };
+        safe->setPanes (l);
+    });
+}
+
+void MainComponent::layoutLooperPane()
+{
+    // the track inspector beside the grid when the Looper pane is wide enough
+    auto r = looperPane.getLocalBounds();
+    const bool inspectorFits = r.getWidth() >= 1180;
+    inspector.setVisible (inspectorFits);
+    inspector.setBounds (r.removeFromRight (inspectorFits ? 254 : 0));
+    gridViewport.setBounds (r.reduced (9, 5));
+    layoutGrid();
 }
 
 void MainComponent::attachKeyboards()
@@ -981,6 +1066,40 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         resized();
         return createComponentSnapshot (getLocalBounds());
     }
+    if (which.startsWith ("panes"))
+    {
+        // --panel panes-looper-pedalboard-keys[-row|-stack]: the views on screen together; track 4
+        // plays an instrument (selected) so Keys shows its picker
+        PaneLayout layout;
+        layout.visible.fill (false);
+        for (const auto& token : juce::StringArray::fromTokens (which.fromFirstOccurrenceOf ("panes", false, false), "-", ""))
+        {
+            for (int p = 0; p < kPaneCount; ++p)
+                if (token.equalsIgnoreCase (paneName ((Pane) p)))
+                    layout.visible[(size_t) p] = true;
+            if (token == "row") layout.arrangement = PaneArrangement::Row;
+            if (token == "stack") layout.arrangement = PaneArrangement::Stack;
+        }
+        if (layout.visibleCount() == 0)
+            layout.showOnly (Pane::Looper);
+        ProjectIO::installTrackChains (engine, project);
+        boardController.projectChanged();
+        boardController.loadStartupSound (true);
+        InstrumentTracks::chooseSlot (engine, project, 3, InstrumentPresets::indexOf ("ep-tine"));
+        project.trackNames[3] = "Keys";
+        Command select;
+        select.type = Command::Type::Select;
+        select.track = 3;
+        select.scene = 0;
+        engine.post (select);
+        for (int i = 0; i < 4; ++i)
+            engine.process (nullptr, 0, nullptr, 0, 128);
+        setPanes (layout);
+        timerCallback();
+        keys.refreshNow();
+        resized();
+        return createComponentSnapshot (getLocalBounds());
+    }
     if (which == "board" || which == "tuner")
     {
         auto& overlay = which == "board" ? static_cast<juce::Component&> (board)
@@ -992,7 +1111,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
     std::unique_ptr<juce::Component> panel;
     if (which == "midi")
         panel = std::make_unique<MidiLearnPanel> (engine);
-    else if (which == "mixer" || which == "mixer-stream")
+    else if (which == "mixer" || which == "mixer-stream" || which == "mixer-instrument")
     {
         auto preview = std::make_unique<MixerPanel> (engine, project, deviceManager);
         juce::BigInteger enabledInputs;
@@ -1003,6 +1122,15 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
                                      { "Main left", "Main right", "Phones left", "Phones right", "S/PDIF left", "S/PDIF right" },
                                      enabledInputs);
         preview->selectStrip (MixerStripKind::Track, 0);
+        if (which == "mixer-instrument")
+        {
+            // the Instrument slot at the top of an instrument track's FX
+            InstrumentTracks::chooseSlot (engine, project, 1, InstrumentPresets::indexOf ("ladder-lead"));
+            project.trackNames[1] = "Mono lead";
+            preview->setSize (1240, 820);
+            preview->selectStrip (MixerStripKind::Track, 1);
+            preview->refreshFromProject();
+        }
         if (which == "mixer-stream")
         {
             engine.streamParams().destination.store (2);
@@ -1319,15 +1447,11 @@ void MainComponent::resized()
     auto r = getLocalBounds();
     transportBar.setBounds (r.removeFromTop (96));
     // the board strip is the instructions: big enough to read from the floor
-    boardStrip.setBounds (r.removeFromBottom (juce::jlimit (210, 330, r.getHeight() * 36 / 100)));
-    pedalboard.setBounds (r);   // PEDALBOARD: the live chain takes the grid's place
-    const bool looper = shownMode == BoardMode::Loop;
-    inspector.setVisible (looper && r.getWidth() >= 1250);
-    inspector.setBounds (r.removeFromRight (r.getWidth() >= 1250 ? 254 : 0));
-    gridViewport.setBounds (r.reduced (9, 5));
-    layoutGrid();
+    // (with several views up it keeps its readable minimum, so the views get the room)
+    const auto stripShare = panes.getLayout().visibleCount() > 1 ? 26 : 36;
+    boardStrip.setBounds (r.removeFromBottom (juce::jlimit (210, 330, r.getHeight() * stripShare / 100)));
+    panes.setBounds (r);   // Looper / Keys / Pedalboard, as many as are up
     board.setBounds (getLocalBounds());
-    keys.setBounds (getLocalBounds());
     tuner.setBounds (getLocalBounds());
     if (updates != nullptr)
     {

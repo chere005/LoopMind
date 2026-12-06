@@ -117,24 +117,33 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     pluginsButton.onClick = [this] { if (onPlugins) onPlugins(); };
     pluginsButton.setTooltip ("Your VST3 / AU effects and instruments: scan, folders, blacklist");
 
-    // the board mode and its screen view: LOOPER (the grid) or PEDALBOARD (the live chain)
-    looperView.setTooltip ("Looper view: tracks and scenes; the board records with A-D (Tab or tap FUNCTION 2 switches)");
-    pedalboardView.setTooltip ("Pedalboard view: every footswitch is a stompbox on the live track (Tab or tap FUNCTION 2 switches)");
+    // the views on screen, any combination: LOOPER (the grid), KEYS (the keyboard and its
+    // instrument picker), PEDALBOARD (the live chain). The board mode (what the footswitches
+    // do) is separate: Tab, FUNCTION 2 or the board strip's mode badge; a bar marks its view.
+    looperView.setTooltip ("Show / hide the Looper: tracks and scenes (F6). The bar under it: the board is in LOOPER mode (Tab switches)");
+    keysView.setTooltip ("Show / hide Keys: your MIDI keyboard and the instrument picker (F8)");
+    pedalboardView.setTooltip ("Show / hide the Pedalboard: every footswitch as a stompbox on the live track (F7). "
+                               "The bar under it: the board is in PEDALBOARD mode (Tab switches)");
+    layoutButton.setTooltip ("How the views share the screen: Looper beside Pedalboard / Keys, all side by side, or all stacked (F5 cycles)");
     looperView.setConnectedEdges (juce::Button::ConnectedOnRight);
+    keysView.setConnectedEdges (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
     pedalboardView.setConnectedEdges (juce::Button::ConnectedOnLeft);
-    for (auto* view : { &looperView, &pedalboardView })
+    for (auto* view : { &looperView, &keysView, &pedalboardView })
     {
         view->setClickingTogglesState (false);
         view->setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.35f));
     }
-    looperView.onClick = [this] { if (onBoardMode) onBoardMode (BoardMode::Loop); };
-    pedalboardView.onClick = [this] { if (onBoardMode) onBoardMode (BoardMode::Pedalboard); };
+    layoutButton.setComponentID ("compact-control");
+    looperView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Looper); };
+    keysView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Keys); };
+    pedalboardView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Pedalboard); };
+    layoutButton.onClick = [this] { if (onLayoutMenu) onLayoutMenu (layoutButton); };
 
     for (juce::Component* child : std::initializer_list<juce::Component*> {
              &brand, &play, &record, &tempo, &tap, &timeSig, &presets, &metronome, &countIn, &quantize,
              &modeButton, &freeBars, &sceneLoop, &position, &cpu, &latency, &midi, &inputMonitor,
              &inputMonitorLabel, &newButton, &openButton, &saveButton, &settingsButton, &midiButton, &mixerButton, &pluginsButton,
-             &looperView, &pedalboardView })
+             &looperView, &pedalboardView, &keysView, &layoutButton })
     {
         addAndMakeVisible (child);
         child->setWantsKeyboardFocus (false);
@@ -215,9 +224,11 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     play.setColour (juce::TextButton::buttonColourId, playing ? Palette::playing.darker (0.7f) : Palette::panelLight);
     record.setButtonText (loopCommandLabel (engine, ts.selectedTrack.load(), ts.selectedScene.load()));
 
-    const bool pedalboard = engine.fbv().mode() == BoardMode::Pedalboard;
-    looperView.setToggleState (! pedalboard, juce::dontSendNotification);
-    pedalboardView.setToggleState (pedalboard, juce::dontSendNotification);
+    if (const auto mode = engine.fbv().mode(); mode != markedMode)
+    {
+        markedMode = mode;
+        repaint();
+    }
 
     const auto bpm = ts.bpm.load();
     const auto numerator = ts.numerator.load();
@@ -309,8 +320,26 @@ void TransportBar::paint (juce::Graphics& g)
     }
 }
 
+void TransportBar::setPanes (const PaneLayout& panes)
+{
+    shownPanes = panes;
+    looperView.setToggleState (panes.isVisible (Pane::Looper), juce::dontSendNotification);
+    keysView.setToggleState (panes.isVisible (Pane::Keys), juce::dontSendNotification);
+    pedalboardView.setToggleState (panes.isVisible (Pane::Pedalboard), juce::dontSendNotification);
+    layoutButton.setEnabled (panes.visibleCount() > 1);
+    repaint();
+}
+
 void TransportBar::paintOverChildren (juce::Graphics& g)
 {
+    {
+        // the board mode: a bar under the view that matches what the footswitches do now
+        const auto& marked = markedMode == BoardMode::Pedalboard ? pedalboardView : looperView;
+        const auto bar = marked.getBounds().toFloat().removeFromBottom (3.0f).reduced (10.0f, 0.0f).translated (0.0f, 4.0f);
+        g.setColour (markedMode == BoardMode::Pedalboard ? Palette::accent : Palette::playing);
+        g.fillRoundedRectangle (bar, 1.5f);
+    }
+
     auto brandBounds = brand.getBounds().toFloat().reduced (10.0f, 0.0f);
     if (mark != nullptr)
         mark->drawWithin (g, brandBounds.removeFromLeft (24.0f).reduced (1.0f),
@@ -355,6 +384,16 @@ void TransportBar::resized()
     r.removeFromTop (8);
     auto bottom = r.removeFromTop (30);
 
+    // LOOPER | KEYS | PEDALBOARD (+ Layout), prominent at the right of the top row: they keep
+    // their room on a narrow window (the controls on the left give way)
+    {
+        auto views = top.removeFromRight (juce::jlimit (240, 420, top.getWidth() - 980));
+        layoutButton.setBounds (views.removeFromRight (juce::jmin (66, views.getWidth() / 6)).reduced (3, 4));
+        looperView.setBounds (views.removeFromLeft (views.getWidth() * 30 / 100));
+        keysView.setBounds (views.removeFromLeft (views.getWidth() * 30 / 70));
+        pedalboardView.setBounds (views);
+        top.removeFromRight (8);
+    }
     brand.setBounds (top.removeFromLeft (120));
     top.removeFromLeft (8);
     play.setBounds (top.removeFromLeft (38));
@@ -369,7 +408,7 @@ void TransportBar::resized()
     modeButton.setBounds (top.removeFromLeft (79).reduced (1, 0));
     top.removeFromLeft (7);
     {
-        auto grid = top.removeFromLeft (219);
+        auto grid = top.removeFromLeft (juce::jmin (219, juce::jmax (0, top.getWidth() - 112)));
         if (sceneLoop.isVisible())
             sceneLoop.setBounds (grid.reduced (4, 0));
         else
@@ -378,13 +417,7 @@ void TransportBar::resized()
             countIn.setBounds (grid.reduced (2, 0));
         }
     }
-    metronome.setBounds (top.removeFromLeft (112).reduced (2, 0));
-    {
-        // LOOPER | PEDALBOARD, prominent at the right of the top row
-        auto views = top.removeFromRight (juce::jmin (300, juce::jmax (0, top.getWidth() - 8)));
-        looperView.setBounds (views.removeFromLeft (views.getWidth() * 2 / 5));
-        pedalboardView.setBounds (views);
-    }
+    metronome.setBounds (top.removeFromLeft (juce::jmin (112, top.getWidth())).reduced (2, 0));
 
     newButton.setBounds (bottom.removeFromLeft (52).reduced (1, 0));
     openButton.setBounds (bottom.removeFromLeft (56).reduced (1, 0));

@@ -40,6 +40,13 @@ BoardStrip::BoardStrip (Engine& e, const BoardController& c) : engine (e), contr
     }
 }
 
+void BoardStrip::mouseUp (const juce::MouseEvent& e)
+{
+    // the mode badge switches the board mode, like Tab or a FUNCTION 2 tap
+    if (modeBadge.contains (e.getPosition()) && ! e.mouseWasDraggedSinceMouseDown() && onToggleBoardMode)
+        onToggleBoardMode();
+}
+
 void BoardStrip::refresh()
 {
     const bool mute = engine.pressMode() == PressMode::Mute;
@@ -62,6 +69,7 @@ void BoardStrip::paint (juce::Graphics& g)
     const bool pedalboard = engine.fbv().mode() == BoardMode::Pedalboard;
     const auto modeColour = pedalboard ? Palette::accent : engine.boardSwitches().scenes ? Palette::overdubbing : Palette::playing;
     auto modeArea = line.removeFromRight (juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, modeText)) + 24);
+    modeBadge = modeArea;
     line.removeFromRight (8);
     g.setColour (modeColour.withAlpha (0.18f));
     g.fillRoundedRectangle (modeArea.toFloat().reduced (0.0f, 2.0f), 6.0f);

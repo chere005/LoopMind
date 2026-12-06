@@ -19,7 +19,11 @@ public:
     void resized() override;
     void refresh();
 
+    void mouseUp (const juce::MouseEvent&) override;
+
     std::function<void()> onBoard, onTuner, onKeys;
+    /** The mode badge (LOOPER / PEDALBOARD) was clicked. */
+    std::function<void()> onToggleBoardMode;
 
 private:
     Engine& engine;
@@ -29,7 +33,7 @@ private:
     // what a track press does to a playing loop (Engine::pressMode, hold BANK DOWN)
     juce::Label pressLabel { {}, "Press:" };
     juce::TextButton pressMute { "MUTE" }, pressOverdub { "OVERDUB" };
-    juce::Rectangle<int> headline;
+    juce::Rectangle<int> headline, modeBadge;
 };
 
 class TrackInspector : public juce::Component

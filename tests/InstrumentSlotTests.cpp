@@ -1,0 +1,439 @@
+// The instrument slot (an instrument is chosen like an effect, not as the input) and the
+// main area's panes (LOOPER / KEYS / PEDALBOARD in any combination).
+
+#include "TestRig.h"
+#include "instruments/Instrument.h"
+#include "instruments/KeyboardHub.h"
+#include "midi/MidiDevices.h"
+#include "model/AppSettings.h"
+#include "model/BoardController.h"
+#include "model/InstrumentTracks.h"
+#include "model/PaneLayout.h"
+
+#include <juce_core/juce_core.h>
+
+namespace
+{
+using namespace lmtest;
+const juce::String kCategory = "Instruments";
+
+int presetIndex (const char* id) { return InstrumentPresets::indexOf (id); }
+
+bool ampOrCabOn (const FxStackConfig& stack)
+{
+    for (const auto& slot : stack)
+        if ((slot.type == FxType::Amp || slot.type == FxType::Cab) && ! slot.bypassed)
+            return true;
+    return false;
+}
+
+/** Peak of the master output over `samples` (the rig's outputs 0 / 1). */
+float outputPeak (Rig& r, int samples)
+{
+    float peak = 0.0f;
+    for (int done = 0; done < samples; done += 256)
+    {
+        r.block (256);
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 256; ++i)
+                peak = std::max (peak, std::abs (r.out[(size_t) c][(size_t) i]));
+    }
+    return peak;
+}
+
+//==============================================================================
+class InstrumentSlotTest : public juce::UnitTest
+{
+public:
+    InstrumentSlotTest() : juce::UnitTest ("InstrumentSlot", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("the slot drives the track's source; None returns it to its audio input");
+        {
+            Rig r;
+            ProjectInfo info;
+            auto& params = r.engine->trackParams (1);
+            params.inputChannel.store (3);
+            params.stereoInput.store (true);
+            info.trackFx[1] = defaultTrackChainForTest();
+
+            expect (InstrumentTracks::chooseSlot (*r.engine, info, 1, presetIndex ("ep-tine")));
+            auto* instrument = r.engine->getTrackInstrument (1);
+            expect (instrument != nullptr && instrument->getPresetIndex() == presetIndex ("ep-tine"));
+            expect (InstrumentTracks::isSlotOn (*r.engine, 1));
+            expect (! ampOrCabOn (info.trackFx[1]), "a new instrument track: amp / cab off");
+            expect (isTrackChain (info.trackFx[1]));
+
+            // another preset: same slot, the FX the player set stay
+            info.trackFx[1][(size_t) TrackSlot::Eq1].bypassed = true;
+            expect (InstrumentTracks::chooseSlot (*r.engine, info, 1, presetIndex ("organ-jazz")));
+            expectEquals (r.engine->getTrackInstrument (1)->getPresetIndex(), presetIndex ("organ-jazz"));
+            expect (info.trackFx[1][(size_t) TrackSlot::Eq1].bypassed, "changing the instrument keeps the track's FX");
+            expect (! InstrumentTracks::chooseSlot (*r.engine, info, 1, presetIndex ("organ-jazz")), "the same preset: no change");
+
+            // None: back to the audio input it had
+            info.trackMidiInputs[1] = "Oxygen 49";
+            expect (InstrumentTracks::chooseSlot (*r.engine, info, 1, InstrumentTracks::kNoInstrument));
+            expect (r.engine->getTrackInstrument (1) == nullptr);
+            expectEquals (params.inputChannel.load(), 3);
+            expect (params.stereoInput.load());
+            expect (info.trackMidiInputs[1].isEmpty());
+            expect (InstrumentTracks::describe (*r.engine, 1).isEmpty());
+            expect (! InstrumentTracks::chooseSlot (*r.engine, info, 1, InstrumentTracks::kNoInstrument), "already audio");
+            expect (InstrumentTracks::toVar (*r.engine, info, 1).isVoid(), "an audio track saves no instrument");
+        }
+
+        beginTest ("the slot's On switch silences the instrument, keeps it, and saves");
+        {
+            Rig r;
+            ProjectInfo info;
+            r.source = [] (int64_t, int) { return 0.0f; };
+            r.post (Command::Type::Select, 0, 0);
+            InstrumentTracks::chooseSlot (*r.engine, info, 0, presetIndex ("pad-analog"));
+            r.block (64);
+            const uint8_t on[3] { 0x90, 60, 110 };
+            r.engine->pushKeyboardMidi (7, on, 3);
+            expectGreaterThan (outputPeak (r, 9600), 1.0e-3f);
+            InstrumentTracks::setSlotOn (*r.engine, 0, false);
+            r.block (256);
+            expectLessThan (outputPeak (r, 4800), 1.0e-6f);
+            expect (r.engine->getTrackInstrument (0) != nullptr, "off is not None");
+
+            const auto saved = InstrumentTracks::toVar (*r.engine, info, 0);
+            expect (! (bool) saved.getProperty ("on", true));
+            expect (! InstrumentTracks::isLegacyVar (saved));
+            InstrumentTracks::fromVar (*r.engine, info, 2, saved);
+            expect (! InstrumentTracks::isSlotOn (*r.engine, 2));
+            // choosing a sound switches the slot back on
+            InstrumentTracks::chooseSlot (*r.engine, info, 0, presetIndex ("pad-analog"));
+            expect (InstrumentTracks::isSlotOn (*r.engine, 0));
+        }
+
+        beginTest ("old projects that stored the instrument as the input source load into the slot");
+        {
+            Rig r;
+            ProjectInfo info;
+            // what 1.1.0 wrote: the input selector held the instrument, no "slot" / "on"
+            auto* legacy = new juce::DynamicObject();
+            legacy->setProperty ("preset", "ladder-bass");
+            legacy->setProperty ("macros", juce::Array<juce::var> { 0.1, 0.2, 0.3, 0.4, 0.5 });
+            legacy->setProperty ("midiIn", "Oxygen 49");
+            const juce::var old (legacy);
+            expect (InstrumentTracks::isLegacyVar (old));
+
+            r.engine->trackParams (2).inputChannel.store (-1);   // the old selector could leave no input
+            InstrumentTracks::fromVar (*r.engine, info, 2, old);
+            auto* instrument = r.engine->getTrackInstrument (2);
+            expect (instrument != nullptr && instrument->getPresetIndex() == presetIndex ("ladder-bass"));
+            expectWithinAbsoluteError (instrument->getMacro (3), 0.4f, 1.0e-6f);
+            expect (InstrumentTracks::isSlotOn (*r.engine, 2), "a migrated instrument is on");
+            expectEquals (r.engine->trackParams (2).inputChannel.load(), 0);
+            expectEquals (info.trackMidiInputs[2], juce::String ("Oxygen 49"));
+
+            // saved again it is a slot; None then records the input
+            const auto now = InstrumentTracks::toVar (*r.engine, info, 2);
+            expect (! InstrumentTracks::isLegacyVar (now));
+            expectEquals ((int) now.getProperty ("slot", 0), 1);
+            expect (InstrumentTracks::chooseSlot (*r.engine, info, 2, InstrumentTracks::kNoInstrument));
+            expect (r.engine->getTrackInstrument (2) == nullptr);
+            expectEquals (r.engine->trackParams (2).inputChannel.load(), 0);
+
+            // a whole 1.1.0 project file
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getNonexistentChildFile ("LoopMindLegacyInstrument", "");
+            expect (folder.createDirectory().wasOk());
+            auto* track = new juce::DynamicObject();
+            track->setProperty ("name", "Keys");
+            track->setProperty ("inputChannel", 1);
+            track->setProperty ("instrument", old);
+            auto* root = new juce::DynamicObject();
+            root->setProperty ("format", "LoopMind");
+            root->setProperty ("version", 1);
+            root->setProperty ("numTracks", 2);
+            root->setProperty ("tracks", juce::Array<juce::var> { juce::var (new juce::DynamicObject()), juce::var (track) });
+            expect (folder.getChildFile (ProjectIO::kProjectFileName).replaceWithText (juce::JSON::toString (juce::var (root))));
+            juce::String error;
+            ProjectInfo loaded;
+            expect (ProjectIO::load (*r.engine, loaded, folder, error), error);
+            folder.deleteRecursively();
+            auto* keys = r.engine->getTrackInstrument (1);
+            expect (keys != nullptr && keys->getPresetIndex() == presetIndex ("ladder-bass"));
+            expect (InstrumentTracks::isSlotOn (*r.engine, 1));
+            expectEquals (r.engine->trackParams (1).inputChannel.load(), 1, "its audio input is kept for None");
+            expect (r.engine->getTrackInstrument (0) == nullptr);
+        }
+
+        beginTest ("the picker groups every preset; the Keys picker sets the keys' track's slot");
+        {
+            int listed = 0;
+            for (int c = 0; c < InstrumentTracks::kPickerCategories; ++c)
+            {
+                const auto group = (InstrumentTracks::PickerCategory) c;
+                expect (juce::String (InstrumentTracks::pickerCategoryName (group)).isNotEmpty());
+                for (auto preset : InstrumentTracks::presetsIn (group))
+                {
+                    expect (InstrumentTracks::pickerCategory (preset) == group);
+                    ++listed;
+                }
+            }
+            expectEquals (listed, InstrumentPresets::count());
+            expect (InstrumentTracks::presetsIn (InstrumentTracks::PickerCategory::Plugins).empty());
+            expect (InstrumentTracks::pickerCategory (presetIndex ("grand")) == InstrumentTracks::PickerCategory::Pianos);
+            expect (InstrumentTracks::pickerCategory (presetIndex ("organ-rock")) == InstrumentTracks::PickerCategory::Organs);
+            expect (InstrumentTracks::pickerCategory (presetIndex ("ladder-lead")) == InstrumentTracks::PickerCategory::MoogStyle);
+            expect (InstrumentTracks::pickerCategory (presetIndex ("bass-sub")) == InstrumentTracks::PickerCategory::Synths);
+            expect (InstrumentTracks::pickerCategory (presetIndex ("pads-electro")) == InstrumentTracks::PickerCategory::PadsDrums);
+
+            Rig r;
+            ProjectInfo info;
+            // no instrument anywhere: the picker plays on the selected track
+            r.post (Command::Type::Select, 2, 0);
+            r.block (64);
+            expectEquals (InstrumentTracks::keysTrack (*r.engine), 2);
+            const auto target = InstrumentTracks::keysTrack (*r.engine);
+            expect (InstrumentTracks::chooseSlot (*r.engine, info, target, presetIndex ("ladder-brass")));
+            expectEquals (r.engine->getTrackInstrument (2)->getPresetIndex(), presetIndex ("ladder-brass"));
+
+            // an audio track selected: the picker keeps editing the keyboard's instrument track
+            r.post (Command::Type::Select, 0, 0);
+            r.block (64);
+            expectEquals (InstrumentTracks::keysTrack (*r.engine), 2);
+            InstrumentTracks::chooseSlot (*r.engine, info, InstrumentTracks::keysTrack (*r.engine), presetIndex ("strings"));
+            expectEquals (r.engine->getTrackInstrument (2)->getPresetIndex(), presetIndex ("strings"));
+            expect (r.engine->getTrackInstrument (0) == nullptr, "the selected audio track is untouched");
+
+            // prev / next in picker order, wrapping
+            const auto order = InstrumentTracks::pickerOrder();
+            expectEquals ((int) order.size(), InstrumentPresets::count());
+            InstrumentTracks::chooseSlot (*r.engine, info, 2, order.back());
+            expectEquals (InstrumentTracks::stepPreset (*r.engine, info, 2, 1), order.front());
+            expectEquals (InstrumentTracks::stepPreset (*r.engine, info, 2, -1), order.back());
+            expectEquals (InstrumentTracks::stepPreset (*r.engine, info, 0, 1), -1, "an audio track has no preset to step");
+        }
+
+        beginTest ("next / previous instrument preset are learn targets (keyboard controls and MIDI learn)");
+        {
+            for (const auto a : { Action::NextInstrument, Action::PrevInstrument })
+            {
+                const juce::String id (actionId (a));
+                expect (id.isNotEmpty() && juce::String (actionName (a)).isNotEmpty());
+                int found = -1;
+                for (int i = 0; i < kNumActions; ++i)
+                    if (id == actionId ((Action) i))
+                        found = i;
+                expectEquals (found, (int) a, "ids are unique");
+                expect (Target::action (a).isValid());
+            }
+
+            Rig r;
+            ProjectInfo info;
+            BoardController controller (*r.engine, info, juce::File());
+            InstrumentTracks::chooseSlot (*r.engine, info, 1, presetIndex ("grand"));
+            r.block (64);
+
+            // a keyboard button learned to "Next instrument preset": saved by id, it steps the keys' track
+            const auto device = midiDeviceId ("Oxygen 49");
+            auto& hub = r.engine->keyboardHub();
+            const auto profile = hub.attachDevice (device, KeyboardLayouts::forDeviceName ("Oxygen 49"));
+            int button = -1;
+            for (int c = 0; c < hub.layoutOf (profile).numControls && button < 0; ++c)
+                if (hub.layoutOf (profile).controls[(size_t) c].kind == KeyControlKind::Button)
+                    button = c;
+            expect (button >= 0);
+            KeyControlConfig k;
+            k.target = KeyTarget::Action;
+            k.param = (int) Action::NextInstrument;
+            k.binding = { KeyBinding::CC, 0, 99 };
+            hub.setControl (button, k, profile);
+            const auto saved = hub.toVar (profile);
+            hub.resetControls (profile);
+            hub.fromVar (saved, profile);
+            expect (hub.getControl (button, profile) == k, "the learned target survives a settings round trip");
+
+            const auto order = InstrumentTracks::pickerOrder();
+            const auto at = (int) (std::find (order.begin(), order.end(), presetIndex ("grand")) - order.begin());
+            const uint8_t press[3] { 0xb0, 99, 127 }, release[3] { 0xb0, 99, 0 };
+            r.engine->pushKeyboardMidi (device, press, 3);
+            r.block (64);
+            r.engine->pushKeyboardMidi (device, release, 3);
+            r.block (64);
+            controller.update();
+            expectEquals (r.engine->getTrackInstrument (1)->getPresetIndex(), order[(size_t) (at + 1)]);
+
+            // and from the FBV / MIDI learn (Engine::postAction): previous
+            r.engine->postAction (Action::PrevInstrument);
+            r.block (64);
+            controller.update();
+            expectEquals (r.engine->getTrackInstrument (1)->getPresetIndex(), presetIndex ("grand"));
+
+            // a MIDI-learn mapping by id
+            MidiMapping mapping;
+            const auto entry = mapping.bind (Target::action (Action::PrevInstrument), MidiBinding { MidiBinding::Type::CC, 1, 21 });
+            expect (entry >= 0);
+            MidiMapping restored;
+            restored.fromVar (mapping.toVar());
+            expect (restored.findTargetEntry (Target::action (Action::PrevInstrument)) >= 0);
+        }
+
+        beginTest ("no allocation in the callback while instruments are switched in the slot");
+        {
+            Rig r;
+            ProjectInfo info;
+            r.sizes = { 32, 64, 128, 333, 512 };
+            juce::Random rng (2026);
+            const auto order = InstrumentTracks::pickerOrder();
+            for (int step = 0; step < 240; ++step)
+            {
+                const auto t = rng.nextInt (4);
+                switch (rng.nextInt (6))
+                {
+                    case 0: InstrumentTracks::chooseSlot (*r.engine, info, t, InstrumentTracks::kNoInstrument); break;
+                    case 1: InstrumentTracks::chooseSlot (*r.engine, info, t, order[(size_t) rng.nextInt ((int) order.size())]); break;
+                    case 2: InstrumentTracks::stepPreset (*r.engine, info, t, rng.nextBool() ? 1 : -1); break;
+                    case 3: InstrumentTracks::setSlotOn (*r.engine, t, rng.nextBool()); break;
+                    default:
+                    {
+                        const uint8_t on[3] { 0x90, (uint8_t) (36 + rng.nextInt (48)), 100 };
+                        r.engine->pushKeyboardMidi (5, on, 3);
+                        if (rng.nextBool())
+                            r.engine->postAction (rng.nextBool() ? Action::NextInstrument : Action::PrevInstrument);
+                        break;
+                    }
+                }
+                r.run (512);
+                Engine::UiRequest request;
+                while (r.engine->popUiRequest (request)) {}
+            }
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+    }
+
+    static FxStackConfig defaultTrackChainForTest() { return trackChain(); }
+};
+
+//==============================================================================
+class PaneLayoutTest : public juce::UnitTest
+{
+public:
+    PaneLayoutTest() : juce::UnitTest ("PaneLayout", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("panes toggle in any combination, never down to none");
+        {
+            PaneLayout layout;
+            expect (layout.isVisible (Pane::Looper) && ! layout.isVisible (Pane::Keys) && ! layout.isVisible (Pane::Pedalboard));
+            expect (! layout.toggle (Pane::Looper), "the last pane stays");
+            expect (layout.isVisible (Pane::Looper));
+            expect (layout.toggle (Pane::Keys));
+            expect (layout.toggle (Pane::Pedalboard));
+            expectEquals (layout.visibleCount(), 3);
+            expect (layout.toggle (Pane::Looper));
+            expect (layout.toggle (Pane::Keys));
+            expectEquals (layout.visibleCount(), 1);
+            expect (! layout.toggle (Pane::Pedalboard));
+            expect (layout.isVisible (Pane::Pedalboard));
+            layout.showOnly (Pane::Keys);
+            expectEquals (layout.visibleCount(), 1);
+            expect (layout.isVisible (Pane::Keys));
+            expect (! layout.setVisible (Pane::Keys, false));
+            expect (! layout.toggle (Pane::Count));
+        }
+
+        beginTest ("the board mode is independent of the panes; a single board view follows it");
+        {
+            Rig r;
+            PaneLayout layout;
+            layout.setVisible (Pane::Keys, true);   // LOOPER + KEYS
+            r.engine->setBoardMode (BoardMode::Loop);
+
+            // hiding the active board mode's pane leaves the board alone
+            expect (layout.toggle (Pane::Looper));
+            expect (r.engine->fbv().mode() == BoardMode::Loop);
+            r.engine->postAction (Action::Cycle);   // the board still records on LOOPER
+            r.block (64);
+            expect (r.state (0, 0) == ClipState::Recording);
+
+            // Tab with only Keys up: no pane moves
+            r.engine->setBoardMode (BoardMode::Pedalboard);
+            layout.boardModeChanged (BoardMode::Pedalboard);
+            expect (! layout.isVisible (Pane::Looper) && ! layout.isVisible (Pane::Pedalboard) && layout.isVisible (Pane::Keys));
+
+            // a single board view follows the mode (as the one view did); Keys stay
+            layout.setVisible (Pane::Pedalboard, true);
+            layout.boardModeChanged (BoardMode::Loop);
+            expect (layout.isVisible (Pane::Looper) && ! layout.isVisible (Pane::Pedalboard) && layout.isVisible (Pane::Keys));
+            layout.boardModeChanged (BoardMode::Pedalboard);
+            expect (! layout.isVisible (Pane::Looper) && layout.isVisible (Pane::Pedalboard));
+
+            // both up: Tab only switches the board
+            layout.setVisible (Pane::Looper, true);
+            const auto before = layout;
+            layout.boardModeChanged (BoardMode::Loop);
+            expect (layout == before);
+
+            // and toggling panes never touches the board mode
+            r.engine->setBoardMode (BoardMode::Pedalboard);
+            for (int p = 0; p < kPaneCount; ++p)
+            {
+                layout.toggle ((Pane) p);
+                expect (r.engine->fbv().mode() == BoardMode::Pedalboard);
+            }
+        }
+
+        beginTest ("the layout persists in the app settings (panes, arrangement, dividers)");
+        {
+            AppSettings settings;
+            settings.panes.visible = { true, true, true };
+            settings.panes.arrangement = PaneArrangement::Stack;
+            settings.panes.setSplits (0.31, 0.72);
+            const auto file = juce::File::createTempFile (".json");
+            expect (settings.save (file));
+            AppSettings restored;
+            expect (restored.load (file));
+            expect (restored.panes == settings.panes);
+            expect (restored.panes.arrangement == PaneArrangement::Stack);
+            expectWithinAbsoluteError (restored.panes.mainSplit, 0.31, 1.0e-9);
+            expectWithinAbsoluteError (restored.panes.stackSplit, 0.72, 1.0e-9);
+
+            for (const auto arrangement : { PaneArrangement::Columns, PaneArrangement::Row })
+            {
+                PaneLayout layout;
+                layout.visible = { false, true, true };
+                layout.arrangement = arrangement;
+                expect (PaneLayout::fromVar (layout.toVar()) == layout);
+            }
+
+            // settings from before panes: the saved board mode's view
+            expect (PaneLayout::fromVar ({}, BoardMode::Pedalboard).isVisible (Pane::Pedalboard));
+            expectEquals (PaneLayout::fromVar ({}, BoardMode::Pedalboard).visibleCount(), 1);
+            expect (PaneLayout::fromVar ({}, BoardMode::Loop).isVisible (Pane::Looper));
+            // nonsense: clamped, never empty
+            auto* junk = new juce::DynamicObject();
+            junk->setProperty ("visible", juce::Array<juce::var> { "nothing" });
+            junk->setProperty ("mainSplit", 7.0);
+            junk->setProperty ("stackSplit", "x");
+            const auto fixed = PaneLayout::fromVar (juce::var (junk));
+            expectEquals (fixed.visibleCount(), 1);
+            expectWithinAbsoluteError (fixed.mainSplit, PaneLayout::kMaxSplit, 1.0e-9);
+            expectWithinAbsoluteError (fixed.stackSplit, 0.5, 1.0e-9);
+            juce::ignoreUnused (file.deleteFile());
+        }
+
+        beginTest ("dividers keep each pane at its minimum size when there is room");
+        {
+            expectEquals (paneSplitPixels (1000, 0.5, 300, 300), 500);
+            expectEquals (paneSplitPixels (1000, 0.1, 300, 300), 300);
+            expectEquals (paneSplitPixels (1000, 0.95, 300, 300), 700);
+            expectEquals (paneSplitPixels (400, 0.5, 300, 100), 300);
+            const auto squeezed = paneSplitPixels (300, 0.5, 300, 300);   // too small: shared
+            expectEquals (squeezed, 150);
+            expectEquals (paneSplitPixels (0, 0.5, 10, 10), 0);
+        }
+    }
+};
+
+InstrumentSlotTest instrumentSlotTest;
+PaneLayoutTest paneLayoutTest;
+} // namespace

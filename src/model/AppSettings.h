@@ -3,6 +3,7 @@
 #include "../engine/Metronome.h"
 #include "../engine/Types.h"
 #include "../midi/BoardStomps.h"
+#include "PaneLayout.h"
 #include <juce_core/juce_core.h>
 #include <functional>
 #include <map>
@@ -45,6 +46,9 @@ struct AppSettings
         effect each stomp switch toggles in each mode. */
     BoardMode boardMode = BoardMode::Loop;
     BoardStomps::Table boardStomps = BoardStomps::defaults();
+    /** The views on screen (LOOPER / KEYS / PEDALBOARD, any combination), their arrangement
+        and divider positions. Independent of boardMode. */
+    PaneLayout panes;
     /** A track press on a playing loop: MUTE (mute / unmute) or OVERDUB (the 1.1.0 cycle), and
         when a press's mute / unmute lands (Engine::pressMode, Engine::muteTiming). */
     PressMode pressMode = PressMode::Mute;

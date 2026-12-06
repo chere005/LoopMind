@@ -565,11 +565,15 @@ void KeysDiagram::showPadsMenu()
 }
 
 //==============================================================================
-KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p) : engine (e), project (p), diagram (e, p)
+KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
+    : engine (e), project (p), diagram (e, p), picker (e, p, InstrumentSlotView::Style::Keys)
 {
     for (auto* c : std::initializer_list<juce::Component*> { &heading, &status, &close, &diagram, &prevBank, &nextBank,
-                                                           &learnPads, &addPads, &defaults, &deviceBox, &layoutBox })
+                                                           &learnPads, &addPads, &defaults, &deviceBox, &layoutBox, &picker })
         addAndMakeVisible (c);
+    picker.onEdited = [this] { if (onEdited) onEdited(); };
+    picker.onHeightChanged = [this] { resized(); };
+    close.setTooltip ("Hide the Keys view (F8 or the KEYS toggle shows it again)");
     heading.setFont (uiFont (30.0f, true));
     heading.setText ("Keys", juce::dontSendNotification);
     status.setFont (uiFont (15.0f));
@@ -617,7 +621,10 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p) : engine (e), project (p), 
         }
     };
     diagram.onEdited = [this] { if (onEdited) onEdited(); };
-    setWantsKeyboardFocus (true);
+    // a pane: the app keeps the keyboard focus (Space, Esc, the board keys work over it)
+    setWantsKeyboardFocus (false);
+    for (auto* c : getChildren())
+        c->setWantsKeyboardFocus (false);
     setOpaque (true);
 }
 
@@ -648,19 +655,32 @@ void KeysOverlay::paint (juce::Graphics& g) { g.fillAll (Palette::background); }
 
 void KeysOverlay::resized()
 {
-    auto r = getLocalBounds().reduced (22, 15);
-    auto header = r.removeFromTop (50);
-    close.setBounds (header.removeFromRight (92).reduced (2, 6));
-    defaults.setBounds (header.removeFromRight (150).reduced (2, 6));
-    addPads.setBounds (header.removeFromRight (140).reduced (2, 6));
-    learnPads.setBounds (header.removeFromRight (110).reduced (2, 6));
-    nextBank.setBounds (header.removeFromRight (96).reduced (2, 6));
-    prevBank.setBounds (header.removeFromRight (96).reduced (2, 6));
-    layoutBox.setBounds (header.removeFromRight (170).reduced (2, 9));
-    deviceBox.setBounds (header.removeFromRight (220).reduced (2, 9));
+    auto r = getLocalBounds().reduced (16, 10);
+    auto header = r.removeFromTop (44);
+    close.setBounds (header.removeFromRight (76).reduced (2, 6));
+    layoutBox.setBounds (header.removeFromRight (juce::jlimit (120, 170, header.getWidth() / 5)).reduced (2, 9));
+    if (deviceBox.isVisible())
+        deviceBox.setBounds (header.removeFromRight (juce::jlimit (140, 220, header.getWidth() / 3)).reduced (2, 9));
     heading.setBounds (header);
-    status.setBounds (r.removeFromTop (26));
-    r.removeFromTop (6);
+
+    // pads and mapping tools: one row under the heading, narrower when the pane is
+    auto tools = r.removeFromTop (34);
+    const auto scale = juce::jmin (1.0f, (float) tools.getWidth() / (addPads.isVisible() ? 600.0f : 460.0f));
+    const auto toolWidth = [scale] (int wanted) { return juce::roundToInt ((float) wanted * scale); };
+    prevBank.setBounds (tools.removeFromLeft (toolWidth (96)).reduced (2, 3));
+    nextBank.setBounds (tools.removeFromLeft (toolWidth (96)).reduced (2, 3));
+    learnPads.setBounds (tools.removeFromLeft (toolWidth (110)).reduced (2, 3));
+    if (addPads.isVisible())
+        addPads.setBounds (tools.removeFromLeft (toolWidth (140)).reduced (2, 3));
+    defaults.setBounds (tools.removeFromLeft (toolWidth (150)).reduced (2, 3));
+    r.removeFromTop (4);
+
+    // the instrument picker of the keys' track
+    // (it comes first: the diagram takes what is left, down to a small keyboard)
+    picker.setBounds (r.removeFromTop (juce::jmin (picker.preferredHeight (r.getWidth()), juce::jmax (90, r.getHeight() - 120))));
+    r.removeFromTop (4);
+    status.setBounds (r.removeFromTop (22));
+    r.removeFromTop (4);
     diagram.setBounds (r);
 }
 
@@ -678,9 +698,16 @@ void KeysOverlay::visibilityChanged()
     }
 }
 
+void KeysOverlay::refreshNow()
+{
+    timerCallback();
+    picker.refresh();
+    resized();
+}
+
 bool KeysOverlay::keyPressed (const juce::KeyPress& key)
 {
-    if (key.getKeyCode() != juce::KeyPress::escapeKey && key.getKeyCode() != juce::KeyPress::F8Key)
+    if (key.getKeyCode() != juce::KeyPress::F8Key)
         return false;
     if (onClose) onClose();
     return true;
@@ -707,7 +734,11 @@ void KeysOverlay::timerCallback()
         for (int i = 0; i < names.size(); ++i)
             deviceBox.addItem (names[i], i + 1);
     }
-    deviceBox.setVisible (! devices.empty());
+    if (deviceBox.isVisible() == devices.empty())
+    {
+        deviceBox.setVisible (! devices.empty());
+        resized();
+    }
     int shownIndex = -1;
     for (size_t i = 0; i < devices.size(); ++i)
         if (hub.profileOf (devices[i]) == diagram.getProfile())
@@ -742,6 +773,10 @@ void KeysOverlay::timerCallback()
     const bool hasPads = padsTrack() >= 0;
     prevBank.setEnabled (hasPads);
     nextBank.setEnabled (hasPads);
-    addPads.setVisible (! hasPads);
+    if (addPads.isVisible() == hasPads)
+    {
+        addPads.setVisible (! hasPads);
+        resized();
+    }
 }
 } // namespace lm

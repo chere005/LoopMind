@@ -5,6 +5,7 @@
 #include "TransportBar.h"
 #include "PerformancePanels.h"
 #include "PedalboardView.h"
+#include "PaneArea.h"
 #include "TunerOverlay.h"
 #include "FbvBoard.h"
 #include "KeysBoard.h"
@@ -74,10 +75,17 @@ private:
     void showMetronome();
     void showAbout();
     void toggleBoard();
-    /** LOOPER (grid) or PEDALBOARD (the live chain as stompboxes): the board mode and its view. */
+    /** LOOPER or PEDALBOARD: the board mode (what the footswitches do). A single board view
+        on screen follows it (PaneLayout::boardModeChanged); other panes stay. */
     void setBoardMode (BoardMode);
     void showModeView();
-    void toggleKeys();
+    /** The panes (LOOPER / KEYS / PEDALBOARD, any combination): the top bar's toggles, F6 / F8 / F7. */
+    void togglePane (Pane);
+    void setPanes (const PaneLayout&);
+    void showLayoutMenu (juce::Component& target);
+    void cycleArrangement();
+    void layoutLooperPane();
+    void toggleKeys() { togglePane (Pane::Keys); }
     void installInstrumentHooks();
     void attachKeyboards();   // a profile (layout + learned map) for every connected keyboard
     void applyDeviceMetronomeRoutes();
@@ -111,10 +119,12 @@ private:
     BoardController boardController { engine, project };
     BoardStrip boardStrip { engine, boardController };
     PedalboardView pedalboard { engine, boardController };
-    BoardMode shownMode = BoardMode::Loop;   // the view on screen (follows the board mode)
+    BoardMode shownMode = BoardMode::Loop;   // the board mode the panes last followed
     FbvBoardOverlay board { engine, boardController };
     TunerOverlay tuner { engine };
     KeysOverlay keys { engine, project };
+    PaneSlot looperPane;   // the grid's viewport and the track inspector
+    PaneArea panes;        // Looper, Keys, Pedalboard with draggable dividers
     uint32_t keyboardConfigSeen = 0;
     std::map<uint32_t, juce::String> keyboardKeys;   // device id -> device group key (settings)
     int keyboardScanTicks = 0;

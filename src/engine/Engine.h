@@ -77,6 +77,9 @@ struct TrackParams
     std::atomic<int> outputBus { kMixerHardware };
     std::atomic<int> sendBus { kMixerHardware }; // off when no bus is selected
     std::atomic<float> sendLevel { 0.5f };
+    /** The instrument slot's On switch: off, the track's instrument still takes its notes
+        (no hung voices when it comes back) but renders silence. No effect on an audio track. */
+    std::atomic<bool> instrumentOn { true };
     MixerMeter inputMeter, outputMeter;
 };
 
