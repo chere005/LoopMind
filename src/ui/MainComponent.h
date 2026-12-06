@@ -34,6 +34,8 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
+    bool keyStateChanged (bool isKeyDown) override;
+    void focusLost (FocusChangeType) override;
 
     void saveSettings();
 
@@ -49,6 +51,12 @@ private:
     void audioDeviceStopped() override;
 
     void timerCallback() override;
+    /** The computer keyboard as the FBV board (src/midi/BoardKeys.h). */
+    bool boardKeyPressed (const juce::KeyPress&);
+    void releaseBoardKeys (bool all);
+    void sendBoardSlot (BoardSlot, int value);
+    struct HeldBoardKey { int keyCode; BoardSlot slot; };
+    std::vector<HeldBoardKey> heldBoardKeys;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
 
     void initialiseAudio();

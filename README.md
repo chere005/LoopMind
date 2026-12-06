@@ -366,6 +366,16 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 
 ### Keyboard shortcuts (mirror the footswitch actions)
 
+**Playing without the board.** The keys to the right of the keyboard's centre are the FBV, laid out like it (player's view). Each key presses and releases its switch, so holds, the board view (B) and the tuner work exactly as on the board, including any switch you learned to another binding:
+
+| Board row | Keys | Switches |
+|---|---|---|
+| Back | Y U I | BANK ▲, FUNCTION 1, FUNCTION 2 |
+| Middle | H J K L ; | BANK ▼, STOMP, MODULATION, DELAY, REVERB |
+| Front | N M , . / | A, B, C, D, TAP |
+| Pedal | [ ] and ' | pedal down / up (eight steps), toe switch |
+
+
 | Key | Action |
 |---|---|
 | Space | rec / play / overdub on the selected slot |
@@ -377,8 +387,8 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | ← → | previous / next scene |
 | Enter | launch selected scene |
 | B | show / hide the FBV board |
-| K | show / hide the MIDI keyboard (Keys view) |
-| M | start or mute the click |
+| F8 | show / hide the MIDI keyboard (Keys view) |
+| C | start or mute the click |
 | T | tap tempo |
 | E | expression pedal target (volume / feedback) |
 | P | transport play / stop |

@@ -1,4 +1,6 @@
 #include "TestRig.h"
+#include <set>
+#include "midi/BoardKeys.h"
 #include "midi/MidiDuplicateFilter.h"
 #include "model/AppSettings.h"
 #include "model/BoardController.h"
@@ -1093,4 +1095,83 @@ public:
 };
 
 FbvOneModeTest fbvOneModeTest;
+class BoardKeysTest : public juce::UnitTest
+{
+public:
+    BoardKeysTest() : juce::UnitTest ("BoardKeys", "MIDI") {}
+
+    void runTest() override
+    {
+        beginTest ("every switch has one key, laid out like the board");
+        {
+            std::set<char> keys;
+            for (int i = 0; i < kNumBoardSlots; ++i)
+            {
+                const auto slot = (BoardSlot) i;
+                const auto key = BoardKeys::keyFor (slot);
+                const bool pedal = slot == BoardSlot::ExpressionPedal || slot == BoardSlot::ExpressionPedal2;
+                if (slot == BoardSlot::ExpressionJack)
+                    expectEquals ((int) key, 0);
+                else
+                    expect (key != 0, boardSlotInfo (slot).id);
+                if (key != 0 && ! pedal)
+                {
+                    expect (keys.insert (key).second, "duplicate key");
+                    expect (BoardKeys::slotForKey ((uint32_t) (uint8_t) key) == slot);
+                }
+            }
+            expect (BoardKeys::slotForKey ('n') == BoardSlot::A);
+            expect (BoardKeys::slotForKey ('/') == BoardSlot::Tap);
+            expect (BoardKeys::slotForKey ('y') == BoardSlot::BankUp);
+            expect (BoardKeys::slotForKey ('h') == BoardSlot::BankDown);
+            expect (BoardKeys::slotForKey (';') == BoardSlot::Reverb);
+            for (auto taken : { 'B', 'X', 'S', 'T', 'E', 'P', 'C' })   // the app's other letter shortcuts
+                expect (BoardKeys::slotForKey ((uint32_t) taken) == BoardSlot::None, juce::String::charToString (taken));
+        }
+
+        beginTest ("a key sends the slot's own binding: the profile CC, else the learned one");
+        {
+            MidiMapping mapping;
+            uint8_t out[3] {};
+            expectEquals (BoardKeys::message (BoardKeys::bindingFor (mapping, BoardSlot::A), 127, out), 3);
+            expect (out[0] == 0xb0 && out[1] == 28 && out[2] == 127);
+            BoardKeys::message (BoardKeys::bindingFor (mapping, BoardSlot::A), 0, out);
+            expectEquals ((int) out[2], 0);
+            expectEquals (BoardKeys::message (BoardKeys::bindingFor (mapping, BoardKeys::pedalSlot (false)), 80, out), 3);
+            expect (out[1] == 35 && out[2] == 80);
+
+            mapping.bind (defaultBoardTarget (BoardSlot::A, BoardMode::Loop), { MidiBinding::Type::CC, 2, 60, TriggerMode::Press }, BoardSlot::A);
+            BoardKeys::message (BoardKeys::bindingFor (mapping, BoardSlot::A), 127, out);
+            expect (out[0] == 0xb1 && out[1] == 60 && out[2] == 127);
+            expectEquals (BoardKeys::message ({ MidiBinding::Type::Program, 1, 5, TriggerMode::Press }, 0, out), 0);
+        }
+
+        beginTest ("the A key records on track 1 like the board's A switch");
+        {
+            Rig r (48000, 0.1);
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.run (4096);
+            uint8_t out[3] {};
+            const auto size = BoardKeys::message (BoardKeys::bindingFor (r.engine->mapping(), BoardKeys::slotForKey ('N')), 127, out);
+            r.engine->pushMidi (out, size);
+            r.block (64);
+            BoardKeys::message (BoardKeys::bindingFor (r.engine->mapping(), BoardSlot::A), 0, out);
+            r.engine->pushMidi (out, size);
+            r.block (64);
+            expect (r.state (0, 0) == ClipState::Recording);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the app routes keys to the board before its letter shortcuts");
+        {
+            const auto text = juce::File (LOOPMIND_SOURCE_DIR).getChildFile ("src/ui/MainComponent.cpp").loadFileAsString();
+            const auto board = text.indexOf ("if (boardKeyPressed (key)) return true;");
+            expect (board > 0);
+            expect (board < text.indexOf ("if (ch == 'B') { toggleBoard(); return true; }"));
+            expect (text.contains ("releaseBoardKeys (true)"));
+        }
+    }
+};
+
+BoardKeysTest boardKeysTest;
 } // namespace

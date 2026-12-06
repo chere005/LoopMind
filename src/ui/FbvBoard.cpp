@@ -1,4 +1,5 @@
 #include "FbvBoard.h"
+#include "../midi/BoardKeys.h"
 #include "LoopMindLookAndFeel.h"
 #include "PerformanceLabels.h"
 
@@ -426,6 +427,26 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         g.setColour (slot == highlight ? Palette::selected : (lit ? Palette::accent : (text.active ? accent : Palette::line)));
         g.drawRoundedRectangle (shape, 9.0f, outlined ? 2.5f : 1.0f);
 
+        int capReserve = 0;
+        if (! editing)
+        {
+            // the computer key that plays this switch (src/midi/BoardKeys.h)
+            const auto key = showPedal ? juce::String ("[ ]") : juce::String::charToString ((juce::juce_wchar) (uint8_t) BoardKeys::keyFor (slot));
+            if (BoardKeys::keyFor (slot) != 0)
+            {
+                const auto size = juce::jlimit (16.0f, 30.0f, (float) bounds.getHeight() * (compact ? 0.24f : 0.16f));
+                auto cap = shape.reduced (6.0f).removeFromTop (size).removeFromRight (size * (showPedal ? 2.0f : 1.0f));
+                g.setColour (Palette::background.withAlpha (0.7f));
+                g.fillRoundedRectangle (cap, 4.0f);
+                g.setColour (Palette::line.brighter (0.3f));
+                g.drawRoundedRectangle (cap, 4.0f, 1.0f);
+                g.setColour (Palette::textDim);
+                g.setFont (monoFont (size * 0.62f));
+                g.drawText (key, cap, juce::Justification::centred, false);
+                capReserve = showPedal ? 0 : juce::roundToInt (cap.getWidth()) + 6;   // the tall pedal title sits below its cap
+            }
+        }
+
         bounds.reduce (6, 4);
         auto switchTitle = juce::String (juce::CharPointer_UTF8 (info.label));
         if (text.detail.isNotEmpty())
@@ -443,7 +464,7 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         const bool isTrack = slot >= BoardSlot::A && slot <= BoardSlot::D;
         g.setColour (isTrack ? Palette::track ((int) slot - (int) BoardSlot::A) : Palette::textQuiet);
         g.setFont (monoFont (juce::jlimit (12.0f, 34.0f, h * (compact ? 0.21f : 0.16f))));
-        g.drawFittedText (switchTitle, verticalBand (bounds, 0.0f, hasFooter ? 0.24f : 0.28f),
+        g.drawFittedText (switchTitle, verticalBand (bounds, 0.0f, hasFooter ? 0.24f : 0.28f).reduced (capReserve, 0),
                           juce::Justification::centred, 1, 0.7f);
 
         g.setColour (text.colour);
@@ -489,7 +510,7 @@ FbvBoardOverlay::FbvBoardOverlay (Engine& e, const BoardController& c) : engine 
 
     heading.setFont (uiFont (26.0f, true));
     status.setFont (uiFont (14.0f));
-    status.setText ("B or Esc closes this view", juce::dontSendNotification);
+    status.setText (juce::String::fromUTF8 ("B or Esc closes this view.  Keys play the board: Y U I \u00b7 H J K L ; \u00b7 N M , . / \u00b7 [ ] pedal \u00b7 ' toe"), juce::dontSendNotification);
     status.setColour (juce::Label::textColourId, Palette::textDim);
     close.onClick = [this] { if (onClose) onClose(); };
     setWantsKeyboardFocus (true);

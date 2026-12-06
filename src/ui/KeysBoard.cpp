@@ -680,7 +680,7 @@ void KeysOverlay::visibilityChanged()
 
 bool KeysOverlay::keyPressed (const juce::KeyPress& key)
 {
-    if (key.getKeyCode() != juce::KeyPress::escapeKey && key.getKeyCode() != 'K' && key.getKeyCode() != 'k')
+    if (key.getKeyCode() != juce::KeyPress::escapeKey && key.getKeyCode() != juce::KeyPress::F8Key)
         return false;
     if (onClose) onClose();
     return true;

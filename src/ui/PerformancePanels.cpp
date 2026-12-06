@@ -12,7 +12,7 @@ BoardStrip::BoardStrip (Engine& e, const BoardController& c) : engine (e), contr
     board.onClick = [this] { if (onBoard) onBoard(); };
     tuner.setTooltip ("Open the guitar tuner (or hold TAP)");
     tuner.onClick = [this] { if (onTuner) onTuner(); };
-    keys.setTooltip ("Show the MIDI keyboard: pads, knobs and faders and what they do (K)");
+    keys.setTooltip ("Show the MIDI keyboard: pads, knobs and faders and what they do (F8)");
     keys.onClick = [this] { if (onKeys) onKeys(); };
     for (auto* button : { &board, &tuner, &keys })
     {

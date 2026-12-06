@@ -53,7 +53,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     presets.setTitle ("Recording presets");
     presets.setTooltip ("Recording presets");
     presets.onClick = [this] { showPresets(); };
-    metronome.setTooltip ("Start or mute the click (M or REVERB on the FBV in LOOP mode)");
+    metronome.setTooltip ("Start or mute the click (C)");
     metronome.setColour (juce::TextButton::buttonOnColourId, Palette::playing.darker (0.75f));
     metronome.onClick = [this] { engine.postAction (Action::ToggleMetronome); };
 

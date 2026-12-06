@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "../midi/BoardKeys.h"
 #include "MidiLearnPanel.h"
 #include "MetronomePanel.h"
 #include "MixerPanel.h"
@@ -541,8 +542,9 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         showMixer();
         return true;
     }
+    if (boardKeyPressed (key)) return true;
     if (ch == 'B') { toggleBoard(); return true; }
-    if (ch == 'K' && ! mods.isAnyModifierKeyDown()) { toggleKeys(); return true; }
+    if (code == juce::KeyPress::F8Key) { toggleKeys(); return true; }
     if (code == juce::KeyPress::spaceKey)       { postAction (Action::Cycle); return true; }
     if (code == juce::KeyPress::escapeKey)      { postAction (Action::StopAll); return true; }
     if (code == juce::KeyPress::upKey)          { postAction (Action::PrevTrack); return true; }
@@ -558,7 +560,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         return true;
     }
     if (ch == 'S') { postAction (Action::StopTrack); return true; }
-    if (ch == 'M') { postAction (Action::ToggleMetronome); return true; }
+    if (ch == 'C') { postAction (Action::ToggleMetronome); return true; }
     if (ch == 'T') { postAction (Action::TapTempo); return true; }
     if (ch == 'E') { postAction (Action::ToggleExpressionTarget); return true; }
     if (ch == 'P')
@@ -574,6 +576,67 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         return true;
     }
     return false;
+}
+
+bool MainComponent::boardKeyPressed (const juce::KeyPress& key)
+{
+    if (key.getModifiers().isAnyModifierKeyDown()
+        || dynamic_cast<juce::TextInputTarget*> (getCurrentlyFocusedComponent()) != nullptr)
+        return false;
+    const auto character = (uint32_t) key.getTextCharacter();
+    const auto code = key.getKeyCode();
+
+    if (character == (uint32_t) BoardKeys::kPedalDown || character == (uint32_t) BoardKeys::kPedalUp)
+    {
+        const auto& fbv = engine.fbv();
+        const auto now = juce::roundToInt (fbv.pedalPosition() * 127.0f);
+        const auto step = character == (uint32_t) BoardKeys::kPedalUp ? BoardKeys::kPedalStep : -BoardKeys::kPedalStep;
+        sendBoardSlot (BoardKeys::pedalSlot (fbv.pedalWah()), juce::jlimit (0, 127, now + step));
+        return true;
+    }
+
+    const auto slot = BoardKeys::slotForKey (character);
+    if (slot == BoardSlot::None)
+        return false;
+    for (const auto& held : heldBoardKeys)
+        if (held.slot == slot)
+            return true;   // key repeat: the switch is still down
+    heldBoardKeys.push_back ({ code, slot });
+    sendBoardSlot (slot, 127);
+    return true;
+}
+
+bool MainComponent::keyStateChanged (bool)
+{
+    const auto before = heldBoardKeys.size();
+    releaseBoardKeys (false);
+    return heldBoardKeys.size() != before;
+}
+
+void MainComponent::focusLost (FocusChangeType)
+{
+    releaseBoardKeys (true);   // a key let go in another window must not leave a switch held
+}
+
+void MainComponent::releaseBoardKeys (bool all)
+{
+    for (auto it = heldBoardKeys.begin(); it != heldBoardKeys.end();)
+    {
+        if (all || ! juce::KeyPress::isKeyCurrentlyDown (it->keyCode))
+        {
+            sendBoardSlot (it->slot, 0);
+            it = heldBoardKeys.erase (it);
+        }
+        else
+            ++it;
+    }
+}
+
+void MainComponent::sendBoardSlot (BoardSlot slot, int value)
+{
+    uint8_t data[3] {};
+    if (const auto size = BoardKeys::message (BoardKeys::bindingFor (engine.mapping(), slot), value, data); size > 0)
+        engine.pushMidi (data, size);
 }
 
 //==============================================================================
