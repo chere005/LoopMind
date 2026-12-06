@@ -344,7 +344,8 @@ if(LOOPMIND_BUILD_TESTS)
         PluginInstrumentMidi
         InstrumentSlot
         PaneLayout
-        FooterBoard)
+        FooterBoard
+        LooperRecordFromSettings)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()
