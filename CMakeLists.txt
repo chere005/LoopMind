@@ -1,10 +1,15 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(LoopMind VERSION 1.0.0 LANGUAGES C CXX)
+project(LoopMind VERSION 1.0.1 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+
+# Sources are UTF-8: read and emit them as UTF-8 whatever the PC's code page (MSVC defaults to it).
+if(MSVC)
+    add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:/utf-8>")
+endif()
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -242,6 +247,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/PedalboardTests.cpp
         tests/InstrumentTests.cpp
         tests/SoakTests.cpp
+        tests/SourceTextTests.cpp
         tests/FreezeTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS}
@@ -302,6 +308,7 @@ if(LOOPMIND_BUILD_TESTS)
         InstrumentCpu
         SoakFx
         SoakEngine
+        SourceText
         Freeze
         UpdateVersion
         UpdateFeed

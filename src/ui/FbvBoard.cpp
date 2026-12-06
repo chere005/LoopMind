@@ -53,7 +53,7 @@ juce::String nextPress (const SlotStatus& slot)
     return {};
 }
 
-juce::String pageRange (int page) { return juce::String (4 * page + 1) + juce::String::fromUTF8 ("â") + juce::String (4 * page + 4); }
+juce::String pageRange (int page) { return juce::String (4 * page + 1) + juce::String::fromUTF8 ("–") + juce::String (4 * page + 4); }
 
 juce::String holdText (const Engine& engine, Action hold)
 {
@@ -296,7 +296,7 @@ juce::String switchModeText (const Engine& engine)
     const auto& ts = engine.transport();
     const auto switches = engine.boardSwitches();
     const auto page = Engine::switchPage (switches, ts.numTracks.load(), ts.numScenes.load());
-    return juce::String::fromUTF8 ("Aâ" "D: ") + (switches.scenes ? "SCENES " : "TRACKS ") + pageRange (page);
+    return juce::String::fromUTF8 ("A–" "D: ") + (switches.scenes ? "SCENES " : "TRACKS ") + pageRange (page);
 }
 
 juce::String liveHeadline (const Engine& engine, const BoardController& controller)

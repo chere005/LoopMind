@@ -279,7 +279,7 @@ void MetronomePanel::timerCallback()
                                                           : state == MetronomeBeat::Normal ? Palette::text
                                                                                          : Palette::textQuiet);
         button.setTitle ("Beat " + juce::String ((int) i + 1) + ", " + beatDescriptions[(int) state]);
-        button.setTooltip (juce::String (beatDescriptions[(int) state]) + " · Click to change");
+        button.setTooltip (juce::String (beatDescriptions[(int) state]) + juce::String::fromUTF8 (" · Click to change"));
     }
     if (visibleBeats != numerator)
     {

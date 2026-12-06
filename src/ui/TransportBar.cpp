@@ -39,7 +39,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     };
     record.onClick = [this] { engine.postAction (Action::Cycle); };
     record.setColour (juce::TextButton::buttonColourId, Palette::recording.darker (0.73f));
-    record.setTooltip ("Record or finish the loop in the selected cell (Space or A–D on the FBV)");
+    record.setTooltip (juce::String::fromUTF8 ("Record or finish the loop in the selected cell (Space or A–D on the FBV)"));
 
     tempo.setRange (20.0, 400.0, 0.01);
     tempo.setNumDecimalPlacesToDisplay (1);
