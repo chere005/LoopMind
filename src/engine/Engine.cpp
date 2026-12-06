@@ -2986,7 +2986,12 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
     const auto vol = VolumeLaw::pedalToGain (v);
     switch (c)
     {
-        case Continuous::SelectedTrackVolume: tracks[(size_t) selTrack].volume.store (vol); break;
+        case Continuous::SelectedTrackVolume:
+            if (appMode() == AppMode::Song && selectedSongTrack() < getNumSongTracks())
+                songTrackParams (selectedSongTrack()).volume.store (vol);   // Song mode: the selected song track
+            else
+                tracks[(size_t) selTrack].volume.store (vol);
+            break;
         case Continuous::MasterVolume:        masterVolumeTarget.store (vol); break;
         case Continuous::OverdubFeedback:     feedbackTarget.store (v); break;
         case Continuous::MetronomeLevel:      metronomeLevelTarget.store (metronomeGainFromDb (-60.0f + 66.0f * v)); break;

@@ -388,8 +388,18 @@ void TrackHeader::mouseDown (const juce::MouseEvent& e)
             onSelect();
         if (e.mods.isPopupMenu())
             showTrackMenu (nullptr);
-        else if (fxSummary.isVisible() && fxSummary.getBounds().contains (e.getPosition()) && onEditFx)
-            onEditFx();
+        else if (fxSummary.isVisible() && fxSummary.getBounds().contains (e.getPosition()))
+        {
+            // the input line: the same click-to-choose as a LOOPER header
+            juce::PopupMenu inputs;
+            addComboItems (inputs, input, kInputBase);
+            if (inputs.getNumItems() > 0)
+            {
+                const juce::Component::SafePointer<TrackHeader> safe (this);
+                inputs.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (fxSummary.getBounds())),
+                                      [safe] (int result) { if (safe != nullptr && result != 0) safe->trackMenuChosen (result, 0); });
+            }
+        }
         return;
     }
     Command c;
@@ -555,7 +565,7 @@ void TrackHeader::resized()
     }
 
     // the essentials, big enough to hit: MON, M, S and the menu
-    auto buttons = r.removeFromTop (juce::jmin (compact ? 22 : 28, r.getHeight() - (compact ? 0 : 16)));
+    auto buttons = r.removeFromTop (juce::jmin (compact || song ? 22 : 28, r.getHeight() - (compact ? 0 : 16)));
     if (song)
     {
         const auto unit = buttons.getWidth() / 12;

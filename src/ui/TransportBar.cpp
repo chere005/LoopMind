@@ -79,14 +79,16 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     };
 
     // LOOP | SONG: what Play, Record, space and the board's A-D act on (F12)
-    loopModeButton.setTooltip ("LOOP: Play and Record run the Looper (F12 switches)");
-    songModeButton.setTooltip ("SONG: Play and Record run the Song and record on the selected SONG track; the live input is heard through that track (F12 switches)");
+    loopModeButton.setButtonText ("Loop");
+    songModeButton.setButtonText ("Song");
+    loopModeButton.setTooltip ("MODE Loop: Play and Record run the Looper (F12 switches)");
+    songModeButton.setTooltip ("MODE Song: Play and Record run the Song and record on the selected SONG track; the live input is heard through that track (F12 switches)");
     loopModeButton.setConnectedEdges (juce::Button::ConnectedOnRight);
     songModeButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
     for (auto* b : { &loopModeButton, &songModeButton })
     {
         b->setClickingTogglesState (false);
-        b->setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.35f));
+        b->setColour (juce::TextButton::buttonOnColourId, Palette::playing.darker (0.45f));
     }
     loopModeButton.setToggleState (true, juce::dontSendNotification);
     loopModeButton.onClick = [this] { if (onAppMode) onAppMode (false); };
@@ -383,6 +385,9 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     }
     loopModeButton.setToggleState (! songMode, juce::dontSendNotification);
     songModeButton.setToggleState (songMode, juce::dontSendNotification);
+    // the active half is filled with what Record does: green-blue in Loop, record red in Song
+    for (auto* b : { &loopModeButton, &songModeButton })
+        b->setColour (juce::TextButton::buttonOnColourId, songMode ? Palette::recording.darker (0.25f) : Palette::playing.darker (0.45f));
     if (songMode != songShown)
     {
         songShown = songMode;
@@ -498,6 +503,10 @@ void TransportBar::paint (juce::Graphics& g)
     g.setColour (Palette::line);
     g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
 
+    g.setColour (Palette::textQuiet);
+    g.setFont (juce::FontOptions (10.0f));
+    g.drawText ("MODE", modeCaption, juce::Justification::centred);
+
     const auto meter = meterBounds.toFloat();
     const auto db = 20.0f * std::log10 (juce::jmax (1.0e-4f, meterLevel));
     const auto fraction = juce::jlimit (0.0f, 1.0f, 1.0f + db / 60.0f);
@@ -572,11 +581,11 @@ void TransportBar::resized()
     // narrow window (the status and the scene's loop line give way first); when the full labels
     // do not fit they shorten (the tooltips keep the full names)
     {
-        auto views = row.removeFromRight (juce::jlimit (310, 540, row.getWidth() - 1070));
+        auto views = row.removeFromRight (juce::jlimit (310, 540, row.getWidth() - 960));
         layoutButton.setBounds (views.removeFromRight (34));
         const std::array<juce::TextButton*, 5> buttons { &looperView, &songView, &keysView, &pedalboardView, &editView };
         const char* full[] { "LOOPER", "SONG", "KEYS", "PEDALBOARD", "EDIT" };
-        const char* shortened[] { "LOOP", "SONG", "KEYS", "PEDAL", "EDIT" };
+        const char* shortened[] { "LOOPER", "SONG", "KEYS", "PEDAL", "EDIT" };
         const auto font = getLookAndFeel().getTextButtonFont (looperView, views.getHeight());
         const auto textWidth = [&font] (const char* const* labels, int i) { return juce::GlyphArrangement::getStringWidthInt (font, labels[i]) + 26; };
         int fullTotal = 0;
@@ -605,6 +614,8 @@ void TransportBar::resized()
     row.removeFromLeft (8);
     {
         auto modeSwitch = row.removeFromLeft (tight ? 114 : 116);
+        modeCaption = modeSwitch.removeFromTop (11);
+        modeSwitch = modeSwitch.withTrimmedTop (1).withSizeKeepingCentre (modeSwitch.getWidth(), juce::jmin (modeSwitch.getHeight(), 26));
         loopModeButton.setBounds (modeSwitch.removeFromLeft (modeSwitch.getWidth() / 2));
         songModeButton.setBounds (modeSwitch);
         row.removeFromLeft (tight ? 4 : 10);

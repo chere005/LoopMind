@@ -745,10 +745,10 @@ void SongView::resized()
     const auto h = std::max (0, lanesBottom - lanesTop);
     const auto n = numTracks();
 
-    laneHeight = std::clamp ((h - kAddRow) / std::max (1, n), kMinLane, 96);
+    laneHeight = std::clamp ((h - kAddRow) / std::max (1, n), kMinLane, 124);
     bool needV = n * laneHeight + kAddRow > h;
     if (needV)
-        laneHeight = kMinLane + 8;
+        laneHeight = kMinLane;
     rebuildRows();
     needV = needV || contentHeight() > h;
     timeLeft = panel.getX() + kNameWidth;

@@ -72,7 +72,7 @@ private:
     juce::String cpuFull, cpuShort;   // CPU text by room: with the peak, or just the average
     /** CPU over MIDI and the device: whole texts only, the least important hidden when they do not fit. */
     void layoutStatus();
-    juce::Rectangle<int> meterBounds;
+    juce::Rectangle<int> meterBounds, modeCaption;
     float meterLevel = 0.0f;
     float loadShown = 0.0f;
     uint32_t overloadsSeen = 0;

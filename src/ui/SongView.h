@@ -211,7 +211,7 @@ private:
     // layout (set by resized)
     juce::Rectangle<int> panel, laneArea, rulerArea, nameArea, readoutArea, snapLabelArea;
     int timeLeft = 0, timeRight = 0, laneHeight = 64, scrollY = 0, headerHeight = 38;
-    static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 78, kBar = 12, kSubRow = 34, kAddRow = 40;
+    static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 108, kBar = 12, kSubRow = 34, kAddRow = 40;
 
     // rows (rebuilt by rebuildRows: the stacks, which are expanded, where every lane starts)
     std::vector<int> laneTops;                            // numTracks + 1 entries, from the lane area's top

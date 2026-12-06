@@ -240,7 +240,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
                 text.active = true;
                 break;
             }
-            case Continuous::SelectedTrackVolume: text.meaning = "Loop volume"; break;
+            case Continuous::SelectedTrackVolume: text.meaning = engine.appMode() == AppMode::Song ? "Song track volume" : "Loop volume"; break;
             case Continuous::FxExpression:
                 text.meaning = engine.fbv().toeActive (BoardMode::Pedalboard) ? "Volume" : "Wah"; break;
             case Continuous::Expression:
