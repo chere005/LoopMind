@@ -273,6 +273,8 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     maxBlock = std::max (1, maxBlockSize);
     smoothCoeff = (float) (1.0 - std::exp (-1.0 / (0.015 * sampleRate))); // ~15 ms one-pole
     monitorStep = (float) (1.0 / (kMonitorFadeSeconds * sampleRate));     // ~8 ms linear crossfade
+    muteStep = (float) (1.0 / (kMuteFadeSeconds * sampleRate));           // 10 ms linear mute fade
+    tentativeMute = {};
     metronome.prepare (sampleRate);
     ticksPerSecond = (double) juce::Time::getHighResolutionTicksPerSecond();
     load.overloads.store (0);
@@ -310,6 +312,7 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
         panRSm[(size_t) t].current = vol * std::min (1.0f, 1.0f + pan);
         inputTrimSm[(size_t) t].current = mixerGain (tp.inputTrim.load(), 4.0f);
         sendSm[(size_t) t].current = mixerGain (tp.sendLevel.load(), 1.0f);
+        muteGain[(size_t) t].current = tp.mute.load() ? 0.0f : 1.0f;
     }
     for (size_t i = 0; i < buses.size(); ++i)
         busGainSm[i].current = mixerFader (buses[i]);
@@ -1481,10 +1484,18 @@ int64_t Engine::cursorIndex (const Slot& c, LoopCursor& cur, int64_t p) noexcept
 //==============================================================================
 void Engine::cycle (int t, int s) noexcept
 {
+    // The one-switch cycle: empty -> record -> close and play -> mute <-> unmute (press mode
+    // MUTE) or overdub <-> play (OVERDUB). A press that records or launches a loop on a muted
+    // track unmutes it when that loop starts, so the new loop is heard.
     auto& c = slot (t, s);
+    const bool overdubMode = pressMode() == PressMode::Overdub;
     switch (c.state)
     {
-        case ClipState::Empty:       requestRecord (t, s); break;
+        case ClipState::Empty:
+            requestRecord (t, s);
+            if (! overdubMode && (tracks[(size_t) t].mute.load (std::memory_order_relaxed) || muteAt[(size_t) t] >= 0))
+                scheduleMute (t, false, c.state == ClipState::ArmedRecord && c.pending != Pending::None ? c.fireAt : pos);
+            break;
         case ClipState::ArmedRecord: c.state = ClipState::Empty; c.pending = Pending::None; c.needsBuffers = false; break;
         case ClipState::Recording:
             if (c.pending != Pending::EndRecord || c.pendingAuto)
@@ -1493,12 +1504,82 @@ void Engine::cycle (int t, int s) noexcept
         case ClipState::Playing:
             if (c.pending == Pending::Stop)
                 c.pending = Pending::None;
-            else
+            else if (overdubMode)
                 startOverdub (c);
+            else
+                pressMute (t);
             break;
-        case ClipState::Overdubbing: endOverdub (c); break;
-        case ClipState::Stopped:     requestPlay (t, s); break;
+        case ClipState::Overdubbing: endOverdub (c); break;   // (an overdub started from the clip menu)
+        case ClipState::Stopped:
+            requestPlay (t, s);
+            if (! overdubMode && (tracks[(size_t) t].mute.load (std::memory_order_relaxed) || muteAt[(size_t) t] >= 0))
+                scheduleMute (t, false, c.pending == Pending::Play ? c.fireAt : pos);
+            break;
     }
+}
+
+void Engine::scheduleMute (int t, bool muted, int64_t at) noexcept
+{
+    const auto index = (size_t) t;
+    if (! running || stopping || at <= pos)
+    {
+        tracks[index].mute.store (muted, std::memory_order_relaxed);
+        muteAt[index] = -1;
+        return;
+    }
+    muteAt[index] = at;
+    muteTo[index] = muted;
+}
+
+void Engine::pressMute (int t) noexcept
+{
+    const auto index = (size_t) t;
+    if (muteAt[index] >= 0)
+    {
+        muteAt[index] = -1;   // pressed again before its beat / bar: the change is called off
+        return;
+    }
+    const bool muted = ! tracks[index].mute.load (std::memory_order_relaxed);
+    auto at = pos;
+    if (const auto timing = muteTiming(); timing != MuteTiming::Instant && running && ! stopping)
+    {
+        const auto g = grid();
+        const auto unit = timing == MuteTiming::NextBeat ? g.beatLength() : g.barLength();
+        at = g.ceilToGrid (pos, unit);
+    }
+    scheduleMute (t, muted, at);
+}
+
+void Engine::cancelPendingMutes() noexcept
+{
+    muteAt.fill (-1);
+}
+
+void Engine::startOverdubCommand (int t, int s) noexcept
+{
+    auto& c = slot (t, s);
+    if (c.state == ClipState::Playing)
+    {
+        if (c.pending == Pending::Stop)
+            c.pending = Pending::None;
+        startOverdub (c);
+    }
+    else if (c.state == ClipState::Overdubbing)
+    {
+        endOverdub (c);
+    }
+}
+
+bool Engine::restoreTentativeMute (int t) noexcept
+{
+    const auto saved = tentativeMute;
+    tentativeMute.track = -1;
+    if (saved.track != t || t < 0 || clock > saved.until)
+        return false;
+    tracks[(size_t) t].mute.store (saved.muted, std::memory_order_relaxed);
+    muteAt[(size_t) t] = saved.at;
+    muteTo[(size_t) t] = saved.to;
+    return true;
 }
 
 void Engine::requestRecord (int t, int s) noexcept
@@ -1883,6 +1964,7 @@ void Engine::stopTrack (int t) noexcept
 
 void Engine::stopAll() noexcept
 {
+    cancelPendingMutes();   // like every pending launch / stop: nothing lands after Stop all
     for (int t = 0; t < kMaxTracks; ++t)
     {
         for (int s = 0; s < kMaxScenes; ++s)
@@ -2009,8 +2091,9 @@ void Engine::undoOrClear (int t, int s) noexcept
     if (t < 0 || t >= numTracks || s < 0 || s >= numScenes)
         return;
 
-    // the press of this very hold may have started an overdub: take it back first
+    // the press of this very hold may have started an overdub or muted the loop: take it back first
     restoreTentativeDub (t, s);
+    restoreTentativeMute (t);
 
     auto& c = slot (t, s);
     switch (c.state)
@@ -2474,6 +2557,11 @@ bool Engine::togglePluginSlot (int pluginSlot, Action source) noexcept
 void Engine::toggleStomp (BoardMode boardMode, BoardSlot boardSlot) noexcept
 {
     const auto code = stompAssignment (boardMode, boardSlot);
+    if (BoardStomps::isPedal (code))
+    {
+        aimPedal (BoardStomps::pedalAim (code));   // GAIN / WHAMMY / DLY TIME / WAH
+        return;
+    }
     if (BoardStomps::isPlugin (code))
     {
         if (! togglePluginSlot (code - BoardStomps::kPluginBase, Action::StompSwitch))
@@ -2560,7 +2648,45 @@ void Engine::setPedalWah (bool wah) noexcept
     if (fbvPerformance.pedalWah() == wah)
         return;
     fbvPerformance.setPedalWah (wah);
-    engageWah (wah);   // the input volume stays where it was
+    // the input volume stays where it was; the wah only plays while the pedal is not aimed elsewhere
+    engageWah (wah && fbvPerformance.pedalAim() == PedalAim::Wah);
+}
+
+void Engine::aimPedal (PedalAim target) noexcept
+{
+    // The Logic pedalboard's UP / FUNCTION 1 / DOWN (GAIN / WHAMMY / DLY TIME): the pedal's WAH
+    // position plays what was chosen last. WHAMMY and WAH exclude each other; GAIN and DLY TIME
+    // only aim the pedal. Pressing the aimed target again releases it: the pedal is the wah again.
+    const auto current = fbvPerformance.pedalAim();
+    const auto next = target == current ? PedalAim::Wah : target;
+    auto* stack = liveStack (selTrack);
+    UiRequest request;
+    request.action = aimAction (target);
+    request.track = selTrack;
+    request.scene = selScene;
+    request.bank = boardBank;
+    request.effect = kPedalAimEffect;
+    request.instance = (int) next;
+    request.done = true;
+    request.value = fbvPerformance.pedalPosition();
+    if (target == PedalAim::Whammy || target == PedalAim::Wah)
+    {
+        // WHAMMY on at the pedal's position; off when released or when WAH is chosen
+        const bool whammyOn = next == PedalAim::Whammy;
+        if (stack != nullptr && stack->setEffectBypassed (FxType::Whammy, ! whammyOn))
+        {
+            if (whammyOn)
+                stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, fbvPerformance.pedalPosition());
+        }
+        else if (whammyOn)
+        {
+            request.done = false;   // no live stack yet: the message thread switches the chain's Whammy on
+        }
+    }
+    request.bypassed = stack == nullptr || stack->effectState (FxType::Whammy) != 1;
+    fbvPerformance.setPedalAim (next);
+    engageWah (next == PedalAim::Wah && fbvPerformance.pedalWah());
+    uiRequests.push (request);
 }
 
 void Engine::engageWah (bool on) noexcept
@@ -2729,6 +2855,12 @@ void Engine::doAction (Action a) noexcept
         case Action::PageSwitchesDown: pageSwitches (-1); break;
         case Action::StompSwitch: break;   // needs the board switch it came from (handleMidi)
         case Action::UndoLive: undoOrClear (selTrack, selScene); break;
+        case Action::AimPedalWah:
+        case Action::AimPedalWhammy:
+        case Action::AimPedalGain:
+        case Action::AimPedalDelayTime:
+            aimPedal (aimOf (a));
+            break;
         case Action::NextPreset:
         case Action::PrevPreset:
         {
@@ -2741,6 +2873,9 @@ void Engine::doAction (Action a) noexcept
             uiRequests.push (request);
             break;
         }
+        case Action::TogglePressMode:
+            setPressMode (pressMode() == PressMode::Mute ? PressMode::Overdub : PressMode::Mute);
+            break;
         case Action::Count: break;
     }
 }
@@ -2775,12 +2910,32 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
         }
         case Continuous::LivePedal:
         {
-            // A Whammy that is on owns the pedal. Otherwise VOL mode: a volume pedal on the
-            // live input (before recording and the FX); WAH mode or the latched wah: the live
-            // track's wah (engaged when the mode was entered).
-            if (auto* stack = liveStack (selTrack); stack != nullptr && stack->effectState (FxType::Whammy) == 1)
+            // The pedal's target (PedalAim, the GAIN / WHAMMY / DLY TIME switches) in its WAH
+            // position: GAIN = Drive 1's drive, DLY TIME = the delay time (100-800 ms). A
+            // Whammy that is on owns the pedal in both positions, unless GAIN or DLY TIME is
+            // aimed. Otherwise VOL mode: a volume pedal on the live input (before recording and
+            // the FX); WAH mode or the latched wah: the live track's wah (engaged when the
+            // mode was entered).
+            auto* stack = liveStack (selTrack);
+            const auto aim = fbvPerformance.pedalAim();
+            const bool aimedAtParameter = aim == PedalAim::Gain || aim == PedalAim::DelayTime;
+            if (! aimedAtParameter && stack != nullptr && stack->effectState (FxType::Whammy) == 1)
             {
                 stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, v);
+                break;
+            }
+            if (aimedAtParameter && fbvPerformance.pedalWah())
+            {
+                if (stack != nullptr && aim == PedalAim::Gain)
+                {
+                    const auto& spec = fxTypeInfo (FxType::Drive).parameters[DriveParam::Drive];
+                    stack->setEffectParameter (FxType::Drive, DriveParam::Drive, spec.minimum + v * (spec.maximum - spec.minimum), 0);
+                }
+                else if (stack != nullptr)
+                {
+                    stack->setEffectParameter (FxType::Delay, DelayParam::Time,
+                                               kPedalDelayMinMs + v * (kPedalDelayMaxMs - kPedalDelayMinMs));
+                }
                 break;
             }
             if (! fbvPerformance.pedalWah() && ! wahLatch)
@@ -2788,9 +2943,11 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
                 inputPedalTarget.store (vol);
                 break;
             }
+            if (aim == PedalAim::Whammy)
+                break;   // WHAMMY aimed but this track's Whammy is off: the wah stays out
             if (wahTrack != selTrack)
                 engageWah (true);   // the live track changed while in wah mode
-            if (auto* stack = liveStack (selTrack))
+            if (stack != nullptr)
                 stack->setWahPosition (v);
             break;
         }
@@ -2919,6 +3076,8 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             // released before the hold: an overdub this press started is kept
             if (slot != BoardSlot::None && tentative.track >= 0 && tentative.track == switchTrack[(size_t) slot])
                 tentative.slot = nullptr;
+            if (slot != BoardSlot::None && tentativeMute.track >= 0 && tentativeMute.track == switchTrack[(size_t) slot])
+                tentativeMute.track = -1;   // and a mute it made stays
             if (tap == Action::StompSwitch)
                 toggleStomp (fbvPerformance.mode(), slot);   // a stompbox whose hold steps the preset
             else if (tap != Action::Count)
@@ -2941,12 +3100,15 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
                 holdTrack += abBase;
         }
         if (hold == Action::UndoLive)
-            holdTrack = selTrack;   // PEDALBOARD FUNCTION 1: the hold takes back what the press did on the live track
+            holdTrack = selTrack;   // PEDALBOARD FUNCTION 1 (or a user mapping): undo on the live track
         bool tapOnRelease = false;
         if (slot != BoardSlot::None && ! hit.target.isContinuous())
         {
             const auto deadline = clock + (int64_t) std::llround (kHoldSeconds * sampleRate);
-            tapOnRelease = hit.mapping.supportsHold() && tapWaitsForRelease (hold);
+            // a stompbox with a hold (PEDALBOARD BANK: presets, FUNCTION 1: undo, TAP: tuner)
+            // switches on the release, so holding never flips the effect as well
+            tapOnRelease = hit.mapping.supportsHold()
+                        && (tapWaitsForRelease (hold) || (hold != Action::Count && hit.target.getAction() == Action::StompSwitch));
             if (! fbvPerformance.press (hit, hold, deadline, selScene, holdTrack,
                                         tapOnRelease ? hit.target.getAction() : Action::Count))
                 continue;
@@ -3003,14 +3165,20 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         }
         else
         {
-            // A-D (or PEDALBOARD FUNCTION 1) whose hold undoes: remember the loop as it was, in case
+            // A-D (or a switch mapped to Cycle + UndoLive) whose hold undoes: remember the loop as it was, in case
             // this press starts an overdub that the hold must take back
             const bool watch = holdTrack >= 0 && holdTrack < numTracks && hit.mapping.supportsHold();
             if (slot != BoardSlot::None)
                 switchTrack[(size_t) slot] = holdTrack;
             Slot before;
+            TentativeMute muteBefore;
             if (watch)
+            {
                 before = this->slot (holdTrack, selScene);
+                const auto index = (size_t) holdTrack;
+                muteBefore = { holdTrack, clock + (int64_t) std::llround (kHoldSeconds * sampleRate) + maxBlock,
+                               tracks[index].mute.load (std::memory_order_relaxed), muteAt[index], muteTo[index] };
+            }
             if (abIndex >= 0)
                 cycleTrack (abBase + abIndex);
             else if (hit.target.getAction() == Action::StompSwitch)
@@ -3018,7 +3186,14 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             else
                 doAction (hit.target.getAction());
             if (watch)
+            {
                 beginTentativeDub (holdTrack, selScene, before);
+                const auto index = (size_t) holdTrack;
+                // the press muted / unmuted (or scheduled it): a hold puts the mute back
+                if (tracks[index].mute.load (std::memory_order_relaxed) != muteBefore.muted
+                     || muteAt[index] != muteBefore.at || muteTo[index] != muteBefore.to)
+                    tentativeMute = muteBefore;
+            }
         }
     }
 }
@@ -3027,6 +3202,8 @@ void Engine::fireFbvHolds() noexcept
 {
     if (tentative.slot != nullptr && clock > tentative.until)
         tentative.slot = nullptr;   // the hold can no longer come: the overdub stays
+    if (tentativeMute.track >= 0 && clock > tentativeMute.until)
+        tentativeMute.track = -1;
 
     fbvPerformance.fireDue (clock, midiMapping, [this] (Action action, int scene, int pressTrack)
     {
@@ -3066,6 +3243,7 @@ void Engine::handleCommand (const Command& c) noexcept
                 doAction ((Action) c.i64);
             break;
         case Command::Type::Cycle:       if (validSlot) cycle (c.track, c.scene); break;
+        case Command::Type::Overdub:     if (validSlot) startOverdubCommand (c.track, c.scene); break;
         case Command::Type::Launch:      if (validSlot) requestPlay (c.track, c.scene); break;
         case Command::Type::StopTrack:   if (validSlot) stopTrack (c.track); break;
         case Command::Type::StopAll:     stopAll(); break;
@@ -3376,7 +3554,8 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
         auto& mix = trackMix[index];
         mix.bus = params.outputBus.load (std::memory_order_acquire);
         mix.channel = params.outputChannel.load (relaxed);
-        mix.audible = ! params.mute.load (relaxed) && (! anySolo || params.solo.load (relaxed));
+        // mute is a separate 10 ms fade (renderTrack): the loop runs on silently, in phase
+        mix.audible = ! anySolo || params.solo.load (relaxed);
         const auto wasPlaying = mix.playing;
         mix.playing = false;
         if (running && ! stopping)
@@ -3771,9 +3950,20 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         liveR = live[1];
     }
 
+    // the track's mute: a press's change waiting for its beat / bar lands on its sample
+    auto& muteRamp = muteGain[index];
+    const auto pendingMute = running && muteAt[index] >= 0 ? std::max<int64_t> (0, muteAt[index] - pos) : (int64_t) n;
+    auto muteTarget = tp.mute.load (std::memory_order_relaxed) ? 0.0f : 1.0f;
+    if (pendingMute < n)
+    {
+        tp.mute.store (muteTo[index], std::memory_order_relaxed);
+        muteAt[index] = -1;
+    }
     for (int i = 0; i < n; ++i)
     {
-        const auto loopLevel = mix.gain.next (mix.level, smoothCoeff);
+        if (i == pendingMute)
+            muteTarget = tp.mute.load (std::memory_order_relaxed) ? 0.0f : 1.0f;
+        const auto loopLevel = mix.gain.next (mix.level, smoothCoeff) * muteRamp.next (muteTarget, muteStep);
         const auto gl = smL.next (targetL, smoothCoeff);
         const auto gr = smR.next (targetR, smoothCoeff);
         const auto ml = monitorSilent ? 0.0f : monL.next (monTargetL, monitorStep) * level[i];
@@ -4461,6 +4651,8 @@ void Engine::publish() noexcept
     ts.denominator.store (denominator, rl);
     ts.origin.store (origin, rl);
     ts.masterLength.store (masterLength, rl);
+    for (size_t t = 0; t < muteAt.size(); ++t)
+        ts.mutePending[t].store (muteAt[t] < 0 ? 0 : muteTo[t] ? 1 : 2, rl);
     ts.selectedTrack.store (selTrack, rl);
     ts.selectedScene.store (selScene, rl);
     ts.numTracks.store (numTracks, rl);

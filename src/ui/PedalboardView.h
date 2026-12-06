@@ -6,12 +6,16 @@
 
 namespace lm
 {
-/** The PEDALBOARD screen view: the live track's whole chain drawn as stompboxes in chain
-    order (the 16 track-chain slots, then its user plugin inserts), each with its on / off
-    LED, its main parameters as knobs and the footswitch it sits on. Clicking a stompbox
-    switches it; its footswitch badge and the footswitch buttons under the board assign
-    which effect each switch toggles (PEDALBOARD's ten switches and LOOPER's four quick
-    switches). Everything follows the board live: a switch pressed on the FBV lights here. */
+/** The PEDALBOARD screen view, laid out like the FBV Shortboard with the Logic pedalboard's
+    stickers: thirteen footswitches in the board's three rows (back BANK UP / FUNCTION 1 /
+    FUNCTION 2, middle BANK DOWN / STOMP / MODULATION / DELAY / REVERB, front A / B / C / D /
+    TAP), each with its sticker (GAIN, WHAMMY, LOOPER, DLY TIME, TREM, CHORUS, DELAY, REVERB,
+    AUTO FUNK, PHASER, COMP, DRIVE 2, DRIVE 1 by default), LED and the effect's key knobs; the
+    pedal at the right with its VOL / WAH position and what it plays (the pedal target and its
+    value). Effects on no switch (Amp, Cab, EQs, Room, Wah, plugins) sit in a compact rack strip
+    below. Clicking a switch or a rack effect switches it (a pedal target aims the pedal); a
+    switch's name badge chooses what it does, a rack effect's badge puts it on a switch, and the
+    buttons at the bottom set LOOPER's four quick switches. Everything follows the board live. */
 class PedalboardView : public juce::Component, private juce::Timer
 {
 public:
@@ -21,12 +25,18 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void visibilityChanged() override;
+    void mouseUp (const juce::MouseEvent&) override;
 
     /** A switch got another effect: save the settings. */
     std::function<void()> onAssignmentsChanged;
+    /** The FUNCTION 2 box was clicked: back to LOOPER. */
+    std::function<void()> onLooper;
 
     /** The switches (PEDALBOARD ones, then "LOOPER STOMP"...) a stomp code sits on, e.g. "A". */
     juce::String switchesFor (int code) const;
+    /** Is a chain / plugin code on no PEDALBOARD switch (so it sits in the rack)? A WHAMMY
+        pedal target counts as the Whammy's switch. */
+    bool inRack (int code) const;
 
 private:
     class Stomp;
@@ -35,14 +45,18 @@ private:
     void showSwitchMenu (BoardMode, BoardSlot, juce::Component& target);
     void showStompMenu (int code, juce::Component& target);
     void assign (BoardMode, BoardSlot, int code);
+    void paintFunction2 (juce::Graphics&) const;
+    void paintDisplay (juce::Graphics&) const;
+    void paintPedal (juce::Graphics&) const;
 
     Engine& engine;
     BoardController& controller;
-    std::array<std::unique_ptr<Stomp>, (size_t) BoardStomps::kCount> stomps;
-    std::array<juce::TextButton, BoardStomps::kPedalboardSlots.size()> pedalSwitches;
+    std::array<std::unique_ptr<Stomp>, BoardStomps::kPedalboardSlots.size()> switches;
+    std::array<std::unique_ptr<Stomp>, (size_t) BoardStomps::kPedalBase> rack;
     std::array<juce::TextButton, BoardStomps::kQuickSlots.size()> quickSwitches;
-    juce::Rectangle<int> header, footswitchHeading, quickHeading;
+    juce::Rectangle<int> header, function2Box, displayBox, pedalBox, rackHeading, quickHeading;
     juce::String headline, sound;
-    int visibleStomps = 0;
+    BoardController::PedalReadout pedal;
+    int rackCount = 0;
 };
 } // namespace lm

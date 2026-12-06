@@ -55,8 +55,21 @@ SettingsPanel::SettingsPanel (juce::AudioDeviceManager& dm, Engine& e, MidiInput
     maxClip.onValueChange = [this] { if (! maxClip.isMouseButtonDown() && onMaxClipSecondsChanged) onMaxClipSecondsChanged (maxClip.getValue()); };
     maxClip.onDragEnd = [this] { if (onMaxClipSecondsChanged) onMaxClipSecondsChanged (maxClip.getValue()); };
 
+    // a track press's mute / unmute (press mode MUTE): at once or on the grid
+    muteTiming.addItem ("Instant", 1);
+    muteTiming.addItem ("Next beat", 2);
+    muteTiming.addItem ("Next bar", 3);
+    muteTiming.setSelectedId ((int) engine.muteTiming() + 1, juce::dontSendNotification);
+    muteTiming.setTooltip ("When a track press mutes or unmutes its loop: at once, or on the next beat / bar (the loop keeps running in phase either way)");
+    muteTiming.onChange = [this]
+    {
+        const auto timing = (MuteTiming) juce::jlimit (0, 2, muteTiming.getSelectedId() - 1);
+        engine.setMuteTiming (timing);
+        if (onMuteTimingChanged) onMuteTimingChanged (timing);
+    };
+
     for (juce::Component* c : std::initializer_list<juce::Component*> { &calibrationLabel, &calibration, &feedbackLabel, &feedback,
-                                                                       &maxClipLabel, &maxClip })
+                                                                       &maxClipLabel, &maxClip, &muteTimingLabel, &muteTiming })
         addAndMakeVisible (c);
 
     timerCallback();
@@ -229,7 +242,7 @@ void SettingsPanel::resized()
     profileStatus.setBounds (actionRow);
     r.removeFromTop (6);
 
-    auto bottom = r.removeFromBottom (222);
+    auto bottom = r.removeFromBottom (252);
     selector.setBounds (r);
     auto row = [&bottom] (juce::Label& l, juce::Component& c)
     {
@@ -240,6 +253,7 @@ void SettingsPanel::resized()
     row (calibrationLabel, calibration);
     row (feedbackLabel, feedback);
     row (maxClipLabel, maxClip);
+    row (muteTimingLabel, muteTiming);
     auto rest = bottom.reduced (0, 4);
     auto midi = rest.removeFromLeft (rest.getWidth() / 2);
     midiStatus.setBounds (midi.removeFromTop (24));

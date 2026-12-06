@@ -40,14 +40,23 @@ juce::Colour stateColour (ClipState state)
 }
 
 /** "press to RECORD" ...: what the next press of a track switch does. */
-juce::String nextPress (const SlotStatus& slot)
+juce::String nextPress (const Engine& engine, int track, const SlotStatus& slot)
 {
     switch (slot.getState())
     {
         case ClipState::Empty:       return "press to RECORD";
         case ClipState::ArmedRecord: return "armed" + dot + "press to CANCEL";
         case ClipState::Recording:   return slot.getPending() == Pending::EndRecord ? "closing loop..." : "press to CLOSE LOOP";
-        case ClipState::Playing:     return "press to OVERDUB";
+        case ClipState::Playing:
+            if (engine.pressMode() == PressMode::Overdub)
+                return "press to OVERDUB";
+            switch (nextMutePress (engine, track))
+            {
+                case MutePress::Mute:   return "press to MUTE";
+                case MutePress::Unmute: return "MUTED" + dot + "press to UNMUTE";
+                case MutePress::Cancel: return juce::String (engine.trackParams (track).mute.load() ? "unmuting" : "muting") + dot + "press to CANCEL";
+            }
+            return "press to MUTE";
         case ClipState::Overdubbing: return "press to PLAY";
         case ClipState::Stopped:     return "press to PLAY";
     }
@@ -99,6 +108,7 @@ juce::String holdText (const Engine& engine, Action hold)
         case Action::PrevPreset:         return juce::String::fromUTF8 ("hold: preset \xe2\x96\xbc");
         case Action::ToggleBoardMode:    return engine.fbv().mode() == BoardMode::Loop ? "hold: PEDALBOARD" : "hold: LOOPER";
         case Action::ToggleSwitchMode:   return switches.scenes ? "hold: A-D TRACKS" : "hold: A-D SCENES";
+        case Action::TogglePressMode:    return engine.pressMode() == PressMode::Mute ? "hold: OVERDUB mode" : "hold: MUTE mode";
         case Action::PageSwitchesUp:
         case Action::PageSwitchesDown:
         {
@@ -111,6 +121,8 @@ juce::String holdText (const Engine& engine, Action hold)
         }
         case Action::ToggleBoardOverlay: return "hold: board";
         case Action::ShowTuner:          return "hold: tuner";
+        case Action::Cycle:
+            return "hold: " + juce::String (loopCommandLabel (engine, ts.selectedTrack.load(), ts.selectedScene.load())).toLowerCase();
         case Action::Count:              return {};
         default:                         return "hold: " + juce::String (actionName (hold));
     }
@@ -197,6 +209,17 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
         {
             case Continuous::LivePedal:
             {
+                if (controller != nullptr)
+                {
+                    // "PEDAL" / "-> GAIN 18.0 dB": what the pedal plays (the toe switch shows VOL / WAH)
+                    const auto readout = controller->pedalReadout();
+                    text.meaning = juce::String::fromUTF8 ("\xe2\x86\x92 ") + readout.target + " " + readout.value;
+                    text.colour = readout.target == "VOL" ? Palette::playing
+                                : readout.target == "WAH" ? Palette::overdubbing
+                                : readout.target == "WHAMMY" ? Palette::recording : Palette::selected;
+                    text.active = true;
+                    break;
+                }
                 const auto percent = juce::String (juce::roundToInt (engine.fbv().pedalPosition() * 100.0f)) + "%";
                 if (controller != nullptr && controller->liveEffectState (FxType::Whammy) == 1)
                 {
@@ -239,8 +262,10 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
             return text;
         }
         const auto& status = engine.slotStatus (track, scene);
-        text.meaning = nextPress (status);
+        text.meaning = nextPress (engine, track, status);
         text.colour = stateColour (status.getState());
+        if (status.getState() == ClipState::Playing && engine.trackParams (track).mute.load())
+            text.colour = Palette::muted;
         return text;
     }
     if (action >= Action::RecallPreset1 && action <= Action::RecallPreset4)
@@ -293,9 +318,16 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
                 text.colour = Palette::textDim;
                 break;
             }
-            const auto name = controller != nullptr ? controller->stompName (code) : BoardStomps::name (code);
+            // the Logic pedalboard's stickers: "AUTO FUNK ON", "PEDAL -> GAIN"
             const auto state = controller != nullptr ? controller->stompState (code) : 0;
             text.active = state == 1;
+            if (BoardStomps::isPedal (code) && BoardStomps::pedalAim (code) != PedalAim::Whammy)
+            {
+                text.meaning = (text.active ? juce::String::fromUTF8 ("PEDAL \xe2\x86\x92 ") : juce::String()) + BoardStomps::sticker (code);
+                text.colour = text.active ? Palette::selected : Palette::textDim;
+                break;
+            }
+            const auto name = BoardStomps::isPlugin (code) && controller != nullptr ? controller->stompName (code) : BoardStomps::sticker (code);
             text.meaning = name + (state == 1 ? " ON" : state == 0 ? " OFF" : " (none)");
             text.colour = text.active ? Palette::playing : Palette::textDim;
             break;
@@ -339,7 +371,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
         case Action::PrevPreset:
             text.meaning = action == Action::NextPreset ? juce::String::fromUTF8 ("Preset \xe2\x96\xb2") : juce::String::fromUTF8 ("Preset \xe2\x96\xbc");
             break;
-        case Action::Cycle: text.meaning = loopCommandLabel (engine.slotStatus (live, scene)); break;
+        case Action::Cycle: text.meaning = loopCommandLabel (engine, live, scene); break;
         default: text.meaning = targetName (target); break;
     }
     return text;
@@ -357,7 +389,7 @@ juce::String boardModeText (const Engine& engine)
 {
     if (engine.fbv().mode() == BoardMode::Pedalboard)
         return "PEDALBOARD";
-    return "LOOPER" + dot + switchModeText (engine);
+    return "LOOPER" + dot + switchModeText (engine) + dot + pressModeName (engine.pressMode());
 }
 
 juce::String liveHeadline (const Engine& engine, const BoardController& controller)

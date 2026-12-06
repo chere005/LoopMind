@@ -107,6 +107,11 @@ bool AppSettings::load (const juce::File& file)
     boardTrackPage = juce::jlimit (0, kMaxTracks / 4 - 1, (int) v.getProperty ("boardTrackPage", 0));
     boardScenePage = juce::jlimit (0, kMaxScenes / 4 - 1, (int) v.getProperty ("boardScenePage", 0));
     boardMode = v.getProperty ("boardMode", "looper").toString() == "pedalboard" ? BoardMode::Pedalboard : BoardMode::Loop;
+    pressMode = v.getProperty ("pressMode", "mute").toString() == "overdub" ? PressMode::Overdub : PressMode::Mute;
+    {
+        const auto timing = v.getProperty ("muteTiming", "instant").toString();
+        muteTiming = timing == "beat" ? MuteTiming::NextBeat : timing == "bar" ? MuteTiming::NextBar : MuteTiming::Instant;
+    }
     boardStomps = BoardStomps::fromVar (v.getProperty ("boardStomps", {}));
     updateAutoCheck = (bool) v.getProperty ("updateAutoCheck", true);
     updateSkippedVersion = v.getProperty ("updateSkippedVersion", "").toString();
@@ -207,6 +212,8 @@ bool AppSettings::save (const juce::File& file) const
     o->setProperty ("boardTrackPage", boardTrackPage);
     o->setProperty ("boardScenePage", boardScenePage);
     o->setProperty ("boardMode", boardMode == BoardMode::Pedalboard ? "pedalboard" : "looper");
+    o->setProperty ("pressMode", pressMode == PressMode::Overdub ? "overdub" : "mute");
+    o->setProperty ("muteTiming", muteTiming == MuteTiming::NextBeat ? "beat" : muteTiming == MuteTiming::NextBar ? "bar" : "instant");
     o->setProperty ("boardStomps", BoardStomps::toVar (boardStomps));
     o->setProperty ("updateAutoCheck", updateAutoCheck);
     if (updateSkippedVersion.isNotEmpty())

@@ -9,19 +9,47 @@ inline const char* clickCommandLabel (const TransportStatus& transport)
     return transport.running.load() && transport.metronomeOn.load() ? "Mute Click" : "Start Click";
 }
 
-inline const char* loopCommandLabel (const SlotStatus& slot)
+/** What a press of the track's switch does to a playing loop next (press mode MUTE). */
+enum class MutePress { Mute, Unmute, Cancel };
+
+inline MutePress nextMutePress (const Engine& engine, int track)
 {
+    if (track < 0 || track >= kMaxTracks)
+        return MutePress::Mute;
+    if (engine.transport().mutePending[(size_t) track].load() != 0)
+        return MutePress::Cancel;
+    return engine.trackParams (track).mute.load() ? MutePress::Unmute : MutePress::Mute;
+}
+
+/** The record button / Space: what the press does to the selected cell. */
+inline const char* loopCommandLabel (const Engine& engine, int track, int scene)
+{
+    const auto& slot = engine.slotStatus (track, scene);
     switch (slot.getState())
     {
         case ClipState::Empty:       return "Record Loop";
         case ClipState::ArmedRecord: return "Cancel Record";
         case ClipState::Recording:   return slot.getPending() == Pending::EndRecord ? "Finishing" : "Finish Loop";
-        case ClipState::Playing:     return "Overdub";
+        case ClipState::Playing:
+            if (slot.getPending() == Pending::Stop)
+                return "Keep Playing";
+            if (engine.pressMode() == PressMode::Overdub)
+                return "Overdub";
+            switch (nextMutePress (engine, track))
+            {
+                case MutePress::Mute:   return "Mute Loop";
+                case MutePress::Unmute: return "Unmute Loop";
+                case MutePress::Cancel: return "Cancel Mute";
+            }
+            return "Mute Loop";
         case ClipState::Overdubbing: return "Finish Overdub";
         case ClipState::Stopped:     return "Play Loop";
     }
     return "Record Loop";
 }
+
+/** The track press mode, as the board strip and the screen switch name it. */
+inline const char* pressModeName (PressMode mode) { return mode == PressMode::Mute ? "MUTE" : "OVERDUB"; }
 /** "Scene 2 · Loop 4.25 s · 113 BPM", or "Scene 2 · free — first loop sets length". */
 inline juce::String sceneLoopText (const TransportStatus& transport, int scene, double sampleRate)
 {

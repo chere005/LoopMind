@@ -53,6 +53,23 @@ enum class LoopMode : uint8_t
     Tempo
 };
 
+/** What a track press (A-D, Space, the record button, number keys, a grid click) does to a
+    playing loop: Mute = mute / unmute the track (the loop keeps running in phase), Overdub =
+    the 1.1.0 cycle (overdub, press again to play). */
+enum class PressMode : uint8_t
+{
+    Mute,
+    Overdub
+};
+
+/** When a press's mute / unmute lands: at once, or on the next beat / bar of the grid. */
+enum class MuteTiming : uint8_t
+{
+    Instant,
+    NextBeat,
+    NextBar
+};
+
 inline const char* toString (ClipState s)
 {
     switch (s)

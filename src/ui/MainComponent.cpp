@@ -85,6 +85,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     engine.mapping().fromVar (settings.midiMappings);
     engine.setBoardSwitches ({ settings.boardSwitchScenes, settings.boardTrackPage, settings.boardScenePage });
     engine.setBoardMode (settings.boardMode);
+    engine.setPressMode (settings.pressMode);
+    engine.setMuteTiming (settings.muteTiming);
     engine.setStompAssignments (settings.boardStomps);
     {
         Command c;
@@ -128,6 +130,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         settings.boardStomps = engine.stompAssignments();
         saveSettings();
     };
+    pedalboard.onLooper = [this] { setBoardMode (BoardMode::Loop); };
     inspector.onEdit = [this] { showMixer (engine.transport().selectedTrack.load()); };
 
     boardStrip.onBoard = [this] { toggleBoard(); };
@@ -468,6 +471,11 @@ void MainComponent::timerCallback()
         settings.boardMode = engine.fbv().mode();
         saveSettings();
     }
+    if (const auto press = engine.pressMode(); ! snapshotMode && press != settings.pressMode)
+    {
+        settings.pressMode = press;   // hold BANK DOWN or the board strip's Press switch
+        saveSettings();
+    }
     if (const auto switches = engine.boardSwitches();
         ! snapshotMode && (switches.scenes != settings.boardSwitchScenes || switches.trackPage != settings.boardTrackPage
                            || switches.scenePage != settings.boardScenePage))
@@ -690,6 +698,11 @@ void MainComponent::showSettings()
         c.value = fb;
         engine.post (c);
         settings.feedback = fb;
+    };
+    panel->onMuteTimingChanged = [this] (MuteTiming timing)
+    {
+        settings.muteTiming = timing;
+        saveSettings();
     };
     panel->onMaxClipSecondsChanged = [this] (double s)
     {
@@ -954,6 +967,18 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         boardController.loadStartupSound (true);
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
+        return createComponentSnapshot (getLocalBounds());
+    }
+    if (which == "pedalboard")
+    {
+        ProjectIO::installTrackChains (engine, project);
+        boardController.projectChanged();
+        boardController.loadStartupSound (true);
+        engine.setBoardMode (BoardMode::Pedalboard);
+        showModeView();
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        timerCallback();
+        resized();
         return createComponentSnapshot (getLocalBounds());
     }
     if (which == "board" || which == "tuner")

@@ -42,8 +42,30 @@ while playing. Clip editing and arrangement come later.
 - **Cell / clip slot** = track × scene. One clip per slot.
 - Clip state machine: `Empty → ArmedRecord → Recording → Playing ⇄ Overdubbing →
   Stopped`, plus `Queued*` variants while waiting for the quantize point.
-  The one-switch looper cycle (what a footswitch does by default):
-  Empty: record → (press) play → (press) overdub → (press) play → …
+  The one-switch looper cycle (what a footswitch does by default, `Engine::cycle`, shared
+  by A–D, Space / the record button, number keys, board keys, a grid click):
+
+  | State | Press, press mode MUTE (default) | Press, press mode OVERDUB (1.1.0) |
+  |---|---|---|
+  | Empty | arm / record (count-in, phase-locked rules); unmutes the track when it starts | arm / record |
+  | ArmedRecord | cancel | cancel |
+  | Recording | close and play (take rounding) | close and play |
+  | Playing | mute the track (`TrackParams::mute`), 10 ms linear fade; the loop runs on in phase | overdub |
+  | Playing, muted | unmute, 10 ms fade in, at the sample it would be playing | overdub |
+  | Overdubbing | finish the layer, play | finish the layer, play |
+  | Stopped | `requestPlay` (launch quantisation, in sync); unmutes the track when it starts | `requestPlay` |
+  | Playing, stop pending | cancel the stop | cancel the stop |
+
+  `Engine::pressMode()` (atomic): `Action::TogglePressMode` (LOOPER hold BANK ▼) and the
+  board strip's **Press: MUTE | OVERDUB** switch flip it; `AppSettings::pressMode` keeps it.
+  `MuteTiming` (settings: Instant / Next beat / Next bar) schedules a press's mute at
+  `TempoGrid::ceilToGrid (pos, beat or bar)` (`muteAt`, applied on its sample in
+  `renderTrack`; a second press before it cancels; Stop all cancels). Overdub is reached
+  from the clip menu (`Command::Type::Overdub`: playing → overdub, overdubbing → play).
+  The mute is the mixer's M: `prepareLoopMix` no longer folds mute into `audible` (solo
+  only); `renderTrack` multiplies the loop sum by a per-track linear ramp (`muteGain`,
+  `kMuteFadeSeconds` = 10 ms), so M, the press, the board strip, the grid cell (MUTED)
+  and the track header show one state, and a muted track stays silent when soloed.
   Stop and Undo are separate actions.
 - **Undo/redo of the last overdub layer** per clip (keep the pre-overdub copy in a
   preallocated buffer).
@@ -181,12 +203,14 @@ expression pedal in the board's jack).
   scene, Launch selected scene, Toggle metronome, Tap tempo, Clear selected slot,
   Toggle expression target, FX preset 1–4 / bank up / down, undo-or-clear track 1–4,
   stomp switch, undo-or-clear the live track, next / previous preset, switch LOOPER / PEDALBOARD,
-  stop all / play all, pedal wah ↔ volume, tap delay time. Action and continuous ids are
+  stop all / play all, pedal wah ↔ volume, tap delay time, aim the pedal at the wah /
+  Whammy / Drive 1 gain / delay time (`AimPedal*`). Action and continuous ids are
   persisted strings and the enums are append-only. Continuous "Pedal" (`LivePedal`) is
   described under the pedal below.
 - **Two board modes, LOOPER and PEDALBOARD** (`BoardMode::Loop` / `BoardMode::Pedalboard`,
-  `FbvPerformance::mode`). Tap FUNCTION 2 (`ToggleBoardMode`) to switch; hold FUNCTION 2
-  (600 ms, `PlayStopAll`) to stop all or play all in either mode. The screen's **LOOPER |
+  `FbvPerformance::mode`). Tap FUNCTION 2 (`ToggleBoardMode`) to switch, in both modes;
+  hold FUNCTION 2 (600 ms) stops all or plays all in LOOPER (`PlayStopAll`) and records
+  on the live track in PEDALBOARD (`Cycle`, below). The screen's **LOOPER |
   PEDALBOARD** switch in the top bar and the Tab key set the same engine mode; the
   message thread follows the engine each timer tick, so the board and the screen stay in
   sync. The mode is saved in the settings (`"boardMode": "looper" | "pedalboard"`). The
@@ -198,55 +222,117 @@ expression pedal in the board's jack).
 
   | Switch | Tap | Hold |
   |---|---|---|
-  | A–D | track (or scene) 4·page+1..4: rec / close / overdub / play | undo that track's last layer, then clear (TRACKS) |
+  | A–D | track (or scene) 4·page+1..4: rec / close / mute / unmute (OVERDUB: overdub / play) | undo that track's last layer, then clear (TRACKS) |
   | STOMP / MOD / DELAY / REVERB | quick effect on the live track (`StompSwitch`; default Drive 1, Drive 2, Delay, Reverb) | - |
-  | BANK ▲ / ▼ | page A–D by four (`PageSwitchesUp/Down`) | BANK ▲: TRACKS ↔ SCENES (`ToggleSwitchMode`) |
+  | BANK ▲ / ▼ | page A–D by four (`PageSwitchesUp/Down`) | BANK ▲: TRACKS ↔ SCENES (`ToggleSwitchMode`); BANK ▼: press mode MUTE ↔ OVERDUB (`TogglePressMode`) |
   | FUNCTION 1 | add a track (`AddTrack`) | undo the live track's last layer |
   | FUNCTION 2 | switch to PEDALBOARD | stop all / play all |
   | TAP | delay time | tuner |
 
-  PEDALBOARD (every switch a stompbox on the live track):
+  PEDALBOARD: the player's Logic Pro pedalboard on the same Shortboard
+  (github.com/chere005/FBV-Logic, docs/assignments.md and docs/layout.svg), as close as
+  LoopMind allows. Every switch but FUNCTION 2 is a `StompSwitch`: a stompbox on the live
+  track or a pedal target (sticker = the Logic label):
 
-  | Switch | Tap (`StompSwitch`, default) | Hold |
-  |---|---|---|
-  | A / B / C / D | Drive 1 / Drive 2 / Phaser / Tremolo | - |
-  | STOMP / MOD / DELAY / REVERB | Compressor / Chorus / Delay / Reverb | - |
-  | BANK ▲ / ▼ | Auto-Funk / Whammy | next / previous preset (`NextPreset` / `PrevPreset`) |
-  | FUNCTION 1 | `Cycle`: rec / close / overdub / play on the live track's slot | undo the live track's last layer, then clear (`UndoLive`) |
-  | FUNCTION 2 | switch to LOOPER | stop all / play all |
-  | TAP / pedal / toe | delay time / input volume or wah / VOL ↔ WAH | tuner |
+  | Row | Switch | Sticker | Tap (`StompSwitch`, default) | Hold |
+  |---|---|---|---|---|
+  | back | BANK ▲ | GAIN | aim the pedal at Drive 1's drive | next preset (`NextPreset`) |
+  | back | FUNCTION 1 | WHAMMY | aim the pedal at the Whammy (on; the wah off) | undo the live track's last layer, then clear (`UndoLive`) |
+  | back | FUNCTION 2 | LOOPER | switch to LOOPER (`ToggleBoardMode`) | the live track's press cycle (`Cycle` → `Engine::cycle`): rec / close / mute / unmute (OVERDUB: overdub / play) |
+  | middle | BANK ▼ | DLY TIME | aim the pedal at the delay time, 100–800 ms | previous preset (`PrevPreset`) |
+  | middle | STOMP / MOD / DELAY / REVERB | TREM / CHORUS / DELAY / REVERB | Tremolo / Chorus / Delay / Reverb | - |
+  | front | A / B / C / D | AUTO FUNK / PHASER / COMP / DRIVE 2 | Auto-Funk / Phaser / Compressor / Drive 2 | - |
+  | front | TAP | DRIVE 1 | Drive 1 (on the release) | tuner |
+  | | pedal / toe | | input volume (VOL) or the pedal target (WAH) / VOL ↔ WAH | - |
+
+  Deliberate differences from the Logic board, and why:
+  - **FUNCTION 2 stays the mode switch** (Logic: WAH). One tap on FUNCTION 2 changes mode
+    the same way in both modes, so the player never has to remember which mode the board
+    is in to get out of it. The wah needs no switch: the toe switch's WAH position plays it
+    whenever no other target is aimed (and a switch can be given the "Pedal: Wah" target).
+  - **Recording is HOLD FUNCTION 2** (1.1.0: FUNCTION 1, now WHAMMY). The hold fires
+    exactly 600 ms after the press, sample-accurate (`FbvPerformance::fireDue` splits the
+    block at the deadline), so a take's start and close are both 600 ms late by the same
+    amount: the loop length is exactly press to press and the take keeps its phase (the
+    phase-locked recording rules handle the late start like any late take). It is the same
+    press cycle as A–D (`Engine::cycle`), so it mutes / unmutes or overdubs by the press mode. The
+    alternative, no recording in PEDALBOARD, would make overdubbing over a solo sound two
+    mode switches away; a tap on the same switch still goes to LOOPER, and its hold only
+    fires on a deliberate 600 ms hold, so neither gesture can be mistaken for the other.
+    Stop / play all moved out of PEDALBOARD (it stays HOLD FUNCTION 2 in LOOPER).
+  - **Presets stay on HOLD BANK ▲ / ▼**: GAIN / DLY TIME act on the release, only when the
+    hold did not fire, so there is no conflict.
+  - A stompbox with a hold (BANK ▲ / ▼, FUNCTION 1, TAP) switches on the release (only if
+    the hold did not fire), so a hold never switches it as well; the others switch on the
+    press. TAP's DRIVE 1 therefore costs the time the foot is down; the tuner stays on HOLD TAP.
+
+  - **Pedal targets** (`PedalAim`: Wah, Whammy, Gain, DelayTime; `FbvPerformance::pedalAim`,
+    an atomic the audio thread sets; `Engine::aimPedal`). What the pedal's WAH position
+    plays: the wah by default, or what a GAIN / WHAMMY / DLY TIME switch aimed it at.
+    Pressing the aimed target again releases it (back to Wah). WHAMMY switches the Whammy
+    on (at the pedal's position) and the wah off; Wah (the "Pedal: Wah" target) switches
+    the Whammy off. GAIN and DLY TIME only aim: the effect's on / off stays on its own
+    switch; the wah is bypassed while either is aimed (`setPedalWah` and `aimPedal` only
+    engage it with Wah aimed). In `applyContinuous (LivePedal)`: a Whammy that is on owns
+    the pedal in both positions unless GAIN / DLY TIME is aimed (as in Logic, GAIN leaves
+    the Whammy where it is); in the WAH position GAIN sets Drive 1's Drive (0–36 dB,
+    linear over the travel) and DLY TIME the Delay's Time (100 + 700·v ms, written like a
+    TAP, so the last of the two wins); VOL stays the input volume; WHAMMY aimed on a
+    track whose Whammy is off leaves the wah out. All of it runs on the audio thread with
+    no allocation; a `UiRequest` (`kPedalAimEffect`) lets the message thread keep the
+    project's copy of the chain in step and show a status line (with no live stack yet it
+    switches the chain's Whammy on). The aim is also a plain action (`AimPedalWah` ...),
+    so a generic MIDI or keyboard mapping can aim the pedal, and the screen posts it.
 
   - **Stomp assignments** (`src/midi/BoardStomps.h`). A `StompSwitch` switch toggles the
     effect its mode assigns it in `Engine::stomps[mode][slot]` (lock-free atomics, read
     on the audio thread): codes 0–15 are the track-chain slots in chain order
-    (`TrackSlot`), 16–19 the live track's user plugin inserts 1–4, −1 nothing. A chain
+    (`TrackSlot`), 16–19 the live track's user plugin inserts 1–4, 20–23 the pedal
+    targets (`aimPedal`), −1 nothing. A chain
     code flips that slot's bypass in the live chain (`toggleBankEffect`); the Wah means
     the wah latch (on without the toe switch, the pedal moves it). A plugin code flips
     the insert through `FxInserts::toggleSlot` (live and replay instances share it); with
     no plugin there the message thread says so. Assignments are edited in the
-    PEDALBOARD view and saved as `"boardStomps": { "looper": { "stomp": "drive1", ... },
-    "pedalboard": { "a": "drive1", ... } }` (ids, so the enum order is free to grow).
+    PEDALBOARD view and saved as `"boardStomps": { "layout": "logic", "looper": { "stomp":
+    "drive1", ... }, "pedalboard": { "a": "autoFunk", "bankUp": "pedalGain", ... } }` (ids,
+    so the enum order is free to grow). Settings without `"layout"` are 1.0.2–1.1.0's: a
+    PEDALBOARD switch still on its 1.1.0 default (`legacyPedalboardDefault`) takes the
+    Logic default, an edited one is kept.
   - **Preset ▲ / ▼** (`BoardController::stepPreset`): the factory presets, then the
     user's, wrapping; from a sound that is no preset, up starts at the first and down at
     the last. A preset is built and swapped on the message thread (a `UiRequest`); other
     tracks keep playing.
   - **Screen PEDALBOARD view** (`src/ui/PedalboardView`): replaces the grid and inspector
-    while the mode is PEDALBOARD. It shows the live track's 16 chain slots in chain order
-    and then its plugin inserts, each as a stompbox with an LED, up to four knobs (the
-    MixerPanel parameter specs; choice parameters as menus) and the switch it sits on.
-    A click toggles it (`BoardController::toggleStomp`); knob moves go through
-    `BoardController::setStompParameter`. The header names the live track, preset and mode.
-    The switch buttons under the board and each stompbox's badge reassign switches for
-    both modes. It refreshes at 15 Hz, so board presses light it at once.
+    while the mode is PEDALBOARD, drawn like the board: five columns by three rows of
+    footswitches (back BANK ▲ / FUNCTION 1 / FUNCTION 2, then the live track and preset
+    where the board's display is; middle BANK ▼ / STOMP / MOD / DELAY / REVERB; front
+    A / B / C / D / TAP), and the pedal at the right. Each switch shows its name badge
+    (click: what it does, any chain slot, plugin insert, pedal target or nothing), its
+    sticker (`BoardStomps::sticker`), LED, hold, and up to four knobs of its effect (the
+    MixerPanel parameter specs; choice parameters as menus; GAIN / DLY TIME only the
+    parameter the pedal moves). FUNCTION 2 shows LOOPER and its hold (click: LOOPER). The
+    pedal shows VOL / WAH, "→ target" and its value (`BoardController::pedalReadout`) and
+    the treadle position. Effects on no PEDALBOARD switch (a WHAMMY target counts as the
+    Whammy's switch) sit in a compact rack strip below with their knobs; their "+" badge
+    puts them on a switch. A click on a switch or rack effect does what the switch does
+    (`BoardController::toggleStomp`; a pedal target posts its `AimPedal*` action); knob
+    moves go through `BoardController::setStompParameter`. LOOPER's quick switches are
+    buttons at the bottom. It refreshes at 15 Hz, so board presses light it at once.
   - The FX banks of earlier versions (`RecallPreset1-4`, `Prev/NextPresetBank`, the
     engine's `boardBank`) stay inside the engine for user mappings only; no built-in
     switch reaches them.
-  - **Mapping migration**: the settings profile is "loopmind-4". Entries from
+  - **Mapping migration**: the settings profile is "loopmind-6". Entries from
     "loopmind-3" and older that still hold the former built-in action of a mode (press
-    and hold) take the two-mode default; edited ones are kept.
+    and hold) take the two-mode default; "loopmind-4" (1.0.2–1.1.0) entries whose
+    PEDALBOARD press and hold are still the first PEDALBOARD layout's (FUNCTION 1 `Cycle` /
+    `UndoLive`, FUNCTION 2 hold `PlayStopAll`, TAP `TapDelay`) take the Logic layout's;
+    edited ones are kept.
+    A "loopmind-4" or "loopmind-5" BANK ▼ still on its built-in page-down tap with no
+    LOOPER hold gains `TogglePressMode`; an edited one keeps its own.
   - A, B, C, D in TRACKS: tracks 4·page+1..4 of the scene (pressing one past the last
     track adds tracks). Empty → record; recording → close loop and play; playing →
-    overdub; overdubbing → play (keep the layer). Every press makes that track live.
+    mute; muted → unmute (press mode OVERDUB: playing → overdub; overdubbing → play,
+    keep the layer). Every press makes that track live.
   - When a track becomes live with no FX stack of its own and no finished loop, it gets a
     copy of the previous live track's stack (`BoardController`, message thread, using
     `ProjectIO::liveTrackFx`): a second track keeps the same sound.
@@ -268,13 +354,14 @@ expression pedal in the board's jack).
     4·page+1..4 at the playing scene's loop end (`launchScene`), an empty scene becomes
     the selected scene; holds do nothing in SCENES. `Engine::switchPage` clamps each
     mode's page to what exists (tracks: the page holding the next new track; scenes:
-    the last scene). The strip headline shows "LOOPER · A–D: TRACKS 5–8" /
-    "LOOPER · A–D: SCENES 1–4" or "PEDALBOARD".
-  - A switch whose hold is neither an undo of its own press (A–D, PEDALBOARD's FUNCTION 1,
-    which take back the overdub their press started) nor the tuner (TAP) taps on release,
-    only if its hold did not fire (`tapWaitsForRelease`): LOOPER's FUNCTION 1, FUNCTION 2,
-    BANK ▲ and PEDALBOARD's BANK ▼. The rest act on the press edge.
-  - TAP: always the live track's delay time (two taps up to 2 s apart, in ms, clamped to
+    the last scene). The strip headline shows "LOOPER · A–D: TRACKS 5–8 · MUTE" /
+    "LOOPER · A–D: SCENES 1–4 · OVERDUB" (the press mode last) or "PEDALBOARD".
+  - A switch whose hold is neither an undo of its own press (A–D, which take back the
+    mute or overdub their press started) nor the tuner (TAP) taps on release, only if its
+    hold did not fire (`tapWaitsForRelease`): LOOPER's FUNCTION 1, FUNCTION 2, BANK ▲ and
+    BANK ▼. A `StompSwitch` with any hold does too (PEDALBOARD's BANK ▲ / ▼, FUNCTION 1,
+    TAP). The rest act on the press edge.
+  - TAP in LOOPER: the live track's delay time (two taps up to 2 s apart, in ms, clamped to
     the Delay's range). It never switches the delay on or off and never sets the
     transport tempo; a stack with no delay gets one inserted bypassed holding the tapped
     time. Hold = tuner.
@@ -289,14 +376,15 @@ expression pedal in the board's jack).
       A CC35 arriving bypasses it again (unless the wah latch holds it).
     - The toe switch (CC33, `TogglePedalMode`) is only a hint: ignored within 300 ms of
       a pedal-CC mode change, so it never double-toggles; alone it flips the mode.
-    - A Whammy that is on takes the pedal in either mode (its Pedal parameter); off, the
-      pedal is VOL / WAH again. A switch assigned the Wah (the wah latch) keeps a wah engaged in VOL
+    - A Whammy that is on takes the pedal in either mode (its Pedal parameter) unless GAIN
+      or DLY TIME is aimed (pedal targets above); off, the pedal is VOL / WAH again. A switch assigned the Wah (the wah latch) keeps a wah engaged in VOL
       mode and the pedal drives it.
     - Root cause of "the volume pedal doesn't work": it used to write the selected
       track's `volume`, which in `renderTrack` scales only loop playback; live
       monitoring and the recorded input never passed through it. And the toe default
       started in the wah position.
-    - The footer shows "VOL n %", "WAH n %" or "PEDAL: Whammy n %".
+    - The footer shows "→ VOL n %", "→ WAH n %", "→ WHAMMY n %", "→ GAIN x dB" or
+      "→ DLY TIME n ms"; the stomp switches their stickers ("AUTO FUNK ON", "PEDAL → GAIN").
   - PEDAL 2 (CC36): live track output (loop) volume.
   - App open: track 1 is live with the factory "Clean" preset when the project is new,
     input monitoring on.
@@ -307,6 +395,9 @@ expression pedal in the board's jack).
   undo, in buffers allocated in `prepare()`); the hold puts them back newest-first, then
   undoes the previous layer. The work at the hold is bounded by the hold window, never
   by the clip length; a release before 600 ms keeps the overdub.
+  In press mode MUTE the press mutes at once instead; the hold first puts the track's mute
+  (and any pending grid change) back as it was before the press (`TentativeMute`), then
+  undoes or clears as before. A release before 600 ms keeps the mute.
 - **Learn (optional)**, MIDI panel "FBV Shortboard MkII" tab, drawn like the board:
   each switch shows its built-in CC and can be re-learned or reassigned; "Learn every
   switch..." walks through all controls (Back / Skip / Cancel; controls already mapped

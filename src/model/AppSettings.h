@@ -45,6 +45,10 @@ struct AppSettings
         effect each stomp switch toggles in each mode. */
     BoardMode boardMode = BoardMode::Loop;
     BoardStomps::Table boardStomps = BoardStomps::defaults();
+    /** A track press on a playing loop: MUTE (mute / unmute) or OVERDUB (the 1.1.0 cycle), and
+        when a press's mute / unmute lands (Engine::pressMode, Engine::muteTiming). */
+    PressMode pressMode = PressMode::Mute;
+    MuteTiming muteTiming = MuteTiming::Instant;
     /** Updates (src/update): look for one ~20 s after launch and every 12 h; a skipped version is not offered again. */
     bool updateAutoCheck = true;
     juce::String updateSkippedVersion;

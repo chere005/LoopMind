@@ -19,6 +19,33 @@ BoardStrip::BoardStrip (Engine& e, const BoardController& c) : engine (e), contr
         button->setWantsKeyboardFocus (false);
         addAndMakeVisible (button);
     }
+
+    // Press: MUTE | OVERDUB (also hold BANK DOWN in LOOPER)
+    pressMute.setTooltip ("A track press on a playing loop mutes it; the next press unmutes it in phase "
+                          "(hold BANK DOWN switches; the clip's right-click menu still overdubs)");
+    pressOverdub.setTooltip ("A track press on a playing loop overdubs; the next press plays it (hold BANK DOWN switches)");
+    pressMute.setConnectedEdges (juce::Button::ConnectedOnRight);
+    pressOverdub.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    pressMute.onClick = [this] { engine.setPressMode (PressMode::Mute); repaint(); };
+    pressOverdub.onClick = [this] { engine.setPressMode (PressMode::Overdub); repaint(); };
+    pressLabel.setJustificationType (juce::Justification::centredRight);
+    pressLabel.setColour (juce::Label::textColourId, Palette::textDim);
+    pressMute.setColour (juce::TextButton::buttonOnColourId, Palette::muted.darker (0.45f));
+    pressOverdub.setColour (juce::TextButton::buttonOnColourId, Palette::overdubbing.darker (0.45f));
+    for (juce::Component* child : std::initializer_list<juce::Component*> { &pressLabel, &pressMute, &pressOverdub })
+    {
+        child->setWantsKeyboardFocus (false);
+        child->setMouseClickGrabsKeyboardFocus (false);
+        addAndMakeVisible (child);
+    }
+}
+
+void BoardStrip::refresh()
+{
+    const bool mute = engine.pressMode() == PressMode::Mute;
+    pressMute.setToggleState (mute, juce::dontSendNotification);
+    pressOverdub.setToggleState (! mute, juce::dontSendNotification);
+    repaint();
 }
 
 void BoardStrip::paint (juce::Graphics& g)
@@ -56,6 +83,10 @@ void BoardStrip::resized()
     board.setBounds (top.removeFromRight (80).reduced (0, 3));
     top.removeFromRight (6);
     keys.setBounds (top.removeFromRight (80).reduced (0, 3));
+    top.removeFromRight (10);
+    pressOverdub.setBounds (top.removeFromRight (90).reduced (0, 3));
+    pressMute.setBounds (top.removeFromRight (70).reduced (0, 3));
+    pressLabel.setBounds (top.removeFromRight (56));
     headline = top;
     r.removeFromTop (4);
     diagram.setBounds (r);

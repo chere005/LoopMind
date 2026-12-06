@@ -91,6 +91,17 @@ public:
     /** The live track's wah is on (live): the pedal (wah position) moves it. */
     bool liveHasWah() const;
 
+    /** What the pedal plays now, for the pedalboard view and the board strip. */
+    struct PedalReadout
+    {
+        bool wahPosition = false;     // the board's toe switch: WAH (true) or VOL
+        PedalAim aim = PedalAim::Wah; // the target its WAH position plays (FbvPerformance::pedalAim)
+        juce::String target;          // what the pedal moves right now: "VOL", "WAH", "WHAMMY", "GAIN", "DLY TIME"
+        juce::String value;           // "80%", "18.0 dB", "420 ms"
+        float position = 0.0f;        // 0..1, the pedal itself
+    };
+    PedalReadout pedalReadout() const;
+
     void reloadPresets();
     const ProjectInfo& projectInfo() const noexcept { return project; }
     const std::vector<FxPreset>& presetList() const noexcept { return presets; }
@@ -102,6 +113,8 @@ public:
 
 private:
     bool isFresh (int track, int scene) const;
+    /** Keep the project's copy of a track's stack in step with the engine's live bypass. */
+    void keepLiveCopy (int track, int scene);
     void inherit (int from, int to, int scene);
     void remember (int track, const juce::String& name, int scene);
     void status (const juce::String& text) const { if (onStatus) onStatus (text); }

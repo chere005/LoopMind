@@ -271,6 +271,7 @@ if(LOOPMIND_BUILD_TESTS)
         QuantizedStartAcrossBlocks
         OverdubSumWraparound
         UndoRedoLayer
+        PressToMute
         LoopRegion
         SceneLaunch
         LatencyCompensation

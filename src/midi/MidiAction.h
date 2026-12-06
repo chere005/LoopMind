@@ -7,7 +7,7 @@ namespace lm
 /** Discrete footswitch / keyboard actions. Persisted by id string, not by value. */
 enum class Action : uint8_t
 {
-    Cycle,              // Rec/Play/Overdub cycle on the selected slot
+    Cycle,              // Rec / Play / Mute (or Overdub) cycle on the selected slot
     StopTrack,          // stop the selected track
     StopAll,
     Undo,
@@ -66,10 +66,46 @@ enum class Action : uint8_t
     UndoLive,           // undo the live track's last layer in the selected scene (one layer left: clear it)
     NextPreset,         // the next FX preset (factory, then user) on the live track
     PrevPreset,         // the previous one
+    // ---- pedal targets (PEDALBOARD, Logic layout), append only: what the pedal's WAH position plays
+    AimPedalWah,        // the wah (the default target); turns the Whammy off
+    AimPedalWhammy,     // the Whammy on and the pedal sweeps it (the wah off); again: released
+    AimPedalGain,       // Drive 1's drive amount; again: released
+    AimPedalDelayTime,  // the delay time, 100-800 ms; again: released
+    // ---- press to mute, append only
+    TogglePressMode,    // a track press on a playing loop: MUTE <-> OVERDUB
     Count
 };
 
 constexpr int kNumActions = (int) Action::Count;
+
+/** What the pedal in its WAH position plays (FbvPerformance::pedalAim). Wah is the default;
+    the others are "aimed" by a switch (Action::AimPedal*, BoardStomps pedal codes) and
+    released by pressing that switch again. The VOL position stays the input volume. */
+enum class PedalAim : uint8_t { Wah, Whammy, Gain, DelayTime, Count };
+
+constexpr int kNumPedalAims = (int) PedalAim::Count;
+
+constexpr Action aimAction (PedalAim aim) noexcept { return (Action) ((int) Action::AimPedalWah + (int) aim); }
+constexpr bool isAimAction (Action a) noexcept { return a >= Action::AimPedalWah && a <= Action::AimPedalDelayTime; }
+constexpr PedalAim aimOf (Action a) noexcept { return (PedalAim) ((int) a - (int) Action::AimPedalWah); }
+
+/** The board sticker of a pedal target: "WAH", "WHAMMY", "GAIN", "DLY TIME". */
+inline const char* pedalAimLabel (PedalAim aim) noexcept
+{
+    switch (aim)
+    {
+        case PedalAim::Wah:       return "WAH";
+        case PedalAim::Whammy:    return "WHAMMY";
+        case PedalAim::Gain:      return "GAIN";
+        case PedalAim::DelayTime: return "DLY TIME";
+        case PedalAim::Count:     break;
+    }
+    return "";
+}
+
+/** The pedal's DLY TIME range (ms): heel 100, toe 800. */
+constexpr float kPedalDelayMinMs = 100.0f;
+constexpr float kPedalDelayMaxMs = 800.0f;
 constexpr int kNumDirectCycleTracks = 8;
 
 /** Continuous (expression pedal / knob) targets, driven by CC value 0..127. */
@@ -117,7 +153,7 @@ inline const char* actionName (Action a)
 {
     switch (a)
     {
-        case Action::Cycle:           return "Rec / Play / Overdub (selected)";
+        case Action::Cycle:           return "Rec / Play / Mute (selected)";
         case Action::StopTrack:       return "Stop selected track";
         case Action::StopAll:         return "Stop all";
         case Action::Undo:            return "Undo layer";
@@ -174,6 +210,11 @@ inline const char* actionName (Action a)
         case Action::UndoLive: return "Undo layer on the live track (clear if one)";
         case Action::NextPreset: return "Next FX preset (live track)";
         case Action::PrevPreset: return "Previous FX preset (live track)";
+        case Action::AimPedalWah: return "Pedal: wah (Whammy off)";
+        case Action::AimPedalWhammy: return "Pedal: Whammy on / off";
+        case Action::AimPedalGain: return "Pedal: Drive 1 gain";
+        case Action::AimPedalDelayTime: return "Pedal: delay time";
+        case Action::TogglePressMode: return "Track press: mute / overdub";
         case Action::Count:           break;
     }
     return "?";
@@ -240,6 +281,11 @@ inline const char* actionId (Action a)
         case Action::UndoLive: return "undoLive";
         case Action::NextPreset: return "nextPreset";
         case Action::PrevPreset: return "prevPreset";
+        case Action::AimPedalWah: return "aimPedalWah";
+        case Action::AimPedalWhammy: return "aimPedalWhammy";
+        case Action::AimPedalGain: return "aimPedalGain";
+        case Action::AimPedalDelayTime: return "aimPedalDelayTime";
+        case Action::TogglePressMode: return "togglePressMode";
         case Action::Count:           break;
     }
     return "";

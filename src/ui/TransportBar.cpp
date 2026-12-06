@@ -39,7 +39,8 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     };
     record.onClick = [this] { engine.postAction (Action::Cycle); };
     record.setColour (juce::TextButton::buttonColourId, Palette::recording.darker (0.73f));
-    record.setTooltip (juce::String::fromUTF8 ("Record or finish the loop in the selected cell (Space or A–D on the FBV)"));
+    record.setTooltip (juce::String::fromUTF8 ("Record, close, then mute / unmute the loop in the selected cell (Space or A–D on the FBV). "
+                                               "Press mode OVERDUB: overdub instead of mute; the clip's right-click menu always overdubs"));
 
     tempo.setRange (20.0, 400.0, 0.01);
     tempo.setNumDecimalPlacesToDisplay (1);
@@ -212,8 +213,7 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     play.setTitle (playing ? "Stop" : "Play");
     play.setTooltip (playing ? "Stop all (Esc)" : "Play (P)");
     play.setColour (juce::TextButton::buttonColourId, playing ? Palette::playing.darker (0.7f) : Palette::panelLight);
-    const auto& selected = engine.slotStatus (ts.selectedTrack.load(), ts.selectedScene.load());
-    record.setButtonText (loopCommandLabel (selected));
+    record.setButtonText (loopCommandLabel (engine, ts.selectedTrack.load(), ts.selectedScene.load()));
 
     const bool pedalboard = engine.fbv().mode() == BoardMode::Pedalboard;
     looperView.setToggleState (! pedalboard, juce::dontSendNotification);

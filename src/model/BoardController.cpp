@@ -146,6 +146,52 @@ int BoardController::activeBankSlot() const
     return -1;
 }
 
+BoardController::PedalReadout BoardController::pedalReadout() const
+{
+    PedalReadout readout;
+    const auto& fbv = engine.fbv();
+    const auto& ts = engine.transport();
+    readout.wahPosition = fbv.pedalWah();
+    readout.aim = fbv.pedalAim();
+    readout.position = fbv.pedalPosition();
+    const auto percent = [] (float v) { return juce::String (juce::roundToInt (v * 100.0f)) + "%"; };
+    const auto chain = toTrackChain (ProjectIO::liveTrackFx (engine, project, liveTrack(), liveScene())).chain;
+    const auto value = [&chain] (PedalAim aim)
+    {
+        const auto code = BoardStomps::pedalEffect (aim);
+        return code >= 0 && code < (int) chain.size() ? chain[(size_t) code].values[(size_t) BoardStomps::pedalParameter (aim)] : 0.0f;
+    };
+    const bool whammyOn = liveEffectState (FxType::Whammy) == 1;
+    const bool aimedAtParameter = readout.aim == PedalAim::Gain || readout.aim == PedalAim::DelayTime;
+    if (whammyOn && ! aimedAtParameter)
+    {
+        readout.target = pedalAimLabel (PedalAim::Whammy);
+        readout.value = percent (value (PedalAim::Whammy));
+    }
+    else if (aimedAtParameter && readout.wahPosition)
+    {
+        readout.target = pedalAimLabel (readout.aim);
+        readout.value = readout.aim == PedalAim::Gain ? juce::String (value (PedalAim::Gain), 1) + " dB"
+                                                      : juce::String (juce::roundToInt (value (PedalAim::DelayTime))) + " ms";
+    }
+    else if (! readout.wahPosition && ! ts.wahLatched.load())
+    {
+        readout.target = "VOL";
+        readout.value = percent (std::sqrt (ts.inputPedalGain.load()));
+    }
+    else if (readout.aim == PedalAim::Whammy)
+    {
+        readout.target = pedalAimLabel (PedalAim::Whammy);
+        readout.value = "off";
+    }
+    else
+    {
+        readout.target = pedalAimLabel (PedalAim::Wah);
+        readout.value = percent (value (PedalAim::Wah));
+    }
+    return readout;
+}
+
 bool BoardController::liveHasWah() const
 {
     for (const auto& effect : ProjectIO::liveTrackFx (engine, project, liveTrack(), liveScene()))
@@ -248,6 +294,18 @@ int BoardController::stompState (int code) const
         const auto* plugins = engine.getTrackInserts (liveTrack());
         return plugins != nullptr ? plugins->slotState (code - BoardStomps::kPluginBase) : -1;
     }
+    if (BoardStomps::isPedal (code))
+    {
+        // lit: the pedal plays this target (WHAMMY: the Whammy is on)
+        const auto aim = engine.fbv().pedalAim();
+        const auto target = BoardStomps::pedalAim (code);
+        const bool whammyOn = liveEffectState (FxType::Whammy) == 1;
+        if (target == PedalAim::Whammy)
+            return whammyOn ? 1 : 0;
+        if (target == PedalAim::Wah)
+            return aim == PedalAim::Wah && ! whammyOn && (engine.fbv().pedalWah() || engine.transport().wahLatched.load()) ? 1 : 0;
+        return aim == target ? 1 : 0;
+    }
     if (! BoardStomps::isChain (code))
         return -1;
     const auto type = BoardStomps::chainType (code);
@@ -261,6 +319,12 @@ void BoardController::toggleStomp (int code)
 {
     const auto track = liveTrack();
     const auto scene = liveScene();
+    if (BoardStomps::isPedal (code))
+    {
+        // the engine owns the pedal: aim it there as a board press would
+        engine.postAction (aimAction (BoardStomps::pedalAim (code)));
+        return;
+    }
     if (BoardStomps::isPlugin (code))
     {
         auto* plugins = engine.getTrackInserts (track);
@@ -318,6 +382,33 @@ bool BoardController::handle (const Engine::UiRequest& request)
             onPluginSwitched (request);
         else
             status ("Plugin " + juce::String (request.instance + 1) + onOff (! request.bypassed) + " on " + trackLabel (request.track));
+        return true;
+    }
+    if (request.effect == Engine::kPedalAimEffect)
+    {
+        const auto aim = (PedalAim) juce::jlimit (0, kNumPedalAims - 1, request.instance);
+        if (request.track >= 0 && request.track < kMaxTracks)
+        {
+            if (! request.done)
+                switchEffect (request.track, request.scene, FxType::Whammy, 0, false, request.value);
+            else
+                keepLiveCopy (request.track, request.scene);
+        }
+        const auto arrow = juce::String::fromUTF8 (" \xe2\x86\x92 ");
+        const auto pressed = isAimAction (request.action) ? aimOf (request.action) : aim;
+        juce::String text;
+        if (aim == PedalAim::Wah && pressed != PedalAim::Wah)
+            text << pedalAimLabel (pressed) << " released:";
+        text << " Pedal" << arrow << pedalAimLabel (aim);
+        switch (aim)
+        {
+            case PedalAim::Gain:      text << " (Drive 1's drive, in the WAH position)"; break;
+            case PedalAim::DelayTime: text << " (delay time 100-800 ms, in the WAH position)"; break;
+            case PedalAim::Whammy:    text << " (Whammy" << onOff (! request.bypassed) << ")"; break;
+            case PedalAim::Wah:       text << (request.bypassed ? " (Whammy OFF)" : " (the Whammy is on)"); break;
+            case PedalAim::Count:     break;
+        }
+        status (text.trim() + " on " + trackLabel (request.track));
         return true;
     }
     if (request.action == Action::AddTrack)
@@ -406,6 +497,19 @@ bool BoardController::handle (const Engine::UiRequest& request)
             return true;
         default: return false;
     }
+}
+
+void BoardController::keepLiveCopy (int track, int scene)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    const auto live = ProjectIO::liveTrackFx (engine, project, track, scene);
+    const bool sceneOverride = scene >= 0 && scene < kMaxScenes && project.sceneTrackFx[(size_t) track][(size_t) scene];
+    if (sceneOverride)
+        project.sceneTrackFx[(size_t) track][(size_t) scene] = live;
+    else
+        project.trackFx[(size_t) track] = live;
+    if (onFxChanged) onFxChanged();
 }
 
 bool BoardController::isFresh (int track, int scene) const

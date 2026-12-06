@@ -30,6 +30,10 @@ struct Rig
         cfg.outputLimiter = limiter;   // sample counters pass through the outputs unchanged
         engine = std::make_unique<Engine> (cfg);
         engine->prepare (sr, 4096, numIn, numOut);
+        // The fixtures written for 1.1.0 reach overdub with a press on a playing loop: they run
+        // in press mode OVERDUB (that cycle, unchanged). The app starts in MUTE (the engine's
+        // default); the press-to-mute tests (EngineTests "PressToMute") switch back to it.
+        engine->setPressMode (PressMode::Overdub);
         for (int t = 0; t < kMaxTracks; ++t)
             engine->trackParams (t).inputChannel.store (0);
         // Use an explicit grid so multi-track fixtures are independent of the app's starting layout.
