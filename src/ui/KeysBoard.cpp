@@ -1059,6 +1059,20 @@ void KeysOverlay::timerCallback()
         deviceBox.setVisible (! devices.empty());
         resized();
     }
+    // the keyboard just played comes forward (and is remembered); a new view starts on the one
+    // played last time when it is connected
+    for (size_t i = 0; i < devices.size(); ++i)
+    {
+        const auto profile = hub.profileOf (devices[i]);
+        const auto activity = activityOf (profile);
+        const auto seen = deviceActivity.find (devices[i]);
+        const bool played = seen != deviceActivity.end() && activity != seen->second;
+        deviceActivity[devices[i]] = activity;
+        if (played && profile != diagram.getProfile() && devices.size() > 1)
+            diagram.setProfile (profile);
+        if (played && onKeyboardPlayed)
+            onKeyboardPlayed (names[(int) i]);
+    }
     int shownIndex = -1;
     for (size_t i = 0; i < devices.size(); ++i)
         if (hub.profileOf (devices[i]) == diagram.getProfile())
@@ -1066,7 +1080,11 @@ void KeysOverlay::timerCallback()
     if (shownIndex < 0 && ! devices.empty())
     {
         shownIndex = 0;
-        diagram.setProfile (hub.profileOf (devices[0]));
+        const auto preferred = preferredKeyboard ? preferredKeyboard() : juce::String();
+        for (int i = 0; i < names.size(); ++i)
+            if (preferred.isNotEmpty() && names[i] == preferred)
+                shownIndex = i;
+        diagram.setProfile (hub.profileOf (devices[(size_t) shownIndex]));
     }
     if (shownIndex >= 0 && deviceBox.getSelectedItemIndex() != shownIndex)
         deviceBox.setSelectedItemIndex (shownIndex, juce::dontSendNotification);
@@ -1091,5 +1109,17 @@ void KeysOverlay::timerCallback()
                + juce::String (layout.notes);
     status.setText (text, juce::dontSendNotification);
     status.setTooltip (text);
+}
+uint32_t KeysOverlay::activityOf (int profile) const
+{
+    if (profile < 0)
+        return 0;
+    const auto& hub = engine.keyboardHub();
+    auto sum = hub.getNoteHits (profile);
+    for (int p = 0; p < kMaxPads; ++p)
+        sum += hub.getPadHits (p, profile);
+    for (int c = 0; c < kMaxKeyControls; ++c)
+        sum += hub.getControlHits (c, profile);
+    return sum;
 }
 } // namespace lm

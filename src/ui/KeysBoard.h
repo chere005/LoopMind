@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+
 #include "../engine/Engine.h"
 #include "../model/Project.h"
 #include "InstrumentSlotView.h"
@@ -81,6 +83,9 @@ public:
     std::function<void()> onEdited;
     /** Connected keyboards: { device id (midiDeviceId), name } (MidiInputRouter). */
     std::function<std::vector<std::pair<uint32_t, juce::String>>()> keyboards;
+    /** The keyboard shown first (the last one played, saved), and the one just played. */
+    std::function<juce::String()> preferredKeyboard;
+    std::function<void (const juce::String& name)> onKeyboardPlayed;
 
 private:
     void timerCallback() override;
@@ -94,6 +99,9 @@ private:
     juce::Label heading, status;
     juce::ComboBox deviceBox, layoutBox;
     std::vector<uint32_t> shownDevices;
+    std::map<uint32_t, uint32_t> deviceActivity;   // device -> its hit count last tick
+    /** Sum of every note, pad and control hit of a profile (it grows when it is played). */
+    uint32_t activityOf (int profile) const;
     // pads and mapping tools: one menu in the header (the buttons hold the actions, off screen);
     // the top bar's KEYS toggle (F8) hides the view
     juce::TextButton close { "Hide" }, prevBank { "< Sounds" }, nextBank { "Sounds >" }, learnPads { "Learn pads" },

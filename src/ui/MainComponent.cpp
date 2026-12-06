@@ -174,6 +174,15 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     boardStrip.onToggleBoardMode = [this] { setBoardMode (otherBoardMode (engine.fbv().mode())); };
     keys.onClose = [this] { togglePane (Pane::Keys); };
     keys.onEdited = [this] { mixerEdited = true; saveSettings(); };
+    keys.preferredKeyboard = [this] { return settings.lastKeyboard; };
+    keys.onKeyboardPlayed = [this] (const juce::String& name)
+    {
+        if (name != settings.lastKeyboard)
+        {
+            settings.lastKeyboard = name;
+            saveSettings();
+        }
+    };
     keys.keyboards = [this]
     {
         std::vector<std::pair<uint32_t, juce::String>> list;

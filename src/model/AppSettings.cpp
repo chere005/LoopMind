@@ -94,6 +94,7 @@ bool AppSettings::load (const juce::File& file)
     }
     midiMappings = v.getProperty ("midiMappings", {});
     lastProject = v.getProperty ("lastProject", "").toString();
+    lastKeyboard = v.getProperty ("lastKeyboard", "").toString();
     lastTrackInput.reset();
     if (const auto input = v.getProperty ("lastTrackInput", {}); input.isObject())
     {
@@ -203,6 +204,7 @@ bool AppSettings::save (const juce::File& file) const
     }
     o->setProperty ("midiMappings", midiMappings);
     o->setProperty ("lastProject", lastProject);
+    o->setProperty ("lastKeyboard", lastKeyboard);
     if (lastTrackInput)
     {
         auto* input = new juce::DynamicObject();

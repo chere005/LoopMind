@@ -36,6 +36,7 @@ struct AppSettings
     juce::String lastInstrument;        // preset id last chosen for an instrument track
     juce::var midiMappings;             // MidiMapping::toVar()
     juce::String lastProject;
+    juce::String lastKeyboard;          // the keyboard last played: the Keys view shows it first
     /** The input most recently chosen in any track's input selector. New tracks (+Track,
         the board adding one) and the app-open project start on it. */
     std::optional<TrackInput> lastTrackInput;
