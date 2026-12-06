@@ -279,8 +279,71 @@ void BoardController::stepPreset (int step, int track, int scene)
     status ("Preset " + juce::String (next + 1) + "/" + juce::String (count) + ": " + preset.name + " on " + trackLabel (track));
 }
 
+int BoardController::presetPageCount() const noexcept
+{
+    return std::max (1, ((int) presets.size() + BoardStomps::kNumPresetSwitches - 1) / BoardStomps::kNumPresetSwitches);
+}
+
+int BoardController::presetPage() const noexcept
+{
+    return juce::jlimit (0, presetPageCount() - 1, page);
+}
+
+void BoardController::setPresetPage (int newPage)
+{
+    const auto count = presetPageCount();
+    page = ((newPage % count) + count) % count;
+}
+
+int BoardController::presetForSwitch (int pageSlot) const noexcept
+{
+    if (pageSlot < 0 || pageSlot >= BoardStomps::kNumPresetSwitches)
+        return -1;
+    const auto index = presetPage() * BoardStomps::kNumPresetSwitches + pageSlot;
+    return index < (int) presets.size() ? index : -1;
+}
+
+void BoardController::recallPresetAt (int index, int track, int scene)
+{
+    if (index < 0 || index >= (int) presets.size() || track < 0 || track >= kMaxTracks)
+        return;
+    const auto preset = presets[(size_t) index];   // copy: applying never reloads, but stay safe
+    applyWithBoard (track, scene, preset);
+    remember (track, preset.name, scene);
+    if (onFxChanged) onFxChanged();
+    status ("Preset " + juce::String (index + 1) + "/" + juce::String ((int) presets.size()) + ": " + preset.name
+            + " on " + trackLabel (track));
+    followLivePreset();
+}
+
+void BoardController::recallPresetSwitch (int pageSlot, int track, int scene)
+{
+    reloadPresets();
+    const auto index = presetForSwitch (pageSlot);
+    if (index < 0)
+    {
+        status ("No preset " + juce::String (pageSlot + 1) + " on preset page " + juce::String (presetPage() + 1)
+                + ": nothing changed. Save preset (Pedalboard view) adds the live sound to the list");
+        return;
+    }
+    recallPresetAt (index, track, scene);
+}
+
+void BoardController::followLivePreset()
+{
+    const auto position = presetPosition (liveTrack(), liveScene());
+    if (position >= 0 && position != followedPosition)
+        page = position / BoardStomps::kNumPresetSwitches;
+    followedPosition = position;
+}
+
 juce::String BoardController::stompName (int code) const
 {
+    if (BoardStomps::isPreset (code))
+    {
+        const auto index = presetForSwitch (BoardStomps::presetSlot (code));
+        return index >= 0 ? presets[(size_t) index].name : juce::String ("no preset");
+    }
     if (BoardStomps::isPlugin (code))
         if (const auto* plugins = engine.getTrackInserts (liveTrack()))
             if (const auto name = plugins->slotName (code - BoardStomps::kPluginBase); name.isNotEmpty())
@@ -290,6 +353,12 @@ juce::String BoardController::stompName (int code) const
 
 int BoardController::stompState (int code) const
 {
+    if (BoardStomps::isPreset (code))
+    {
+        // lit: the live track plays this preset; -1: the page has no preset there
+        const auto index = presetForSwitch (BoardStomps::presetSlot (code));
+        return index < 0 ? -1 : (presetPosition (liveTrack(), liveScene()) == index ? 1 : 0);
+    }
     if (BoardStomps::isPlugin (code))
     {
         const auto* plugins = engine.getTrackInserts (liveTrack());
@@ -324,6 +393,11 @@ void BoardController::toggleStomp (int code)
     {
         // the engine owns the pedal: aim it there as a board press would
         engine.postAction (aimAction (BoardStomps::pedalAim (code)));
+        return;
+    }
+    if (BoardStomps::isPreset (code))
+    {
+        recallPresetSwitch (BoardStomps::presetSlot (code), track, scene);
         return;
     }
     if (BoardStomps::isPlugin (code))
@@ -372,6 +446,11 @@ bool BoardController::handle (const Engine::UiRequest& request)
     const auto onOff = [] (bool on) { return juce::String (on ? " ON" : " OFF"); };
     if (request.effect == Engine::kPadsTrackEffect)
         return false;   // the app creates the pads track (MainComponent)
+    if (request.effect == Engine::kPresetSwitchEffect)
+    {
+        recallPresetSwitch (request.instance, request.track, request.scene);
+        return true;
+    }
     if (request.effect == Engine::kPluginEffect)
     {
         if (! request.done)
@@ -568,12 +647,14 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
     if (lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && isFresh (live, liveScene()))
         inherit (lastLive, live, liveScene());
     lastLive = live;
+    followLivePreset();
 }
 
 void BoardController::projectChanged()
 {
     lastLive = -1;
     sounds = {};
+    followedPosition = -1;
 }
 
 void BoardController::applyBoard (const juce::var& board)

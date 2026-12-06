@@ -315,6 +315,9 @@ public:
     /** UiRequest::effect of a pad hit with no pads track (the message thread creates one:
         done = true) or with every track in use (done = false: it only says so). */
     static constexpr int kPadsTrackEffect = -4;
+    /** UiRequest::effect of a board switch assigned a preset (BoardStomps preset code): the
+        message thread recalls preset `instance` (0..3) of the preset page on the live track. */
+    static constexpr int kPresetSwitchEffect = -5;
 
     /** Copy `numChannels` x `length` samples into a new clip on (track, scene).
         `exactLength` is the loop period when it is not a whole number of samples (tempo
@@ -752,7 +755,7 @@ private:
         return { (v & 1u) != 0, (int) ((v >> 8) & 0xffu), (int) ((v >> 16) & 0xffu) };
     }
     void toggleBankEffect (FxType type, int instance, Action source) noexcept;
-    /** A board switch with Action::StompSwitch: its assigned chain slot or plugin on the live track. */
+    /** A board switch with Action::StompSwitch: its assigned chain slot, plugin, pedal target or preset on the live track. */
     void toggleStomp (BoardMode mode, BoardSlot slot) noexcept;
     bool togglePluginSlot (int pluginSlot, Action source) noexcept;
     void tapDelay() noexcept;

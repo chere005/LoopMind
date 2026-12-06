@@ -321,6 +321,18 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
             // the Logic pedalboard's stickers: "AUTO FUNK ON", "PEDAL -> GAIN"
             const auto state = controller != nullptr ? controller->stompState (code) : 0;
             text.active = state == 1;
+            if (BoardStomps::isPreset (code))
+            {
+                // the page's preset by name, ticked while the live track plays it
+                if (controller == nullptr)
+                    text.meaning = BoardStomps::name (code);
+                else if (state < 0)
+                    text.meaning = "(no preset)";
+                else
+                    text.meaning = controller->stompName (code) + (text.active ? tick : juce::String());
+                text.colour = text.active ? Palette::playing : state < 0 ? Palette::textDim : Palette::text;
+                break;
+            }
             if (BoardStomps::isPedal (code) && BoardStomps::pedalAim (code) != PedalAim::Whammy)
             {
                 text.meaning = (text.active ? juce::String::fromUTF8 ("PEDAL \xe2\x86\x92 ") : juce::String()) + BoardStomps::sticker (code);

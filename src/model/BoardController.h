@@ -111,6 +111,23 @@ public:
     void stepPreset (int step, int track, int scene);
     /** Index in presetList() of the preset the track plays, or -1 (a custom sound). */
     int presetPosition (int track, int scene) const;
+
+    // ---- preset switches (LOOPER's STOMP / MODULATION / DELAY / REVERB by default)
+    /** The preset list (factory, then user) in pages of four: switch N recalls preset N of the
+        page. The page follows the live track: whenever the preset it plays changes (a recall, a
+        step, another track becoming live) the page becomes the one holding it; the screen can
+        page on its own (setPresetPage). Message thread. */
+    int presetPage() const noexcept;
+    int presetPageCount() const noexcept;
+    /** The screen's page arrows: wraps. */
+    void setPresetPage (int page);
+    /** presetList() index of the page's preset `pageSlot` (0..3), or -1 (the page has fewer). */
+    int presetForSwitch (int pageSlot) const noexcept;
+    /** A preset switch: recall the page's preset `pageSlot` on the track; an empty slot only
+        says so (nothing changes). */
+    void recallPresetSwitch (int pageSlot, int track, int scene);
+    /** Recall presetList()[index] on the track (the screen's preset list). */
+    void recallPresetAt (int index, int track, int scene);
     /** The live track's wah is on (live): the pedal (wah position) moves it. */
     bool liveHasWah() const;
 
@@ -138,6 +155,8 @@ public:
 
 private:
     bool isFresh (int track, int scene) const;
+    /** The page follows the preset the live track plays (see presetPage). */
+    void followLivePreset();
     /** FxPresets::applyPreset, then the preset's switch table when it has one. */
     void applyWithBoard (int track, int scene, const FxPreset&);
     void applyBoard (const juce::var& board);
@@ -152,6 +171,8 @@ private:
     juce::File userFolder;
     std::vector<FxPreset> presets;
     int lastLive = -1;
+    int page = 0;                 // presetPage()
+    int followedPosition = -1;    // the live track's preset position the page last followed
     juce::var startupPlugins;   // see applyStartupPlugins()
 
     struct Sound { juce::String name; FxStackConfig stack; };

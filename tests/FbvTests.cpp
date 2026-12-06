@@ -5,6 +5,7 @@
 #include "midi/MidiDuplicateFilter.h"
 #include "model/AppSettings.h"
 #include "model/BoardController.h"
+#include "model/PedalboardLayout.h"
 
 namespace
 {
@@ -1799,7 +1800,7 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("LOOPER: STOMP / MOD / DELAY / REVERB switch the four quick effects; reassigned they switch the new one");
+        beginTest ("LOOPER: STOMP / MOD / DELAY / REVERB recall presets 1-4; reassigned to an effect they switch it");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
@@ -1810,14 +1811,13 @@ public:
             rig.block (1);
             controller.update();
             expect (engine.fbv().mode() == BoardMode::Loop);
-            const std::pair<int, int> quick[] { { 24, TrackSlot::Drive1 }, { 25, TrackSlot::Drive2 },
-                                               { 26, TrackSlot::Delay }, { 27, TrackSlot::Reverb } };
-            for (const auto& [cc, code] : quick)
+            for (int n = 0; n < 4; ++n)
             {
-                const auto before = controller.stompState (code);
-                press (rig, cc);
+                expectEquals (engine.stompAssignment (BoardMode::Loop, BoardStomps::kQuickSlots[(size_t) n]), BoardStomps::presetCode (n));
+                press (rig, 24 + n);
                 controller.update();
-                expectEquals (controller.stompState (code), 1 - before, BoardStomps::name (code));
+                expectEquals (controller.presetPosition (0, 0), n);
+                expectEquals (controller.soundName (0, 0), FxPresets::factory()[(size_t) n].name);
             }
             engine.setStompAssignment (BoardMode::Loop, BoardSlot::Stomp, TrackSlot::Phaser);
             const auto drive = controller.stompState (TrackSlot::Drive1);
@@ -1879,13 +1879,14 @@ public:
             expectEquals (pedalboard (BoardSlot::B), (int) TrackSlot::Reverb);            // edited: kept
             expectEquals (pedalboard (BoardSlot::Modulation), BoardStomps::kNone);        // edited: kept
             expectEquals (pedalboard (BoardSlot::Reverb), BoardStomps::kPluginBase);      // edited: kept
-            expectEquals (table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Stomp], (int) TrackSlot::Phaser);   // LOOPER untouched
+            expectEquals (table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Stomp], (int) TrackSlot::Phaser);   // LOOPER edited: kept
+            expectEquals (table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Modulation], BoardStomps::presetCode (1));   // on its 1.1.0 effect: the preset
 
             // saved again, it is the new layout: a switch set to a 1.1.0 default now stays
             auto edited = table;
             edited[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::A] = TrackSlot::Drive1;
             const auto again = BoardStomps::toVar (edited);
-            expectEquals (again.getProperty ("layout", {}).toString(), juce::String ("logic"));
+            expectEquals (again.getProperty ("layout", {}).toString(), juce::String ("logic-presets"));
             expect (BoardStomps::fromVar (again) == edited);
 
             // through the settings file
@@ -1905,6 +1906,280 @@ public:
 
 BoardKeysTest boardKeysTest;
 FbvTwoModesTest fbvTwoModesTest;
+
+//==============================================================================
+/** LOOPER's STOMP / MODULATION / DELAY / REVERB recall presets 1-4 of the preset page on the
+    live track (LoopMind 1.8; before, they switched Drive 1, Drive 2, Delay and Reverb). */
+class LooperPresetsTest : public juce::UnitTest
+{
+public:
+    LooperPresetsTest() : juce::UnitTest ("LooperPresets", "MIDI") {}
+
+    static juce::File makeFolder()
+    {
+        auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                          .getNonexistentChildFile ("LoopMindLooperPresets_", "");
+        folder.createDirectory();
+        return folder;
+    }
+
+    void runTest() override
+    {
+        const auto root = makeFolder();
+        const auto folder = root.getChildFile ("presets");
+        beginTest ("two user presets saved (page 2), one by 1.7.0 with its switch table");
+        {
+            // two user presets: page 2 holds them (slots 3 and 4 empty). "Mine B" was saved by
+            // 1.7.0 with its switch table: LOOPER's quick switches on Drive 1 ... Reverb
+            juce::String error;
+            auto mineA = FxPresets::factory()[1].stack;
+            mineA[(size_t) TrackSlot::Phaser].bypassed = false;
+            auto mineB = FxPresets::factory()[2].stack;
+            mineB[(size_t) TrackSlot::Chorus].bypassed = false;
+            const auto oldBoard = juce::JSON::parse (R"({"layout":"logic","looper":{"stomp":"drive1","modulation":"drive2","delay":"delay","reverb":"reverb"}})");
+            expect (FxPresets::saveUser (folder, "Mine A", mineA, error), error);
+            expect (FxPresets::saveUser (folder, "Mine B", mineB, error, nullptr, {}, oldBoard), error);
+        }
+
+        beginTest ("LOOPER: switch N recalls preset N of the page on the live track, lit; other tracks untouched");
+        {
+            Rig rig (1000, 4);
+            auto& engine = *rig.engine;
+            ProjectInfo project;
+            ProjectIO::installTrackChains (engine, project);
+            BoardController controller (engine, project, folder);
+            controller.loadStartupSound();
+            rig.block (1);
+            controller.update();
+            expect (engine.fbv().mode() == BoardMode::Loop);
+            expectEquals (controller.presetPageCount(), 2);
+            expectEquals (controller.presetPage(), 0);
+            const auto otherTrack = project.trackFx[1];
+            for (int n = 0; n < 4; ++n)
+            {
+                press (rig, 24 + n);   // STOMP, MODULATION, DELAY, REVERB
+                controller.update();
+                expectEquals (controller.presetPosition (0, 0), n);
+                expectEquals (controller.soundName (0, 0), FxPresets::factory()[(size_t) n].name);
+                for (int other = 0; other < 4; ++other)
+                    expectEquals (controller.stompState (BoardStomps::presetCode (other)), other == n ? 1 : 0);
+                expectEquals (controller.stompName (BoardStomps::presetCode (n)), FxPresets::factory()[(size_t) n].name);
+            }
+            expect (project.trackFx[1] == otherTrack, "only the live track changes");
+            expect (rig.state (0, 0) == ClipState::Empty);
+            expectEquals (engine.transport().selectedTrack.load(), 0);
+            expect (engine.fbv().mode() == BoardMode::Loop);
+
+            // the page's presets: the screen pages, the switches follow
+            controller.setPresetPage (1);
+            expectEquals (controller.stompName (BoardStomps::presetCode (0)), juce::String ("Mine A"));
+            expectEquals (controller.stompState (BoardStomps::presetCode (2)), -1);
+            expectEquals (controller.stompName (BoardStomps::presetCode (2)), juce::String ("no preset"));
+            press (rig, 24);
+            controller.update();
+            expectEquals (controller.soundName (0, 0), juce::String ("Mine A"));
+            expectEquals (controller.presetPage(), 1);
+            expectEquals (controller.stompState (BoardStomps::presetCode (0)), 1);
+
+            // a preset saved by 1.7.0 with LOOPER's quick effects: recalling it keeps the preset switches
+            press (rig, 25);
+            controller.update();
+            expectEquals (controller.soundName (0, 0), juce::String ("Mine B"));
+            for (int n = 0; n < 4; ++n)
+                expectEquals (engine.stompAssignment (BoardMode::Loop, BoardStomps::kQuickSlots[(size_t) n]), BoardStomps::presetCode (n));
+
+            // the page follows the preset the live track plays (a step from PEDALBOARD's hold BANK)
+            controller.stepPreset (1, 0, 0);   // wraps to Clean
+            controller.update();
+            expectEquals (controller.presetPosition (0, 0), 0);
+            expectEquals (controller.presetPage(), 0);
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("LOOPER: an empty preset slot changes nothing and says how to save one");
+        {
+            Rig rig (1000, 4);
+            auto& engine = *rig.engine;
+            ProjectInfo project;
+            ProjectIO::installTrackChains (engine, project);
+            BoardController controller (engine, project, folder);
+            juce::StringArray messages;
+            controller.onStatus = [&messages] (const juce::String& m) { messages.add (m); };
+            controller.loadStartupSound();
+            rig.block (1);
+            controller.update();
+            controller.setPresetPage (1);
+            press (rig, 24);
+            controller.update();
+            const auto stack = project.trackFx[0];
+            const auto table = engine.stompAssignments();
+            int changes = 0;
+            controller.onFxChanged = [&changes] { ++changes; };
+            messages.clear();
+            press (rig, 26);   // DELAY: slot 3 of page 2, empty
+            controller.update();
+            press (rig, 27);   // REVERB: slot 4, empty
+            controller.update();
+            expectEquals (changes, 0);
+            expect (project.trackFx[0] == stack);
+            expect (engine.stompAssignments() == table);
+            expectEquals (controller.soundName (0, 0), juce::String ("Mine A"));
+            expectEquals (controller.presetPage(), 1);
+            expectEquals (messages.size(), 2);
+            expect (messages[0].contains ("No preset 3") && messages[0].contains ("Save preset"), messages[0]);
+            expect (rig.state (0, 0) == ClipState::Empty);
+            expectEquals (rig.callbackAllocations, 0LL);
+
+            // the screen's click on an empty preset switch is the same
+            controller.toggleStomp (BoardStomps::presetCode (3));
+            expectEquals (changes, 0);
+            // with no presets at all (no factory list is never the case, but an out-of-range slot) nothing happens
+            controller.recallPresetAt (999, 0, 0);
+            controller.recallPresetSwitch (7, 0, 0);
+            expect (project.trackFx[0] == stack);
+        }
+
+        beginTest ("PEDALBOARD unchanged: its switches keep the Logic layout and toggle effects, not presets");
+        {
+            Rig rig (1000, 4);
+            auto& engine = *rig.engine;
+            ProjectInfo project;
+            ProjectIO::installTrackChains (engine, project);
+            BoardController controller (engine, project, folder);
+            controller.loadStartupSound();
+            rig.block (1);
+            controller.update();
+            engine.setBoardMode (BoardMode::Pedalboard);
+            for (const auto slot : BoardStomps::kPedalboardSlots)
+                expect (! BoardStomps::isPreset (engine.stompAssignment (BoardMode::Pedalboard, slot)));
+            const std::pair<int, int> middle[] { { 24, TrackSlot::Tremolo }, { 25, TrackSlot::Chorus },
+                                                { 26, TrackSlot::Delay }, { 27, TrackSlot::Reverb } };
+            for (const auto& [cc, code] : middle)
+            {
+                const auto before = controller.stompState (code);
+                const auto position = controller.presetPosition (0, 0);
+                press (rig, cc);
+                controller.update();
+                expectEquals (controller.stompState (code), 1 - before, BoardStomps::name (code));
+                const auto after = controller.presetPosition (0, 0);
+                expect (after == position || after == -1, "no preset recalled");   // an edited sound is "Custom"
+            }
+            expectEquals (engine.stompAssignment (BoardMode::Pedalboard, BoardSlot::Stomp), (int) TrackSlot::Tremolo);
+            expectEquals (engine.stompAssignment (BoardMode::Loop, BoardSlot::Stomp), BoardStomps::presetCode (0));
+            // the mapping is as in 1.7.0: STOMP's action in both modes is the switch's assignment
+            expect (defaultBoardTarget (BoardSlot::Stomp, BoardMode::Loop) == Target::action (Action::StompSwitch));
+            expect (defaultBoardTarget (BoardSlot::Stomp, BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
+            expect (defaultBoardHold (BoardSlot::Stomp, BoardMode::Loop) == Action::Count);
+            // a preset switch also works on a PEDALBOARD switch, if one is set to it
+            engine.setStompAssignment (BoardMode::Pedalboard, BoardSlot::A, BoardStomps::presetCode (2));
+            press (rig, 28);
+            controller.update();
+            expectEquals (controller.soundName (0, 0), FxPresets::factory()[2].name);
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("1.7.0 settings: LOOPER switches still on Drive 1 / Drive 2 / Delay / Reverb become preset switches, edited ones stay");
+        {
+            // LoopMind 1.2-1.7 wrote layout "logic" and every switch
+            const auto saved = juce::JSON::parse (R"({"layout":"logic","looper":{"stomp":"drive1","modulation":"chorus","delay":"delay","reverb":"none"},)"
+                R"("pedalboard":{"bankUp":"pedalGain","function1":"pedalWhammy","bankDown":"pedalDelayTime","stomp":"tremolo",)"
+                R"("modulation":"chorus","delay":"delay","reverb":"reverb","a":"autoFunk","b":"phaser","c":"compressor","d":"drive1","tap":"drive1"}})");
+            const auto table = BoardStomps::fromVar (saved);
+            const auto looper = [&table] (BoardSlot slot) { return table[(size_t) BoardMode::Loop][(size_t) slot]; };
+            expectEquals (looper (BoardSlot::Stomp), BoardStomps::presetCode (0));           // was Drive 1: preset 1
+            expectEquals (looper (BoardSlot::Modulation), (int) TrackSlot::Chorus);          // edited: kept
+            expectEquals (looper (BoardSlot::Delay), BoardStomps::presetCode (2));           // was Delay: preset 3
+            expectEquals (looper (BoardSlot::Reverb), BoardStomps::kNone);                   // edited (nothing): kept
+            for (const auto slot : BoardStomps::kPedalboardSlots)   // PEDALBOARD exactly as saved (D edited to Drive 1)
+                expectEquals (table[(size_t) BoardMode::Pedalboard][(size_t) slot],
+                              slot == BoardSlot::D ? (int) TrackSlot::Drive1 : BoardStomps::defaultFor (BoardMode::Pedalboard, slot));
+
+            // written again it is the new layout: a LOOPER switch set to Drive 1 now stays Drive 1
+            auto edited = table;
+            edited[(size_t) BoardMode::Loop][(size_t) BoardSlot::Stomp] = TrackSlot::Drive1;
+            const auto again = BoardStomps::toVar (edited);
+            expectEquals (again.getProperty ("layout", {}).toString(), juce::String (BoardStomps::kLayoutId));
+            expectEquals (again.getProperty ("looper", {}).getProperty ("stomp", {}).toString(), juce::String ("drive1"));
+            expect (BoardStomps::fromVar (again) == edited);
+            expectEquals (BoardStomps::fromId ("preset3"), BoardStomps::presetCode (2));
+            expectEquals (BoardStomps::id (BoardStomps::presetCode (3)), juce::String ("preset4"));
+
+            // through the settings file, as the app loads it
+            const auto file = juce::File::createTempFile (".json");
+            auto* settingsRoot = new juce::DynamicObject();
+            settingsRoot->setProperty ("boardStomps", saved);
+            expect (file.replaceWithText (juce::JSON::toString (juce::var (settingsRoot))));
+            AppSettings restored;
+            expect (restored.load (file));
+            file.deleteFile();
+            expect (restored.boardStomps == table);
+
+            // a 1.7.0 mapping (profile loopmind-6) loads unchanged: its STOMP entry is the switch's assignment
+            MidiMapping mapping;
+            mapping.bind (Target::action (Action::StompSwitch), { MidiBinding::Type::CC, 1, 60, TriggerMode::Press }, BoardSlot::Stomp);
+            auto mappingVar = mapping.toVar();
+            expectEquals (mappingVar.getProperty ("profile", {}).toString(), juce::String ("loopmind-6"));
+            MidiMapping loaded;
+            loaded.fromVar (mappingVar);
+            const auto entry = loaded.getEntry (loaded.findBoardEntry (BoardSlot::Stomp));
+            expect (entry.target == Target::action (Action::StompSwitch));
+            expect (entry.fxTarget == Target::action (Action::StompSwitch));
+        }
+
+        root.deleteRecursively();
+    }
+};
+
+//==============================================================================
+/** The Pedalboard view's layout (PedalboardLayout) is the same in LOOPER and PEDALBOARD: the
+    bottom strip is always reserved, so the switch tiles never move when the mode changes. */
+class PedalboardLayoutTest : public juce::UnitTest
+{
+public:
+    PedalboardLayoutTest() : juce::UnitTest ("PedalboardLayout", "UI") {}
+
+    void runTest() override
+    {
+        beginTest ("thirteen tiles, the display, the pedal and the strip: inside the pane, apart, mode and rack independent");
+        {
+            for (const auto& [w, h] : { std::pair { 1440, 760 }, std::pair { 1000, 520 }, std::pair { 2560, 1100 }, std::pair { 720, 420 } })
+            {
+                const auto layout = PedalboardLayout::compute (w, h);
+                const PedalboardLayout::Box pane { 0, 0, w, h };
+                const auto inside = [&pane] (const PedalboardLayout::Box& b)
+                {
+                    return b.x >= pane.x && b.y >= pane.y && b.right() <= pane.right() && b.bottom() <= pane.bottom();
+                };
+                std::vector<PedalboardLayout::Box> tiles;
+                for (int s = 0; s <= (int) BoardSlot::Tap; ++s)
+                    tiles.push_back (layout.cells[(size_t) s]);
+                for (size_t i = 0; i < tiles.size(); ++i)
+                {
+                    expect (! tiles[i].isEmpty() && inside (tiles[i]));
+                    expect (! tiles[i].intersects (layout.strip) && ! tiles[i].intersects (layout.stripHeading));
+                    expect (! tiles[i].intersects (layout.pedal) && ! tiles[i].intersects (layout.display));
+                    for (size_t j = i + 1; j < tiles.size(); ++j)
+                        expect (! tiles[i].intersects (tiles[j]));
+                    expectEquals (tiles[i].w, tiles[0].w);   // every tile the same size
+                    expectEquals (tiles[i].h, tiles[0].h);
+                }
+                for (int s = (int) BoardSlot::ExpressionPedal; s < kNumBoardSlots; ++s)
+                    expect (layout.cells[(size_t) s].isEmpty());
+                // the strip is reserved below the tiles at a usable height, empty or not
+                expect (layout.strip.h >= 60 && layout.strip.y > layout.cells[(size_t) BoardSlot::Tap].bottom());
+                expect (inside (layout.strip) && inside (layout.pedal) && inside (layout.wah) && inside (layout.display));
+                // the same pane always gives the same layout (no mode, no rack count goes in), and
+                // the rack's item widths never reach outside the strip
+                expect (PedalboardLayout::compute (w, h).cells == layout.cells);
+                for (int count = 0; count <= 16; ++count)
+                    expect (PedalboardLayout::stripItemWidth (layout, count) * count <= layout.strip.w);
+            }
+        }
+    }
+};
+
+LooperPresetsTest looperPresetsTest;
+PedalboardLayoutTest pedalboardLayoutTest;
 } // namespace
 
 namespace

@@ -15,12 +15,16 @@ namespace lm
     AUTO FUNK, PHASER, COMP, DRIVE 2, DRIVE 1 by default), LED and the effect's key knobs; the
     pedal at the right with its VOL / WAH position and what it plays (the pedal target and its
     value). Effects on no switch (Amp, Cab, EQs, Room, Wah, plugins) sit in a compact rack strip
-    below. Clicking a switch or a rack effect switches it (a pedal target aims the pedal); a
+    below (the strip is reserved even when empty, and in LOOPER it lists the presets, so the
+    switch tiles keep their size and place in both modes: PedalboardLayout). Clicking a switch
+    or a rack effect switches it (a pedal target aims the pedal); a
     switch's name badge chooses what it does, a rack effect's badge puts it on a switch, and the
     LOOPER switches menu in the header sets LOOPER's four quick switches; "?" explains the board.
     LOOPER: the same thirteen cells with what each switch does in LOOPER mode (A-D the tracks they
-    press and their state, BANK, FUNCTION 1, TAP, and the four quick switches as stompboxes);
-    clicking a switch presses it as the footswitch does. The header's Save preset / Save as
+    press and their state, BANK, FUNCTION 1, TAP, and the four quick switches: by default presets
+    1-4 of the preset page, named, the live one lit; an empty one says how to save one), and the
+    preset list in the strip (click one to recall it, the arrows page); clicking a switch presses
+    it as the footswitch does. The header's Save preset / Save as
     default keep the live sound and the switch assignments (FxPresets, BoardController).
     Everything follows the board live. */
 class PedalboardView : public juce::Component, private juce::Timer
@@ -73,6 +77,8 @@ private:
     void paintFunction2 (juce::Graphics&) const;
     void paintDisplay (juce::Graphics&) const;
     void paintPedal (juce::Graphics&) const;
+    /** LOOPER's strip: the preset list, the page's four marked with their switches. */
+    void paintPresetStrip (juce::Graphics&) const;
 
     Engine& engine;
     BoardController& controller;
@@ -83,9 +89,14 @@ private:
     MenuButton looperSwitches { "LOOPER switches", MenuButton::Glyph::Chevron };
     juce::TextButton savePreset { "Save preset" }, saveDefault { "Save as default" };
     juce::TextButton help { "?" };
+    juce::TextButton prevPage, nextPage;   // LOOPER: the preset page (the strip's heading)
     BoardMode shownMode = BoardMode::Pedalboard;   // the mode the cells show
     BoardSlot heldSlot = BoardSlot::None;      // a LOOPER switch the mouse holds down
-    juce::Rectangle<int> header, function2Box, displayBox, pedalBox, rackHeading;
+    juce::Rectangle<int> header, function2Box, displayBox, pedalBox, rackHeading, strip;
+    /** LOOPER's strip: each preset shown and its index in the controller's list. */
+    struct PresetChip { juce::Rectangle<int> bounds; int index; };
+    std::vector<PresetChip> presetChips;
+    int presetCount = 0, livePreset = -1, presetPage = 0, presetPages = 1;
     juce::String headline, sound, modeLine;
     BoardController::PedalReadout pedal;
     int rackCount = 0;

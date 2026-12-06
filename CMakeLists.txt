@@ -346,7 +346,9 @@ if(LOOPMIND_BUILD_TESTS)
         InstrumentSlot
         PaneLayout
         FooterBoard
-        LooperRecordFromSettings)
+        LooperRecordFromSettings
+        LooperPresets
+        PedalboardLayout)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()
