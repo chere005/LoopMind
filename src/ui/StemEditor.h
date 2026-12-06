@@ -47,6 +47,7 @@ private:
         juce::String caption;
         int captionW = 0, compW = 0, trailW = 0;
         int trail = 0;   // 1: start text, 2: length text, 0: none
+        bool newRow = false;
     };
     struct Placed { juce::Rectangle<int> caption, trail; juce::String text; int kind = 0; };
 

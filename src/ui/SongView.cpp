@@ -116,7 +116,7 @@ juce::Rectangle<float> SongView::fadeHandle (const SongItem& i, bool fadeIn) con
         return {};
     const auto px = (float) std::min ((double) (fadeIn ? i.fadeIn : i.fadeOut) * pps, (double) r.getWidth() - 24.0);
     const auto cx = fadeIn ? r.getX() + px + 9.0f : r.getRight() - px - 9.0f;
-    return { cx - kHandle * 0.5f, r.getY() + (float) kBandHeight * 0.5f - kHandle * 0.5f, kHandle, kHandle };
+    return { cx - kHandle * 0.5f, r.getY() + (float) kBandHeight + 3.0f, kHandle, kHandle };   // in the body, below the name bar
 }
 
 SongView::Hit SongView::hitTest (juce::Point<int> p) const
@@ -521,7 +521,7 @@ void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel)
 
     // title
     const bool showHandles = (isSel || item.id == hoverId) && r.getWidth() >= 46.0f;   // fade handles: the item under the mouse
-    auto text = band.withTrimmedLeft (showHandles ? 20.0f : 6.0f).withTrimmedRight (showHandles ? 20.0f : 6.0f);
+    auto text = band.withTrimmedLeft (6.0f).withTrimmedRight (6.0f);
     if (item.reverse)
     {
         const auto badge = juce::Rectangle<float> (text.getRight() - 14.0f, band.getY() + 2.0f, 14.0f, 12.0f);
@@ -541,7 +541,7 @@ void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel)
         g.setFont (uiFont (12.0f, true));
         g.drawText (itemName (item), text, juce::Justification::centredLeft, true);
     }
-    // fade handles in the band's corners
+    // fade handles inside the item, under the name bar
     for (const auto isIn : { true, false })
     {
         const auto h = showHandles ? fadeHandle (item, isIn) : juce::Rectangle<float>();

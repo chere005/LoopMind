@@ -178,8 +178,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     panes.setContent (Pane::Looper, looperPane, {}, { 420, 240 });
     panes.setContent (Pane::Pedalboard, pedalboard, { 600, 280 }, { 600, 240 });
     panes.setContent (Pane::Keys, keys, { 600, 400 }, { 600, 240 });
-    panes.setContent (Pane::Song, songView, {}, { 480, 240 });
-    panes.setContent (Pane::Edit, stemEditor, { 600, 330 }, { 480, 300 });
+    panes.setContent (Pane::Song, songView, {}, { 480, 175 });
+    panes.setContent (Pane::Edit, stemEditor, { 480, 190 }, { 480, 190 });
     song.onChanged = [this]
     {
         mixerEdited = true;

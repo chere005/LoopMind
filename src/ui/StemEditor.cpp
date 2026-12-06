@@ -8,7 +8,7 @@ namespace lm
 {
 namespace
 {
-constexpr int kRowH = 32, kRowGap = 8, kCellGap = 12;
+constexpr int kRowH = 32, kRowGap = 4, kCellGap = 12;
 
 juce::String dbText (double db)
 {
@@ -27,7 +27,7 @@ void styleToggle (juce::TextButton& b)
 void styleSlider (juce::Slider& s)
 {
     s.setSliderStyle (juce::Slider::LinearHorizontal);
-    s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 74, 26);
+    s.setTextBoxStyle (juce::Slider::TextBoxRight, false, 66, 26);
     s.setColour (juce::Slider::trackColourId, Palette::accent);
     s.setColour (juce::Slider::textBoxTextColourId, Palette::text);
     s.setColour (juce::Slider::textBoxBackgroundColourId, Palette::panelLight);
@@ -38,7 +38,7 @@ void styleSlider (juce::Slider& s)
 void styleLabel (juce::Label& l)
 {
     l.setEditable (false, true, false);
-    l.setFont (monoFont (15.0f));
+    l.setFont (monoFont (14.0f));
     l.setJustificationType (juce::Justification::centred);
     l.setColour (juce::Label::backgroundColourId, Palette::panelLight);
     l.setColour (juce::Label::outlineColourId, Palette::line);
@@ -157,7 +157,7 @@ StemEditor::StemEditor (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), p
         addAndMakeVisible (*l);
     }
     startLabel.setTooltip ("Where the item starts: bar.beat (3.2), or seconds (6.5s)");
-    lengthLabel.setTooltip ("How long the item is: bars.beats (2.0), or seconds (6.5s)");
+    lengthLabel.setTooltip ("How long the item is: \"2 bars 1 beat\", \"3 beats\", the short 2.1 (bars.beats), or seconds (6.5s)");
     startLabel.onTextChange = [this]
     {
         int64_t at = 0;
@@ -287,8 +287,15 @@ juce::String StemEditor::startText (const SongItem& i) const
 
 juce::String StemEditor::lengthText (const SongItem& i) const
 {
+    // "2 bars", "3 beats", "1 bar 2 beats" (never a decimal-looking 1.2)
     const auto bar = song.barSamples(), beat = song.beatSamples();
-    return juce::String (i.length / bar) + "." + juce::String ((i.length % bar) / beat);
+    const auto bars = i.length / bar, beats = (i.length % bar) / beat;
+    juce::String text;
+    if (bars > 0)
+        text = juce::String (bars) + (bars == 1 ? " bar" : " bars");
+    if (beats > 0 || bars == 0)
+        text += (text.isEmpty() ? "" : " ") + juce::String (beats) + (beats == 1 ? " beat" : " beats");
+    return text;
 }
 
 juce::String StemEditor::secondsText (int64_t samples) const
@@ -308,6 +315,32 @@ bool StemEditor::parseTime (const juce::String& text, bool isStart, int64_t& out
             return false;
         out = (int64_t) std::llround (secs * rate());
         return true;
+    }
+    if (! isStart && t.containsAnyOf ("abeirst"))
+    {
+        // "1 bar 2 beats", "3 beats", "2bars": each number with the unit after it
+        int64_t bars = 0, beats = 0;
+        auto rest = t;
+        bool any = false;
+        while (rest.isNotEmpty())
+        {
+            rest = rest.trimStart();
+            const auto digits = rest.initialSectionContainingOnly ("0123456789");
+            if (digits.isEmpty())
+                return false;
+            rest = rest.substring (digits.length()).trimStart();
+            const auto unit = rest.initialSectionNotContaining (" 0123456789");
+            rest = rest.substring (unit.length());
+            if (unit.startsWith ("bar"))
+                bars += digits.getLargeIntValue();
+            else if (unit.startsWith ("beat"))
+                beats += digits.getLargeIntValue();
+            else
+                return false;
+            any = true;
+        }
+        out = bars * song.barSamples() + beats * song.beatSamples();
+        return any && out > 0;
     }
     const auto parts = juce::StringArray::fromTokens (t, ".:, ", "");
     if (parts.isEmpty() || parts.size() > 2 || ! parts[0].containsOnly ("0123456789") || (parts.size() == 2 && ! parts[1].containsOnly ("0123456789")))
@@ -483,12 +516,12 @@ bool StemEditor::keyPressed (const juce::KeyPress& key)
 void StemEditor::layoutControls (juce::Rectangle<int> area, bool measureOnly, int& rows)
 {
     std::vector<Cell> cells;
-    cells.push_back ({ &gain, "Gain", 40, 196, 0, 0 });
-    cells.push_back ({ &fadeIn, "Fade in", 56, 150, 0, 0 });
-    cells.push_back ({ &fadeOut, "Fade out", 66, 150, 0, 0 });
-    cells.push_back ({ &startLabel, "Start", 42, 64, 74, 1 });
-    cells.push_back ({ &lengthLabel, "Length", 54, 64, 74, 2 });
-    cells.push_back ({ &reverse, {}, 0, 84, 0, 0 });
+    cells.push_back ({ &gain, "Gain", 40, 160, 0, 0 });
+    cells.push_back ({ &fadeIn, "Fade in", 54, 100, 0, 0 });
+    cells.push_back ({ &fadeOut, "Fade out", 64, 100, 0, 0 });
+    cells.push_back ({ &startLabel, "Start", 40, 56, 64, 1 });
+    cells.push_back ({ &lengthLabel, "Length", 52, 112, 64, 2 });
+    cells.push_back ({ &reverse, {}, 0, 84, 0, 0, true });   // the toggles and actions start a row of their own
     cells.push_back ({ &mute, {}, 0, 66, 0, 0 });
     cells.push_back ({ &normalizeButton, {}, 0, 92, 0, 0 });
     cells.push_back ({ &reset, {}, 0, 66, 0, 0 });
@@ -503,7 +536,7 @@ void StemEditor::layoutControls (juce::Rectangle<int> area, bool measureOnly, in
     for (const auto& c : cells)
     {
         const auto w = c.captionW + c.compW + c.trailW;
-        if (x > area.getX() && x + w > area.getRight())
+        if (x > area.getX() && (c.newRow || x + w > area.getRight()))
         {
             x = area.getX();
             y += kRowH + kRowGap;
@@ -526,9 +559,9 @@ void StemEditor::layoutControls (juce::Rectangle<int> area, bool measureOnly, in
 void StemEditor::resized()
 {
     panel = getLocalBounds().reduced (6);
-    auto inner = panel.reduced (12, 8);
+    auto inner = panel.reduced (12, 6);
     const bool wide = inner.getWidth() >= 880;
-    const auto row = kRowH - 2;
+    const auto row = 28;
 
     auto row1 = inner.removeFromTop (row);
     closeButton.setBounds (row1.removeFromRight (64));
@@ -565,14 +598,14 @@ void StemEditor::resized()
         loopItem.setBounds (row2.removeFromLeft (92));
         zoomRow (row2);
     }
-    inner.removeFromTop (8);
+    inner.removeFromTop (6);
 
     // the control strip along the bottom: as many rows as the width needs
     int rows = 1;
     layoutControls ({ inner.getX(), 0, inner.getWidth(), 0 }, true, rows);
     const auto stripH = rows * kRowH + (rows - 1) * kRowGap;
     stripArea = inner.removeFromBottom (stripH);
-    inner.removeFromBottom (8);
+    inner.removeFromBottom (6);
     layoutControls (stripArea, false, rows);
     wave.setBounds (inner);
 }
