@@ -403,6 +403,53 @@ public:
             expectEquals (SongLayout::gainToDb (0.0f), SongLayout::kMinDb);
         }
 
+        beginTest ("song items honour the track's own volume, pan, mute and solo, like loops do");
+        {
+            // plays a 0.5 item on track 0 and returns the settled left / right levels
+            const auto levels = [&] (auto setup)
+            {
+                Rig r;
+                r.source = [] (int64_t, int) { return 0.0f; };
+                putClip (r, 0, 0, 12000, 0.5f);
+                putClip (r, 1, 0, 12000, 0.1f);
+                ProjectInfo info;
+                SongModel song (*r.engine, info);
+                song.addClip (0, 0, 0, 0);
+                setup (*r.engine);
+                r.block (2048);   // let the smoothed gains settle
+                r.engine->song().locate (0);
+                r.engine->song().play();
+                std::vector<float> left, right;
+                while (left.size() < 9000)
+                {
+                    r.block (256);
+                    left.insert (left.end(), r.out[0].begin(), r.out[0].begin() + 256);
+                    right.insert (right.end(), r.out[1].begin(), r.out[1].begin() + 256);
+                }
+                return std::pair { average (left, 6000, 9000), average (right, 6000, 9000) };
+            };
+
+            const auto base = levels ([] (Engine&) {});
+            expect (base.first > 0.1f, "the song item is audible at unity");
+
+            const auto quiet = levels ([] (Engine& e) { e.trackParams (0).volume.store (0.5f); });
+            expectWithinAbsoluteError (quiet.first, base.first * 0.5f, 0.02f);
+
+            const auto left = levels ([] (Engine& e) { e.trackParams (0).pan.store (-1.0f); });
+            expect (left.first > 0.1f && left.second < 1e-3f, "pan hard left silences the right side");
+            const auto right = levels ([] (Engine& e) { e.trackParams (0).pan.store (1.0f); });
+            expect (right.second > 0.1f && right.first < 1e-3f, "pan hard right silences the left side");
+
+            const auto muted = levels ([] (Engine& e) { e.trackParams (0).mute.store (true); });
+            expectWithinAbsoluteError (muted.first, 0.0f, 1e-3f);
+            expectWithinAbsoluteError (muted.second, 0.0f, 1e-3f);
+
+            const auto otherSolo = levels ([] (Engine& e) { e.trackParams (1).solo.store (true); });
+            expectWithinAbsoluteError (otherSolo.first, 0.0f, 1e-3f);
+            const auto ownSolo = levels ([] (Engine& e) { e.trackParams (0).solo.store (true); });
+            expectWithinAbsoluteError (ownSolo.first, base.first, 0.02f);
+        }
+
         beginTest ("the model reports loop and scene lengths and its beat for the view");
         {
             Rig r;

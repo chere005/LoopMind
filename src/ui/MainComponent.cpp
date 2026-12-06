@@ -122,6 +122,11 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     grid.onProjectEdited = [this] { mixerEdited = true; };
+    songView.onEditTrackFx = [this] (int track) { showMixer (track); };
+    songView.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
+    songView.onRemoveLastTrack = [this] { grid.removeLastTrack(); };
+    songView.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
+    songView.onProjectEdited = [this] { mixerEdited = true; };
     grid.onLoopDragBegin = [this] (const juce::Image& i) { loopDragBegin (i); };
     grid.onLoopDragMove = [this] (const juce::var& w, juce::Point<int> p) { return loopDragMove (w, p); };
     grid.onLoopDragEnd = [this] (const juce::var& w, juce::Point<int> p, bool d) { loopDragEnd (w, p, d); };
@@ -344,6 +349,7 @@ void MainComponent::updateChannelNames()
         activeInputs = d->getActiveInputChannels();
     }
     grid.setChannelNames (ins, outs, activeInputs);
+    songView.setChannelNames (ins, outs, activeInputs);
     deviceInputNames = ins;
     deviceActiveInputs = activeInputs;
     // tracks not in use yet follow the remembered input on this device (a duplicate
@@ -1318,6 +1324,7 @@ void MainComponent::prepareSnapshotDemo()
     juce::BigInteger demoInputs;
     demoInputs.setRange (0, 2, true);
     grid.setChannelNames ({ "Guitar Hi-Z", "Room Mic" }, { "Left", "Right" }, demoInputs);
+    songView.setChannelNames ({ "Guitar Hi-Z", "Room Mic" }, { "Left", "Right" }, demoInputs);
 
     auto wah = defaultFxSlot (FxType::Wah);
     const auto delay = defaultFxSlot (FxType::Delay);

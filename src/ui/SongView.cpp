@@ -67,6 +67,20 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     stopAtEnd.onClick = [this] { engine.song().setStopAtEnd (stopAtEnd.getToggleState()); };
     engine.song().setStopAtEnd (true);
 
+    headerHost.setInterceptsMouseClicks (false, true);
+    addAndMakeVisible (headerHost);
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        auto h = std::make_unique<TrackHeader> (engine, project, t);
+        h->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
+        h->onEditFx = [this, t] { if (onEditTrackFx) onEditTrackFx (t); };
+        h->onDuplicate = [this, t] { if (onDuplicateTrack) onDuplicateTrack (t); };
+        h->onRemoveLast = [this] { if (onRemoveLastTrack) onRemoveLastTrack(); };
+        h->onInputChosen = [this] (int channel, bool stereo) { if (onTrackInputChosen) onTrackInputChosen (channel, stereo); };
+        headerHost.addChildComponent (*h);
+        headers[(size_t) t] = std::move (h);
+    }
+
     hbar.setAutoHide (false);
     vbar.setAutoHide (false);
     hbar.addListener (this);
@@ -159,6 +173,27 @@ void SongView::updateScrollBars()
     const auto content = numTracks() * laneHeight;
     vbar.setRangeLimits (0.0, (double) std::max (content, laneArea.getHeight()));
     vbar.setCurrentRange ((double) scrollY, (double) laneArea.getHeight(), juce::dontSendNotification);
+    layoutTrackHeaders();
+}
+
+void SongView::setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
+                                const juce::BigInteger& activeInputs)
+{
+    for (auto& h : headers)
+        h->setChannelNames (inputs, outputs, activeInputs);
+}
+
+void SongView::layoutTrackHeaders()
+{
+    const auto n = std::min (numTracks(), (int) kMaxTracks);
+    headerHost.setBounds (nameArea);
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        headers[(size_t) t]->setVisible (t < n);
+        if (t < n)
+            headers[(size_t) t]->setBounds (0, t * laneHeight - scrollY, kNameWidth - 1, laneHeight);
+    }
+    shownTracks = n;
 }
 
 void SongView::scrollBarMoved (juce::ScrollBar* bar, double start)
@@ -166,7 +201,10 @@ void SongView::scrollBarMoved (juce::ScrollBar* bar, double start)
     if (bar == &hbar)
         viewStart = std::max<int64_t> (0, (int64_t) start);
     else
+    {
         scrollY = (int) start;
+        layoutTrackHeaders();
+    }
     repaint();
 }
 
@@ -262,6 +300,8 @@ void SongView::resized()
         pps = (double) laneArea.getWidth() / (6.0 * (double) song.barSamples());
     }
     updateScrollBars();
+    for (int t = 0; t < shownTracks; ++t)
+        headers[(size_t) t]->refresh();
 }
 
 //==============================================================================
@@ -414,12 +454,6 @@ void SongView::paintTrackColumn (juce::Graphics& g)
     for (int t = 0; t < numTracks(); ++t)
     {
         const auto y = laneTopOf (t);
-        const auto c = Palette::track (t);
-        g.setColour (c);
-        g.fillRect (nameArea.getX() + 1, y + 6, 4, laneHeight - 12);
-        g.setColour (Palette::text);
-        g.setFont (uiFont (Type::small, true));
-        drawFitted (g, trackName (t), nameArea.getX() + 14, y + 4, kNameWidth - 22, laneHeight - 8, juce::Justification::centredLeft, 2);
         g.setColour (Palette::line);
         g.drawHorizontalLine (y + laneHeight - 1, (float) nameArea.getX(), (float) nameArea.getRight());
     }
@@ -619,6 +653,14 @@ int SongView::edgeScroll (int x) const noexcept
 void SongView::timerCallback()
 {
     engine.song().collectGarbage();
+    if (numTracks() != shownTracks)
+        resized();
+    if (++headerTick >= 3)
+    {
+        headerTick = 0;
+        for (int t = 0; t < shownTracks; ++t)
+            headers[(size_t) t]->refresh();
+    }
     // autoscroll while an item or a dropped loop is held near the left / right edge
     if (drag.moved && drag.part != Part::None && ! drag.scrub)
     {
@@ -696,6 +738,8 @@ void SongView::togglePlay()
 
 void SongView::songChanged()
 {
+    for (int t = 0; t < shownTracks; ++t)
+        headers[(size_t) t]->refresh();
     std::erase_if (selected, [this] (int id) { return song.find (id) == nullptr; });
     for (auto it = peakCache.begin(); it != peakCache.end();)
         it = it->second.take.expired() ? peakCache.erase (it) : std::next (it);

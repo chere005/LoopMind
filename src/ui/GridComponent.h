@@ -46,6 +46,8 @@ public:
     std::function<void (const juce::Image&)> onLoopDragBegin;
     std::function<bool (const juce::var& what, juce::Point<int> screenPos)> onLoopDragMove;
     std::function<void (const juce::var& what, juce::Point<int> screenPos, bool drop)> onLoopDragEnd;
+    /** "-Track": removes the last track when it is empty (else reports an error). */
+    void removeLastTrack() { removeTrack.triggerClick(); }
     std::function<void (int)> onEditTrackFx;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (int channel, bool stereo)> onTrackInputChosen;

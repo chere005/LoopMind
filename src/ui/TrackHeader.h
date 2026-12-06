@@ -9,13 +9,14 @@
 namespace lm
 {
 /** Track header column: name, what it plays (input or instrument, effects on), MON, M, S, a
-    "more" button and the volume. The more button and a right-click hold the rest: Edit FX,
+    "more" button, the volume and the pan. The more button and a right-click hold the rest: Edit FX,
     Replay FX, the input and output, duplicate, instruments, remove. Writes straight to the
     engine's TrackParams atomics. */
 class TrackHeader : public juce::Component
 {
 public:
     TrackHeader (Engine& e, ProjectInfo& info, int trackIndex);
+    ~TrackHeader() override;
 
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
                           const juce::BigInteger& activeInputs);
@@ -59,5 +60,9 @@ private:
     juce::TextButton monitor { "MON" }, mute { "M" }, solo { "S" };
     MenuButton more;
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
+    juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
+    juce::String summaryText;
+    bool compact = false;
+    void updateNameTooltip();
 };
 } // namespace lm

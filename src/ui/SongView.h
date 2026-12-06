@@ -4,8 +4,10 @@
 #include "../model/Project.h"
 #include "../model/SongLayout.h"
 #include "../model/SongModel.h"
+#include "TrackHeader.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <array>
 #include <functional>
 #include <map>
 #include <memory>
@@ -27,6 +29,15 @@ public:
 
     /** Double-click / "Edit..." on an item. */
     std::function<void (int itemId)> onEditItem;
+
+    /** The track headers' hooks (same as the LOOPER grid's). */
+    std::function<void()> onProjectEdited;
+    std::function<void (int track)> onEditTrackFx;
+    std::function<void (int track)> onDuplicateTrack;
+    std::function<void()> onRemoveLastTrack;
+    std::function<void (int channel, bool stereo)> onTrackInputChosen;
+    void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
+                          const juce::BigInteger& activeInputs);
 
     /** The song changed (any edit, undo, load): prune the selection and repaint. */
     void songChanged();
@@ -94,6 +105,7 @@ private:
     void scrollTo (int64_t start);
     void followPlayhead (int64_t pos);
     void layoutHeader (juce::Rectangle<int> inner);
+    void layoutTrackHeaders();
 
     // painting
     void paintRuler (juce::Graphics&);
@@ -138,11 +150,14 @@ private:
     juce::TextButton play { "Play" }, start { "Start" }, snapBar { "Bar" }, snapBeat { "Beat" }, snapOff { "Off" },
         zoomOut { "-" }, zoomIn { "+" }, stopAtEnd { "Stop at end" };
     juce::ScrollBar hbar { false }, vbar { true };
+    juce::Component headerHost;   // clipped to the name column; the headers scroll inside it
+    std::array<std::unique_ptr<TrackHeader>, kMaxTracks> headers;
+    int shownTracks = 0, headerTick = 0;
 
     // layout (set by resized)
     juce::Rectangle<int> panel, laneArea, rulerArea, nameArea, readoutArea, snapLabelArea;
     int timeLeft = 0, timeRight = 0, laneHeight = 64, scrollY = 0, headerHeight = 38;
-    static constexpr int kRulerHeight = 24, kNameWidth = 140, kMinLane = 56, kBar = 12;
+    static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 78, kBar = 12;
 
     // view
     double pps = 0.0;           // pixels per sample

@@ -26,6 +26,39 @@ void addComboItems (juce::PopupMenu& menu, juce::ComboBox& combo, int base)
             menu.addItem (base + item.itemID, item.text, item.isEnabled, item.itemID == combo.getSelectedId());
     }
 }
+
+/** A pan knob: a ring, an arc from the centre to the value and a pointer. */
+struct PanKnobLookAndFeel : juce::LookAndFeel_V4
+{
+    void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float startAngle, float endAngle,
+                           juce::Slider& slider) override
+    {
+        const auto bounds = juce::Rectangle<int> (x, y, w, h).toFloat().reduced (3.0f);
+        const auto radius = std::min (bounds.getWidth(), bounds.getHeight()) * 0.5f;
+        const auto centre = bounds.getCentre();
+        const auto mid = 0.5f * (startAngle + endAngle);
+        const auto angle = startAngle + pos * (endAngle - startAngle);
+        const auto thickness = 2.5f;
+        const auto arcRadius = radius - thickness * 0.5f;
+        juce::Path ring, arc;
+        ring.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f, startAngle, endAngle, true);
+        arc.addCentredArc (centre.x, centre.y, arcRadius, arcRadius, 0.0f, mid, angle, true);
+        g.setColour (Palette::line.brighter (0.2f));
+        g.strokePath (ring, juce::PathStrokeType (thickness));
+        g.setColour (slider.findColour (juce::Slider::rotarySliderFillColourId));
+        g.strokePath (arc, juce::PathStrokeType (thickness));
+        juce::Path pointer;
+        pointer.addRectangle (-1.0f, -radius + 1.0f, 2.0f, radius * 0.5f);
+        g.setColour (Palette::text);
+        g.fillPath (pointer, juce::AffineTransform::rotation (angle).translated (centre));
+    }
+};
+
+PanKnobLookAndFeel& panKnobLookAndFeel()
+{
+    static PanKnobLookAndFeel instance;
+    return instance;
+}
 }
 
 TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
@@ -102,14 +135,34 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     configureTrackVolumeSlider (volume);
     volume.setPopupDisplayEnabled (true, false, nullptr);
     volume.setValue (VolumeLaw::gainToFader (engine.trackParams (track).volume.load()), juce::dontSendNotification);
-    volume.setTooltip ("Volume: 0 dB in the middle, up to +12 dB (double-click for 0 dB). Pan: in the Mixer");
+    volume.setTooltip ("Volume: 0 dB in the middle, up to +12 dB (double-click for 0 dB). Pan: the knob beside it");
     volume.onValueChange = [this] { engine.trackParams (track).volume.store (VolumeLaw::faderToGain (volume.getValue())); };
     addAndMakeVisible (volume);
+
+    pan.setLookAndFeel (&panKnobLookAndFeel());
+    pan.setRange (-100.0, 100.0, 1.0);
+    pan.setDoubleClickReturnValue (true, 0.0);
+    pan.setPopupDisplayEnabled (true, false, nullptr);
+    pan.textFromValueFunction = [] (double v)
+    {
+        const auto n = (int) std::lround (v);
+        return n == 0 ? juce::String ("C") : (n < 0 ? "L " : "R ") + juce::String (std::abs (n));
+    };
+    pan.setTitle ("Pan");
+    pan.setTooltip ("Pan. Double-click to centre.");
+    pan.setValue (engine.trackParams (track).pan.load() * 100.0, juce::dontSendNotification);
+    pan.onValueChange = [this] { engine.trackParams (track).pan.store ((float) (pan.getValue() / 100.0)); };
+    addAndMakeVisible (pan);
 
     for (auto* c : getChildren())
         c->setWantsKeyboardFocus (false);
 
     refresh();
+}
+
+TrackHeader::~TrackHeader()
+{
+    pan.setLookAndFeel (nullptr);
 }
 
 void TrackHeader::styleToggle (juce::TextButton& b, juce::Colour onColour)
@@ -160,7 +213,7 @@ void TrackHeader::showInstrumentPanel()
     if (engine.getTrackInstrument (track) == nullptr)
         return;
     const juce::Component::SafePointer<TrackHeader> safe (this);
-    InstrumentPanel::show (engine, project, track, fxSummary, [safe] { if (safe != nullptr && safe->onEdited) safe->onEdited(); });
+    InstrumentPanel::show (engine, project, track, compact ? static_cast<juce::Component&> (more) : static_cast<juce::Component&> (fxSummary), [safe] { if (safe != nullptr && safe->onEdited) safe->onEdited(); });
 }
 
 void TrackHeader::refreshInputSelection()
@@ -227,6 +280,11 @@ void TrackHeader::refresh()
     else if (input.getText().isNotEmpty())
         summary = input.getText().replace ("  ", " ") + dot + summary;
     fxSummary.setText (summary, juce::dontSendNotification);
+    if (summaryText != summary)
+    {
+        summaryText = summary;
+        updateNameTooltip();
+    }
     fxSummary.setColour (juce::Label::textColourId, engine.getTrackInstrument (track) != nullptr ? Palette::text : Palette::textDim);
 
     if (name.getText() != project.trackNames[(size_t) track] && ! name.isBeingEdited())
@@ -247,7 +305,16 @@ void TrackHeader::refresh()
         ! volume.isMouseButtonDown() && std::abs (volume.getValue() - position) > 1.0e-4)
         volume.setValue (position, juce::dontSendNotification);
 
+    if (const auto position = (double) tp.pan.load() * 100.0;
+        ! pan.isMouseButtonDown() && std::abs (pan.getValue() - position) > 0.5)
+        pan.setValue (position, juce::dontSendNotification);
+
     repaint();
+}
+
+void TrackHeader::updateNameTooltip()
+{
+    name.setTooltip (compact ? "Double-click to rename. " + summaryText : juce::String ("Double-click to rename"));
 }
 
 void TrackHeader::paint (juce::Graphics& g)
@@ -273,7 +340,7 @@ void TrackHeader::mouseDown (const juce::MouseEvent& e)
     if (! e.mods.isPopupMenu())
     {
         // the summary line: the instrument's sound and knobs, or the track's FX in the Mixer
-        if (fxSummary.getBounds().contains (e.getPosition()))
+        if (fxSummary.isVisible() && fxSummary.getBounds().contains (e.getPosition()))
         {
             if (engine.getTrackInstrument (track) != nullptr)
                 showInstrumentPanel();
@@ -389,12 +456,27 @@ void TrackHeader::trackMenuChosen (int result, int last)
 void TrackHeader::resized()
 {
     auto r = getLocalBounds().reduced (11, 5);
-    name.setBounds (r.removeFromTop (24));
-    fxSummary.setBounds (r.removeFromTop (16));
-    r.removeFromTop (3);
+    const bool wasCompact = compact;
+    compact = getHeight() < 100;
+    if (wasCompact != compact)
+        updateNameTooltip();
+    fxSummary.setVisible (! compact);
+
+    if (compact)
+    {
+        name.setBounds (r.removeFromTop (18));
+        fxSummary.setBounds ({});
+        r.removeFromTop (2);
+    }
+    else
+    {
+        name.setBounds (r.removeFromTop (24));
+        fxSummary.setBounds (r.removeFromTop (16));
+        r.removeFromTop (3);
+    }
 
     // the essentials, big enough to hit: MON, M, S and the menu
-    auto buttons = r.removeFromTop (juce::jmin (28, r.getHeight() - 16));
+    auto buttons = r.removeFromTop (juce::jmin (compact ? 22 : 28, r.getHeight() - (compact ? 0 : 16)));
     const auto unit = buttons.getWidth() / 10;
     monitor.setBounds (buttons.removeFromLeft (unit * 3).reduced (1, 0));
     mute.setBounds (buttons.removeFromLeft (unit * 2).reduced (1, 0));
@@ -402,7 +484,10 @@ void TrackHeader::resized()
     buttons.removeFromLeft (unit / 2);
     more.setBounds (buttons.reduced (1, 0));
 
-    r.removeFromTop (3);
-    volume.setBounds (r.removeFromTop (juce::jmin (24, r.getHeight())));
+    r.removeFromTop (compact ? 2 : 3);
+    auto row = r.removeFromTop (juce::jmin (24, r.getHeight()));
+    pan.setBounds (row.removeFromRight (24).withSizeKeepingCentre (24, juce::jmin (24, row.getHeight())));
+    row.removeFromRight (4);
+    volume.setBounds (row);
 }
 } // namespace lm
