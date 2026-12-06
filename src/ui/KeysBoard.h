@@ -17,7 +17,7 @@ juce::String describeKeyControl (const Engine&, const ProjectInfo&, int control,
     Oxygen-49-style, MiniLab-37-style or generic panel; original drawings). Every control
     shows its assignment and live value; pads flash on hits and show their sound. Click a
     control to re-assign it or learn it from the hardware. */
-class KeysDiagram : public juce::Component, private juce::Timer
+class KeysDiagram : public juce::Component, public juce::TooltipClient, private juce::Timer
 {
 public:
     KeysDiagram (Engine&, ProjectInfo&);
@@ -25,6 +25,7 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void visibilityChanged() override;
+    juce::String getTooltip() override;
 
     /** Which connected keyboard (KeyboardHub profile) to show. */
     void setProfile (int profile);
@@ -38,6 +39,9 @@ private:
     void layout();
     void showControlMenu (int control);
     void showPadsMenu();
+    struct Caption { juce::Rectangle<float> area; juce::Font font; int maxLines; };
+    Caption captionOf (int control, float unit) const;
+    void planCaptions (float unit);
     void paintControl (juce::Graphics&, int control, double now, float unit);
     void paintKeyboard (juce::Graphics&, double now, float unit);
 
@@ -53,6 +57,7 @@ private:
     std::array<double, kMaxKeyControls> controlFlash {};
     uint32_t lastNoteHits = 0;
     double noteFlash = 0.0;
+    std::array<bool, 4> captionShown {};   // by caption class: knobs, faders, fader buttons, buttons
     int padBankShown = 0;   // the hardware pad bank last played (pads 1-8 / 9-16)
 };
 

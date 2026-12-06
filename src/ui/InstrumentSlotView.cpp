@@ -19,10 +19,10 @@ juce::String trackName (const ProjectInfo& project, int track)
 
 InstrumentSlotView::InstrumentSlotView (Engine& e, ProjectInfo& p, Style s) : engine (e), project (p), style (s)
 {
-    heading.setFont (uiFont (style == Style::Keys ? 17.0f : 15.0f, true));
+    heading.setFont (uiFont (style == Style::Keys ? Type::label : Type::body, true));
     heading.setInterceptsMouseClicks (false, false);
     addAndMakeVisible (heading);
-    status.setFont (uiFont (12.0f));
+    status.setFont (uiFont (Type::caption));
     status.setColour (juce::Label::textColourId, Palette::textQuiet);
     status.setInterceptsMouseClicks (false, false);
     addChildComponent (status);
@@ -135,7 +135,7 @@ InstrumentSlotView::InstrumentSlotView (Engine& e, ProjectInfo& p, Style s) : en
         addChildComponent (knob);
         auto& name = knobNames[(size_t) i];
         name.setJustificationType (juce::Justification::centred);
-        name.setFont (uiFont (12.0f));
+        name.setFont (uiFont (Type::caption));
         name.setColour (juce::Label::textColourId, Palette::textDim);
         name.setInterceptsMouseClicks (false, false);
         addChildComponent (name);

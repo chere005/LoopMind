@@ -378,16 +378,21 @@ void GridComponent::paint (juce::Graphics& g)
             const auto info = text.removeFromBottom (text.getHeight() * 2 / 5);
             const auto length = ts.sceneLength[(size_t) s].load();
             const auto sr = engine.getSampleRate();
-            g.setFont (uiFont (11.0f));
+            g.setFont (uiFont (Type::caption));
             g.setColour (active ? Palette::background.withAlpha (0.8f) : Palette::textDim);
-            g.drawFittedText (length > 0 && sr > 0 ? juce::String ((double) length / sr, 2) + " s" + juce::String::fromUTF8 (" \xc2\xb7 ")
-                                                         + juce::String (juce::roundToInt (ts.sceneBpm[(size_t) s].load())) + " BPM"
-                                                   : juce::String ("free"),
-                              info, juce::Justification::centredLeft, 1);
+            juce::String loop ("free");
+            if (length > 0 && sr > 0)
+            {
+                loop = juce::String ((double) length / sr, 2) + " s";
+                const auto withTempo = loop + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (juce::roundToInt (ts.sceneBpm[(size_t) s].load())) + " BPM";
+                if (juce::GlyphArrangement::getStringWidth (uiFont (Type::caption), withTempo) <= (float) info.getWidth())
+                    loop = withTempo;   // a narrow tile keeps the length: the tempo is in the transport bar
+            }
+            drawFitted (g, loop, info, juce::Justification::centredLeft, 1);
             g.setColour (active ? Palette::background : Palette::textDim);
         }
-        g.setFont (uiFont (14.0f, active));
-        g.drawFittedText (project.sceneNames[(size_t) s], text, juce::Justification::centredLeft, 1);
+        g.setFont (uiFont (Type::body, active));
+        drawFitted (g, project.sceneNames[(size_t) s], text, juce::Justification::centredLeft, 1);
     }
 
     for (int t = 0; t < numTracks; ++t)
@@ -433,16 +438,15 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
     if (empty)
     {
         g.setColour (Palette::textQuiet);
-        g.setFont (monoFont (20.0f));
+        g.setFont (uiFont (Type::title));
         g.drawText ("+", contents, juce::Justification::centred);
     }
     else
     {
         auto status = contents.removeFromTop (21.0f);
         g.setColour (colour.brighter (0.15f));
-        g.setFont (uiFont (15.0f, true));
-        g.drawFittedText (stateLabel (state, pending, st, muted, ts.mutePending[(size_t) t].load()), status.toNearestInt(),
-                          juce::Justification::centredLeft, 1);
+        g.setFont (uiFont (Type::body, true));
+        drawFitted (g, stateLabel (state, pending, st, muted, ts.mutePending[(size_t) t].load()), status.toNearestInt(), juce::Justification::centredLeft, 1);
 
         auto details = contents.removeFromBottom (32.0f);
         const auto ring = details.removeFromRight (20.0f).withSizeKeepingCentre (16.0f, 16.0f);
@@ -486,19 +490,18 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
         const auto layers = st.layerCount.load();
         if (layers > 0)
         {
-            g.setFont (uiFont (11.0f));
-            g.drawFittedText (juce::String (layers) + (layers == 1 ? " layer" : " layers"),
-                              details.removeFromTop (14.0f).toNearestInt(), juce::Justification::centredLeft, 1);
+            g.setFont (uiFont (Type::small));
+            drawFitted (g, juce::String (layers) + (layers == 1 ? " layer" : " layers"), details.removeFromTop (14.0f).toNearestInt(), juce::Justification::centredLeft, 1);
         }
-        g.setFont (monoFont (12.0f));
-        g.drawFittedText (length, details.toNearestInt(), juce::Justification::centredLeft, 1);
+        g.setFont (monoFont (Type::small));
+        drawFitted (g, length, details.toNearestInt(), juce::Justification::centredLeft, 1);
 
         const auto& name = project.clipNames[(size_t) t][(size_t) s];
         if (name.isNotEmpty())
         {
             g.setColour (Palette::text);
-            g.setFont (uiFont (13.0f, true));
-            g.drawFittedText (name, contents.removeFromTop (18.0f).toNearestInt(), juce::Justification::centredLeft, 1);
+            g.setFont (uiFont (Type::small, true));
+            drawFitted (g, name, contents.removeFromTop (18.0f).toNearestInt(), juce::Justification::centredLeft, 1);
         }
         if (len > 0 && state != ClipState::Recording)
         {

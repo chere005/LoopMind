@@ -38,7 +38,7 @@ void styleSlider (juce::Slider& s)
 void styleLabel (juce::Label& l)
 {
     l.setEditable (false, true, false);
-    l.setFont (monoFont (14.0f));
+    l.setFont (monoFont (Type::body));
     l.setJustificationType (juce::Justification::centred);
     l.setColour (juce::Label::backgroundColourId, Palette::panelLight);
     l.setColour (juce::Label::outlineColourId, Palette::line);
@@ -622,10 +622,10 @@ void StemEditor::paint (juce::Graphics& g)
     if (it == nullptr)
     {
         g.setColour (Palette::textDim);
-        g.setFont (uiFont (16.0f, true));
-        g.drawFittedText ("Double-click an item in SONG to edit it", panel.reduced (30, 40), juce::Justification::centred, 2);
+        g.setFont (uiFont (Type::label, true));
+        drawFitted (g, "Double-click an item in SONG to edit it", panel.reduced (30, 40), juce::Justification::centred, 2);
         g.setColour (Palette::textQuiet);
-        g.setFont (uiFont (13.0f, true));
+        g.setFont (uiFont (Type::small, true));
         g.drawText ("EDIT", panel.getX() + 14, panel.getY() + 10, 80, 24, juce::Justification::centredLeft, false);
         return;
     }
@@ -638,20 +638,20 @@ void StemEditor::paint (juce::Graphics& g)
     const auto name = SongNames::item (project, *it);
     const auto trackLine = juce::String ("Track ") + juce::String (it->track + 1)
                            + (SongNames::track (project, it->track) != name ? juce::String::fromUTF8 (" \xc2\xb7 ") + SongNames::track (project, it->track) : juce::String());
-    g.setFont (uiFont (18.0f, true));
+    g.setFont (uiFont (Type::label, true));
     const auto nameW = std::min (title.getWidth(), juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), name) + 10);
     g.setColour (Palette::text);
     g.drawText (name, title.removeFromLeft (nameW), juce::Justification::centredLeft, true);
     if (title.getWidth() > 40)
     {
         g.setColour (Palette::textDim);
-        g.setFont (uiFont (13.0f));
+        g.setFont (uiFont (Type::small));
         g.drawText (trackLine, title, juce::Justification::centredLeft, true);
     }
     const auto ids = trackItems();
     const auto index = (int) (std::find (ids.begin(), ids.end(), item) - ids.begin());
     g.setColour (Palette::textDim);
-    g.setFont (uiFont (13.0f, true));
+    g.setFont (uiFont (Type::small, true));
     g.drawText ("Item " + juce::String (index + 1) + " of " + juce::String ((int) ids.size()), counterArea, juce::Justification::centredRight, false);
 
     // control captions and the seconds beside Start / Length
@@ -660,13 +660,13 @@ void StemEditor::paint (juce::Graphics& g)
         if (p.text.isNotEmpty())
         {
             g.setColour (Palette::textDim);
-            g.setFont (uiFont (13.0f, true));
+            g.setFont (uiFont (Type::small, true));
             g.drawText (p.text, p.caption, juce::Justification::centredLeft, false);
         }
         if (p.kind != 0)
         {
             g.setColour (Palette::textQuiet);
-            g.setFont (monoFont (12.0f));
+            g.setFont (monoFont (Type::caption));
             g.drawText (secondsText (p.kind == 1 ? it->start : it->length), p.trail, juce::Justification::centredLeft, false);
         }
     }

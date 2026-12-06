@@ -63,7 +63,7 @@ void addPresetItems (juce::ComboBox& combo, int firstId)
 
 InstrumentPanel::InstrumentPanel (Engine& e, ProjectInfo& info, int t) : engine (e), project (info), track (t)
 {
-    title.setFont (uiFont (17.0f, true));
+    title.setFont (uiFont (Type::label, true));
     title.setColour (juce::Label::textColourId, Palette::track (track));
     addAndMakeVisible (title);
 
@@ -77,7 +77,7 @@ InstrumentPanel::InstrumentPanel (Engine& e, ProjectInfo& info, int t) : engine 
 
     midiLabel.setText ("Played by", juce::dontSendNotification);
     midiLabel.setColour (juce::Label::textColourId, Palette::textDim);
-    midiLabel.setFont (uiFont (13.0f));
+    midiLabel.setFont (uiFont (Type::small));
     addAndMakeVisible (midiLabel);
     midiIn.setTooltip ("All keyboards: the keyboard plays the selected instrument track (and keeps playing it "
                        "while an audio track is selected). A specific keyboard always plays this track.");
@@ -109,12 +109,12 @@ InstrumentPanel::InstrumentPanel (Engine& e, ProjectInfo& info, int t) : engine 
         addAndMakeVisible (knob);
         auto& name = knobNames[(size_t) i];
         name.setJustificationType (juce::Justification::centred);
-        name.setFont (uiFont (13.0f));
+        name.setFont (uiFont (Type::small));
         name.setColour (juce::Label::textColourId, Palette::textDim);
         addAndMakeVisible (name);
     }
 
-    hint.setFont (uiFont (12.0f));
+    hint.setFont (uiFont (Type::caption));
     hint.setColour (juce::Label::textColourId, Palette::textQuiet);
     hint.setText ("Knobs K1-K5 of the keyboard follow these. Sustain pedal, pitch bend and mod wheel work.",
                   juce::dontSendNotification);

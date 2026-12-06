@@ -39,7 +39,7 @@ float linearGain (double db) noexcept
     return juce::Decibels::decibelsToGain ((float) db, silenceDb);
 }
 
-void configureLabel (juce::Label& label, float height = 12.0f, bool strong = false)
+void configureLabel (juce::Label& label, float height = Type::caption, bool strong = false)
 {
     label.setFont (uiFont (height, strong));
     label.setColour (juce::Label::textColourId, strong ? Palette::text : Palette::textDim);
@@ -147,9 +147,9 @@ public:
         : owner (panel), kind (type), index (position)
     {
         configureLabel (category);
-        configureLabel (name, 17.0f, true);
+        configureLabel (name, Type::label, true);
         for (auto* label : { &inputLabel, &trimLabel, &routeLabel, &sendLabel, &sendLevelLabel, &panLabel, &volumeLabel })
-            configureLabel (*label, 11.0f);
+            configureLabel (*label, Type::caption);
         addAndMakeVisible (category);
         addAndMakeVisible (name);
 
@@ -594,10 +594,10 @@ public:
     explicit StreamStrip (MixerPanel& panel) : owner (panel)
     {
         configureLabel (category);
-        configureLabel (name, 17.0f, true);
+        configureLabel (name, Type::label, true);
         for (auto* label : { &fromLabel, &toLabel, &volumeLabel })
-            configureLabel (*label, 11.0f);
-        configureLabel (hint, 11.0f);
+            configureLabel (*label, Type::caption);
+        configureLabel (hint, Type::caption);
         hint.setJustificationType (juce::Justification::topLeft);
         hint.setColour (juce::Label::textColourId, Palette::textQuiet);
         category.setText ("STREAM OUT", quiet);
@@ -735,7 +735,7 @@ class MixerPanel::FxRow final : public juce::Component
 public:
     FxRow (MixerPanel& panel, int position) : owner (panel), index (position)
     {
-        configureLabel (effectName, 15.0f, true);
+        configureLabel (effectName, Type::body, true);
         configureLabel (mixLabel);
         addAndMakeVisible (effectName);
         addAndMakeVisible (mixLabel);
@@ -1231,18 +1231,18 @@ private:
 MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager& devices)
     : engine (eng), project (info), deviceManager (devices)
 {
-    configureLabel (title, 26.0f, true);
-    configureLabel (routeMessage, 13.0f);
+    configureLabel (title, Type::title, true);
+    configureLabel (routeMessage, Type::small);
     routeMessage.setColour (juce::Label::textColourId, Palette::overdubbing);
     routeMessage.setJustificationType (juce::Justification::centredRight);
-    configureLabel (inputDevice, 15.0f);
-    configureLabel (inputCount, 14.0f, true);
+    configureLabel (inputDevice, Type::body);
+    configureLabel (inputCount, Type::body, true);
     inputCount.setJustificationType (juce::Justification::centredRight);
-    configureLabel (fxTitle, 18.0f, true);
-    configureLabel (fxTarget, 13.0f);
-    configureLabel (fxEmpty, 13.0f);
-    configureLabel (sceneLabel, 13.0f);
-    configureLabel (captureNote, 12.0f);
+    configureLabel (fxTitle, Type::label, true);
+    configureLabel (fxTarget, Type::small);
+    configureLabel (fxEmpty, Type::small);
+    configureLabel (sceneLabel, Type::small);
+    configureLabel (captureNote, Type::caption);
     fxEmpty.setInterceptsMouseClicks (false, false);
 
     stripViewport.setViewedComponent (&stripBank, false);

@@ -305,7 +305,7 @@ void StemWave::paintRuler (juce::Graphics& g)
     int step = 1;
     while ((double) step * barPx < 46.0 && step < 4096)
         step *= 2;
-    g.setFont (monoFont (11.0f));
+    g.setFont (monoFont (Type::caption));
     for (auto b = std::max<int64_t> (0, viewStart / bar); b <= (viewStart + viewSamples()) / bar + 1; ++b)
     {
         const auto x = (float) xOf (b * bar);
@@ -340,21 +340,23 @@ void StemWave::paintScale (juce::Graphics& g)
     const auto* it = song.find (item);
     if (it == nullptr)
         return;
-    g.setFont (monoFont (10.0f));
+    g.setFont (monoFont (Type::caption));
     auto lastLabel = -100.0f;
     for (const auto db : { 12.0f, 6.0f, 0.0f, -6.0f, -12.0f, -24.0f, -48.0f })
     {
         const auto y = dbToY (db);
-        if (y - lastLabel < 13.0f && db != 0.0f)
-            continue;   // too close to the one above: skip (0 dB always shows)
+        if (db != 0.0f && (y - lastLabel < 14.0f || std::abs (y - dbToY (0.0f)) < 14.0f))
+            continue;   // too close to the one above or to 0 dB: skip (0 dB always shows)
         lastLabel = y;
         g.setColour (db == 0.0f ? Palette::text.withAlpha (0.8f) : Palette::textQuiet);
         g.fillRect ((float) kGutter - 6.0f, y, 5.0f, 1.0f);
         g.drawText (db > 0.0f ? "+" + juce::String ((int) db) : juce::String ((int) db),
                     juce::Rectangle<float> (2.0f, y - 6.0f, (float) kGutter - 10.0f, 12.0f), juce::Justification::centredRight, false);
     }
+    if ((float) gutter.getBottom() - 14.0f < lastLabel + 14.0f)
+        return;   // no room under the last number: the numbers say what the scale is
     g.setColour (Palette::textQuiet);
-    g.setFont (uiFont (10.0f, true));
+    g.setFont (uiFont (Type::caption, true));
     g.drawText ("dB", juce::Rectangle<float> (2.0f, (float) gutter.getBottom() - 14.0f, (float) kGutter - 10.0f, 12.0f), juce::Justification::centredRight, false);
 }
 
@@ -505,7 +507,7 @@ void StemWave::paintEnvelope (juce::Graphics& g, const SongItem& it)
     }
 
     // flags
-    g.setFont (uiFont (10.0f, true));
+    g.setFont (uiFont (Type::caption, true));
     auto tagX = std::max (x0, (float) timeLeft) + 22.0f;
     for (const auto& [on, label, colour] : { std::tuple<bool, const char*, juce::Colour> { it.reverse, "REVERSED", Palette::overdubbing },
                                              { it.muted, "MUTED", Palette::muted } })
@@ -523,7 +525,7 @@ void StemWave::paintEnvelope (juce::Graphics& g, const SongItem& it)
     // the readout of what is being dragged (or the gain line under the mouse)
     if (const auto text = readoutText(); text.isNotEmpty())
     {
-        g.setFont (uiFont (13.0f, true));
+        g.setFont (uiFont (Type::small, true));
         const auto tw = (float) juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), text) + 16.0f;
         auto bx = std::clamp ((float) mousePos.x - tw * 0.5f, (float) timeLeft + 2.0f, (float) timeRight - tw - 2.0f);
         auto by = (float) mousePos.y - 30.0f;

@@ -22,7 +22,7 @@ public:
         mark = juce::Drawable::createFromImageData (LoopMindAssets::logo_svg, LoopMindAssets::logo_svgSize);
         licenses.setMultiLine (true);
         licenses.setReadOnly (true);
-        licenses.setFont (uiFont (15.0f));
+        licenses.setFont (uiFont (Type::body));
         licenses.setText (juce::String::fromUTF8 (LoopMindAssets::ThirdPartyNotices_txt,
                                                  LoopMindAssets::ThirdPartyNotices_txtSize), false);
         addAndMakeVisible (licenses);
@@ -45,16 +45,16 @@ public:
             mark->drawWithin (g, heading.removeFromLeft (72).reduced (4).toFloat(), juce::RectanglePlacement::centred, 1.0f);
         heading.removeFromLeft (7);
         g.setColour (Palette::text);
-        g.setFont (uiFont (25.0f, true));
+        g.setFont (uiFont (Type::title, true));
         g.drawText ("LoopMind", heading.removeFromTop (33), juce::Justification::centredLeft);
         g.setColour (Palette::textDim);
-        g.setFont (monoFont (13.0f));
+        g.setFont (monoFont (Type::small));
         g.drawText (JUCE_APPLICATION_VERSION_STRING, heading, juce::Justification::centredLeft);
-        g.setFont (uiFont (13.0f));
+        g.setFont (uiFont (Type::small));
         g.drawText ("Cabinet IRs: AK-SPKRS by Adventure Kid (adventurekid.se), CC BY 4.0",
                     20, 76, getWidth() - 40, 20, juce::Justification::centredLeft);
         g.setColour (Palette::text);
-        g.setFont (uiFont (14.0f, true));
+        g.setFont (uiFont (Type::body, true));
         g.drawText ("Software licenses", 20, 99, getWidth() - 40, 24, juce::Justification::centredLeft);
     }
 
@@ -212,12 +212,12 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     addChildComponent (board);
     addChildComponent (tuner);
     // status messages pop up under the top bar for a few seconds (never a dialog)
-    toast.setFont (uiFont (17.0f, true));
+    toast.setFont (uiFont (Type::label, true));
     toast.setJustificationType (juce::Justification::centred);
     toast.setColour (juce::Label::backgroundColourId, Palette::panelLight);
     toast.setColour (juce::Label::outlineColourId, Palette::overdubbing.withAlpha (0.7f));
     toast.setColour (juce::Label::textColourId, Palette::text);
-    toast.setMinimumHorizontalScale (0.7f);
+    toast.setMinimumHorizontalScale (Type::minimumScale);
     toast.setInterceptsMouseClicks (false, false);
     addChildComponent (toast);
     shownMode = engine.fbv().mode();   // the board mode saved last time; the panes as saved
@@ -1635,7 +1635,7 @@ void MainComponent::resized()
     {
         // small and out of the way: the top-right corner under the transport bar
         auto& badge = updates->badge();
-        const auto width = juce::jlimit (150, 360, juce::GlyphArrangement::getStringWidthInt (uiFont (14.0f),
+        const auto width = juce::jlimit (150, 360, juce::GlyphArrangement::getStringWidthInt (uiFont (Type::body),
                                                                                            badge.getButtonText()) + 28);
         badge.setBounds (getWidth() - width - 12, kTopBarHeight + 4, width, 24);
     }

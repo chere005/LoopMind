@@ -12,13 +12,13 @@ namespace
     void styleSection (juce::Label& l, const juce::String& text)
     {
         l.setText (text, juce::dontSendNotification);
-        l.setFont (uiFont (12.0f, true));
+        l.setFont (uiFont (Type::caption, true));
         l.setColour (juce::Label::textColourId, Palette::textDim);
     }
 
     void styleValue (juce::Label& l)
     {
-        l.setFont (monoFont (14.0f));
+        l.setFont (monoFont (Type::body));
         l.setJustificationType (juce::Justification::centred);
         l.setColour (juce::Label::textColourId, Palette::text);
         l.setColour (juce::Label::backgroundColourId, Palette::panelLight);
@@ -74,10 +74,10 @@ LoopRegionEditor::LoopRegionEditor (Engine& e, ProjectInfo& info, int t, int s)
     : engine (e), project (info), track (t), scene (s)
 {
     title.setText ("Fix loop region", juce::dontSendNotification);
-    title.setFont (uiFont (23.0f, true));
-    subtitle.setFont (uiFont (14.0f));
+    title.setFont (uiFont (Type::title, true));
+    subtitle.setFont (uiFont (Type::body));
     subtitle.setColour (juce::Label::textColourId, Palette::textDim);
-    lengthInfo.setFont (monoFont (13.0f));
+    lengthInfo.setFont (monoFont (Type::small));
     lengthInfo.setJustificationType (juce::Justification::centredRight);
     lengthInfo.setColour (juce::Label::textColourId, Palette::playing);
     styleSection (slipLabel, "SLIP");
@@ -87,13 +87,13 @@ LoopRegionEditor::LoopRegionEditor (Engine& e, ProjectInfo& info, int t, int s)
     endLabel.setText ("End", juce::dontSendNotification);
     for (auto* l : { &startLabel, &endLabel })
     {
-        l->setFont (uiFont (13.0f));
+        l->setFont (uiFont (Type::small));
         l->setJustificationType (juce::Justification::centredRight);
         l->setColour (juce::Label::textColourId, Palette::textDim);
     }
     for (auto* l : { &slipValue, &startValue, &endValue })
         styleValue (*l);
-    trimNote.setFont (uiFont (13.0f));
+    trimNote.setFont (uiFont (Type::small));
     trimNote.setJustificationType (juce::Justification::topLeft);
     trimNote.setMinimumHorizontalScale (1.0f);
 
@@ -593,7 +593,7 @@ void LoopRegionEditor::paintPanel (juce::Graphics& g, juce::Rectangle<float> inn
     g.setColour (Palette::line);
     g.drawRoundedRectangle (panel, 8.0f, 1.0f);
     g.setColour (Palette::textDim);
-    g.setFont (uiFont (12.0f, true));
+    g.setFont (uiFont (Type::caption, true));
     g.drawText (text, panel.reduced (12.0f, 3.0f).removeFromTop (16.0f), juce::Justification::centredLeft);
 }
 
@@ -615,8 +615,8 @@ void LoopRegionEditor::paint (juce::Graphics& g)
         auto footer = getLocalBounds().reduced (16).removeFromBottom (40);
         footer.removeFromRight (300);
         g.setColour (statusColour);
-        g.setFont (uiFont (13.0f));
-        g.drawFittedText (status, footer, juce::Justification::centredLeft, 2);
+        g.setFont (uiFont (Type::small));
+        drawFitted (g, status, footer, juce::Justification::centredLeft, 2);
     }
 }
 
@@ -677,7 +677,7 @@ void LoopRegionEditor::paintLoop (juce::Graphics& g, juce::Rectangle<float> r)
             g.fillRect (toX (b * beat), r.getY(), bar ? 1.5f : 1.0f, r.getHeight());
             if (bar)
             {
-                g.setFont (monoFont (11.0f));
+                g.setFont (monoFont (Type::caption));
                 g.setColour (Palette::textQuiet);
                 g.drawText (juce::String (b / numerator + 1), juce::Rectangle<float> (toX (b * beat) + 3.0f, r.getY(), 30.0f, 14.0f),
                             juce::Justification::centredLeft);
@@ -697,7 +697,7 @@ void LoopRegionEditor::paintLoop (juce::Graphics& g, juce::Rectangle<float> r)
     }
     g.setColour (Palette::overdubbing);
     g.fillRect (toX (seam) - 1.0f, r.getY(), 2.0f, r.getHeight());
-    g.setFont (uiFont (11.0f, true));
+    g.setFont (uiFont (Type::caption, true));
     g.drawText ("seam", juce::Rectangle<float> (toX (seam) + 4.0f, r.getBottom() - 16.0f, 40.0f, 14.0f).getIntersection (r),
                 juce::Justification::centredLeft);
 
@@ -769,7 +769,7 @@ void LoopRegionEditor::paintSeam (juce::Graphics& g, juce::Rectangle<float> r)
     g.setColour (Palette::overdubbing);
     g.fillRect (r.getCentreX() - 0.75f, r.getY(), 1.5f, r.getHeight());
 
-    g.setFont (monoFont (11.0f));
+    g.setFont (monoFont (Type::caption));
     g.setColour (Palette::textQuiet);
     const auto span = msText (window, false);
     g.drawText ("-" + span, r.withHeight (14.0f), juce::Justification::topLeft);

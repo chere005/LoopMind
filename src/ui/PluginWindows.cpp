@@ -13,11 +13,11 @@ constexpr auto quiet = juce::dontSendNotification;
 
 juce::String ellipsis (const char* text) { return juce::String::fromUTF8 (text) + juce::String::fromUTF8 ("\xe2\x80\xa6"); }
 
-void styleLabel (juce::Label& label, juce::Colour colour = Palette::textDim, float size = 13.0f)
+void styleLabel (juce::Label& label, juce::Colour colour = Palette::textDim, float size = Type::small)
 {
     label.setColour (juce::Label::textColourId, colour);
-    label.setFont (juce::FontOptions (size));
-    label.setMinimumHorizontalScale (0.8f);
+    label.setFont (uiFont (size));
+    label.setMinimumHorizontalScale (Type::minimumScale);
 }
 
 /** A list box over a function: rows are plain text lines. */
@@ -33,8 +33,8 @@ struct TextListModel final : juce::ListBoxModel
         if (selected)
             g.fillAll (Palette::accent.withAlpha (0.25f));
         g.setColour (colour ? colour (row) : Palette::text);
-        g.setFont (juce::FontOptions (13.0f));
-        g.drawFittedText (text ? text (row) : juce::String(), 8, 0, width - 12, height, juce::Justification::centredLeft, 1);
+        g.setFont (uiFont (Type::small));
+        drawFitted (g, text ? text (row) : juce::String(), 8, 0, width - 12, height, juce::Justification::centredLeft, 1);
     }
 };
 
@@ -46,7 +46,7 @@ class PluginManagerPanel final : public juce::Component, private juce::Timer
 public:
     explicit PluginManagerPanel (PluginLibrary& lib) : library (lib)
     {
-        styleLabel (title, Palette::text, 18.0f);
+        styleLabel (title, Palette::text, Type::label);
         title.setText ("Plugins", quiet);
         styleLabel (formats);
         formats.setText ("Formats: " + library.formatNames().joinIntoString (", ")
@@ -54,7 +54,7 @@ public:
                            " or hangs is blacklisted instead of taking LoopMind down.", quiet);
         styleLabel (status, Palette::text);
         for (auto* l : { &pluginsHeading, &foldersHeading, &blacklistHeading })
-            styleLabel (*l, Palette::textQuiet, 12.0f);
+            styleLabel (*l, Palette::textQuiet, Type::caption);
         pluginsHeading.setText ("FOUND", quiet);
         foldersHeading.setText ("EXTRA FOLDERS (the standard VST3 folders are always searched)", quiet);
         blacklistHeading.setText ("BLACKLISTED (crashed or hung while loading)", quiet);
@@ -221,9 +221,9 @@ class PluginStripPanel final : public PluginStripView, private juce::Timer
 public:
     PluginStripPanel (PluginHost& h) : host (h)
     {
-        styleLabel (heading, Palette::text, 14.0f);
+        styleLabel (heading, Palette::text, Type::body);
         heading.setText ("Plugins", quiet);
-        styleLabel (empty, Palette::textQuiet, 12.0f);
+        styleLabel (empty, Palette::textQuiet, Type::caption);
         add.onClick = [this] { showAddMenu(); };
         add.setTooltip ("Insert one of your VST3 / AU effects (up to 4 per strip)");
         manage.onClick = [this] { host.showManager(); };
@@ -278,8 +278,8 @@ private:
 
         Row (PluginStripPanel& p, int s) : panel (p), slot (s)
         {
-            styleLabel (name, Palette::text, 13.0f);
-            styleLabel (info, Palette::textQuiet, 12.0f);
+            styleLabel (name, Palette::text, Type::small);
+            styleLabel (info, Palette::textQuiet, Type::caption);
             on.setClickingTogglesState (true);
             on.onClick = [this] { rack().setBypassed (panel.kind, panel.index, slot, ! on.getToggleState()); panel.changed(); };
             on.setTooltip ("Switch the plugin on or off (bypass keeps its latency, so loops stay in time)");

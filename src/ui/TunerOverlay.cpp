@@ -134,7 +134,7 @@ void TunerOverlay::paint (juce::Graphics& g)
     area.reduce (32.0f, 24.0f);
 
     g.setColour (Palette::text);
-    g.setFont (uiFont (24.0f, true));
+    g.setFont (uiFont (Type::title, true));
     g.drawText ("Tuner", area.removeFromTop (34.0f).toNearestInt(), juce::Justification::centred);
 
     const bool hasPitch = pitch > 0.0f;
@@ -146,7 +146,7 @@ void TunerOverlay::paint (juce::Graphics& g)
     const auto noteText = hasPitch ? juce::String (notes[(size_t) (note % 12)]) + juce::String (note / 12 - 1)
                                    : juce::String (juce::CharPointer_UTF8 ("—"));
     g.setColour (hasPitch && inTune ? Palette::playing : Palette::text);
-    g.setFont (monoFont (104.0f));
+    g.setFont (monoFont (Type::displayTunerNote));
     g.drawText (noteText, area.removeFromTop (136.0f).toNearestInt(), juce::Justification::centred);
 
     const auto meter = area.removeFromTop (42.0f).reduced (16.0f, 10.0f);
@@ -166,12 +166,12 @@ void TunerOverlay::paint (juce::Graphics& g)
         g.fillEllipse (x - 7.0f, meter.getCentreY() - 7.0f, 14.0f, 14.0f);
     }
 
-    g.setFont (monoFont (17.0f));
+    g.setFont (monoFont (Type::label));
     g.setColour (Palette::textDim);
     const auto measurement = hasPitch ? juce::String (pitch, 1) + " Hz   " + juce::String (cents, 1) + " cents"
                                       : juce::String ("Play a string");
     g.drawText (measurement, area.removeFromTop (38.0f).toNearestInt(), juce::Justification::centred);
-    g.setFont (uiFont (15.0f));
+    g.setFont (uiFont (Type::body));
     g.drawText ("Live monitoring muted", area.removeFromBottom (32.0f).toNearestInt(), juce::Justification::centred);
     g.drawText ("TAP or Esc to close", area.removeFromBottom (32.0f).toNearestInt(), juce::Justification::centred);
 }

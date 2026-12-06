@@ -88,7 +88,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
         engine.setInputMonitorLevel ((float) inputMonitor.getValue());
         if (onInputMonitorLevelChanged) onInputMonitorLevelChanged ((float) inputMonitor.getValue());
     };
-    inputMonitorLabel.setFont (uiFont (12.0f, true));
+    inputMonitorLabel.setFont (uiFont (Type::caption, true));
     inputMonitorLabel.setColour (juce::Label::textColourId, Palette::textDim);
     inputMonitorLabel.setTooltip (inputMonitor.getTooltip());
 
@@ -98,19 +98,19 @@ TransportBar::TransportBar (Engine& e) : engine (e)
                            "The menu: first loop length, quantize, count-in, recording presets");
     modeButton.onClick = [this] { showRecordingMenu (modeButton); };
 
-    sceneLoop.setFont (uiFont (14.0f, true));
+    sceneLoop.setFont (uiFont (Type::body, true));
     sceneLoop.setJustificationType (juce::Justification::centredLeft);
     sceneLoop.setTooltip ("Each scene has its own loop: its first recording sets the length and tempo; "
                           "later recordings start on the press and close on a loop boundary. Click: the recording menu");
     sceneLoop.addMouseListener (this, false);
 
-    position.setFont (monoFont (23.0f));
+    position.setFont (monoFont (Type::displayClock));
     position.setJustificationType (juce::Justification::centred);
     for (auto* label : { &cpu, &latency, &midi })
     {
-        label->setFont (monoFont (label == &cpu ? 12.0f : 11.0f));
+        label->setFont (monoFont (Type::caption));
         label->setColour (juce::Label::textColourId, Palette::textDim);
-        label->setMinimumHorizontalScale (0.85f);
+        label->setMinimumHorizontalScale (Type::minimumScale);
         label->setBorderSize ({ 0, 2, 0, 2 });
     }
     cpu.setJustificationType (juce::Justification::centredRight);
@@ -442,7 +442,7 @@ void TransportBar::paintOverChildren (juce::Graphics& g)
                           juce::RectanglePlacement::centred, 1.0f);
     g.setColour (Palette::text);
     drawChevron (g, brandBounds.removeFromRight (10.0f));
-    g.setFont (uiFont (17.0f, true));
+    g.setFont (uiFont (Type::label, true));
     g.drawText ("LoopMind", brandBounds.withTrimmedLeft (5.0f), juce::Justification::centredLeft);
 
     const auto icon = play.getBounds().toFloat().withSizeKeepingCentre (12.0f, 12.0f);

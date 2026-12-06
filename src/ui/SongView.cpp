@@ -302,10 +302,10 @@ void SongView::paint (juce::Graphics& g)
     g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
 
     g.setColour (Palette::text);
-    g.setFont (monoFont (15.0f));
+    g.setFont (monoFont (Type::body));
     g.drawText (positionText(), readoutArea, juce::Justification::centredLeft, false);
     g.setColour (Palette::textDim);
-    g.setFont (uiFont (12.0f, true));
+    g.setFont (uiFont (Type::caption, true));
     g.drawText ("Snap", snapLabelArea, juce::Justification::centredLeft, false);
 
     paintRuler (g);
@@ -330,7 +330,7 @@ void SongView::paintRuler (juce::Graphics& g)
         step *= 2;
     const auto first = std::max<int64_t> (0, viewStart / bar);
     const auto last = (viewStart + viewSamples()) / bar + 1;
-    g.setFont (monoFont (11.0f));
+    g.setFont (monoFont (Type::caption));
     for (auto b = first; b <= last; ++b)
     {
         const auto x = (float) xOf (b * bar);
@@ -399,8 +399,8 @@ void SongView::paintLanes (juce::Graphics& g)
     if (song.items().empty() && ghosts.empty())
     {
         g.setColour (Palette::textDim);
-        g.setFont (uiFont (14.0f));
-        g.drawFittedText ("Drag loops or scenes here from the LOOPER", laneArea.reduced (20, 0), juce::Justification::centred, 2);
+        g.setFont (uiFont (Type::body));
+        drawFitted (g, "Drag loops or scenes here from the LOOPER", laneArea.reduced (20, 0), juce::Justification::centred, 2);
     }
     g.restoreState();
 }
@@ -418,8 +418,8 @@ void SongView::paintTrackColumn (juce::Graphics& g)
         g.setColour (c);
         g.fillRect (nameArea.getX() + 1, y + 6, 4, laneHeight - 12);
         g.setColour (Palette::text);
-        g.setFont (uiFont (13.0f, true));
-        g.drawFittedText (trackName (t), nameArea.getX() + 14, y + 4, kNameWidth - 22, laneHeight - 8, juce::Justification::centredLeft, 2, 1.0f);
+        g.setFont (uiFont (Type::small, true));
+        drawFitted (g, trackName (t), nameArea.getX() + 14, y + 4, kNameWidth - 22, laneHeight - 8, juce::Justification::centredLeft, 2);
         g.setColour (Palette::line);
         g.drawHorizontalLine (y + laneHeight - 1, (float) nameArea.getX(), (float) nameArea.getRight());
     }
@@ -530,7 +530,7 @@ void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel)
             g.setColour (Palette::overdubbing.withAlpha (alpha));
             g.fillRoundedRectangle (badge, 3.0f);
             g.setColour (Palette::background);
-            g.setFont (uiFont (10.0f, true));
+            g.setFont (uiFont (Type::caption, true));
             g.drawText ("R", badge, juce::Justification::centred, false);
             text.removeFromRight (18.0f);
         }
@@ -538,7 +538,7 @@ void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel)
     if (text.getWidth() > 12.0f)
     {
         g.setColour (Palette::text.withAlpha (alpha + 0.1f));
-        g.setFont (uiFont (12.0f, true));
+        g.setFont (uiFont (Type::caption, true));
         g.drawText (itemName (item), text, juce::Justification::centredLeft, true);
     }
     // fade handles inside the item, under the name bar
@@ -586,7 +586,7 @@ void SongView::paintGhosts (juce::Graphics& g)
         g.fillPath (dashed);
         if (r.getWidth() > 50.0f)
         {
-            g.setFont (uiFont (12.0f, true));
+            g.setFont (uiFont (Type::caption, true));
             g.drawText (gh.label, r.reduced (6.0f, 0.0f).withHeight ((float) kBandHeight), juce::Justification::centredLeft, true);
         }
     }

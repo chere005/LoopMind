@@ -39,7 +39,7 @@ public:
     SlotEditor (Engine& e, BoardSlot s, std::function<void()> changed)
         : engine (e), slot (s), onChanged (std::move (changed))
     {
-        binding.setFont (uiFont (14.0f));
+        binding.setFont (uiFont (Type::body));
         binding.setJustificationType (juce::Justification::centred);
         addAndMakeVisible (binding);
 
@@ -202,11 +202,11 @@ public:
         addAndMakeVisible (wizardButton);
         addAndMakeVisible (clearButton);
 
-        prompt.setFont (uiFont (27.0f, true));
+        prompt.setFont (uiFont (Type::headline, true));
         prompt.setColour (juce::Label::textColourId, Palette::selected);
         prompt.setJustificationType (juce::Justification::centredLeft);
         addAndMakeVisible (prompt);
-        info.setFont (uiFont (15.0f));
+        info.setFont (uiFont (Type::body));
         info.setColour (juce::Label::textColourId, Palette::textDim);
         info.setJustificationType (juce::Justification::topLeft);
         addAndMakeVisible (info);
@@ -404,9 +404,9 @@ public:
     ActionRow (Engine& e, Target t, std::function<void()> changed) : engine (e), target (t), onChanged (std::move (changed))
     {
         name.setText (targetName (target), juce::dontSendNotification);
-        name.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
+        name.setFont (uiFont (Type::label, true));
         addAndMakeVisible (name);
-        bindings.setFont (juce::Font (juce::FontOptions (14.0f)));
+        bindings.setFont (uiFont (Type::body));
         addAndMakeVisible (bindings);
 
         mode.addItem ("momentary", 1);
@@ -566,7 +566,7 @@ MidiLearnPanel::MidiLearnPanel (Engine& e) : engine (e)
     tabs.setTabBarDepth (36);
     addAndMakeVisible (tabs);
 
-    status.setFont (juce::Font (juce::FontOptions (14.0f)));
+    status.setFont (uiFont (Type::body));
     status.setColour (juce::Label::textColourId, Palette::recording);
     addAndMakeVisible (status);
 

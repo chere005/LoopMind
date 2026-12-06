@@ -15,14 +15,26 @@ juce::Font uiFont (float height, bool strong)
                                                                         LoopMindAssets::InterRegular_ttfSize);
     static const auto semibold = juce::Typeface::createSystemTypefaceFor (LoopMindAssets::InterSemiBold_ttf,
                                                                          LoopMindAssets::InterSemiBold_ttfSize);
-    return juce::Font (juce::FontOptions (strong ? semibold : regular).withHeight (height));
+    return juce::Font (juce::FontOptions (strong ? semibold : regular).withHeight (juce::jmax (Type::minimumUi, height)));
 }
 
 juce::Font monoFont (float height)
 {
     static const auto mono = juce::Typeface::createSystemTypefaceFor (LoopMindAssets::JetBrainsMonoRegular_ttf,
                                                                      LoopMindAssets::JetBrainsMonoRegular_ttfSize);
-    return juce::Font (juce::FontOptions (mono).withHeight (height));
+    return juce::Font (juce::FontOptions (mono).withHeight (juce::jmax (Type::minimumMono, height)));
+}
+
+void drawFitted (juce::Graphics& g, const juce::String& text, juce::Rectangle<int> area,
+                 juce::Justification just, int maxLines)
+{
+    g.drawFittedText (text, area, just, maxLines, Type::minimumScale);
+}
+
+void drawFitted (juce::Graphics& g, const juce::String& text, int x, int y, int width, int height,
+                 juce::Justification just, int maxLines)
+{
+    g.drawFittedText (text, x, y, width, height, just, maxLines, Type::minimumScale);
 }
 
 void drawChevron (juce::Graphics& g, juce::Rectangle<float> area, float thickness)
@@ -63,12 +75,12 @@ void MenuButton::paintButton (juce::Graphics& g, bool over, bool down)
     drawChevron (g, r.removeFromRight (10.0f));
     r.removeFromRight (4.0f);
     g.setFont (lf.getTextButtonFont (*this, getHeight()));
-    g.drawFittedText (text, r.toNearestInt(), juce::Justification::centred, 1, 0.7f);
+    drawFitted (g, text, r.toNearestInt(), juce::Justification::centred);
 }
 
 LoopMindLookAndFeel::LoopMindLookAndFeel()
 {
-    setDefaultSansSerifTypeface (uiFont (14.0f).getTypefacePtr());
+    setDefaultSansSerifTypeface (uiFont (Type::body).getTypefacePtr());
     auto scheme = getDarkColourScheme();
     scheme.setUIColour (ColourScheme::windowBackground, Palette::background);
     scheme.setUIColour (ColourScheme::widgetBackground, Palette::panelLight);
@@ -113,16 +125,66 @@ void LoopMindLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button&
     g.drawRoundedRectangle (r, radius, 1.0f);
 }
 
+void LoopMindLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button, bool, bool)
+{
+    g.setFont (getTextButtonFont (button, button.getHeight()));
+    g.setColour (button.findColour (button.getToggleState() ? juce::TextButton::textColourOnId
+                                                            : juce::TextButton::textColourOffId)
+                     .withMultipliedAlpha (button.isEnabled() ? 1.0f : 0.5f));
+    const auto yIndent = juce::jmin (4, button.proportionOfHeight (0.3f));
+    const auto cornerSize = juce::jmin (button.getHeight(), button.getWidth()) / 2;
+    const auto fontHeight = juce::roundToInt (g.getCurrentFont().getHeight() * 0.6f);
+    const auto leftIndent  = juce::jmin (fontHeight, 2 + cornerSize / (button.isConnectedOnLeft() ? 4 : 2));
+    const auto rightIndent = juce::jmin (fontHeight, 2 + cornerSize / (button.isConnectedOnRight() ? 4 : 2));
+    const auto textWidth = button.getWidth() - leftIndent - rightIndent;
+    if (textWidth > 0)
+        drawFitted (g, button.getButtonText(), leftIndent, yIndent, textWidth, button.getHeight() - yIndent * 2,
+                    juce::Justification::centred, 2);
+}
+
+void LoopMindLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button, bool over, bool down)
+{
+    const auto fontSize = juce::jlimit (Type::caption, Type::body, (float) button.getHeight() * 0.75f);
+    const auto tickWidth = fontSize * 1.1f;
+    drawTickBox (g, button, 4.0f, ((float) button.getHeight() - tickWidth) * 0.5f, tickWidth, tickWidth,
+                 button.getToggleState(), button.isEnabled(), over, down);
+    g.setColour (button.findColour (juce::ToggleButton::textColourId).withMultipliedAlpha (button.isEnabled() ? 1.0f : 0.5f));
+    g.setFont (uiFont (fontSize));
+    drawFitted (g, button.getButtonText(),
+                button.getLocalBounds().withTrimmedLeft (juce::roundToInt (tickWidth) + 10).withTrimmedRight (2),
+                juce::Justification::centredLeft, 2);
+}
+
+void LoopMindLookAndFeel::drawLabel (juce::Graphics& g, juce::Label& label)
+{
+    g.fillAll (label.findColour (juce::Label::backgroundColourId));
+    if (! label.isBeingEdited())
+    {
+        const auto alpha = label.isEnabled() ? 1.0f : 0.5f;
+        const auto font = getLabelFont (label);
+        g.setColour (label.findColour (juce::Label::textColourId).withMultipliedAlpha (alpha));
+        g.setFont (font);
+        const auto textArea = getLabelBorderSize (label).subtractedFrom (label.getLocalBounds());
+        g.drawFittedText (label.getText(), textArea, label.getJustificationType(),
+                          juce::jmax (1, (int) ((float) textArea.getHeight() / font.getHeight())),
+                          juce::jmax (Type::minimumScale, label.getMinimumHorizontalScale()));
+        g.setColour (label.findColour (juce::Label::outlineColourId).withMultipliedAlpha (alpha));
+    }
+    else if (label.isEnabled())
+        g.setColour (label.findColour (juce::Label::outlineColourId));
+    g.drawRect (label.getLocalBounds());
+}
+
 juce::Font LoopMindLookAndFeel::getTextButtonFont (juce::TextButton& button, int h)
 {
     if (button.getComponentID() == "compact-control")
-        return uiFont (juce::jlimit (12.0f, 14.0f, (float) h * 0.58f), true);
-    return uiFont (juce::jmin (18.0f, (float) h * 0.56f), true);
+        return uiFont (juce::jlimit (Type::caption, Type::small, (float) h * 0.58f), true);
+    return uiFont (juce::jlimit (Type::caption, Type::label, (float) h * 0.56f), true);
 }
 
 juce::Font LoopMindLookAndFeel::getComboBoxFont (juce::ComboBox& c)
 {
-    return uiFont (juce::jmin (17.0f, (float) c.getHeight() * 0.58f));
+    return uiFont (juce::jlimit (Type::caption, Type::label, (float) c.getHeight() * 0.58f));
 }
 
 juce::Font LoopMindLookAndFeel::getLabelFont (juce::Label& l)
@@ -132,6 +194,6 @@ juce::Font LoopMindLookAndFeel::getLabelFont (juce::Label& l)
 
 juce::Font LoopMindLookAndFeel::getPopupMenuFont()
 {
-    return uiFont (18.0f);
+    return uiFont (Type::label);
 }
 } // namespace lm

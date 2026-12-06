@@ -23,13 +23,13 @@ constexpr const char* beatDescriptions[] = { "Accent", "Normal", "Silent" };
 MetronomePanel::MetronomePanel (Engine& e, juce::AudioDeviceManager& dm)
     : engine (e), deviceManager (dm)
 {
-    title.setFont (uiFont (23.0f, true));
-    signature.setFont (monoFont (40.0f));
+    title.setFont (uiFont (Type::title, true));
+    signature.setFont (monoFont (Type::displayBpm));
     signature.setJustificationType (juce::Justification::centredRight);
     signature.setColour (juce::Label::textColourId, Palette::playing);
     warning.setColour (juce::Label::textColourId, Palette::overdubbing);
-    beatsTitle.setFont (uiFont (17.0f, true));
-    routingTitle.setFont (uiFont (17.0f, true));
+    beatsTitle.setFont (uiFont (Type::label, true));
+    routingTitle.setFont (uiFont (Type::label, true));
 
     for (auto* c : std::initializer_list<juce::Component*> {
              &title, &signature, &warning, &beatsTitle, &routingTitle, &click,

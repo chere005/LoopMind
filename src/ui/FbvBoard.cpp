@@ -483,15 +483,15 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
     {
         const auto area = display.reduced (6, 4);
         g.setColour (modeColour);
-        g.setFont (monoFont (juce::jlimit (12.0f, editing ? 26.0f : 46.0f, (float) area.getHeight() * 0.36f)));
-        g.drawFittedText (boardModeName (boardMode), verticalBand (area, 0.02f, 0.62f), juce::Justification::centred, 1, 0.6f);
+        g.setFont (uiFont (juce::jlimit (Type::caption, editing ? 26.0f : 46.0f, (float) area.getHeight() * 0.36f), true));
+        drawFitted (g, boardModeName (boardMode), verticalBand (area, 0.02f, 0.62f), juce::Justification::centred, 1);
         g.setColour (Palette::textDim);
-        g.setFont (uiFont (juce::jlimit (11.0f, 22.0f, (float) area.getHeight() * 0.2f)));
+        g.setFont (uiFont (juce::jlimit (Type::caption, 22.0f, (float) area.getHeight() * 0.2f)));
         juce::String second ("built-in board profile");
         if (controller != nullptr && ! editing)
             second = boardMode == BoardMode::Loop ? switchModeText (engine)
                                                   : controller->soundName (controller->liveTrack(), controller->liveScene());
-        g.drawFittedText (second, verticalBand (area, 0.62f, 1.0f), juce::Justification::centred, 1, 0.7f);
+        drawFitted (g, second, verticalBand (area, 0.62f, 1.0f), juce::Justification::centred, 1);
     }
 
     const auto now = juce::Time::getMillisecondCounterHiRes();
@@ -527,7 +527,7 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
             const auto key = showPedal ? juce::String ("[ ]") : juce::String::charToString ((juce::juce_wchar) (uint8_t) BoardKeys::keyFor (slot));
             if (BoardKeys::keyFor (slot) != 0)
             {
-                const auto size = juce::jlimit (16.0f, 30.0f, (float) bounds.getHeight() * (compact ? 0.24f : 0.16f));
+                const auto size = juce::jlimit (Type::body, 30.0f, (float) bounds.getHeight() * (compact ? 0.24f : 0.16f));
                 auto cap = shape.reduced (6.0f).removeFromTop (size).removeFromRight (size * (showPedal ? 2.0f : 1.0f));
                 g.setColour (Palette::background.withAlpha (0.7f));
                 g.fillRoundedRectangle (cap, 4.0f);
@@ -536,7 +536,7 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
                 g.setColour (Palette::textDim);
                 g.setFont (monoFont (size * 0.62f));
                 g.drawText (key, cap, juce::Justification::centred, false);
-                capReserve = showPedal ? 0 : juce::roundToInt (cap.getWidth()) + 6;   // the tall pedal title sits below its cap
+                capReserve = juce::roundToInt (cap.getWidth()) + 6;   // the title keeps clear of the key cap (the pedal's is two wide)
             }
         }
 
@@ -547,8 +547,8 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         if (editing)
         {
             g.setColour (Palette::text);
-            g.setFont (monoFont (juce::jlimit (13.0f, 21.0f, (float) bounds.getWidth() / 7.8f)));
-            g.drawFittedText (switchTitle, bounds.removeFromTop (26), juce::Justification::centred, 1);
+            g.setFont (uiFont (juce::jlimit (Type::small, 21.0f, (float) bounds.getWidth() / 7.8f), true));
+            drawFitted (g, switchTitle, bounds.removeFromTop (26), juce::Justification::centred, 1);
             continue;
         }
 
@@ -556,14 +556,16 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         const bool hasFooter = text.hold.isNotEmpty() || info.continuous;
         const bool isTrack = slot >= BoardSlot::A && slot <= BoardSlot::D;
         g.setColour (isTrack ? Palette::track ((int) slot - (int) BoardSlot::A) : Palette::textQuiet);
-        g.setFont (monoFont (juce::jlimit (12.0f, 34.0f, h * (compact ? 0.21f : 0.16f))));
-        g.drawFittedText (switchTitle, verticalBand (bounds, 0.0f, hasFooter ? 0.24f : 0.28f).reduced (capReserve, 0),
-                          juce::Justification::centred, 1, 0.7f);
+        g.setFont (uiFont (juce::jlimit (Type::caption, 34.0f, h * (compact ? 0.21f : 0.16f)), true));
+        auto titleBand = verticalBand (bounds, 0.0f, hasFooter ? 0.24f : 0.28f);
+        // centred between the key cap's width on each side when the title fits there, else clear of the cap only
+        titleBand = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), switchTitle) <= (float) (titleBand.getWidth() - 2 * capReserve)
+                        ? titleBand.reduced (capReserve, 0) : titleBand.withTrimmedRight (capReserve);
+        drawFitted (g, switchTitle, titleBand, juce::Justification::centred, 1);
 
         g.setColour (text.colour);
-        g.setFont (uiFont (juce::jlimit (16.0f, 52.0f, h * (compact ? 0.36f : 0.24f)), true));
-        g.drawFittedText (text.meaning, verticalBand (bounds, hasFooter ? 0.24f : 0.28f, hasFooter ? 0.80f : 1.0f),
-                          juce::Justification::centred, 2, 0.75f);
+        g.setFont (uiFont (juce::jlimit (Type::body, 52.0f, h * (compact ? 0.36f : 0.24f)), true));
+        drawFitted (g, text.meaning, verticalBand (bounds, hasFooter ? 0.24f : 0.28f, hasFooter ? 0.80f : 1.0f), juce::Justification::centred, 2);
 
         if (! hasFooter)
             continue;
@@ -581,15 +583,15 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         else
         {
             g.setColour (Palette::textDim);
-            g.setFont (uiFont (juce::jlimit (12.0f, 26.0f, h * (compact ? 0.18f : 0.12f)), true));
-            g.drawFittedText (text.hold, footer, juce::Justification::centred, 1);
+            g.setFont (uiFont (juce::jlimit (Type::caption, 26.0f, h * (compact ? 0.18f : 0.12f)), true));
+            drawFitted (g, text.hold, footer, juce::Justification::centred, 1);
         }
     }
 
     if (compact)
         return;
     g.setColour (Palette::textQuiet);
-    g.setFont (monoFont (editing ? 12.0f : juce::jlimit (13.0f, 21.0f, (float) getWidth() / 65.0f)));
+    g.setFont (uiFont (editing ? Type::caption : juce::jlimit (Type::small, 21.0f, (float) getWidth() / 65.0f)));
     g.drawText ("LINE 6  FBV SHORTBOARD MKII  " + juce::String::fromUTF8 ("\xc2\xb7") + "  LoopMind preset",
                 getLocalBounds().reduced (14, 4).removeFromBottom (editing ? 18 : 28),
                 juce::Justification::centredLeft);
@@ -601,8 +603,8 @@ FbvBoardOverlay::FbvBoardOverlay (Engine& e, const BoardController& c) : engine 
     for (auto* component : std::array<juce::Component*, 4> { &heading, &status, &close, &diagram })
         addAndMakeVisible (*component);
 
-    heading.setFont (uiFont (26.0f, true));
-    status.setFont (uiFont (14.0f));
+    heading.setFont (uiFont (Type::title, true));
+    status.setFont (uiFont (Type::body));
     status.setText (juce::String::fromUTF8 ("B or Esc closes this view.  Keys play the board: Y U I \u00b7 H J K L ; \u00b7 N M , . / \u00b7 [ ] pedal \u00b7 ' toe"), juce::dontSendNotification);
     status.setColour (juce::Label::textColourId, Palette::textDim);
     close.onClick = [this] { if (onClose) onClose(); };
@@ -619,8 +621,8 @@ void FbvBoardOverlay::resized()
 {
     const auto scale = overlayScale (getLocalBounds());
     const auto scaled = [scale] (int size) { return juce::roundToInt (scale * (float) size); };
-    heading.setFont (uiFont (34.0f * scale, true));
-    status.setFont (uiFont (17.0f * scale));
+    heading.setFont (uiFont (Type::headline * 1.1f * scale, true));
+    status.setFont (uiFont (Type::label * scale));
     auto bounds = getLocalBounds().reduced (scaled (22), scaled (15));
     auto header = bounds.removeFromTop (scaled (52));
     close.setBounds (header.removeFromRight (scaled (92)).reduced (2, 5));

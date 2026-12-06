@@ -80,6 +80,55 @@ public:
         }
         expect (files > 50, "found " + juce::String (files) + " source files");
 
+        beginTest ("UI text uses the type scale: no literal font sizes, no squeezed or sub-minimum text");
+        for (const auto& entry : juce::RangedDirectoryIterator (root.getChildFile ("src").getChildFile ("ui"), false, "*.cpp;*.h"))
+        {
+            const auto file = entry.getFile();
+            const auto name = file.getFileName();
+            const bool lookAndFeel = name.startsWith ("LoopMindLookAndFeel");
+            const auto text = file.loadFileAsString();
+
+            // the code without comments
+            juce::String code;
+            for (int pos = 0; pos < text.length();)
+            {
+                if (text.substring (pos, pos + 2) == "//")
+                    pos = text.indexOfChar (pos, '\n') < 0 ? text.length() : text.indexOfChar (pos, '\n');
+                else if (text.substring (pos, pos + 2) == "/*")
+                {
+                    const auto close = text.indexOf (pos + 2, "*/");
+                    pos = close < 0 ? text.length() : close + 2;
+                }
+                else
+                    code << text[pos++];
+            }
+
+            const auto literalAfter = [&] (const juce::String& token)
+            {
+                for (int at = code.indexOf (token); at >= 0; at = code.indexOf (at + 1, token))
+                {
+                    auto rest = code.substring (at + token.length()).trimStart();
+                    if (rest.isEmpty() || ! juce::CharacterFunctions::isDigit (rest[0]))
+                        continue;
+                    const auto number = rest.initialSectionContainingOnly ("0123456789.").getFloatValue();
+                    const auto line = code.substring (0, at).retainCharacters ("\n").length() + 1;
+                    const auto where = name + ":" + juce::String (line);
+                    if (token.startsWith ("uiFont") || token.startsWith ("monoFont"))
+                        expect (false, "literal font size " + juce::String (number) + " at " + where + " (use a lm::Type token)");
+                    else if (token.startsWith ("setMinimumHorizontalScale"))
+                        expect (number >= 0.85f, "text squeezed to " + juce::String (number) + " at " + where);
+                }
+            };
+            if (! lookAndFeel)
+            {
+                literalAfter ("uiFont (");
+                literalAfter ("monoFont (");
+                expect (! code.contains ("drawFittedText"), name + " calls drawFittedText: use lm::drawFitted (never squeezes below Type::minimumScale)");
+                expect (! code.contains ("FontOptions") && ! code.contains ("juce::Font ("), name + " builds a font directly: use uiFont / monoFont");
+            }
+            literalAfter ("setMinimumHorizontalScale (");
+        }
+
         beginTest ("every unit test suite is registered with ctest");
         const auto cmake = root.getChildFile ("CMakeLists.txt").loadFileAsString();
         const auto listStart = cmake.indexOf ("set(LOOPMIND_TEST_NAMES");

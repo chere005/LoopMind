@@ -100,13 +100,12 @@ void BoardStrip::paintPedal (juce::Graphics& g, juce::Rectangle<int> area) const
     g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, pedal.position)), 3.0f);
     inner.removeFromBottom (2);
     g.setColour (Palette::textDim);
-    g.setFont (monoFont (13.0f));
+    g.setFont (uiFont (Type::small, true));
     const auto label = inner.removeFromLeft (58);
-    g.drawFittedText ("PEDAL", label, juce::Justification::centredLeft, 1);
+    drawFitted (g, "PEDAL", label, juce::Justification::centredLeft, 1);
     g.setColour (colour);
     g.setFont (uiFont (juce::jlimit (16.0f, 30.0f, (float) inner.getHeight() * 0.85f), true));
-    g.drawFittedText (juce::String::fromUTF8 ("\xe2\x86\x92 ") + pedal.target + "  " + pedal.value, inner,
-                      juce::Justification::centredLeft, 1, 0.7f);
+    drawFitted (g, juce::String::fromUTF8 ("\xe2\x86\x92 ") + pedal.target + "  " + pedal.value, inner, juce::Justification::centredLeft, 1);
 }
 
 void BoardStrip::paint (juce::Graphics& g)
@@ -119,7 +118,14 @@ void BoardStrip::paint (juce::Graphics& g)
     // tracks / scenes, tap BANK pages), boxed at the right of the headline
     auto line = headline;
     const auto font = uiFont ((float) headline.getHeight() * (compact ? 0.62f : 0.8f), true);
-    const auto modeText = boardModeText (engine);
+    auto modeText = boardModeText (engine);
+    {
+        // never squeezed: a long mode line gives up its trailing parts (LOOPER · A-D: TRACKS 1-4 · MUTE -> LOOPER)
+        const auto separator = juce::String::fromUTF8 (" \xc2\xb7 ");
+        const auto room = (float) (line.getWidth() * 3 / 5 - 36);
+        while (modeText.contains (separator) && juce::GlyphArrangement::getStringWidth (font, modeText) > room)
+            modeText = modeText.upToLastOccurrenceOf (separator, false, false);
+    }
     const bool pedalboard = engine.fbv().mode() == BoardMode::Pedalboard;
     const auto modeColour = pedalboard ? Palette::accent : engine.boardSwitches().scenes ? Palette::overdubbing : Palette::playing;
     const auto modeWidth = juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, modeText)) + 24;
@@ -130,11 +136,11 @@ void BoardStrip::paint (juce::Graphics& g)
     g.fillRoundedRectangle (modeArea.toFloat().reduced (0.0f, 2.0f), 6.0f);
     g.setColour (modeColour);
     g.setFont (font);
-    g.drawFittedText (modeText, modeArea.reduced (6, 0), juce::Justification::centred, 1, 0.7f);
+    drawFitted (g, modeText, modeArea.reduced (6, 0), juce::Justification::centred, 1);
 
     const auto live = controller.liveTrack();
     g.setColour (Palette::track (live));
-    g.drawFittedText (liveHeadline (engine, controller), line, juce::Justification::centredLeft, 1, 0.8f);
+    drawFitted (g, liveHeadline (engine, controller), line, juce::Justification::centredLeft, 1);
 
     if (compact && ! pedalArea.isEmpty())
         paintPedal (g, pedalArea);
@@ -183,18 +189,17 @@ void TrackInspector::paint (juce::Graphics& g)
     const auto scene = engine.transport().selectedScene.load();
     const bool sceneOverride = project.sceneTrackFx[(size_t) track][(size_t) scene].has_value();
     g.setColour (Palette::track (track));
-    g.setFont (monoFont (12.0f));
+    g.setFont (uiFont (Type::caption, true));
     g.drawText (sceneOverride ? "SCENE FX" : "SHARED TRACK FX", area.removeFromTop (21), juce::Justification::centredLeft);
     g.setColour (Palette::text);
-    g.setFont (uiFont (22.0f, true));
-    g.drawFittedText (project.trackNames[(size_t) track], area.removeFromTop (41), juce::Justification::centredLeft, 1);
+    g.setFont (uiFont (Type::title, true));
+    drawFitted (g, project.trackNames[(size_t) track], area.removeFromTop (41), juce::Justification::centredLeft, 1);
 
     const auto* chain = sceneOverride ? engine.getSceneTrackChain (track, scene) : engine.getTrackChain (track);
     const auto latency = chain != nullptr ? chain->latencySamples() : 0;
     g.setColour (Palette::textDim);
-    g.setFont (monoFont (13.0f));
-    g.drawFittedText ("Chain latency  " + juce::String (latency) + " samples", area.removeFromTop (21),
-                      juce::Justification::centredLeft, 1);
+    g.setFont (uiFont (Type::small));
+    drawFitted (g, "Chain latency  " + juce::String (latency) + " samples", area.removeFromTop (21), juce::Justification::centredLeft, 1);
 
     area.removeFromTop (56);
     // the chain in order, the effects that are on (live: board switches included)
@@ -211,14 +216,13 @@ void TrackInspector::paint (juce::Graphics& g)
     g.drawRoundedRectangle (card.toFloat(), 8.0f, 1.0f);
     card.reduce (12, 10);
     g.setColour (Palette::text);
-    g.setFont (uiFont (15.0f, true));
+    g.setFont (uiFont (Type::body, true));
     if (on.empty())
         g.drawText ("All effects off (dry)", card.removeFromTop (23), juce::Justification::centredLeft);
     for (const auto i : on)
-        g.drawFittedText (fxSlotLabel (effects, (size_t) i), card.removeFromTop (28), juce::Justification::centredLeft, 1);
+        drawFitted (g, fxSlotLabel (effects, (size_t) i), card.removeFromTop (28), juce::Justification::centredLeft, 1);
     g.setColour (Palette::textDim);
-    g.setFont (uiFont (14.0f));
-    g.drawFittedText (engine.trackParams (track).replayFx.load() ? "Replay FX on" : "Dry playback", card,
-                      juce::Justification::centredLeft, 1);
+    g.setFont (uiFont (Type::body));
+    drawFitted (g, engine.trackParams (track).replayFx.load() ? "Replay FX on" : "Dry playback", card, juce::Justification::centredLeft, 1);
 }
 } // namespace lm

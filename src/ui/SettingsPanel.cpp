@@ -10,28 +10,28 @@ SettingsPanel::SettingsPanel (juce::AudioDeviceManager& dm, Engine& e, MidiInput
 {
     addAndMakeVisible (selector);
 
-    latencyLabel.setFont (juce::Font (juce::FontOptions (17.0f, juce::Font::bold)));
+    latencyLabel.setFont (uiFont (Type::label, true));
     latencyLabel.setColour (juce::Label::textColourId, Palette::selected);
     latencyLabel.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (latencyLabel);
 
-    routeLabel.setFont (uiFont (14.0f));
+    routeLabel.setFont (uiFont (Type::body));
     routeLabel.setColour (juce::Label::textColourId, Palette::textDim);
     routeLabel.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (routeLabel);
 
-    profileStatus.setFont (uiFont (14.0f));
+    profileStatus.setFont (uiFont (Type::body));
     profileStatus.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (profileStatus);
     lowLatency.setTooltip ("Use the same interface for input and output, enable all its inputs, and select a small buffer");
     lowLatency.onClick = [this] { applyLowLatency(); };
     addAndMakeVisible (lowLatency);
 
-    midiStatus.setFont (juce::Font (juce::FontOptions (15.0f)));
+    midiStatus.setFont (uiFont (Type::body));
     midiStatus.setJustificationType (juce::Justification::topLeft);
     addAndMakeVisible (midiStatus);
 
-    hint.setFont (juce::Font (juce::FontOptions (14.0f)));
+    hint.setFont (uiFont (Type::body));
     hint.setColour (juce::Label::textColourId, Palette::textDim);
     hint.setJustificationType (juce::Justification::topLeft);
     hint.setText ("For software monitoring through the track FX, turn off hardware Direct Monitor on the interface. "

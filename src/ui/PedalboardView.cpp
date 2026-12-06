@@ -27,8 +27,35 @@ juce::String shortSlotLabel (const juce::String& label)
     return label;
 }
 
+/** A knob's name for a cell `width` px wide: the full name when it fits, else a short form. */
+juce::String shortParamName (const juce::String& name, int width, const juce::Font& font, bool allowCut = true)
+{
+    const auto fitsIn = [&] (const juce::String& t) { return juce::GlyphArrangement::getStringWidth (font, t) <= (float) width - 2.0f; };
+    if (fitsIn (name))
+        return name;
+    static const std::pair<const char*, const char*> shorts[] {
+        { "Feedback", "Fdbk" }, { "Damping", "Damp" }, { "Resonance", "Reso" }, { "Position", "Pos" },
+        { "Threshold", "Thresh" }, { "Attack", "Atk" }, { "Release", "Rel" }, { "Sensitivity", "Sens" },
+        { "Smoothing", "Smooth" }, { "Cabinet", "Cab" }, { "Low cut", "Lo cut" }, { "High cut", "Hi cut" },
+        { "Mid freq", "Mid Hz" }, { "Voicing", "Voice" }, { "Makeup", "Gain" }, { "Stages", "Stage" },
+        { "Master", "Master" }, { "Treble", "Treb" }, { "Stereo", "Wide" }, { "Right cab", "Cab R" } };
+    for (const auto& [full, abbreviation] : shorts)
+        if (name == full)
+        {
+            if (fitsIn (abbreviation))
+                return abbreviation;
+            break;
+        }
+    if (! allowCut)
+        return {};
+    auto cut = name;   // no known short form that fits: drop letters (never an ellipsis, never squashed)
+    while (cut.length() > 3 && ! fitsIn (cut))
+        cut = cut.dropLastCharacters (1);
+    return cut;
+}
+
 /** The largest font up to `height` that fits `text` on one line in `width`. */
-juce::Font fittedFont (const juce::String& text, float height, int width, bool strong, float minHeight = 10.0f)
+juce::Font fittedFont (const juce::String& text, float height, int width, bool strong, float minHeight = Type::minimumUi)
 {
     auto font = uiFont (height, strong);
     const auto natural = juce::GlyphArrangement::getStringWidth (font, text);
@@ -45,7 +72,7 @@ void drawBigName (juce::Graphics& g, const juce::String& text, juce::Rectangle<i
     if (one.getHeight() >= height * 0.7f || ! text.containsChar (' '))
     {
         g.setFont (one);
-        g.drawFittedText (text, area, just, 1, 0.9f);
+        drawFitted (g, text, area, just, 1);
         return;
     }
     const auto first = text.upToFirstOccurrenceOf (" ", false, false);
@@ -53,7 +80,7 @@ void drawBigName (juce::Graphics& g, const juce::String& text, juce::Rectangle<i
     const auto longer = first.length() >= rest.length() ? first : rest;
     const auto lineHeight = juce::jmin ((float) area.getHeight() * 0.5f, height);
     g.setFont (fittedFont (longer, lineHeight, area.getWidth(), true));
-    g.drawFittedText (first + "\n" + rest, area, just, 2, 0.9f);
+    drawFitted (g, first + "\n" + rest, area, just, 2);
 }
 
 /** A stompbox colour per effect family (drives warm, modulation cool, ambience violet); a
@@ -248,6 +275,7 @@ public:
                         knob.setRange (spec.minimum, spec.maximum, spec.step);
                         knob.setDoubleClickReturnValue (true, spec.initial);
                         knob.setTitle (spec.name);
+                        knob.setTooltip (spec.name);   // the name, where the box has no room to print it
                         const juce::String unit (spec.unit);
                         knob.setTextValueSuffix (unit.isEmpty() || unit == "%" ? unit : " " + unit);
                         knob.setPopupDisplayEnabled (true, true, this);
@@ -298,25 +326,25 @@ public:
         if (note.isNotEmpty() && ! noteBounds.isEmpty())
         {
             g.setColour (Palette::textQuiet);
-            g.setFont (uiFont (12.0f));
-            g.drawFittedText (note, noteBounds, juce::Justification::centred, 1, 0.7f);
+            g.setFont (uiFont (Type::caption));
+            drawFitted (g, note, noteBounds, juce::Justification::centred, 1);
         }
 
         g.setColour (Palette::textQuiet);
-        g.setFont (uiFont (11.0f));
-        if (knobsShown)
+        g.setFont (uiFont (Type::caption));
+        if (knobsShown && labelsShown)
             for (int i = 0; i < knobCount; ++i)
-                g.drawFittedText (labels[(size_t) i], labelBounds[(size_t) i], juce::Justification::centred, 1, 0.6f);
+                drawFitted (g, shownLabels[(size_t) i], labelBounds[(size_t) i], juce::Justification::centred, 1);
         if (! compact && state >= 0 && ! knobsShown && ! restBounds.isEmpty())
         {
-            g.setFont (uiFont (13.0f, true));
+            g.setFont (uiFont (Type::small, true));
             g.setColour (on ? colour : Palette::textQuiet);
             const auto onText = BoardStomps::isPedal (code) && BoardStomps::pedalAim (code) != PedalAim::Whammy
                                     ? juce::String::fromUTF8 ("PEDAL \xe2\x86\x90") : juce::String ("ON");
-            g.drawFittedText (on ? onText : juce::String ("OFF"), restBounds, juce::Justification::centred, 1);
+            drawFitted (g, on ? onText : juce::String ("OFF"), restBounds, juce::Justification::centred, 1);
         }
         if (state < 0 && BoardStomps::isPlugin (code) && ! compact)
-            g.drawFittedText ("empty insert", restBounds, juce::Justification::centred, 1);
+            drawFitted (g, "empty insert", restBounds, juce::Justification::centred, 1);
     }
 
     void resized() override
@@ -347,28 +375,105 @@ public:
         }
         area.removeFromTop (2);
         restBounds = area;
-        knobsShown = knobCount > 0 && area.getHeight() >= 30;
-        if (knobsShown)
-        {
-            const int cellW = area.getWidth() / knobCount;
-            for (int i = 0; i < knobCount; ++i)
-            {
-                auto cell = juce::Rectangle<int> (area.getX() + i * cellW, area.getY(), cellW, area.getHeight()).reduced (2, 0);
-                labelBounds[(size_t) i] = cell.removeFromBottom (13);
-                if (isChoice[(size_t) i])
-                    choices[(size_t) i].setBounds (cell.withSizeKeepingCentre (cell.getWidth(), juce::jmin (22, cell.getHeight())));
-                else
-                {
-                    const auto size = juce::jmin (cell.getWidth(), cell.getHeight(), 64);
-                    knobs[(size_t) i].setBounds (cell.withSizeKeepingCentre (size, size));
-                }
-            }
-        }
+        layoutKnobs (area);
         for (size_t i = 0; i < (size_t) kMaxKnobs; ++i)
         {
             const bool used = knobsShown && (int) i < knobCount;
             knobs[i].setVisible (used && ! isChoice[i]);
             choices[i].setVisible (used && isChoice[i]);
+        }
+    }
+
+    /** The knobs and choice boxes in `area`, each with its name under it at the caption size: as many knobs per
+        row as their names fit beside each other (a long name gives way to its short form), a choice box on a row
+        of its own. Where even that leaves the dials too small, they show without names (the title says what
+        they are); where there is no room for a dial the switch shows ON / OFF. */
+    void layoutKnobs (juce::Rectangle<int> area)
+    {
+        knobsShown = false;
+        labelsShown = false;
+        if (knobCount <= 0 || area.getHeight() < 30)
+            return;
+        constexpr int labelH = 15, choiceH = 22, minKnob = 26, minDial = 20, maxKnob = 64;
+        const auto font = uiFont (Type::caption);
+        struct Row { int first, count; bool choice; };
+        std::vector<Row> rows;
+        const auto build = [&] (int cols)
+        {
+            rows.clear();
+            for (int i = 0; i < knobCount;)
+            {
+                if (isChoice[(size_t) i]) { rows.push_back ({ i, 1, true }); ++i; continue; }
+                int n = 0;
+                while (i + n < knobCount && n < cols && ! isChoice[(size_t) (i + n)]) ++n;
+                rows.push_back ({ i, n, false });
+                i += n;
+            }
+        };
+        const auto neededHeight = [&] (int knobSize)
+        {
+            int h = 0;
+            for (const auto& r : rows)
+                h += (r.choice ? choiceH : knobSize) + labelH;
+            return h;
+        };
+        const auto widthOfRow = [&] (const Row& r) { return area.getWidth() / juce::jmax (1, r.count); };
+        const auto namesFit = [&] (bool allowCut)   // every name whole or in its short form (allowCut: or cut short)
+        {
+            for (const auto& r : rows)
+                for (int k = 0; k < r.count; ++k)
+                    if (shortParamName (labels[(size_t) (r.first + k)], widthOfRow (r), font, allowCut).isEmpty())
+                        return false;
+            return true;
+        };
+        bool named = true;
+        int chosenKnob = 0, chosenCols = 0;
+        for (int pass = 0; pass < 3 && chosenKnob == 0; ++pass)   // 0: names (short forms), 1: names cut short, 2: dials only
+        {
+            named = pass < 2;
+            for (int cols = juce::jmax (1, knobCount); cols >= 1; --cols)
+            {
+                build (cols);
+                if (named && ! namesFit (pass == 1))
+                    continue;
+                int knob = maxKnob;
+                for (const auto& r : rows)
+                    if (! r.choice)
+                        knob = juce::jmin (knob, widthOfRow (r) - 4);
+                const auto labelsHeight = named ? 0 : (int) rows.size() * labelH;
+                for (; knob >= (named ? minKnob : minDial) && neededHeight (knob) - labelsHeight > area.getHeight(); --knob) {}
+                if (knob >= (named ? minKnob : minDial) && (named || knob > chosenKnob))
+                {
+                    chosenKnob = knob;
+                    chosenCols = cols;
+                    if (named)
+                        break;   // the widest layout whose names fit
+                }
+            }
+        }
+        if (chosenKnob > 0)
+            build (chosenCols);   // dials only: the layout with the biggest dials
+        if (chosenKnob == 0)
+            return;
+        knobsShown = true;
+        labelsShown = named;
+        const auto used = neededHeight (chosenKnob) - (named ? 0 : (int) rows.size() * labelH);
+        auto y = area.getY() + juce::jmax (0, (area.getHeight() - used) / 2);
+        for (const auto& r : rows)
+        {
+            const auto w = widthOfRow (r);
+            for (int k = 0; k < r.count; ++k)
+            {
+                const auto i = (size_t) (r.first + k);
+                const auto cell = juce::Rectangle<int> (area.getX() + k * w, y, w, (r.choice ? choiceH : chosenKnob)).reduced (2, 0);
+                if (r.choice)
+                    choices[i].setBounds (cell);
+                else
+                    knobs[i].setBounds (cell.withSizeKeepingCentre (chosenKnob, chosenKnob));
+                shownLabels[i] = named ? shortParamName (labels[i], w, font) : juce::String();
+                labelBounds[i] = { area.getX() + k * w, y + cell.getHeight(), w, labelH };
+            }
+            y += (r.choice ? choiceH : chosenKnob) + (named ? labelH : 0);
         }
     }
 
@@ -390,11 +495,11 @@ private:
     std::array<juce::ComboBox, kMaxKnobs> choices;
     std::array<int, kMaxKnobs> parameters { -1, -1, -1, -1 };
     std::array<bool, kMaxKnobs> isChoice {};
-    std::array<juce::String, kMaxKnobs> labels;
+    std::array<juce::String, kMaxKnobs> labels, shownLabels;
     std::array<juce::Rectangle<int>, kMaxKnobs> labelBounds;
     juce::Rectangle<int> ledBounds, stickerBounds, noteBounds, restBounds;
     int knobCount = 0;
-    bool knobsShown = false;
+    bool knobsShown = false, labelsShown = false;
 };
 
 //==============================================================================
@@ -677,14 +782,13 @@ void PedalboardView::paintFunction2 (juce::Graphics& g) const
     g.setColour (Palette::background.withAlpha (0.6f));
     g.fillRoundedRectangle (badge.toFloat(), 4.0f);
     g.setColour (Palette::textDim);
-    g.setFont (monoFont (12.0f));
+    g.setFont (uiFont (Type::caption, true));
     const auto f2 = slotLabel (BoardSlot::Function2);
-    g.drawFittedText (juce::GlyphArrangement::getStringWidth (monoFont (12.0f), f2) + 6.0f > (float) badge.getWidth() ? shortSlotLabel (f2) : f2,
-                      badge, juce::Justification::centred, 1);
+    drawFitted (g, juce::GlyphArrangement::getStringWidth (uiFont (Type::caption, true), f2) + 6.0f > (float) badge.getWidth() ? shortSlotLabel (f2) : f2, badge, juce::Justification::centred, 1);
     area.removeFromTop (2);
     g.setColour (colour);
     g.setFont (fittedFont ("LOOPER", juce::jlimit (12.0f, 30.0f, (float) function2Box.getHeight() / 5.0f * 0.8f), area.getWidth(), true));
-    g.drawFittedText ("LOOPER", area.removeFromTop (juce::jlimit (18, 34, function2Box.getHeight() / 5)), juce::Justification::centred, 1);
+    drawFitted (g, "LOOPER", area.removeFromTop (juce::jlimit (18, 34, function2Box.getHeight() / 5)), juce::Justification::centred, 1);
 
     const auto entry = effectiveBoardEntry (engine.mapping(), BoardSlot::Function2);
     const auto hold = entry.holdFor (BoardMode::Pedalboard);
@@ -695,16 +799,16 @@ void PedalboardView::paintFunction2 (juce::Graphics& g) const
     else
         holdText = holdNote (hold);
     g.setColour (Palette::textDim);
-    g.setFont (uiFont (13.0f));
+    g.setFont (uiFont (Type::small));
     if (area.getHeight() < 32)   // small: one line
     {
-        g.drawFittedText (juce::String::fromUTF8 ("tap: LOOPER \xc2\xb7 ") + holdText, area, juce::Justification::centred, 1, 0.7f);
+        drawFitted (g, juce::String::fromUTF8 ("tap: LOOPER \xc2\xb7 ") + holdText, area, juce::Justification::centred, 1);
         return;
     }
-    g.drawFittedText ("tap: back to LOOPER", area.removeFromTop (16), juce::Justification::centred, 1);
+    drawFitted (g, "tap: back to LOOPER", area.removeFromTop (16), juce::Justification::centred, 1);
     g.setColour (hold == Action::Cycle ? Palette::recording : Palette::textDim);
-    g.setFont (uiFont (13.0f, true));
-    g.drawFittedText (holdText, area.removeFromTop (16), juce::Justification::centred, 1);
+    g.setFont (uiFont (Type::small, true));
+    drawFitted (g, holdText, area.removeFromTop (16), juce::Justification::centred, 1);
 }
 
 void PedalboardView::paintDisplay (juce::Graphics& g) const
@@ -719,10 +823,10 @@ void PedalboardView::paintDisplay (juce::Graphics& g) const
     const auto line = juce::jmax (16, area.getHeight() / 3);
     g.setColour (Palette::track (controller.liveTrack()));
     g.setFont (uiFont (juce::jlimit (14.0f, 26.0f, (float) line * 0.75f), true));
-    g.drawFittedText ("LIVE: " + headline, area.removeFromTop (line), juce::Justification::centredLeft, 1, 0.7f);
+    drawFitted (g, "LIVE: " + headline, area.removeFromTop (line), juce::Justification::centredLeft, 1);
     g.setColour (Palette::text);
     g.setFont (uiFont (juce::jlimit (13.0f, 22.0f, (float) line * 0.65f)));
-    g.drawFittedText ("Preset: " + sound, area.removeFromTop (line), juce::Justification::centredLeft, 1, 0.7f);
+    drawFitted (g, "Preset: " + sound, area.removeFromTop (line), juce::Justification::centredLeft, 1);
 }
 
 void PedalboardView::paintPedal (juce::Graphics& g) const
@@ -739,8 +843,8 @@ void PedalboardView::paintPedal (juce::Graphics& g) const
                       : pedal.target == "WAH" ? Palette::overdubbing
                       : pedal.target == "WHAMMY" ? Palette::recording : Palette::selected;
     g.setColour (Palette::textQuiet);
-    g.setFont (monoFont (12.0f));
-    g.drawFittedText (juce::String::fromUTF8 ("TOE: VOL \xe2\x86\x94 WAH"), area.removeFromTop (16), juce::Justification::centred, 1);
+    g.setFont (uiFont (Type::caption));
+    drawFitted (g, juce::String::fromUTF8 ("TOE: VOL \xe2\x86\x94 WAH"), area.removeFromTop (16), juce::Justification::centred, 1);
     area.removeFromTop (4);
 
     // the two positions, the active one lit
@@ -752,20 +856,20 @@ void PedalboardView::paintPedal (juce::Graphics& g) const
         g.setColour (lit ? (wah ? Palette::overdubbing : Palette::playing).withAlpha (0.25f) : Palette::background);
         g.fillRoundedRectangle (box.toFloat(), 5.0f);
         g.setColour (lit ? (wah ? Palette::overdubbing : Palette::playing) : Palette::textQuiet);
-        g.setFont (monoFont (14.0f));
+        g.setFont (uiFont (Type::body, true));
         g.drawText (wah ? "WAH" : "VOL", box, juce::Justification::centred);
     }
     area.removeFromTop (8);
 
     g.setColour (Palette::textDim);
-    g.setFont (uiFont (13.0f));
-    g.drawFittedText ("PEDAL", area.removeFromTop (16), juce::Justification::centred, 1);
+    g.setFont (uiFont (Type::small));
+    drawFitted (g, "PEDAL", area.removeFromTop (16), juce::Justification::centred, 1);
     g.setColour (colour);
     g.setFont (uiFont (juce::jlimit (14.0f, 24.0f, (float) pedalBox.getWidth() / 7.0f), true));
-    g.drawFittedText (juce::String::fromUTF8 ("\xe2\x86\x92 ") + pedal.target, area.removeFromTop (28), juce::Justification::centred, 1, 0.6f);
+    drawFitted (g, juce::String::fromUTF8 ("\xe2\x86\x92 ") + pedal.target, area.removeFromTop (28), juce::Justification::centred, 1);
     g.setColour (Palette::text);
-    g.setFont (uiFont (18.0f));
-    g.drawFittedText (pedal.value, area.removeFromTop (24), juce::Justification::centred, 1);
+    g.setFont (uiFont (Type::label));
+    drawFitted (g, pedal.value, area.removeFromTop (24), juce::Justification::centred, 1);
 
     juce::String aimed;
     if (pedal.aim != PedalAim::Wah)
@@ -773,8 +877,8 @@ void PedalboardView::paintPedal (juce::Graphics& g) const
     else
         aimed = "WAH position: wah";
     g.setColour (Palette::textQuiet);
-    g.setFont (uiFont (12.0f));
-    g.drawFittedText (aimed, area.removeFromBottom (16), juce::Justification::centred, 1);
+    g.setFont (uiFont (Type::caption));
+    drawFitted (g, aimed, area.removeFromBottom (16), juce::Justification::centred, 1);
     area.removeFromBottom (6);
 
     // the treadle: heel at the bottom, toe at the top
@@ -795,26 +899,26 @@ void PedalboardView::paint (juce::Graphics& g)
     g.fillAll (Palette::background);
     auto area = header;
     const auto modeText = juce::String ("PEDALBOARD");
-    const auto modeWidth = juce::GlyphArrangement::getStringWidthInt (monoFont (20.0f), modeText) + 24;
+    const auto modeWidth = juce::GlyphArrangement::getStringWidthInt (uiFont (Type::title, true), modeText) + 24;
     auto modeBox = area.removeFromLeft (modeWidth);
     g.setColour (Palette::accent.withAlpha (0.18f));
     g.fillRoundedRectangle (modeBox.toFloat().reduced (0.0f, 3.0f), 6.0f);
     g.setColour (Palette::accent);
-    g.setFont (monoFont (20.0f));
-    g.drawFittedText (modeText, modeBox, juce::Justification::centred, 1);
+    g.setFont (uiFont (Type::title, true));
+    drawFitted (g, modeText, modeBox, juce::Justification::centred, 1);
     area.removeFromLeft (14);
     g.setColour (Palette::textDim);
-    g.setFont (uiFont (14.0f));
-    g.drawFittedText ("Click a switch to switch it, its name to choose what it does", area, juce::Justification::centredLeft, 1, 0.8f);
+    g.setFont (uiFont (Type::body));
+    drawFitted (g, "Click a switch to switch it, its name to choose what it does", area, juce::Justification::centredLeft, 1);
 
     paintFunction2 (g);
     paintDisplay (g);
     paintPedal (g);
 
     g.setColour (Palette::textQuiet);
-    g.setFont (monoFont (12.0f));
+    g.setFont (uiFont (Type::caption));
     if (rackCount > 0)
-        g.drawFittedText ("RACK\n(no switch)", rackHeading, juce::Justification::centredLeft, 2);
+        drawFitted (g, "RACK\n(no switch)", rackHeading, juce::Justification::centredLeft, 2);
 }
 
 void PedalboardView::resized()

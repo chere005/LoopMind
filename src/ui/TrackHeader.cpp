@@ -32,7 +32,7 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     : engine (e), project (info), track (trackIndex)
 {
     name.setText (project.trackNames[(size_t) track], juce::dontSendNotification);
-    name.setFont (uiFont (19.0f, true));
+    name.setFont (uiFont (Type::label, true));
     name.setEditable (false, true, false);
     name.setTooltip ("Double-click to rename");
     name.onTextChange = [this]
@@ -41,9 +41,9 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
         if (onEdited) onEdited();
     };
     addAndMakeVisible (name);
-    fxSummary.setFont (uiFont (12.0f));
+    fxSummary.setFont (uiFont (Type::caption));
     fxSummary.setColour (juce::Label::textColourId, Palette::textDim);
-    fxSummary.setMinimumHorizontalScale (0.8f);
+    fxSummary.setMinimumHorizontalScale (Type::minimumScale);
     fxSummary.setInterceptsMouseClicks (false, false);   // a click: the instrument's panel, or the track's FX
     addAndMakeVisible (fxSummary);
 
