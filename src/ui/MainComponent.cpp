@@ -106,6 +106,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     transportBar.onNew = [this] { newProject(); };
     transportBar.onOpen = [this] { openProject(); };
     transportBar.onSave = [this] { saveProject (false); };
+    transportBar.onSaveAs = [this] { saveProject (true); };
     transportBar.onSettings = [this] { showSettings(); };
     transportBar.onMidi = [this] { showMidiPanel(); };
     transportBar.onMixer = [this] { showMixer(); };
@@ -142,6 +143,14 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         else
             showError ("Choose an audio input in Audio Settings to use the tuner");
     };
+    boardStrip.setFooterChoice (settings.footerBoard);
+    boardStrip.onFooterChoice = [this] (FooterBoard choice)
+    {
+        settings.footerBoard = choice;
+        boardStrip.setFooterChoice (choice);
+        saveSettings();
+        resized();
+    };
     addAndMakeVisible (boardStrip);
     boardController.onStatus = [this] (const juce::String& m) { showError (m); };
     boardController.onFxChanged = [this]
@@ -152,7 +161,6 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     };
     board.onClose = [this] { board.setVisible (false); };
     tuner.onClose = [this] { postAction (Action::DismissTuner); };
-    boardStrip.onKeys = [this] { toggleKeys(); };
     boardStrip.onToggleBoardMode = [this] { setBoardMode (otherBoardMode (engine.fbv().mode())); };
     keys.onClose = [this] { togglePane (Pane::Keys); };
     keys.onEdited = [this] { mixerEdited = true; saveSettings(); };
@@ -178,6 +186,15 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     addAndMakeVisible (panes);
     addChildComponent (board);
     addChildComponent (tuner);
+    // status messages pop up under the top bar for a few seconds (never a dialog)
+    toast.setFont (uiFont (17.0f, true));
+    toast.setJustificationType (juce::Justification::centred);
+    toast.setColour (juce::Label::backgroundColourId, Palette::panelLight);
+    toast.setColour (juce::Label::outlineColourId, Palette::overdubbing.withAlpha (0.7f));
+    toast.setColour (juce::Label::textColourId, Palette::text);
+    toast.setMinimumHorizontalScale (0.7f);
+    toast.setInterceptsMouseClicks (false, false);
+    addChildComponent (toast);
     shownMode = engine.fbv().mode();   // the board mode saved last time; the panes as saved
     setPanes (settings.panes);
 
@@ -459,13 +476,7 @@ void MainComponent::timerCallback()
     if (updates != nullptr)
         updates->tick();
 
-    juce::String latencyText = latencyShort();
-    if (juce::Time::getMillisecondCounterHiRes() < statusUntil)
-        latencyText = statusMessage;
-    else if (engine.didPoolAllocationFail())
-        latencyText = "Not enough memory for record buffers - lower the max loop length in Audio / Settings";
-    else if (engine.transport().poolStarved.load())
-        latencyText = "Waiting for a free record buffer - the armed slot starts recording as soon as one is ready";
+    const auto latencyText = latencyShort();
 
     // an FBV that sends what no mapping knows is not on the LoopMind preset: a status-bar
     // hint, never a dialog
@@ -473,7 +484,6 @@ void MainComponent::timerCallback()
     {
         unmappedFbvSeen = unmapped;
         showError (fbvPresetHintText());
-        latencyText = statusMessage;
     }
 
     // the board mode (tap FUNCTION 2) shows its view; it and the A-D mode and page survive a restart
@@ -508,7 +518,6 @@ void MainComponent::timerCallback()
     if (const auto count = engine.fbv().fxRequests(); count != fxRequests)
     {
         showError ("FBV action unavailable for this FX stack");
-        latencyText = statusMessage;
         fxRequests = count;
     }
     if (++keyboardScanTicks >= 15)
@@ -529,6 +538,21 @@ void MainComponent::timerCallback()
         if (tunerActive) tuner.toFront (false);
     }
 
+    // messages (and record-buffer trouble while it lasts) pop up under the top bar
+    juce::String message;
+    if (juce::Time::getMillisecondCounterHiRes() < statusUntil)
+        message = statusMessage;
+    else if (engine.didPoolAllocationFail())
+        message = "Not enough memory for record buffers - lower the max loop length in Audio / Settings";
+    else if (engine.transport().poolStarved.load())
+        message = "Waiting for a free record buffer - the armed slot starts recording as soon as one is ready";
+    if (message != toast.getText() || message.isNotEmpty() != toast.isVisible())
+    {
+        toast.setText (message, juce::dontSendNotification);
+        toast.setVisible (message.isNotEmpty());
+        layoutToast();
+    }
+
     const auto& input = engine.trackParams (engine.transport().selectedTrack.load()).inputMeter;
     transportBar.refresh (deviceManager.getCpuUsage(), engine.takePeakLoad(), engine.overloadCount(), latencyText, midiRouter.getSummary(),
                           ! midiRouter.isAnyWantedDisconnected() && ! midiRouter.getWantedNames().isEmpty(),
@@ -538,6 +562,7 @@ void MainComponent::timerCallback()
     grid.refresh();
     inspector.repaint();
     boardStrip.refresh();
+    updateFooter();
 
     if (juce::Component::getCurrentlyFocusedComponent() == nullptr && isShowing()
          && juce::ModalComponentManager::getInstance()->getNumModalComponents() == 0)
@@ -1068,7 +1093,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
     }
     if (which.startsWith ("panes"))
     {
-        // --panel panes-looper-pedalboard-keys[-row|-stack]: the views on screen together; track 4
+        // --panel panes-looper-pedalboard-keys[-row|-stack][-fullfooter|-compactfooter][-message]: the views on
+        // screen together (the footer board as chosen, a status message up); track 4
         // plays an instrument (selected) so Keys shows its picker
         PaneLayout layout;
         layout.visible.fill (false);
@@ -1079,6 +1105,9 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
                     layout.visible[(size_t) p] = true;
             if (token == "row") layout.arrangement = PaneArrangement::Row;
             if (token == "stack") layout.arrangement = PaneArrangement::Stack;
+            if (token == "fullfooter") settings.footerBoard = FooterBoard::Full;
+            if (token == "compactfooter") settings.footerBoard = FooterBoard::Compact;
+            if (token == "message") showError ("One view stays on screen: show another view before hiding LOOPER");
         }
         if (layout.visibleCount() == 0)
             layout.showOnly (Pane::Looper);
@@ -1442,14 +1471,35 @@ void MainComponent::layoutGrid()
     grid.setSize (juce::jmax (minimum.x, width), juce::jmax (minimum.y, height));
 }
 
+void MainComponent::updateFooter()
+{
+    if (const auto compact = footerBoardCompact (settings.footerBoard, panes.getLayout()); compact != boardStrip.isCompact())
+    {
+        boardStrip.setCompact (compact);
+        resized();
+    }
+}
+
+void MainComponent::layoutToast()
+{
+    // centred under the top bar, over the views; clicks go through
+    const auto width = juce::jlimit (240, juce::jmax (240, getWidth() - 80),
+                                     juce::GlyphArrangement::getStringWidthInt (toast.getFont(), toast.getText()) + 48);
+    toast.setBounds (juce::Rectangle<int> (width, 40).withCentre ({ getWidth() / 2, transportBar.getBottom() + 30 }));
+    toast.toFront (false);
+}
+
 void MainComponent::resized()
 {
     auto r = getLocalBounds();
-    transportBar.setBounds (r.removeFromTop (96));
+    transportBar.setBounds (r.removeFromTop (kTopBarHeight));
     // the board strip is the instructions: big enough to read from the floor
-    // (with several views up it keeps its readable minimum, so the views get the room)
+    // (with several views up it keeps its readable minimum, so the views get the room;
+    // compact, one line: the Pedalboard pane already shows every switch)
+    boardStrip.setCompact (footerBoardCompact (settings.footerBoard, panes.getLayout()));
     const auto stripShare = panes.getLayout().visibleCount() > 1 ? 26 : 36;
-    boardStrip.setBounds (r.removeFromBottom (juce::jlimit (210, 330, r.getHeight() * stripShare / 100)));
+    boardStrip.setBounds (r.removeFromBottom (boardStrip.isCompact() ? BoardStrip::kCompactHeight
+                                                                     : juce::jlimit (210, 330, r.getHeight() * stripShare / 100)));
     panes.setBounds (r);   // Looper / Keys / Pedalboard, as many as are up
     board.setBounds (getLocalBounds());
     tuner.setBounds (getLocalBounds());
@@ -1459,7 +1509,9 @@ void MainComponent::resized()
         auto& badge = updates->badge();
         const auto width = juce::jlimit (150, 360, juce::GlyphArrangement::getStringWidthInt (uiFont (14.0f),
                                                                                            badge.getButtonText()) + 28);
-        badge.setBounds (getWidth() - width - 12, 100, width, 24);
+        badge.setBounds (getWidth() - width - 12, kTopBarHeight + 4, width, 24);
     }
+    if (toast.isVisible())
+        layoutToast();
 }
 } // namespace lm

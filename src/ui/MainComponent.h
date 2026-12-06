@@ -41,7 +41,7 @@ public:
 
     void saveSettings();
 
-    /** Developer aid: render a dialog panel ("midi" or "settings") off-screen. */
+    /** Developer aid: render a dialog panel ("midi" or "settings") or a view off-screen. */
     juce::Image snapshotPanel (const juce::String& which);
 
 private:
@@ -85,7 +85,10 @@ private:
     void showLayoutMenu (juce::Component& target);
     void cycleArrangement();
     void layoutLooperPane();
-    void toggleKeys() { togglePane (Pane::Keys); }
+    /** The footer board: full, or one line (FooterBoard, the strip's "more" menu). */
+    void updateFooter();
+    void layoutToast();
+    static constexpr int kTopBarHeight = 62;
     void installInstrumentHooks();
     void attachKeyboards();   // a profile (layout + learned map) for every connected keyboard
     void applyDeviceMetronomeRoutes();
@@ -146,6 +149,7 @@ private:
     int gridTracks = 0;
     int gridScenes = 0;
     juce::String statusMessage;
+    juce::Label toast;   // status messages, briefly, under the top bar
     double statusUntil = 0;
 
     // device sample-rate change with clips present: convert them once the stop has applied

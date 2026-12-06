@@ -3,6 +3,7 @@
 #include "../engine/Engine.h"
 #include "../model/Project.h"
 #include "InstrumentSlotView.h"
+#include "LoopMindLookAndFeel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
@@ -86,7 +87,11 @@ private:
     juce::Label heading, status;
     juce::ComboBox deviceBox, layoutBox;
     std::vector<uint32_t> shownDevices;
+    // pads and mapping tools: one menu in the header (the buttons hold the actions, off screen);
+    // the top bar's KEYS toggle (F8) hides the view
     juce::TextButton close { "Hide" }, prevBank { "< Sounds" }, nextBank { "Sounds >" }, learnPads { "Learn pads" },
                      addPads { "New pads track" }, defaults { "Default mapping" };
+    MenuButton tools { "Pads & mapping", MenuButton::Glyph::Chevron };
+    void showToolsMenu();
 };
 } // namespace lm

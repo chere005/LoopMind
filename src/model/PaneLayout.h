@@ -58,6 +58,20 @@ struct PaneLayout
     bool operator== (const PaneLayout&) const = default;
 };
 
+/** The footer board strip (the switches and what they do now, read from the floor).
+      Auto:    the full board, condensed to one line (the live track, the board mode, the
+               pedal) while the Pedalboard pane is up: it already shows every switch.
+      Full:    always the full board.
+      Compact: always the one line (the B key / Board shows the full board).
+    Saved in AppSettings ("footerBoard"); settings without it are Auto. */
+enum class FooterBoard : uint8_t { Auto, Full, Compact, Count };
+
+const char* footerBoardName (FooterBoard) noexcept;    // "Auto (compact beside the Pedalboard)", ...
+const char* footerBoardId (FooterBoard) noexcept;      // "auto", "full", "compact"
+FooterBoard footerBoardFromId (const juce::String&) noexcept;   // unknown: Auto
+/** Is the footer strip condensed to one line for these panes? */
+bool footerBoardCompact (FooterBoard, const PaneLayout&) noexcept;
+
 /** One divider along `total` pixels: the first part's size for `fraction`, keeping each part at
     least its minimum when the total allows (else sharing what there is in proportion). */
 int paneSplitPixels (int total, double fraction, int minFirst, int minSecond) noexcept;

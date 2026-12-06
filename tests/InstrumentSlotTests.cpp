@@ -434,6 +434,68 @@ public:
     }
 };
 
+//==============================================================================
+class FooterBoardTest : public juce::UnitTest
+{
+public:
+    FooterBoardTest() : juce::UnitTest ("FooterBoard", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("Auto condenses the footer board while the Pedalboard pane is up");
+        {
+            PaneLayout layout;   // Looper only
+            expect (! footerBoardCompact (FooterBoard::Auto, layout));
+            layout.setVisible (Pane::Keys, true);
+            expect (! footerBoardCompact (FooterBoard::Auto, layout));
+            layout.setVisible (Pane::Pedalboard, true);
+            expect (footerBoardCompact (FooterBoard::Auto, layout));
+            layout.showOnly (Pane::Pedalboard);
+            expect (footerBoardCompact (FooterBoard::Auto, layout));
+            for (int p = 0; p < kPaneCount; ++p)
+            {
+                layout.showOnly ((Pane) p);
+                expect (! footerBoardCompact (FooterBoard::Full, layout));
+                expect (footerBoardCompact (FooterBoard::Compact, layout));
+            }
+        }
+
+        beginTest ("the footer choice persists; older settings are Auto; nonsense is Auto");
+        {
+            const auto file = juce::File::createTempFile (".json");
+            for (const auto choice : { FooterBoard::Auto, FooterBoard::Full, FooterBoard::Compact })
+            {
+                AppSettings settings;
+                settings.footerBoard = choice;
+                expect (settings.save (file));
+                AppSettings restored;
+                expect (restored.load (file));
+                expect (restored.footerBoard == choice);
+                expect (footerBoardFromId (footerBoardId (choice)) == choice);
+            }
+
+            // settings written before the choice existed: no "footerBoard" key
+            AppSettings old;
+            old.footerBoard = FooterBoard::Compact;
+            expect (old.save (file));
+            auto json = juce::JSON::parse (file);
+            expect (json.isObject());
+            json.getDynamicObject()->removeProperty ("footerBoard");
+            expect (file.replaceWithText (juce::JSON::toString (json)));
+            AppSettings migrated;
+            expect (migrated.load (file));
+            expect (migrated.footerBoard == FooterBoard::Auto);
+
+            expect (footerBoardFromId ("sideways") == FooterBoard::Auto);
+            expect (footerBoardFromId ({}) == FooterBoard::Auto);
+            for (int f = 0; f < (int) FooterBoard::Count; ++f)
+                expect (juce::String (footerBoardName ((FooterBoard) f)).isNotEmpty());
+            juce::ignoreUnused (file.deleteFile());
+        }
+    }
+};
+
 InstrumentSlotTest instrumentSlotTest;
 PaneLayoutTest paneLayoutTest;
+FooterBoardTest footerBoardTest;
 } // namespace

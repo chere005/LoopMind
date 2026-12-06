@@ -29,6 +29,24 @@ namespace Palette
 juce::Font uiFont (float height, bool strong = false);
 juce::Font monoFont (float height);
 
+/** A button that opens a menu: its text with a small chevron, a chevron alone, or (no text)
+    three dots, the "more" button that holds what is used less often. */
+class MenuButton : public juce::TextButton
+{
+public:
+    enum class Glyph { Dots, Chevron };
+    explicit MenuButton (const juce::String& text = {}, Glyph glyph = Glyph::Dots);
+
+protected:
+    void paintButton (juce::Graphics&, bool isMouseOverButton, bool isButtonDown) override;
+
+private:
+    Glyph glyph;
+};
+
+/** A small downward chevron centred in `area`. */
+void drawChevron (juce::Graphics&, juce::Rectangle<float> area, float thickness = 1.5f);
+
 class LoopMindLookAndFeel : public juce::LookAndFeel_V4
 {
 public:

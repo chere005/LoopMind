@@ -49,6 +49,8 @@ struct AppSettings
     /** The views on screen (LOOPER / KEYS / PEDALBOARD, any combination), their arrangement
         and divider positions. Independent of boardMode. */
     PaneLayout panes;
+    /** The footer board strip: full, one line, or Auto (one line while the Pedalboard pane is up). */
+    FooterBoard footerBoard = FooterBoard::Auto;
     /** A track press on a playing loop: MUTE (mute / unmute) or OVERDUB (the 1.1.0 cycle), and
         when a press's mute / unmute lands (Engine::pressMode, Engine::muteTiming). */
     PressMode pressMode = PressMode::Mute;

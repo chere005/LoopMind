@@ -2,6 +2,7 @@
 
 #include "../engine/Engine.h"
 #include "../model/BoardController.h"
+#include "LoopMindLookAndFeel.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace lm
@@ -15,7 +16,8 @@ namespace lm
     value). Effects on no switch (Amp, Cab, EQs, Room, Wah, plugins) sit in a compact rack strip
     below. Clicking a switch or a rack effect switches it (a pedal target aims the pedal); a
     switch's name badge chooses what it does, a rack effect's badge puts it on a switch, and the
-    buttons at the bottom set LOOPER's four quick switches. Everything follows the board live. */
+    LOOPER switches menu in the header sets LOOPER's four quick switches; "?" explains the board.
+    Everything follows the board live. */
 class PedalboardView : public juce::Component, private juce::Timer
 {
 public:
@@ -43,6 +45,11 @@ private:
     void timerCallback() override;
     void refresh();
     void showSwitchMenu (BoardMode, BoardSlot, juce::Component& target);
+    /** What `slot` switches in `mode`, as menu items (ids from `base`); see switchChosen. */
+    juce::PopupMenu switchMenu (BoardMode, BoardSlot, int base) const;
+    void switchChosen (BoardMode, BoardSlot, int base, int result);
+    void showLooperSwitchesMenu();
+    void showHelp();
     void showStompMenu (int code, juce::Component& target);
     void assign (BoardMode, BoardSlot, int code);
     void paintFunction2 (juce::Graphics&) const;
@@ -53,8 +60,10 @@ private:
     BoardController& controller;
     std::array<std::unique_ptr<Stomp>, BoardStomps::kPedalboardSlots.size()> switches;
     std::array<std::unique_ptr<Stomp>, (size_t) BoardStomps::kPedalBase> rack;
-    std::array<juce::TextButton, BoardStomps::kQuickSlots.size()> quickSwitches;
-    juce::Rectangle<int> header, function2Box, displayBox, pedalBox, rackHeading, quickHeading;
+    /** LOOPER's four quick switches (STOMP / MODULATION / DELAY / REVERB), one menu. */
+    MenuButton looperSwitches { "LOOPER switches", MenuButton::Glyph::Chevron };
+    juce::TextButton help { "?" };
+    juce::Rectangle<int> header, function2Box, displayBox, pedalBox, rackHeading;
     juce::String headline, sound;
     BoardController::PedalReadout pedal;
     int rackCount = 0;

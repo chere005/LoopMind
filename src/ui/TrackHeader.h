@@ -2,13 +2,16 @@
 
 #include "../engine/Engine.h"
 #include "../model/Project.h"
+#include "LoopMindLookAndFeel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace lm
 {
-/** Track header column: name, input, output, monitor, edit and replay FX, mute, solo,
-    volume, pan. Writes straight to the engine's TrackParams atomics. */
+/** Track header column: name, what it plays (input or instrument, effects on), MON, M, S, a
+    "more" button and the volume. The more button and a right-click hold the rest: Edit FX,
+    Replay FX, the input and output, duplicate, instruments, remove. Writes straight to the
+    engine's TrackParams atomics. */
 class TrackHeader : public juce::Component
 {
 public:
@@ -25,10 +28,17 @@ public:
     std::function<void()> onEdited;
     std::function<void()> onEditFx;
     std::function<void()> onDuplicate;
+    /** "Remove last track" (the grid checks the track is the last and empty). */
+    std::function<void()> onRemoveLast;
     std::function<void (int channel, bool stereo)> onInputChosen;   // the user picked an input
 
+    /** The header's menu (right-click or the more button; also for the snapshots). */
+    juce::PopupMenu trackMenu();
+
 private:
-    static constexpr int kChangeBase = 2000, kAddBase = 3000;
+    static constexpr int kInputBase = 1000, kOutputBase = 1500, kChangeBase = 2000, kAddBase = 3000;
+    void showTrackMenu (juce::Component* target);
+    void trackMenuChosen (int result, int lastPreset);
     void chooseInstrument (int preset);
     void showInstrumentPanel();
     void rebuildInputCombo();
@@ -44,9 +54,10 @@ private:
     std::array<juce::String, kMixerBusCount> busNames;
 
     juce::Label name, fxSummary;
+    // the input and output choices (not on screen: the menu lists their items)
     juce::ComboBox input, output;
-    juce::TextButton monitor { "MON" }, fx { "FX" }, replayFx { "Replay FX" }, mute { "M" }, solo { "S" };
+    juce::TextButton monitor { "MON" }, mute { "M" }, solo { "S" };
+    MenuButton more;
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
-    juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
 };
 } // namespace lm

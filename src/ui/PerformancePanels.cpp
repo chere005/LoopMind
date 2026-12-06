@@ -8,36 +8,64 @@ BoardStrip::BoardStrip (Engine& e, const BoardController& c) : engine (e), contr
 {
     diagram.setCompact (true);
     addAndMakeVisible (diagram);
-    board.setTooltip ("Show the board full screen (B)");
-    board.onClick = [this] { if (onBoard) onBoard(); };
     tuner.setTooltip ("Open the guitar tuner (or hold TAP)");
     tuner.onClick = [this] { if (onTuner) onTuner(); };
-    keys.setTooltip ("Show the MIDI keyboard: pads, knobs and faders and what they do (F8)");
-    keys.onClick = [this] { if (onKeys) onKeys(); };
-    for (auto* button : { &board, &tuner, &keys })
+    // the press mode (MUTE / OVERDUB, also hold BANK DOWN in LOOPER), the full-screen board
+    // and the footer choice
+    more.setTooltip ("Press mode (MUTE / OVERDUB), the board full screen (B), the footer board");
+    more.onClick = [this] { showMoreMenu(); };
+    for (auto* button : std::initializer_list<juce::Button*> { &tuner, &more })
     {
         button->setWantsKeyboardFocus (false);
+        button->setMouseClickGrabsKeyboardFocus (false);
         addAndMakeVisible (button);
     }
+}
 
-    // Press: MUTE | OVERDUB (also hold BANK DOWN in LOOPER)
-    pressMute.setTooltip ("A track press on a playing loop mutes it; the next press unmutes it in phase "
-                          "(hold BANK DOWN switches; the clip's right-click menu still overdubs)");
-    pressOverdub.setTooltip ("A track press on a playing loop overdubs; the next press plays it (hold BANK DOWN switches)");
-    pressMute.setConnectedEdges (juce::Button::ConnectedOnRight);
-    pressOverdub.setConnectedEdges (juce::Button::ConnectedOnLeft);
-    pressMute.onClick = [this] { engine.setPressMode (PressMode::Mute); repaint(); };
-    pressOverdub.onClick = [this] { engine.setPressMode (PressMode::Overdub); repaint(); };
-    pressLabel.setJustificationType (juce::Justification::centredRight);
-    pressLabel.setColour (juce::Label::textColourId, Palette::textDim);
-    pressMute.setColour (juce::TextButton::buttonOnColourId, Palette::muted.darker (0.45f));
-    pressOverdub.setColour (juce::TextButton::buttonOnColourId, Palette::overdubbing.darker (0.45f));
-    for (juce::Component* child : std::initializer_list<juce::Component*> { &pressLabel, &pressMute, &pressOverdub })
+void BoardStrip::setCompact (bool shouldBeCompact)
+{
+    if (compact == shouldBeCompact)
+        return;
+    compact = shouldBeCompact;
+    diagram.setVisible (! compact);
+    resized();
+    repaint();
+}
+
+juce::PopupMenu BoardStrip::moreMenu() const
+{
+    juce::PopupMenu menu;
+    const bool mute = engine.pressMode() == PressMode::Mute;
+    menu.addSectionHeader ("A track press on a playing loop (hold BANK DOWN switches)");
+    menu.addItem (1, "MUTE: mute it, the next press unmutes it in phase", true, mute);
+    menu.addItem (2, "OVERDUB: overdub it, the next press plays it", true, ! mute);
+    menu.addSeparator();
+    juce::PopupMenu::Item board ("Show the board full screen");
+    board.itemID = 3;
+    board.shortcutKeyDescription = "B";
+    menu.addItem (board);
+    menu.addSectionHeader ("Footer board");
+    for (int f = 0; f < (int) FooterBoard::Count; ++f)
+        menu.addItem (10 + f, footerBoardName ((FooterBoard) f), true, footerChoice == (FooterBoard) f);
+    return menu;
+}
+
+void BoardStrip::showMoreMenu()
+{
+    moreMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (more),
+                              [safe = juce::Component::SafePointer<BoardStrip> (this)] (int result)
     {
-        child->setWantsKeyboardFocus (false);
-        child->setMouseClickGrabsKeyboardFocus (false);
-        addAndMakeVisible (child);
-    }
+        if (safe == nullptr || result == 0)
+            return;
+        if (result == 1 || result == 2)
+            safe->engine.setPressMode (result == 1 ? PressMode::Mute : PressMode::Overdub);
+        if (result == 3 && safe->onBoard)
+            safe->onBoard();
+        if (result >= 10 && result < 10 + (int) FooterBoard::Count && safe->onFooterChoice)
+            safe->onFooterChoice ((FooterBoard) (result - 10));
+        if (safe != nullptr)
+            safe->refresh();
+    });
 }
 
 void BoardStrip::mouseUp (const juce::MouseEvent& e)
@@ -49,10 +77,36 @@ void BoardStrip::mouseUp (const juce::MouseEvent& e)
 
 void BoardStrip::refresh()
 {
-    const bool mute = engine.pressMode() == PressMode::Mute;
-    pressMute.setToggleState (mute, juce::dontSendNotification);
-    pressOverdub.setToggleState (! mute, juce::dontSendNotification);
     repaint();
+}
+
+void BoardStrip::paintPedal (juce::Graphics& g, juce::Rectangle<int> area) const
+{
+    // the expression pedal, as big as the line allows: what it plays now, its value, its position
+    const auto pedal = controller.pedalReadout();
+    const auto colour = pedal.target == "VOL" ? Palette::playing
+                      : pedal.target == "WAH" ? Palette::overdubbing
+                      : pedal.target == "WHAMMY" ? Palette::recording : Palette::selected;
+    const auto body = area.toFloat().reduced (0.0f, 2.0f);
+    g.setColour (Palette::panelLight);
+    g.fillRoundedRectangle (body, 8.0f);
+    g.setColour (colour.withAlpha (0.7f));
+    g.drawRoundedRectangle (body, 8.0f, 1.5f);
+    auto inner = area.reduced (12, 6);
+    auto bar = inner.removeFromBottom (6).toFloat();
+    g.setColour (Palette::background);
+    g.fillRoundedRectangle (bar, 3.0f);
+    g.setColour (colour);
+    g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, pedal.position)), 3.0f);
+    inner.removeFromBottom (2);
+    g.setColour (Palette::textDim);
+    g.setFont (monoFont (13.0f));
+    const auto label = inner.removeFromLeft (58);
+    g.drawFittedText ("PEDAL", label, juce::Justification::centredLeft, 1);
+    g.setColour (colour);
+    g.setFont (uiFont (juce::jlimit (16.0f, 30.0f, (float) inner.getHeight() * 0.85f), true));
+    g.drawFittedText (juce::String::fromUTF8 ("\xe2\x86\x92 ") + pedal.target + "  " + pedal.value, inner,
+                      juce::Justification::centredLeft, 1, 0.7f);
 }
 
 void BoardStrip::paint (juce::Graphics& g)
@@ -64,37 +118,43 @@ void BoardStrip::paint (juce::Graphics& g)
     // the board mode (tap FUNCTION 2) and, in LOOPER, what A-D act on (hold BANK UP switches
     // tracks / scenes, tap BANK pages), boxed at the right of the headline
     auto line = headline;
-    const auto font = uiFont ((float) headline.getHeight() * 0.8f, true);
+    const auto font = uiFont ((float) headline.getHeight() * (compact ? 0.62f : 0.8f), true);
     const auto modeText = boardModeText (engine);
     const bool pedalboard = engine.fbv().mode() == BoardMode::Pedalboard;
     const auto modeColour = pedalboard ? Palette::accent : engine.boardSwitches().scenes ? Palette::overdubbing : Palette::playing;
-    auto modeArea = line.removeFromRight (juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, modeText)) + 24);
+    const auto modeWidth = juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, modeText)) + 24;
+    auto modeArea = line.removeFromRight (juce::jmin (modeWidth, line.getWidth() * 3 / 5));
     modeBadge = modeArea;
     line.removeFromRight (8);
     g.setColour (modeColour.withAlpha (0.18f));
     g.fillRoundedRectangle (modeArea.toFloat().reduced (0.0f, 2.0f), 6.0f);
     g.setColour (modeColour);
     g.setFont (font);
-    g.drawFittedText (modeText, modeArea, juce::Justification::centred, 1);
+    g.drawFittedText (modeText, modeArea.reduced (6, 0), juce::Justification::centred, 1, 0.7f);
 
     const auto live = controller.liveTrack();
     g.setColour (Palette::track (live));
-    g.drawFittedText (liveHeadline (engine, controller), line, juce::Justification::centredLeft, 1);
+    g.drawFittedText (liveHeadline (engine, controller), line, juce::Justification::centredLeft, 1, 0.8f);
+
+    if (compact && ! pedalArea.isEmpty())
+        paintPedal (g, pedalArea);
 }
 
 void BoardStrip::resized()
 {
-    auto r = getLocalBounds().reduced (10, 6);
-    auto top = r.removeFromTop (juce::jlimit (30, 46, getHeight() / 7));
-    tuner.setBounds (top.removeFromRight (80).reduced (0, 3));
+    auto r = getLocalBounds().reduced (10, compact ? 8 : 6);
+    auto top = compact ? r : r.removeFromTop (juce::jlimit (30, 46, getHeight() / 7));
+    more.setBounds (top.removeFromRight (compact ? 52 : 56).reduced (0, 3));
     top.removeFromRight (6);
-    board.setBounds (top.removeFromRight (80).reduced (0, 3));
-    top.removeFromRight (6);
-    keys.setBounds (top.removeFromRight (80).reduced (0, 3));
+    tuner.setBounds (top.removeFromRight (96).reduced (0, 3));
     top.removeFromRight (10);
-    pressOverdub.setBounds (top.removeFromRight (90).reduced (0, 3));
-    pressMute.setBounds (top.removeFromRight (70).reduced (0, 3));
-    pressLabel.setBounds (top.removeFromRight (56));
+    pedalArea = {};
+    if (compact)
+    {
+        // the pedal readout (the full board draws its pedal)
+        pedalArea = top.removeFromRight (juce::jlimit (200, 300, top.getWidth() / 4));
+        top.removeFromRight (10);
+    }
     headline = top;
     r.removeFromTop (4);
     diagram.setBounds (r);
