@@ -123,7 +123,7 @@ juce::File defaultUserFolder()
     return base.getChildFile ("LoopMind").getChildFile ("presets");
 }
 
-juce::var toJson (const juce::String& name, const FxStackConfig& stack, const juce::var& plugins)
+juce::var toJson (const juce::String& name, const FxStackConfig& stack, const juce::var& plugins, const juce::var& board)
 {
     auto* object = new juce::DynamicObject();
     object->setProperty ("format", kFormat);
@@ -132,6 +132,8 @@ juce::var toJson (const juce::String& name, const FxStackConfig& stack, const ju
     object->setProperty ("fx", ProjectIO::fxStackToJson (stack));
     if (plugins.isArray())
         object->setProperty ("plugins", plugins);
+    if (board.isObject())
+        object->setProperty ("board", board);
     return juce::var (object);
 }
 
@@ -151,6 +153,8 @@ std::optional<FxPreset> fromJson (const juce::var& json)
     preset.factory = false;
     if (const auto plugins = json.getProperty ("plugins", {}); plugins.isArray())
         preset.plugins = plugins;
+    if (const auto board = json.getProperty ("board", {}); board.isObject())
+        preset.board = board;
     return preset;
 }
 
@@ -178,8 +182,13 @@ std::vector<FxPreset> all (const juce::File& userFolder)
     return presets;
 }
 
+juce::File userFile (const juce::File& folder, const juce::String& name)
+{
+    return folder.getChildFile (juce::File::createLegalFileName (name.trim()) + ".json");
+}
+
 bool saveUser (const juce::File& folder, const juce::String& name, const FxStackConfig& stack,
-               juce::String& error, juce::File* written, const juce::var& plugins)
+               juce::String& error, juce::File* written, const juce::var& plugins, const juce::var& board)
 {
     const auto trimmed = name.trim();
     const auto fileName = juce::File::createLegalFileName (trimmed);
@@ -194,13 +203,61 @@ bool saveUser (const juce::File& folder, const juce::String& name, const FxStack
         return false;
     }
     const auto file = folder.getChildFile (fileName + ".json");
-    if (! file.replaceWithText (juce::JSON::toString (toJson (trimmed, stack, plugins))))
+    if (! file.replaceWithText (juce::JSON::toString (toJson (trimmed, stack, plugins, board))))
     {
         error = "Could not write " + file.getFullPathName();
         return false;
     }
     if (written != nullptr)
         *written = file;
+    return true;
+}
+
+juce::File defaultFile (const juce::File& userFolder)
+{
+    if (userFolder == juce::File())
+        return {};
+    return userFolder.getParentDirectory().getChildFile ("default.json");
+}
+
+std::optional<FxPreset> loadDefault (const juce::File& userFolder)
+{
+    const auto file = defaultFile (userFolder);
+    if (file == juce::File() || ! file.existsAsFile())
+        return {};
+    auto preset = fromJson (juce::JSON::parse (file));
+    if (preset)
+        preset->file = file;
+    return preset;
+}
+
+bool saveDefault (const juce::File& userFolder, const FxStackConfig& stack, juce::String& error,
+                  const juce::var& plugins, const juce::var& board)
+{
+    const auto file = defaultFile (userFolder);
+    if (file == juce::File() || ! file.getParentDirectory().createDirectory())
+    {
+        error = "Could not create the folder for the default sound";
+        return false;
+    }
+    if (! file.replaceWithText (juce::JSON::toString (toJson ("Default", stack, plugins, board))))
+    {
+        error = "Could not write " + file.getFullPathName();
+        return false;
+    }
+    return true;
+}
+
+bool removeDefault (const juce::File& userFolder, juce::String& error)
+{
+    const auto file = defaultFile (userFolder);
+    if (file == juce::File() || ! file.existsAsFile())
+        return true;
+    if (! file.deleteFile())
+    {
+        error = "Could not delete " + file.getFullPathName();
+        return false;
+    }
     return true;
 }
 

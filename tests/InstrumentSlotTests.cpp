@@ -360,12 +360,16 @@ public:
             layout.boardModeChanged (BoardMode::Pedalboard);
             expect (! layout.isVisible (Pane::Looper) && ! layout.isVisible (Pane::Pedalboard) && layout.isVisible (Pane::Keys));
 
-            // a single board view follows the mode (as the one view did); Keys stay
+            // the PEDALBOARD pane alone stays (it shows both modes' switches); Keys stay
             layout.setVisible (Pane::Pedalboard, true);
             layout.boardModeChanged (BoardMode::Loop);
-            expect (layout.isVisible (Pane::Looper) && ! layout.isVisible (Pane::Pedalboard) && layout.isVisible (Pane::Keys));
+            expect (! layout.isVisible (Pane::Looper) && layout.isVisible (Pane::Pedalboard) && layout.isVisible (Pane::Keys));
+            // the LOOPER grid alone gives way to the PEDALBOARD pane in PEDALBOARD mode
+            layout.setVisible (Pane::Pedalboard, false);
+            layout.setVisible (Pane::Looper, true);
             layout.boardModeChanged (BoardMode::Pedalboard);
             expect (! layout.isVisible (Pane::Looper) && layout.isVisible (Pane::Pedalboard));
+            layout.setVisible (Pane::Looper, false);
 
             // both up: Tab only switches the board
             layout.setVisible (Pane::Looper, true);
@@ -491,8 +495,8 @@ public:
             layout.boardModeChanged (BoardMode::Pedalboard);
             expect (layout.isVisible (Pane::Pedalboard) && ! layout.isVisible (Pane::Looper));
             expect (layout.isVisible (Pane::Song) && layout.isVisible (Pane::Edit));
-            layout.boardModeChanged (BoardMode::Loop);
-            expect (layout.isVisible (Pane::Looper) && ! layout.isVisible (Pane::Pedalboard));
+            layout.boardModeChanged (BoardMode::Loop);   // the PEDALBOARD pane stays: it shows LOOPER's switches
+            expect (layout.isVisible (Pane::Pedalboard) && ! layout.isVisible (Pane::Looper));
             layout.visible = { false, false, false, true, true };   // neither board pane: nothing moves
             layout.boardModeChanged (BoardMode::Pedalboard);
             expect (! layout.isVisible (Pane::Looper) && ! layout.isVisible (Pane::Pedalboard));

@@ -135,6 +135,9 @@ void PaneLayout::boardModeChanged (BoardMode now)
     const bool looper = isVisible (Pane::Looper), pedalboard = isVisible (Pane::Pedalboard);
     if (looper == pedalboard)
         return;
+    // the PEDALBOARD pane shows both modes' switches: alone, it stays and follows the mode
+    if (pedalboard)
+        return;
     visible[(size_t) Pane::Looper] = now == BoardMode::Loop;
     visible[(size_t) Pane::Pedalboard] = now == BoardMode::Pedalboard;
 }

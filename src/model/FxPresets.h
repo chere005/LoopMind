@@ -21,6 +21,9 @@ struct FxPreset
     /** The track's user plugin slots saved with the preset (PluginRack JSON), or void: then
         applying the preset leaves the track's plugins alone (factory presets). */
     juce::var plugins;
+    /** The board's switch table saved with the preset (BoardStomps::toVar), or void: then
+        recalling the preset leaves the switches alone (factory and older user presets). */
+    juce::var board;
 };
 
 namespace FxPresets
@@ -38,10 +41,24 @@ namespace FxPresets
 
     /** Writes (or overwrites) `<name>.json` in `folder`. */
     bool saveUser (const juce::File& folder, const juce::String& name, const FxStackConfig& stack,
-                   juce::String& error, juce::File* written = nullptr, const juce::var& plugins = {});
+                   juce::String& error, juce::File* written = nullptr, const juce::var& plugins = {},
+                   const juce::var& board = {});
     bool removeUser (const FxPreset& preset, juce::String& error);
+    /** The file a user preset of this name is (or would be) saved in. */
+    juce::File userFile (const juce::File& folder, const juce::String& name);
 
-    juce::var toJson (const juce::String& name, const FxStackConfig& stack, const juce::var& plugins = {});
+    /** The sound new projects start from: `default.json` BESIDE the user presets folder (never
+        inside it, so it is not listed as a preset). An empty `userFolder` has none. */
+    juce::File defaultFile (const juce::File& userFolder);
+    /** The saved default, or nothing when there is none or it is unreadable. */
+    std::optional<FxPreset> loadDefault (const juce::File& userFolder);
+    bool saveDefault (const juce::File& userFolder, const FxStackConfig& stack, juce::String& error,
+                      const juce::var& plugins = {}, const juce::var& board = {});
+    /** Deletes the saved default (back to the factory "Clean"); true when none is left. */
+    bool removeDefault (const juce::File& userFolder, juce::String& error);
+
+    juce::var toJson (const juce::String& name, const FxStackConfig& stack, const juce::var& plugins = {},
+                      const juce::var& board = {});
     std::optional<FxPreset> fromJson (const juce::var& json);
 
     int bankCount (int presetCount) noexcept;

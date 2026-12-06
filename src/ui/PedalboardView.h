@@ -7,7 +7,8 @@
 
 namespace lm
 {
-/** The PEDALBOARD screen view, laid out like the FBV Shortboard with the Logic pedalboard's
+/** The board screen view, in the board's current mode (it follows engine.fbv().mode() live:
+    FUNCTION 2, Tab, the `I` key or a click on its FUNCTION 2 box switch it). PEDALBOARD: laid out like the FBV Shortboard with the Logic pedalboard's
     stickers: thirteen footswitches in the board's three rows (back BANK UP / FUNCTION 1 /
     FUNCTION 2, middle BANK DOWN / STOMP / MODULATION / DELAY / REVERB, front A / B / C / D /
     TAP), each with its sticker (GAIN, WHAMMY, LOOPER, DLY TIME, TREM, CHORUS, DELAY, REVERB,
@@ -17,6 +18,10 @@ namespace lm
     below. Clicking a switch or a rack effect switches it (a pedal target aims the pedal); a
     switch's name badge chooses what it does, a rack effect's badge puts it on a switch, and the
     LOOPER switches menu in the header sets LOOPER's four quick switches; "?" explains the board.
+    LOOPER: the same thirteen cells with what each switch does in LOOPER mode (A-D the tracks they
+    press and their state, BANK, FUNCTION 1, TAP, and the four quick switches as stompboxes);
+    clicking a switch presses it as the footswitch does. The header's Save preset / Save as
+    default keep the live sound and the switch assignments (FxPresets, BoardController).
     Everything follows the board live. */
 class PedalboardView : public juce::Component, private juce::Timer
 {
@@ -28,11 +33,15 @@ public:
     void resized() override;
     void visibilityChanged() override;
     void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
 
     /** A switch got another effect: save the settings. */
     std::function<void()> onAssignmentsChanged;
-    /** The FUNCTION 2 box was clicked: back to LOOPER. */
-    std::function<void()> onLooper;
+    /** The FUNCTION 2 box was clicked: switch the board mode (LOOPER <-> PEDALBOARD). */
+    std::function<void()> onToggleBoardMode;
+    /** A LOOPER-mode switch pressed (true) / released with the mouse: the app sends the footswitch's
+        own message for the slot (the same path as the computer keys). */
+    std::function<void (BoardSlot, bool down)> onBoardSlot;
 
     /** The switches (PEDALBOARD ones, then "LOOPER STOMP"...) a stomp code sits on, e.g. "A". */
     juce::String switchesFor (int code) const;
@@ -42,6 +51,7 @@ public:
 
 private:
     class Stomp;
+    class LooperSwitch;
     void timerCallback() override;
     void refresh();
     void showSwitchMenu (BoardMode, BoardSlot, juce::Component& target);
@@ -50,6 +60,14 @@ private:
     void switchChosen (BoardMode, BoardSlot, int base, int result);
     void showLooperSwitchesMenu();
     void showHelp();
+    /** The board mode changed (or at first show): which cells show, the rack, the title. */
+    void applyMode();
+    /** A mouse press / release on a LOOPER switch (released again when the mode changes). */
+    void pressSlot (BoardSlot, bool down);
+    void savePresetDialog();
+    void saveDefaultDialog();
+    void savePresetNamed (const juce::String& name, bool confirmed);
+    void report (const juce::String& message) const;
     void showStompMenu (int code, juce::Component& target);
     void assign (BoardMode, BoardSlot, int code);
     void paintFunction2 (juce::Graphics&) const;
@@ -59,12 +77,16 @@ private:
     Engine& engine;
     BoardController& controller;
     std::array<std::unique_ptr<Stomp>, BoardStomps::kPedalboardSlots.size()> switches;
+    std::array<std::unique_ptr<LooperSwitch>, BoardStomps::kPedalboardSlots.size()> looperCells;
     std::array<std::unique_ptr<Stomp>, (size_t) BoardStomps::kPedalBase> rack;
     /** LOOPER's four quick switches (STOMP / MODULATION / DELAY / REVERB), one menu. */
     MenuButton looperSwitches { "LOOPER switches", MenuButton::Glyph::Chevron };
+    juce::TextButton savePreset { "Save preset" }, saveDefault { "Save as default" };
     juce::TextButton help { "?" };
+    BoardMode shownMode = BoardMode::Pedalboard;   // the mode the cells show
+    BoardSlot heldSlot = BoardSlot::None;      // a LOOPER switch the mouse holds down
     juce::Rectangle<int> header, function2Box, displayBox, pedalBox, rackHeading;
-    juce::String headline, sound;
+    juce::String headline, sound, modeLine;
     BoardController::PedalReadout pedal;
     int rackCount = 0;
 };

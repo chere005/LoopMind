@@ -298,6 +298,7 @@ if(LOOPMIND_BUILD_TESTS)
         AmpCab
         AmpGate
         FxPresets
+        BoardPresets
         DuplicateTrack
         LegacyProjectFx
         TrackChain

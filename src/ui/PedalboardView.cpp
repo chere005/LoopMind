@@ -1,5 +1,6 @@
 #include "PedalboardView.h"
 #include "FbvBoard.h"
+#include "../midi/BoardKeys.h"
 #include "LoopMindLookAndFeel.h"
 #include "PerformanceLabels.h"
 
@@ -86,6 +87,27 @@ void drawBigName (juce::Graphics& g, const juce::String& text, juce::Rectangle<i
     drawFitted (g, first + "\n" + rest, area, just, 2);
 }
 
+/** The header's mode title box. */
+int titleWidth (const juce::String& text)
+{
+    return juce::GlyphArrangement::getStringWidthInt (uiFont (Type::title, true), text) + 24;
+}
+
+/** The computer key that plays a switch (src/midi/BoardKeys.h), as a small key cap. */
+void drawKeyCap (juce::Graphics& g, juce::Rectangle<int> area, char key)
+{
+    if (key == 0 || area.isEmpty())
+        return;
+    const auto cap = area.toFloat();
+    g.setColour (Palette::background.withAlpha (0.7f));
+    g.fillRoundedRectangle (cap, 4.0f);
+    g.setColour (Palette::line.brighter (0.3f));
+    g.drawRoundedRectangle (cap, 4.0f, 1.0f);
+    g.setColour (Palette::textDim);
+    g.setFont (monoFont (cap.getHeight() * 0.62f));
+    g.drawText (juce::String::charToString ((juce::juce_wchar) (uint8_t) key), area, juce::Justification::centred, false);
+}
+
 /** A stompbox colour per effect family (drives warm, modulation cool, ambience violet); a
     pedal target takes the colour of the effect it plays. */
 juce::Colour stompColour (int code)
@@ -160,6 +182,8 @@ std::vector<int> boardKnobOrder (FxType type, int numParameters)
     if (type == FxType::Amp)
         order = { AmpParam::Gain, AmpParam::Gate, AmpParam::Master, AmpParam::Voicing,
                   AmpParam::Bass, AmpParam::Mid, AmpParam::Treble };
+    else if (type == FxType::Whammy)
+        order = { WhammyParam::Mode, WhammyParam::Mix, WhammyParam::Pedal, WhammyParam::Smoothing };
     for (int p = 0; p < numParameters; ++p)
         if (std::find (order.begin(), order.end(), p) == order.end())
             order.push_back (p);
@@ -180,14 +204,13 @@ public:
     Stomp (PedalboardView& view, BoardSlot boardSlot, int stompCode)
         : owner (view), slot (boardSlot), compact (boardSlot == BoardSlot::None)
     {
-        badge.setTooltip (compact ? "Put this effect on a PEDALBOARD or LOOPER switch"
-                                  : "Choose what " + slotLabel (slot) + " does in PEDALBOARD mode");
+        badge.setTooltip (compact ? "Put this effect on a PEDALBOARD or LOOPER switch" : badgeTip());
         badge.onClick = [this]
         {
             if (compact)
                 owner.showStompMenu (code, badge);
             else
-                owner.showSwitchMenu (BoardMode::Pedalboard, slot, badge);
+                owner.showSwitchMenu (mode, slot, badge);
         };
         badge.setWantsKeyboardFocus (false);
         badge.setMouseClickGrabsKeyboardFocus (false);
@@ -224,6 +247,16 @@ public:
 
     int getCode() const noexcept { return code; }
     BoardSlot getSlot() const noexcept { return slot; }
+
+    /** The board mode whose assignment this switch shows (a LOOPER quick switch, or PEDALBOARD). */
+    void setMode (BoardMode newMode)
+    {
+        if (mode == newMode)
+            return;
+        mode = newMode;
+        badge.setTooltip (badgeTip());
+        repaint();
+    }
 
     /** A switch got another effect. */
     void setCode (int newCode)
@@ -341,6 +374,7 @@ public:
             }
         }
 
+        drawKeyCap (g, keyBounds, keyChar);
         g.setColour (state < 0 ? Palette::textQuiet : (on ? Palette::text : Palette::textDim));
         drawBigName (g, sticker, stickerBounds, juce::jlimit (12.0f, compact ? 15.0f : 30.0f, (float) stickerBounds.getHeight() * 0.8f),
                      compact ? juce::Justification::centredLeft : juce::Justification::centred);
@@ -371,6 +405,7 @@ public:
     void resized() override
     {
         auto area = getLocalBounds().reduced (compact ? 6 : 9, compact ? 5 : 7);
+        keyBounds = {};
         if (compact)
         {
             // the name gets the room (on / off: the box's colour and border)
@@ -386,6 +421,11 @@ public:
             auto top = area.removeFromTop (juce::jlimit (18, 24, getHeight() / 7));
             ledBounds = top.removeFromRight (top.getHeight()).reduced (2);
             top.removeFromRight (6);
+            if (keyChar != 0 && top.getWidth() >= 96)   // the key cap, when the name keeps its room
+            {
+                keyBounds = top.removeFromRight (top.getHeight()).reduced (1);
+                top.removeFromRight (4);
+            }
             badge.setBounds (top.removeFromLeft (juce::jmin (top.getWidth(), 110)));
             const auto badgeFont = getLookAndFeel().getTextButtonFont (badge, badge.getHeight());
             badge.setButtonText (juce::GlyphArrangement::getStringWidth (badgeFont, badgeText) + 8.0f > (float) badge.getWidth()
@@ -498,16 +538,35 @@ public:
         }
     }
 
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        // LOOPER: the footswitch itself (press now, release with the mouse: holds work)
+        if (mode == BoardMode::Loop && ! compact && ! e.mods.isPopupMenu())
+            owner.pressSlot (slot, true);
+    }
+
     void mouseUp (const juce::MouseEvent& e) override
     {
+        if (mode == BoardMode::Loop && ! compact)
+        {
+            owner.pressSlot (slot, false);
+            return;
+        }
         if (e.mouseWasClicked() && ! e.mods.isPopupMenu() && code != BoardStomps::kNone)
             owner.controller.toggleStomp (code);
     }
 
 private:
+    juce::String badgeTip() const
+    {
+        return "Choose what " + slotLabel (slot) + " does in " + boardModeName (mode) + " mode";
+    }
+
     PedalboardView& owner;
     const BoardSlot slot;
     const bool compact;
+    const char keyChar = compact ? (char) 0 : BoardKeys::keyFor (slot);
+    BoardMode mode = BoardMode::Pedalboard;
     int code = -2;   // set by the constructor's setCode
     int state = 0;
     juce::String sticker, note, badgeText;
@@ -518,9 +577,128 @@ private:
     std::array<bool, kMaxKnobs> isChoice {};
     std::array<juce::String, kMaxKnobs> labels, shownLabels;
     std::array<juce::Rectangle<int>, kMaxKnobs> labelBounds;
-    juce::Rectangle<int> ledBounds, stickerBounds, noteBounds, restBounds;
+    juce::Rectangle<int> ledBounds, keyBounds, stickerBounds, noteBounds, restBounds;
     int knobCount = 0;
     bool knobsShown = false, labelsShown = false;
+};
+
+//==============================================================================
+/** One LOOPER-mode switch (A-D, BANK, FUNCTION 1, TAP): what the switch does now, as the footer
+    board describes it (describeBoardSwitch). Pressing it with the mouse presses the footswitch. */
+class PedalboardView::LooperSwitch final : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    LooperSwitch (PedalboardView& view, BoardSlot boardSlot)
+        : owner (view), slot (boardSlot), keyChar (BoardKeys::keyFor (boardSlot))
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        setTitle (slotLabel (slot));
+        setTooltip ("Press " + slotLabel (slot) + " as the footswitch does (key " + juce::String::charToString ((juce::juce_wchar) (uint8_t) keyChar) + ")");
+    }
+
+    void show (const BoardSwitchText& newText, juce::Colour newColour)
+    {
+        text = newText;
+        colour = newColour;
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const bool on = text.active;
+        const bool lit = down || owner.engine.fbv().pressed (slot);
+        const auto body = getLocalBounds().toFloat().reduced (2.0f);
+        g.setColour (lit ? colour.withAlpha (0.38f) : (on ? colour.withAlpha (0.22f) : Palette::panelLight));
+        g.fillRoundedRectangle (body, 10.0f);
+        g.setColour (on || lit ? colour : Palette::line);
+        g.drawRoundedRectangle (body, 10.0f, on || lit ? 2.5f : 1.2f);
+
+        if (! ledBounds.isEmpty())
+        {
+            const auto led = ledBounds.toFloat();
+            g.setColour (on ? colour.brighter (0.4f) : Palette::background);
+            g.fillEllipse (led);
+            g.setColour (on ? colour : Palette::line.brighter (0.3f));
+            g.drawEllipse (led, 1.2f);
+            if (on)
+            {
+                g.setColour (colour.withAlpha (0.25f));
+                g.fillEllipse (led.expanded (4.0f));
+            }
+        }
+        g.setColour (colour.withAlpha (0.30f));
+        g.fillRoundedRectangle (badgeBounds.toFloat(), 4.0f);
+        g.setColour (Palette::text);
+        g.setFont (uiFont (Type::caption, true));
+        const auto label = slotLabel (slot);
+        drawFitted (g, juce::GlyphArrangement::getStringWidth (uiFont (Type::caption, true), label) + 6.0f > (float) badgeBounds.getWidth()
+                           ? shortSlotLabel (label) : label,
+                    badgeBounds, juce::Justification::centred, 1);
+        drawKeyCap (g, keyBounds, keyChar);
+
+        // a track / scene switch is named by its track; the others by what they do
+        const bool named = text.detail.isNotEmpty();
+        g.setColour (named ? colour : text.colour);
+        drawBigName (g, named ? text.detail : text.meaning, stickerBounds,
+                     juce::jlimit (12.0f, 30.0f, (float) stickerBounds.getHeight() * 0.8f), juce::Justification::centred);
+        if (named && ! meaningBounds.isEmpty())
+        {
+            g.setColour (text.colour);
+            g.setFont (uiFont (Type::small, true));
+            drawFitted (g, text.meaning, meaningBounds, juce::Justification::centred, meaningBounds.getHeight() >= 32 ? 2 : 1);
+        }
+        if (text.hold.isNotEmpty() && ! holdBounds.isEmpty())
+        {
+            g.setColour (Palette::textQuiet);
+            g.setFont (uiFont (Type::caption));
+            drawFitted (g, text.hold, holdBounds, juce::Justification::centred, 1);
+        }
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (9, 7);
+        auto top = area.removeFromTop (juce::jlimit (18, 24, getHeight() / 7));
+        ledBounds = top.removeFromRight (top.getHeight()).reduced (2);
+        top.removeFromRight (6);
+        keyBounds = {};
+        if (keyChar != 0 && top.getWidth() >= 96)
+        {
+            keyBounds = top.removeFromRight (top.getHeight()).reduced (1);
+            top.removeFromRight (4);
+        }
+        badgeBounds = top.removeFromLeft (juce::jmin (top.getWidth(), 110));
+        area.removeFromTop (2);
+        stickerBounds = area.removeFromTop (juce::jlimit (18, 34, getHeight() / 5));
+        area.removeFromTop (2);
+        holdBounds = area.getHeight() >= 30 ? area.removeFromBottom (16) : juce::Rectangle<int>();
+        meaningBounds = area;
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (e.mods.isPopupMenu())
+            return;
+        down = true;
+        owner.pressSlot (slot, true);
+        repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        down = false;
+        owner.pressSlot (slot, false);
+        repaint();
+    }
+
+private:
+    PedalboardView& owner;
+    const BoardSlot slot;
+    const char keyChar;
+    BoardSwitchText text;
+    juce::Colour colour = Palette::accent;
+    bool down = false;
+    juce::Rectangle<int> ledBounds, keyBounds, badgeBounds, stickerBounds, meaningBounds, holdBounds;
 };
 
 //==============================================================================
@@ -531,6 +709,11 @@ PedalboardView::PedalboardView (Engine& e, BoardController& c) : engine (e), con
         const auto slot = BoardStomps::kPedalboardSlots[i];
         switches[i] = std::make_unique<Stomp> (*this, slot, engine.stompAssignment (BoardMode::Pedalboard, slot));
         addAndMakeVisible (*switches[i]);
+        if (! (slot >= BoardSlot::Stomp && slot <= BoardSlot::Reverb))   // the quick switches stay stompboxes
+        {
+            looperCells[i] = std::make_unique<LooperSwitch> (*this, slot);
+            addChildComponent (*looperCells[i]);
+        }
     }
     for (int code = 0; code < BoardStomps::kPedalBase; ++code)
     {
@@ -542,7 +725,11 @@ PedalboardView::PedalboardView (Engine& e, BoardController& c) : engine (e), con
     help.setComponentID ("compact-control");
     help.setTooltip ("How the pedalboard works");
     help.onClick = [this] { showHelp(); };
-    for (auto* button : std::initializer_list<juce::Button*> { &looperSwitches, &help })
+    savePreset.setTooltip ("Save the live track's sound and what every switch does as a preset (it joins the FBV banks)");
+    savePreset.onClick = [this] { savePresetDialog(); };
+    saveDefault.setTooltip ("Make the live track's sound and these switches the start of every new project");
+    saveDefault.onClick = [this] { saveDefaultDialog(); };
+    for (auto* button : std::initializer_list<juce::Button*> { &looperSwitches, &savePreset, &saveDefault, &help })
     {
         button->setWantsKeyboardFocus (false);
         button->setMouseClickGrabsKeyboardFocus (false);
@@ -550,6 +737,7 @@ PedalboardView::PedalboardView (Engine& e, BoardController& c) : engine (e), con
     }
     setWantsKeyboardFocus (false);
     setOpaque (true);
+    applyMode();
 }
 
 PedalboardView::~PedalboardView() = default;
@@ -711,7 +899,117 @@ void PedalboardView::visibilityChanged()
     else
     {
         stopTimer();
+        pressSlot (heldSlot, false);   // a switch the mouse still holds is let go
     }
+}
+
+void PedalboardView::applyMode()
+{
+    if (heldSlot != BoardSlot::None)
+        pressSlot (heldSlot, false);
+    shownMode = engine.fbv().mode();
+    const bool looper = shownMode == BoardMode::Loop;
+    for (size_t i = 0; i < switches.size(); ++i)
+    {
+        const auto slot = switches[i]->getSlot();
+        const bool quick = slot >= BoardSlot::Stomp && slot <= BoardSlot::Reverb;
+        switches[i]->setMode (shownMode);
+        switches[i]->setVisible (! looper || quick);
+        if (looperCells[i] != nullptr)
+            looperCells[i]->setVisible (looper);
+    }
+    resized();
+    repaint();
+}
+
+void PedalboardView::pressSlot (BoardSlot slot, bool down)
+{
+    if (slot == BoardSlot::None)
+        return;
+    if (down)
+    {
+        if (heldSlot != BoardSlot::None)
+            return;
+        heldSlot = slot;
+    }
+    else
+    {
+        if (heldSlot != slot)
+            return;
+        heldSlot = BoardSlot::None;
+    }
+    if (onBoardSlot)
+        onBoardSlot (slot, down);
+}
+
+void PedalboardView::report (const juce::String& message) const
+{
+    if (controller.onStatus)
+        controller.onStatus (message);
+}
+
+void PedalboardView::savePresetDialog()
+{
+    auto* window = new juce::AlertWindow ("Save preset",
+                                          "Saves the live track's sound and what every switch does. The preset follows the factory presets in the FBV banks; "
+                                          "recalling it puts the switches back.",
+                                          juce::MessageBoxIconType::NoIcon);
+    window->addTextEditor ("name", controller.suggestedPresetName());
+    window->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    const juce::Component::SafePointer<PedalboardView> safe (this);
+    window->enterModalState (true, juce::ModalCallbackFunction::create ([safe, window] (int result)
+    {
+        if (result == 1 && safe != nullptr)
+            safe->savePresetNamed (window->getTextEditorContents ("name").trim(), false);
+    }), true);
+}
+
+void PedalboardView::savePresetNamed (const juce::String& name, bool confirmed)
+{
+    if (name.isEmpty())
+    {
+        report ("Give the preset a name.");
+        return;
+    }
+    if (! confirmed && controller.userPresetExists (name))
+    {
+        auto* window = new juce::AlertWindow ("Replace preset?", "A preset called \"" + name + "\" already exists.",
+                                              juce::MessageBoxIconType::QuestionIcon);
+        window->addButton ("Replace", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        const juce::Component::SafePointer<PedalboardView> safe (this);
+        window->enterModalState (true, juce::ModalCallbackFunction::create ([safe, name] (int result)
+        {
+            if (result == 1 && safe != nullptr)
+                safe->savePresetNamed (name, true);
+        }), true);
+        return;
+    }
+    juce::String error;
+    if (! controller.savePreset (name, error))
+        report (error);
+}
+
+void PedalboardView::saveDefaultDialog()
+{
+    auto* window = new juce::AlertWindow ("Save as default",
+                                          "New projects will start from the live track's sound and these switch assignments. "
+                                          "Restore factory default goes back to the factory Clean sound and the built-in switches.",
+                                          juce::MessageBoxIconType::QuestionIcon);
+    window->addButton ("Save as default", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    window->addButton ("Restore factory default", 2);
+    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    const juce::Component::SafePointer<PedalboardView> safe (this);
+    window->enterModalState (true, juce::ModalCallbackFunction::create ([safe] (int result)
+    {
+        if (safe == nullptr || result == 0)
+            return;
+        juce::String error;
+        const bool ok = result == 1 ? safe->controller.saveAsDefault (error) : safe->controller.restoreFactoryDefault (error);
+        if (! ok)
+            safe->report (error);
+    }), true);
 }
 
 void PedalboardView::timerCallback()
@@ -721,12 +1019,21 @@ void PedalboardView::timerCallback()
 
 void PedalboardView::mouseUp (const juce::MouseEvent& e)
 {
-    if (e.mouseWasClicked() && function2Box.contains (e.getPosition()) && onLooper)
-        onLooper();
+    if (e.mouseWasClicked() && ! e.mods.isPopupMenu() && function2Box.contains (e.getPosition()) && onToggleBoardMode)
+        onToggleBoardMode();
+}
+
+void PedalboardView::mouseMove (const juce::MouseEvent& e)
+{
+    setMouseCursor (function2Box.contains (e.getPosition()) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
 }
 
 void PedalboardView::refresh()
 {
+    if (engine.fbv().mode() != shownMode)
+        applyMode();   // FUNCTION 2, Tab, `I` or a click switched the board: show its cells
+    const auto mode = shownMode;
+    const bool looper = mode == BoardMode::Loop;
     const auto track = controller.liveTrack();
     const auto scene = controller.liveScene();
     const auto chain = toTrackChain (ProjectIO::liveTrackFx (engine, controller.projectInfo(), track, scene)).chain;
@@ -737,10 +1044,12 @@ void PedalboardView::refresh()
 
     for (auto& box : switches)
     {
+        if (! box->isVisible())
+            continue;   // a LOOPER cell shows this switch
         const auto slot = box->getSlot();
         const auto entry = effectiveBoardEntry (engine.mapping(), slot);
-        const auto target = entry.targetFor (BoardMode::Pedalboard);
-        const auto note = holdNote (entry.holdFor (BoardMode::Pedalboard));
+        const auto target = entry.targetFor (mode);
+        const auto note = holdNote (entry.holdFor (mode));
         if (target.isContinuous() || target.getAction() != Action::StompSwitch)
         {
             // remapped in the MIDI panel to something that is no stompbox
@@ -748,13 +1057,29 @@ void PedalboardView::refresh()
             box->show (nullptr, -1, targetName (target), slotLabel (slot), note);
             continue;
         }
-        const auto code = engine.stompAssignment (BoardMode::Pedalboard, slot);
+        const auto code = engine.stompAssignment (mode, slot);
         box->setCode (code);
         const auto sticker = code == BoardStomps::kNone ? juce::String ("-")
                            : BoardStomps::isPlugin (code) ? controller.stompName (code) : BoardStomps::sticker (code);
         const auto noteText = BoardStomps::isPedal (code) && note.isEmpty() ? juce::String ("pedal target") : note;
         box->show (fxFor (box->effectCode()), code == BoardStomps::kNone ? -1 : controller.stompState (code), sticker,
                    slotLabel (slot), noteText);
+    }
+
+    if (looper)
+    {
+        const auto& ts = engine.transport();
+        const auto switchSet = engine.boardSwitches();
+        const auto page = Engine::switchPage (switchSet, ts.numTracks.load(), ts.numScenes.load());
+        for (size_t i = 0; i < looperCells.size(); ++i)
+            if (looperCells[i] != nullptr)
+            {
+                const auto slot = switches[i]->getSlot();
+                // A-D wear the colour of the track they press (the page's tracks); scenes, BANK, TAP the accent
+                const bool trackSwitch = slot >= BoardSlot::A && slot <= BoardSlot::D && ! switchSet.scenes;
+                looperCells[i]->show (describeBoardSwitch (engine, &controller, slot),
+                                      trackSwitch ? Palette::track (4 * page + ((int) slot - (int) BoardSlot::A)) : Palette::accent);
+            }
     }
 
     int count = 0;
@@ -765,7 +1090,7 @@ void PedalboardView::refresh()
         // plugin inserts only when the live track has one there; the wah always sits under
         // the pedal (its sweep), switch or not
         const bool underPedal = code == TrackSlot::Wah;
-        const bool visible = underPedal || (inRack (code) && (BoardStomps::isChain (code) || state >= 0));
+        const bool visible = underPedal || (! looper && inRack (code) && (BoardStomps::isChain (code) || state >= 0));
         if (stomp.isVisible() != visible)
             stomp.setVisible (visible);
         if (! visible)
@@ -777,6 +1102,7 @@ void PedalboardView::refresh()
 
     headline = controller.trackLabel (track);
     sound = controller.soundName (track, scene);
+    modeLine = boardModeText (engine);
     pedal = controller.pedalReadout();
     if (count != rackCount)
     {
@@ -791,9 +1117,11 @@ void PedalboardView::refresh()
 
 void PedalboardView::paintFunction2 (juce::Graphics& g) const
 {
-    // FUNCTION 2: the one switch that is not on the Logic board (there it was WAH; the toe
-    // switch plays the wah here): a tap goes back to LOOPER, a hold records
-    const auto colour = Palette::playing;
+    // FUNCTION 2: the mode switch (on the Logic board it was WAH; the toe switch plays the wah
+    // here). It names the mode a tap goes to; a hold records. Click = tap.
+    const bool looper = shownMode == BoardMode::Loop;
+    const juce::String destination = looper ? "PEDALBOARD" : "LOOPER";
+    const auto colour = looper ? Palette::accent : Palette::playing;
     const auto body = function2Box.toFloat().reduced (2.0f);
     g.setColour (Palette::panelLight);
     g.fillRoundedRectangle (body, 10.0f);
@@ -801,6 +1129,20 @@ void PedalboardView::paintFunction2 (juce::Graphics& g) const
     g.drawRoundedRectangle (body, 10.0f, 1.5f);
     auto area = function2Box.reduced (9, 7);
     auto top = area.removeFromTop (juce::jlimit (18, 24, function2Box.getHeight() / 7));
+    const bool pressed = engine.fbv().pressed (BoardSlot::Function2);
+    if (pressed)
+    {
+        g.setColour (colour.withAlpha (0.25f));
+        g.fillRoundedRectangle (body, 10.0f);
+    }
+    const auto key = BoardKeys::keyFor (BoardSlot::Function2);
+    juce::Rectangle<int> keyBounds;
+    if (top.getWidth() >= 96)
+    {
+        keyBounds = top.removeFromRight (top.getHeight()).reduced (1);
+        top.removeFromRight (4);
+    }
+    drawKeyCap (g, keyBounds, key);
     const auto badge = top.removeFromLeft (juce::jmin (top.getWidth(), 110));
     g.setColour (Palette::background.withAlpha (0.6f));
     g.fillRoundedRectangle (badge.toFloat(), 4.0f);
@@ -810,25 +1152,20 @@ void PedalboardView::paintFunction2 (juce::Graphics& g) const
     drawFitted (g, juce::GlyphArrangement::getStringWidth (uiFont (Type::caption, true), f2) + 6.0f > (float) badge.getWidth() ? shortSlotLabel (f2) : f2, badge, juce::Justification::centred, 1);
     area.removeFromTop (2);
     g.setColour (colour);
-    g.setFont (fittedFont ("LOOPER", juce::jlimit (12.0f, 30.0f, (float) function2Box.getHeight() / 5.0f * 0.8f), area.getWidth(), true));
-    drawFitted (g, "LOOPER", area.removeFromTop (juce::jlimit (18, 34, function2Box.getHeight() / 5)), juce::Justification::centred, 1);
+    g.setFont (fittedFont (destination, juce::jlimit (12.0f, 30.0f, (float) function2Box.getHeight() / 5.0f * 0.8f), area.getWidth(), true));
+    drawFitted (g, destination, area.removeFromTop (juce::jlimit (18, 34, function2Box.getHeight() / 5)), juce::Justification::centred, 1);
 
     const auto entry = effectiveBoardEntry (engine.mapping(), BoardSlot::Function2);
-    const auto hold = entry.holdFor (BoardMode::Pedalboard);
-    const auto& ts = engine.transport();
-    juce::String holdText;
-    if (hold == Action::Cycle)
-        holdText = "hold: " + juce::String (loopCommandLabel (engine, ts.selectedTrack.load(), ts.selectedScene.load())).toLowerCase();
-    else
-        holdText = holdNote (hold);
+    const auto hold = entry.holdFor (shownMode);
+    const auto holdText = describeBoardSwitch (engine, &controller, BoardSlot::Function2).hold;
     g.setColour (Palette::textDim);
     g.setFont (uiFont (Type::small));
     if (area.getHeight() < 32)   // small: one line
     {
-        drawFitted (g, juce::String::fromUTF8 ("tap: LOOPER \xc2\xb7 ") + holdText, area, juce::Justification::centred, 1);
+        drawFitted (g, "tap: " + destination + juce::String::fromUTF8 (" \xc2\xb7 ") + holdText, area, juce::Justification::centred, 1);
         return;
     }
-    drawFitted (g, "tap: back to LOOPER", area.removeFromTop (16), juce::Justification::centred, 1);
+    drawFitted (g, looper ? "tap: to PEDALBOARD" : "tap: back to LOOPER", area.removeFromTop (16), juce::Justification::centred, 1);
     g.setColour (hold == Action::Cycle ? Palette::recording : Palette::textDim);
     g.setFont (uiFont (Type::small, true));
     drawFitted (g, holdText, area.removeFromTop (16), juce::Justification::centred, 1);
@@ -847,6 +1184,12 @@ void PedalboardView::paintDisplay (juce::Graphics& g) const
     g.setColour (Palette::track (controller.liveTrack()));
     g.setFont (uiFont (juce::jlimit (14.0f, 26.0f, (float) line * 0.75f), true));
     drawFitted (g, "LIVE: " + headline, area.removeFromTop (line), juce::Justification::centredLeft, 1);
+    if (shownMode == BoardMode::Loop)   // LOOPER: the mode and the page A-D press, then the sound
+    {
+        g.setColour (Palette::playing);
+        g.setFont (uiFont (juce::jlimit (13.0f, 22.0f, (float) line * 0.65f), true));
+        drawFitted (g, modeLine, area.removeFromTop (line), juce::Justification::centredLeft, 1);
+    }
     g.setColour (Palette::text);
     g.setFont (uiFont (juce::jlimit (13.0f, 22.0f, (float) line * 0.65f)));
     drawFitted (g, "Preset: " + sound, area.removeFromTop (line), juce::Justification::centredLeft, 1);
@@ -921,18 +1264,23 @@ void PedalboardView::paint (juce::Graphics& g)
 {
     g.fillAll (Palette::background);
     auto area = header;
-    const auto modeText = juce::String ("PEDALBOARD");
-    const auto modeWidth = juce::GlyphArrangement::getStringWidthInt (uiFont (Type::title, true), modeText) + 24;
+    const bool looper = shownMode == BoardMode::Loop;
+    const auto modeText = juce::String (looper ? "LOOPER" : "PEDALBOARD");
+    const auto modeWidth = titleWidth (modeText);
     auto modeBox = area.removeFromLeft (modeWidth);
-    g.setColour (Palette::accent.withAlpha (0.18f));
+    const auto modeColour = looper ? Palette::playing : Palette::accent;
+    g.setColour (modeColour.withAlpha (0.18f));
     g.fillRoundedRectangle (modeBox.toFloat().reduced (0.0f, 3.0f), 6.0f);
-    g.setColour (Palette::accent);
+    g.setColour (modeColour);
     g.setFont (uiFont (Type::title, true));
     drawFitted (g, modeText, modeBox, juce::Justification::centred, 1);
     area.removeFromLeft (14);
     g.setColour (Palette::textDim);
     g.setFont (uiFont (Type::body));
-    drawFitted (g, "Click a switch to switch it, its name to choose what it does", area, juce::Justification::centredLeft, 1);
+    if (area.getWidth() >= 140)
+        drawFitted (g, looper ? "Click a switch to press it, as its footswitch does"
+                              : "Click a switch to switch it, its name to choose what it does",
+                    area, juce::Justification::centredLeft, 1);
 
     paintFunction2 (g);
     paintDisplay (g);
@@ -951,7 +1299,30 @@ void PedalboardView::resized()
     area.removeFromTop (6);
     help.setBounds (header.removeFromRight (34).reduced (0, 2));
     header.removeFromRight (6);
-    looperSwitches.setBounds (header.removeFromRight (juce::jmin (190, header.getWidth() / 3)).reduced (0, 2));
+
+    // right to left: LOOPER switches, Save as default, Save preset; the title keeps its room and
+    // the buttons take the short labels (then a narrower menu) when the pane is narrow
+    auto& look = getLookAndFeel();
+    const auto textWidth = [&look, this] (juce::TextButton& b, const juce::String& text)
+    {
+        return juce::GlyphArrangement::getStringWidthInt (look.getTextButtonFont (b, header.getHeight()), text) + 24;
+    };
+    const auto budget = header.getWidth() - titleWidth ("PEDALBOARD") - 12;
+    constexpr int gap = 6;
+    const auto fullLoop = juce::jmax (150, textWidth (looperSwitches, "LOOPER switches") + 22);
+    auto loopWidth = fullLoop;
+    auto presetText = juce::String ("Save preset"), defaultText = juce::String ("Save as default");
+    if (loopWidth + textWidth (savePreset, presetText) + textWidth (saveDefault, defaultText) + 2 * gap > budget)
+        defaultText = "Save default";
+    if (loopWidth + textWidth (savePreset, presetText) + textWidth (saveDefault, defaultText) + 2 * gap > budget)
+        loopWidth = juce::jmax (110, budget - textWidth (savePreset, presetText) - textWidth (saveDefault, defaultText) - 2 * gap);
+    savePreset.setButtonText (presetText);
+    saveDefault.setButtonText (defaultText);
+    looperSwitches.setBounds (header.removeFromRight (juce::jmin (loopWidth, header.getWidth())).reduced (0, 2));
+    header.removeFromRight (gap);
+    saveDefault.setBounds (header.removeFromRight (juce::jmin (textWidth (saveDefault, defaultText), header.getWidth())).reduced (0, 2));
+    header.removeFromRight (gap);
+    savePreset.setBounds (header.removeFromRight (juce::jmin (textWidth (savePreset, presetText), header.getWidth())).reduced (0, 2));
     header.removeFromRight (10);
 
     // the rack: effects on no switch, one compact row
@@ -979,8 +1350,12 @@ void PedalboardView::resized()
     {
         return juce::Rectangle<int> (area.getX() + at.x * cellW, area.getY() + at.y * cellH, cellW * span, cellH).reduced (3);
     };
-    for (auto& box : switches)
-        box->setBounds (cell (boardCell (box->getSlot()), 1));
+    for (size_t i = 0; i < switches.size(); ++i)
+    {
+        switches[i]->setBounds (cell (boardCell (switches[i]->getSlot()), 1));
+        if (looperCells[i] != nullptr)
+            looperCells[i]->setBounds (switches[i]->getBounds());
+    }
     function2Box = cell (boardCell (BoardSlot::Function2), 1);
     displayBox = cell ({ 3, 0 }, 2);
 }

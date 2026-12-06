@@ -18,7 +18,10 @@ namespace lm
       - switches stomps and sets their knobs for the screen's pedalboard view,
       - gives a track that becomes live with no FX stack of its own (and no finished loop)
         a copy of the previous live track's stack: a second track keeps the same sound,
-      - loads the factory "Clean" preset on track 1 of a new, empty project,
+      - loads the saved default sound (else the factory "Clean" preset) on track 1 of a new,
+        empty project,
+      - saves the live sound + the board's switch table as a user preset or as that default;
+        recalling a preset saved with a switch table puts the table back,
       - names the sound each track plays for the board strip.
     Installing a stack allocates, which is why none of this runs on the audio thread; other
     tracks keep playing while a preset is applied. */
@@ -41,9 +44,29 @@ public:
 
     /** A new or opened project: forget the previous live track and the remembered names. */
     void projectChanged();
-    /** Track 1 gets the factory "Clean" preset when it has no FX and (unless `ignoreLoops`,
-        for a reset the engine has not applied yet) no loops. Returns whether it did. */
+    /** Track 1 gets the saved default sound (FxPresets::loadDefault, with its switch table) or,
+        when there is none / it is unreadable, the factory "Clean" preset, when it has no FX and
+        (unless `ignoreLoops`, for a reset the engine has not applied yet) no loops. Returns
+        whether it did. */
     bool loadStartupSound (bool ignoreLoops = false);
+    /** The default's plugins, when the plugin rack did not exist yet at loadStartupSound(): the
+        app calls this once the rack's hooks are installed. */
+    void applyStartupPlugins();
+
+    // ---- saving the live sound (the PEDALBOARD view's buttons)
+    /** The name the Save preset box starts with. */
+    juce::String suggestedPresetName() const;
+    /** Is there a user preset (or, `factory`, a factory one) of this name? */
+    bool userPresetExists (const juce::String& name) const;
+    bool factoryPresetExists (const juce::String& name) const;
+    /** Saves the live track's stack + plugins and the board's switch table as a user preset
+        (overwriting one of that name), reloads the preset list and says so. */
+    bool savePreset (const juce::String& name, juce::String& error);
+    /** Writes the same as the default new projects start from. */
+    bool saveAsDefault (juce::String& error);
+    /** Deletes the saved default: new projects start from the factory "Clean" again. */
+    bool restoreFactoryDefault (juce::String& error);
+    bool hasSavedDefault() const;
 
     int liveTrack() const noexcept;
     int liveScene() const noexcept;
@@ -108,11 +131,16 @@ public:
 
     std::function<void (const juce::String&)> onStatus;   // short status-bar message
     std::function<void()> onFxChanged;                    // a track stack was replaced
+    /** A preset (or the default) replaced the switch table (already in the engine): save the settings. */
+    std::function<void()> onBoardChanged;
     /** An effects-bank switch flipped a user plugin slot (Engine::kPluginEffect request). */
     std::function<void (const Engine::UiRequest&)> onPluginSwitched;
 
 private:
     bool isFresh (int track, int scene) const;
+    /** FxPresets::applyPreset, then the preset's switch table when it has one. */
+    void applyWithBoard (int track, int scene, const FxPreset&);
+    void applyBoard (const juce::var& board);
     /** Keep the project's copy of a track's stack in step with the engine's live bypass. */
     void keepLiveCopy (int track, int scene);
     void inherit (int from, int to, int scene);
@@ -124,6 +152,7 @@ private:
     juce::File userFolder;
     std::vector<FxPreset> presets;
     int lastLive = -1;
+    juce::var startupPlugins;   // see applyStartupPlugins()
 
     struct Sound { juce::String name; FxStackConfig stack; };
     std::array<Sound, kMaxTracks> sounds {};

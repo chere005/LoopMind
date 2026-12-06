@@ -1,4 +1,5 @@
 #include "TestRig.h"
+#include "model/BoardController.h"
 #include "model/FxPresets.h"
 #include "model/Project.h"
 
@@ -584,7 +585,215 @@ public:
     static inline int allocationsSeen = 0;
 };
 
+
+/** Presets that carry the board's switch table, and the saved default sound new projects start from. */
+class BoardPresetsTest : public juce::UnitTest
+{
+public:
+    BoardPresetsTest() : juce::UnitTest ("BoardPresets", "LoopMind") {}
+
+    static BoardStomps::Table custom()
+    {
+        auto table = BoardStomps::defaults();
+        table[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::A] = TrackSlot::Phaser;
+        table[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::Tap] = BoardStomps::pedalCode (PedalAim::DelayTime);
+        table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Stomp] = TrackSlot::Chorus;
+        return table;
+    }
+
+    void runTest() override
+    {
+        beginTest ("preset JSON round-trips with and without the board's switch table");
+        {
+            const auto stack = FxPresets::factory()[2].stack;
+            const auto table = custom();
+            const auto with = FxPresets::fromJson (juce::JSON::parse (juce::JSON::toString (
+                FxPresets::toJson ("With board", stack, {}, BoardStomps::toVar (table)))));
+            expect (with.has_value());
+            if (with)
+            {
+                expect (with->board.isObject());
+                expect (BoardStomps::fromVar (with->board) == table);
+                expect (with->stack == stack);
+            }
+            const auto without = FxPresets::fromJson (juce::JSON::parse (juce::JSON::toString (FxPresets::toJson ("Plain", stack))));
+            expect (without.has_value() && ! without->board.isObject());
+            expect (! FxPresets::fromJson (juce::JSON::parse ("{\"format\":\"loopmind-fx-preset\",\"version\":1,\"name\":\"Old\",\"fx\":[],\"board\":\"junk\"}"))->board.isObject());
+
+            const auto root = tempFolder ("LoopMindBoardPresets_");
+            const auto folder = root.getChildFile ("presets");
+            juce::String error;
+            expect (FxPresets::saveUser (folder, "Kept", stack, error, nullptr, {}, BoardStomps::toVar (table)), error);
+            expect (FxPresets::saveUser (folder, "Plain", stack, error), error);
+            const auto user = FxPresets::loadUser (folder);
+            expectEquals ((int) user.size(), 2);
+            for (const auto& preset : user)
+                expect (preset.board.isObject() == (preset.name == "Kept"), preset.name);
+            root.deleteRecursively();
+        }
+
+        beginTest ("recalling a preset with a board applies its table; one without leaves the switches alone");
+        {
+            const auto root = tempFolder ("LoopMindBoardPresets_");
+            const auto folder = root.getChildFile ("presets");
+            const auto stack = FxPresets::factory()[1].stack;
+            juce::String error;
+            // an older preset file: no "board" field at all
+            expect (FxPresets::saveUser (folder, "A old", stack, error), error);
+            expect (FxPresets::saveUser (folder, "B new", stack, error, nullptr, {}, BoardStomps::toVar (custom())), error);
+
+            Rig r;
+            ProjectInfo project;
+            ProjectIO::installTrackChains (*r.engine, project);
+            BoardController controller (*r.engine, project, folder);
+            int saved = 0;
+            controller.onBoardChanged = [&saved] { ++saved; };
+            const auto before = r.engine->stompAssignments();
+            expect (before == BoardStomps::defaults());
+
+            const auto bankOf = [&controller] (const juce::String& name)
+            {
+                for (size_t i = 0; i < controller.presetList().size(); ++i)
+                    if (controller.presetList()[i].name == name)
+                        return std::pair { Engine::kNumEffectsBanks + (int) i / 4, (int) i % 4 };
+                return std::pair { -1, -1 };
+            };
+            const auto old = bankOf ("A old");
+            controller.recall (old.second, 0, 0, old.first);
+            expect (project.trackFx[0] == stack);
+            expect (r.engine->stompAssignments() == before && saved == 0, "an old preset leaves the switches alone");
+
+            const auto fresh = bankOf ("B new");
+            controller.recall (fresh.second, 0, 0, fresh.first);
+            expect (r.engine->stompAssignments() == custom());
+            expectEquals (saved, 1);   // the app saves its settings from this hook
+            // the factory presets never touch the table either
+            controller.recall (0, 0, 0, 0);
+            expect (r.engine->stompAssignments() == custom() && saved == 1);
+            root.deleteRecursively();
+        }
+
+        beginTest ("Save preset stores the live sound and the table; overwriting and factory names");
+        {
+            const auto root = tempFolder ("LoopMindBoardPresets_");
+            const auto folder = root.getChildFile ("presets");
+            Rig r;
+            ProjectInfo project;
+            ProjectIO::installTrackChains (*r.engine, project);
+            BoardController controller (*r.engine, project, folder);
+            controller.loadStartupSound();
+            r.engine->setStompAssignments (custom());
+            juce::StringArray messages;
+            controller.onStatus = [&messages] (const juce::String& m) { messages.add (m); };
+
+            expectEquals (controller.suggestedPresetName(), juce::String ("My Clean"));   // a factory sound: not its own name
+            juce::String error;
+            expect (! controller.savePreset ("clean", error) && error.contains ("factory"));
+            expect (! controller.userPresetExists ("Mine"));
+            expect (controller.savePreset ("Mine", error), error);
+            expect (controller.userPresetExists ("Mine"));
+            expect (messages.joinIntoString (" ").contains ("Saved preset Mine"));
+            expectEquals (controller.soundName (0, -1), juce::String ("Mine"));
+
+            const auto loaded = FxPresets::loadUser (folder);
+            expectEquals ((int) loaded.size(), 1);
+            if (! loaded.empty())
+            {
+                expect (loaded[0].stack == project.trackFx[0]);
+                expect (BoardStomps::fromVar (loaded[0].board) == custom());
+            }
+            bool listed = false;
+            for (const auto& preset : controller.presetList())
+                listed = listed || preset.name == "Mine";
+            expect (listed, "the saved preset is in the banks' list");
+            expect (controller.savePreset ("Mine", error), "saving again overwrites");
+            expectEquals ((int) FxPresets::loadUser (folder).size(), 1);
+            root.deleteRecursively();
+        }
+
+        beginTest ("a saved default replaces the factory Clean on new projects (sound and switches); not a listed preset");
+        {
+            const auto root = tempFolder ("LoopMindBoardPresets_");
+            const auto folder = root.getChildFile ("presets");
+            juce::String error;
+            const auto cleanStack = FxPresets::factory()[0].stack;
+
+            {   // none saved: the factory Clean, switches untouched
+                Rig r;
+                ProjectInfo project;
+                ProjectIO::installTrackChains (*r.engine, project);
+                BoardController controller (*r.engine, project, folder);
+                expect (! controller.hasSavedDefault());
+                expect (controller.loadStartupSound());
+                expect (project.trackFx[0] == cleanStack);
+                expect (r.engine->stompAssignments() == BoardStomps::defaults());
+            }
+            {   // a default from a Crunch-like live sound with custom switches
+                Rig r;
+                ProjectInfo project;
+                ProjectIO::installTrackChains (*r.engine, project);
+                BoardController controller (*r.engine, project, folder);
+                FxPresets::applyToTrack (*r.engine, project, 0, -1, FxPresets::factory()[1].stack);
+                r.engine->setStompAssignments (custom());
+                expect (controller.saveAsDefault (error), error);
+                expect (controller.hasSavedDefault());
+                expect (FxPresets::defaultFile (folder).getParentDirectory() == root, "beside the presets folder");
+                expect (FxPresets::loadUser (folder).empty() && FxPresets::all (folder).size() == FxPresets::factory().size(),
+                        "the default is not listed as a preset");
+            }
+            {   // a new project: the default's sound and switches
+                Rig r;
+                ProjectInfo project;
+                ProjectIO::installTrackChains (*r.engine, project);
+                BoardController controller (*r.engine, project, folder);
+                int saved = 0;
+                controller.onBoardChanged = [&saved] { ++saved; };
+                expect (controller.loadStartupSound (true));
+                expect (project.trackFx[0] == FxPresets::factory()[1].stack);
+                expect (r.engine->stompAssignments() == custom() && saved == 1);
+                expectEquals (controller.soundName (0, -1), juce::String ("Default"));
+            }
+            {   // the app opening: the default's sound, the switches stay as the settings left them
+                Rig r;
+                ProjectInfo project;
+                ProjectIO::installTrackChains (*r.engine, project);
+                BoardController controller (*r.engine, project, folder);
+                int saved = 0;
+                controller.onBoardChanged = [&saved] { ++saved; };
+                expect (controller.loadStartupSound());
+                expect (project.trackFx[0] == FxPresets::factory()[1].stack);
+                expect (r.engine->stompAssignments() == BoardStomps::defaults() && saved == 0);
+            }
+            {   // an unreadable default falls back to the factory Clean
+                FxPresets::defaultFile (folder).replaceWithText ("{ not json");
+                Rig r;
+                ProjectInfo project;
+                ProjectIO::installTrackChains (*r.engine, project);
+                BoardController controller (*r.engine, project, folder);
+                expect (controller.loadStartupSound());
+                expect (project.trackFx[0] == cleanStack);
+                expect (r.engine->stompAssignments() == BoardStomps::defaults());
+            }
+            {   // restore the factory default: the file goes, Clean is back
+                Rig r;
+                ProjectInfo project;
+                ProjectIO::installTrackChains (*r.engine, project);
+                BoardController controller (*r.engine, project, folder);
+                FxPresets::applyToTrack (*r.engine, project, 0, -1, FxPresets::factory()[2].stack);
+                expect (controller.saveAsDefault (error), error);
+                expect (controller.restoreFactoryDefault (error), error);
+                expect (! controller.hasSavedDefault() && ! FxPresets::defaultFile (folder).existsAsFile());
+                expect (controller.restoreFactoryDefault (error), "restoring with none saved is fine");
+                FxPresets::applyToTrack (*r.engine, project, 0, -1, trackChain());
+                expect (controller.loadStartupSound() && project.trackFx[0] == cleanStack);
+            }
+            root.deleteRecursively();
+        }
+    }
+};
+
 FxPresetTest fxPresetTest;
+BoardPresetsTest boardPresetsTest;
 TrackChainTest trackChainTest;
 DuplicateTrackTest duplicateTrackTest;
 LegacyProjectFxTest legacyProjectFxTest;

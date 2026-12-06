@@ -142,7 +142,13 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         settings.boardStomps = engine.stompAssignments();
         saveSettings();
     };
-    pedalboard.onLooper = [this] { setBoardMode (BoardMode::Loop); };
+    pedalboard.onToggleBoardMode = [this] { setBoardMode (otherBoardMode (engine.fbv().mode())); };
+    pedalboard.onBoardSlot = [this] (BoardSlot slot, bool down) { sendBoardSlot (slot, down ? 127 : 0); };
+    boardController.onBoardChanged = [this]
+    {
+        settings.boardStomps = engine.stompAssignments();
+        saveSettings();
+    };
     inspector.onEdit = [this] { showMixer (engine.transport().selectedTrack.load()); };
 
     boardStrip.onBoard = [this] { toggleBoard(); };
@@ -272,6 +278,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         plugins = std::make_unique<PluginHost> (engine, project, *pluginLibrary, boardController);
         plugins->onMessage = [this] (const juce::String& m) { showError (m); };
         plugins->onEdited = [this] { mixerEdited = true; };
+        boardController.applyStartupPlugins();   // the default sound's plugins, now that the rack exists
         transportBar.onPlugins = [this] { plugins->showManager(); };
         pluginLibrary->scanner->start (false);
     }
@@ -1207,13 +1214,19 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         timerCallback();
         return createComponentSnapshot (getLocalBounds());
     }
-    if (which == "pedalboard")
+    if (which == "pedalboard" || which == "pedalboard-looper")
     {
         ProjectIO::installTrackChains (engine, project);
         boardController.projectChanged();
         boardController.loadStartupSound (true);
-        engine.setBoardMode (BoardMode::Pedalboard);
+        engine.setBoardMode (which == "pedalboard" ? BoardMode::Pedalboard : BoardMode::Loop);
         showModeView();
+        if (which != "pedalboard")   // LOOPER mode: the Pedalboard pane stays up showing the LOOPER switches
+        {
+            auto layout = panes.getLayout();
+            layout.showOnly (Pane::Pedalboard);
+            setPanes (layout);
+        }
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
         resized();
@@ -1239,6 +1252,16 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             if (token == "fullfooter") settings.footerBoard = FooterBoard::Full;
             if (token == "compactfooter") settings.footerBoard = FooterBoard::Compact;
             if (token == "message") showError ("One view stays on screen: show another view before hiding LOOPER");
+            if (token == "tempo")   // Tempo mode with a one-bar count-in (the Count button shows)
+            {
+                Command c;
+                c.type = Command::Type::SetMode;
+                c.i64 = (int) LoopMode::Tempo;
+                engine.post (c);
+                c.type = Command::Type::SetCountIn;
+                c.i64 = 1;
+                engine.post (c);
+            }
         }
         if (layout.visibleCount() == 0)
             layout.showOnly (Pane::Looper);

@@ -221,7 +221,7 @@ void BoardController::recall (int bankSlot, int track, int scene, int bankIndex)
         return;
 
     const auto preset = presets[index];   // copy: applying never reloads, but stay safe
-    FxPresets::applyPreset (engine, project, track, scene, preset);
+    applyWithBoard (track, scene, preset);
     remember (track, preset.name, scene);
     if (onFxChanged) onFxChanged();
     status (preset.name + " on " + trackLabel (track));
@@ -273,7 +273,7 @@ void BoardController::stepPreset (int step, int track, int scene)
     // from a sound that is no preset: up starts at the first, down at the last
     const auto next = current < 0 ? (step > 0 ? 0 : count - 1) : ((current + step) % count + count) % count;
     const auto preset = presets[(size_t) next];
-    FxPresets::applyPreset (engine, project, track, scene, preset);
+    applyWithBoard (track, scene, preset);
     remember (track, preset.name, scene);
     if (onFxChanged) onFxChanged();
     status ("Preset " + juce::String (next + 1) + "/" + juce::String (count) + ": " + preset.name + " on " + trackLabel (track));
@@ -576,6 +576,21 @@ void BoardController::projectChanged()
     sounds = {};
 }
 
+void BoardController::applyBoard (const juce::var& board)
+{
+    if (! board.isObject())
+        return;
+    engine.setStompAssignments (BoardStomps::fromVar (board));
+    if (onBoardChanged)
+        onBoardChanged();
+}
+
+void BoardController::applyWithBoard (int track, int scene, const FxPreset& preset)
+{
+    FxPresets::applyPreset (engine, project, track, scene, preset);
+    applyBoard (preset.board);
+}
+
 bool BoardController::loadStartupSound (bool ignoreLoops)
 {
     if (! fxStackIsDry (project.trackFx[0]))
@@ -583,6 +598,23 @@ bool BoardController::loadStartupSound (bool ignoreLoops)
     for (int s = 0; s < kMaxScenes; ++s)
         if (project.sceneTrackFx[0][(size_t) s] || (! ignoreLoops && engine.slotStatus (0, s).getState() != ClipState::Empty))
             return false;
+
+    startupPlugins = juce::var();
+    if (const auto saved = FxPresets::loadDefault (userFolder))
+    {
+        const bool hooked = FxPresets::pluginHooks().apply != nullptr;
+        // a new project or a reset takes the default's switches too; the app opening does not
+        // (the switches the settings hold stay as last left)
+        if (ignoreLoops)
+            applyWithBoard (0, -1, *saved);
+        else
+            FxPresets::applyPreset (engine, project, 0, -1, *saved);
+        if (! hooked && saved->plugins.isArray())
+            startupPlugins = saved->plugins;
+        remember (0, saved->name, -1);
+        engine.trackParams (0).monitor.store (true);
+        return true;
+    }
 
     const auto& factory = FxPresets::factory();
     const auto clean = std::find_if (factory.begin(), factory.end(), [] (const FxPreset& p) { return p.name == "Clean"; });
@@ -592,5 +624,79 @@ bool BoardController::loadStartupSound (bool ignoreLoops)
     remember (0, clean->name, -1);
     engine.trackParams (0).monitor.store (true);
     return true;
+}
+
+void BoardController::applyStartupPlugins()
+{
+    if (startupPlugins.isArray() && FxPresets::pluginHooks().apply)
+        FxPresets::pluginHooks().apply (0, startupPlugins);
+    startupPlugins = juce::var();
+}
+
+juce::String BoardController::suggestedPresetName() const
+{
+    const auto name = soundName (liveTrack(), liveScene());
+    if (name == "Dry" || name == "Custom")
+        return "My sound";
+    return factoryPresetExists (name) ? "My " + name : name;
+}
+
+bool BoardController::factoryPresetExists (const juce::String& name) const
+{
+    for (const auto& preset : FxPresets::factory())
+        if (preset.name.equalsIgnoreCase (name.trim()))
+            return true;
+    return false;
+}
+
+bool BoardController::userPresetExists (const juce::String& name) const
+{
+    return userFolder != juce::File() && FxPresets::userFile (userFolder, name).existsAsFile();
+}
+
+bool BoardController::savePreset (const juce::String& name, juce::String& error)
+{
+    const auto trimmed = name.trim();
+    if (factoryPresetExists (trimmed))
+    {
+        error = trimmed + " is a factory preset: choose another name.";
+        return false;
+    }
+    const auto track = liveTrack();
+    const auto scene = liveScene();
+    const auto stack = toTrackChain (ProjectIO::liveTrackFx (engine, project, track, scene)).chain;
+    const auto plugins = FxPresets::pluginHooks().capture ? FxPresets::pluginHooks().capture (track) : juce::var();
+    if (! FxPresets::saveUser (userFolder, trimmed, stack, error, nullptr, plugins, BoardStomps::toVar (engine.stompAssignments())))
+        return false;
+    reloadPresets();
+    remember (track, trimmed, scene);
+    status ("Saved preset " + trimmed + " (sound and switches)");
+    return true;
+}
+
+bool BoardController::saveAsDefault (juce::String& error)
+{
+    const auto track = liveTrack();
+    const auto scene = liveScene();
+    const auto stack = toTrackChain (ProjectIO::liveTrackFx (engine, project, track, scene)).chain;
+    const auto plugins = FxPresets::pluginHooks().capture ? FxPresets::pluginHooks().capture (track) : juce::var();
+    if (! FxPresets::saveDefault (userFolder, stack, error, plugins, BoardStomps::toVar (engine.stompAssignments())))
+        return false;
+    status ("Saved as the default for new projects (sound and switches)");
+    return true;
+}
+
+bool BoardController::restoreFactoryDefault (juce::String& error)
+{
+    if (! FxPresets::removeDefault (userFolder, error))
+        return false;
+    status ("New projects start from the factory Clean sound again");
+    return true;
+}
+
+bool BoardController::hasSavedDefault() const
+{
+    const auto file = FxPresets::defaultFile (userFolder);
+    return file != juce::File() && file.existsAsFile();
 }
 } // namespace lm
