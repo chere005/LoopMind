@@ -16,19 +16,11 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 # ---------------------------------------------------------------------------
-# JUCE (pinned release). Downloaded as a release archive so git is not needed
-# at configure time. Override with -DFETCHCONTENT_SOURCE_DIR_JUCE=<path> to use
-# a local checkout.
+# JUCE (cmake/LoopMindJuce.cmake) and the library the app and the plugins share
+# (cmake/LoopMindShared.cmake: soft limiter, effect chain DSP, FBV mapping, cabinet IRs).
 # ---------------------------------------------------------------------------
+include(cmake/LoopMindShared.cmake)
 include(FetchContent)
-if(POLICY CMP0135)
-    cmake_policy(SET CMP0135 NEW)
-endif()
-set(LOOPMIND_JUCE_TAG "8.0.17-security")
-FetchContent_Declare(JUCE
-    URL      https://github.com/juce-framework/JUCE/archive/refs/tags/${LOOPMIND_JUCE_TAG}.tar.gz
-    URL_HASH SHA256=d37bab9f2330c50f42ba979575f6b55d5d3b23fa94221c2e57cac3abb69ac6d9)
-FetchContent_MakeAvailable(JUCE)
 
 # ---------------------------------------------------------------------------
 # Stem splitting (SONG: Split stems): demucs.cpp (third_party/demucs.cpp, MIT, with a faster
@@ -72,12 +64,7 @@ set(LOOPMIND_CORE_SOURCES
     src/engine/Engine.cpp
     src/engine/EngineFreeze.cpp
     src/engine/Metronome.cpp
-    src/engine/MixerFx.cpp
-    src/engine/AmpCab.cpp
-    src/engine/CabIrLibrary.cpp
-    src/engine/NamModel.cpp
     src/engine/Transport.cpp
-    src/midi/MidiMapping.cpp
     src/model/Project.cpp
     src/model/FxPresets.cpp
     src/model/BoardController.cpp
@@ -93,22 +80,6 @@ set(LOOPMIND_CORE_SOURCES
     src/instruments/PadInstrument.cpp
     src/instruments/KeyboardHub.cpp
     src/instruments/KeyboardLayouts.cpp)
-
-# Bundled cabinet impulse responses (Adventure Kid AK-SPKRS, CC BY 4.0; credited in
-# ThirdPartyNotices and About), embedded so the installed app needs no extra files.
-# The order of kAkCabinetFiles (src/engine/AmpCab.h) names them; any order works here.
-juce_add_binary_data(LoopMindCabIrs
-    HEADER_NAME LoopMindCabIrs.h
-    NAMESPACE LoopMindCabIrs
-    SOURCES
-        assets/ir/ak-spkrs/AK-SPKRS_VinUs_002.wav
-        assets/ir/ak-spkrs/AK-SPKRS_80sUs_002.wav
-        assets/ir/ak-spkrs/AK-SPKRS_ModUs_002.wav
-        assets/ir/ak-spkrs/AK-SPKRS_ModUs_003.wav
-        assets/ir/ak-spkrs/AK-SPKRS_VinUk_002.wav
-        assets/ir/ak-spkrs/AK-SPKRS_80sUk_002.wav
-        assets/ir/ak-spkrs/AK-SPKRS_ModUk_002.wav
-        assets/ir/ak-spkrs/AK-SPKRS_Radio_001.wav)
 
 # Updater (src/update): Ed25519 / SHA-512 / BLAKE2b from vendored Monocypher 4.0.2
 # (third_party/monocypher, CC0 or BSD-2-Clause; credited in ThirdPartyNotices).
@@ -143,21 +114,6 @@ else()
     set(LOOPMIND_STEM_DEFS LOOPMIND_STEMS=0)
     set(LOOPMIND_STEM_LIBS "")
 endif()
-
-set(LOOPMIND_CORE_MODULES
-    LoopMindCabIrs
-    juce::juce_core
-    juce::juce_cryptography
-    juce::juce_events
-    juce::juce_audio_basics
-    juce::juce_audio_formats
-    juce::juce_dsp)
-
-set(LOOPMIND_COMMON_DEFS
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_STRICT_REFCOUNTEDPOINTER=1
-    JUCE_MODAL_LOOPS_PERMITTED=0)
 
 # ---------------------------------------------------------------------------
 # The app
@@ -256,6 +212,7 @@ endif()
 
 target_link_libraries(LoopMind
     PRIVATE
+        LoopMindShared
         LoopMindAssets
         LoopMindMonocypher
         ${LOOPMIND_STEM_LIBS}
@@ -274,47 +231,20 @@ target_link_libraries(LoopMind
 endif()
 
 # ---------------------------------------------------------------------------
-# LoopMind Stack: AU (macOS) + VST3 effect that links Gain + Limiter across tracks.
-# Uses only src/engine/SoftLimit.h and src/stack/.
+# Plugins: each is its own project with its own version, notes, tag and release assets
+# (plugins/<name>/CMakeLists.txt; also buildable alone with `cmake -S plugins/<name>`).
+# Here they are only built beside the app.
+#   Stack:      stack-v<x.y.z>
+#   Pedalboard: pedalboard-v<x.y.z>   (add it here like Stack: an option, then add_subdirectory)
 # ---------------------------------------------------------------------------
-option(LOOPMIND_BUILD_STACK "Build the LoopMind Stack AU / VST3 plugin" ON)
+option(LOOPMIND_BUILD_STACK "Build the LoopMind Stack AU / VST3 plugin (plugins/stack)" ON)
 if(LOOPMIND_BUILD_STACK)
-    if(APPLE)
-        set(LOOPMIND_STACK_FORMATS AU VST3)
-    else()
-        set(LOOPMIND_STACK_FORMATS VST3)
-    endif()
-    juce_add_plugin(LoopMindStack
-        FORMATS ${LOOPMIND_STACK_FORMATS}
-        PRODUCT_NAME "LoopMind Stack"
-        COMPANY_NAME "LoopMind"
-        PLUGIN_MANUFACTURER_CODE Lpmd
-        PLUGIN_CODE Lstk
-        IS_SYNTH FALSE
-        NEEDS_MIDI_INPUT FALSE
-        NEEDS_MIDI_OUTPUT FALSE
-        AU_MAIN_TYPE kAudioUnitType_Effect
-        VST3_CATEGORIES Fx Tools
-        BUNDLE_ID com.loopmind.stack
-        VERSION ${PROJECT_VERSION}
-        COPY_PLUGIN_AFTER_BUILD FALSE)
-    target_sources(LoopMindStack PRIVATE
-        src/stack/StackGroup.cpp
-        src/stack/StackProcessor.cpp
-        src/stack/StackEditor.cpp)
-    target_include_directories(LoopMindStack PRIVATE src)
-    target_compile_definitions(LoopMindStack PUBLIC
-        ${LOOPMIND_COMMON_DEFS}
-        JUCE_VST3_CAN_REPLACE_VST2=0)
-    target_link_libraries(LoopMindStack
-        PRIVATE
-            juce::juce_audio_utils
-            juce::juce_audio_processors
-            juce::juce_gui_basics
-        PUBLIC
-            juce::juce_recommended_config_flags
-            juce::juce_recommended_warning_flags)
+    add_subdirectory(plugins/stack)
 endif()
+# option(LOOPMIND_BUILD_PEDALBOARD "Build the LoopMind Pedalboard plugin (plugins/pedalboard)" ON)
+# if(LOOPMIND_BUILD_PEDALBOARD)
+#     add_subdirectory(plugins/pedalboard)
+# endif()
 
 # ---------------------------------------------------------------------------
 # Offline engine tests
@@ -330,7 +260,7 @@ if(LOOPMIND_BUILD_TESTS)
         ${LOOPMIND_PLUGIN_SOURCES}
         ${LOOPMIND_STEM_SOURCES}
         src/audio/AudioSetup.cpp
-        src/stack/StackGroup.cpp
+        plugins/stack/src/StackGroup.cpp
         tests/StackTests.cpp
         tests/AudioSetupTests.cpp
         tests/PluginTests.cpp
@@ -360,11 +290,12 @@ if(LOOPMIND_BUILD_TESTS)
         tests/SongTrackTests.cpp
         tests/SongTrackModelTests.cpp
         tests/StemTests.cpp)
-    target_include_directories(LoopMindTests PRIVATE src tests)
+    target_include_directories(LoopMindTests PRIVATE src tests plugins/stack/src)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
         LOOPMIND_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(LoopMindTests
         PRIVATE
+            LoopMindShared
             LoopMindMonocypher
             ${LOOPMIND_STEM_LIBS}
             ${LOOPMIND_CORE_MODULES}
@@ -488,6 +419,7 @@ if(LOOPMIND_BUILD_RENDER)
     target_compile_definitions(LoopMindRender PRIVATE ${LOOPMIND_COMMON_DEFS})
     target_link_libraries(LoopMindRender
         PRIVATE
+            LoopMindShared
             ${LOOPMIND_CORE_MODULES}
         PUBLIC
             juce::juce_recommended_config_flags

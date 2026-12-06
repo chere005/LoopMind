@@ -1,9 +1,9 @@
-// LoopMind Stack (src/stack): shared soft limiter, group registry, DSP and saved state.
+// LoopMind Stack (plugins/stack/src): shared soft limiter, group registry, DSP and saved state.
 
 #include "AllocGuard.h"
 #include "engine/SoftLimit.h"
-#include "stack/StackDsp.h"
-#include "stack/StackGroup.h"
+#include "StackDsp.h"
+#include "StackGroup.h"
 
 #include <juce_core/juce_core.h>
 

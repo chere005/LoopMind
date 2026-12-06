@@ -22,3 +22,8 @@ renders/
 
 # release output (tools/release)
 dist/
+
+# plugin build output
+plugins/*/build/
+plugins/*/build-*/
+plugins/*/dist/
