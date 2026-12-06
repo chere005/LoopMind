@@ -1,0 +1,733 @@
+#include "KeyboardHub.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace lm
+{
+uint32_t midiDeviceId (const juce::String& groupKey)
+{
+    const auto h = (uint32_t) groupKey.toLowerCase().hashCode();
+    return h == 0 ? 1u : h;
+}
+
+namespace
+{
+uint64_t pack (const KeyControlConfig& k) noexcept
+{
+    return (uint64_t) (uint8_t) k.target | ((uint64_t) (uint8_t) k.param << 8) | ((uint64_t) k.binding.type << 16)
+           | ((uint64_t) k.binding.channel << 24) | ((uint64_t) k.binding.number << 32);
+}
+KeyControlConfig unpack (uint64_t v) noexcept
+{
+    KeyControlConfig k;
+    k.target = (KeyTarget) std::min<uint64_t> (v & 0xff, (uint64_t) KeyTarget::Count - 1);
+    k.param = (int) ((v >> 8) & 0xff);
+    k.binding.type = (uint8_t) ((v >> 16) & 0xff);
+    k.binding.channel = (uint8_t) ((v >> 24) & 0xff);
+    k.binding.number = (uint8_t) ((v >> 32) & 0x7f);
+    return k;
+}
+
+bool isPerformance (int status, int d1) noexcept
+{
+    switch (status)
+    {
+        case 0x80: case 0x90: case 0xa0: case 0xd0: case 0xe0: return true;
+        case 0xb0:
+            return d1 == 1 || d1 == 2 || d1 == 4 || d1 == 11 || (d1 >= 64 && d1 <= 67) || d1 >= 120;
+        default: return false;
+    }
+}
+} // namespace
+
+KeyboardHub::KeyboardHub()
+{
+    for (auto& p : profiles)
+        applyLayout (p, KeyboardLayouts::kOxygen49);
+    for (auto& ch : padNoteOf) ch.fill (-1);
+}
+
+const KeyboardHub::Profile* KeyboardHub::get (int profile) const noexcept
+{
+    return profile >= 0 && profile < kMaxKeyDevices ? &profiles[(size_t) profile] : nullptr;
+}
+
+KeyboardHub::Profile* KeyboardHub::get (int profile) noexcept
+{
+    return profile >= 0 && profile < kMaxKeyDevices ? &profiles[(size_t) profile] : nullptr;
+}
+
+KeyboardHub::Profile* KeyboardHub::profileFor (uint32_t device) noexcept
+{
+    for (auto& p : profiles)
+        if (device != 0 && p.device.load (std::memory_order_acquire) == device)
+            return &p;
+    for (auto& p : profiles)   // an unattached profile serves keyboards that have none
+        if (p.device.load (std::memory_order_acquire) == 0)
+            return &p;
+    return nullptr;
+}
+
+void KeyboardHub::applyLayout (Profile& p, int layout) noexcept
+{
+    layout = juce::jlimit (0, KeyboardLayouts::count() - 1, layout);
+    p.layout.store (layout);
+    const auto& l = KeyboardLayouts::get (layout);
+    for (int c = 0; c < kMaxKeyControls; ++c)
+    {
+        p.controls[(size_t) c].store (pack (c < l.numControls ? l.controls[(size_t) c].defaults : KeyControlConfig {}));
+        p.controlValues[(size_t) c].store (-1);
+    }
+    p.takeoverReset.store (true);
+    p.learnControl.store (-1);
+    p.padLearnWanted.store (0);
+    int notes[kMaxPads];
+    for (int i = 0; i < kMaxPads; ++i)
+        notes[i] = l.padNotes[(size_t) i];
+    // setPads on this profile
+    for (auto& n : p.padOfNote) n.store (-1);
+    const auto count = std::clamp (l.numPads, 0, kMaxPads);
+    for (int i = 0; i < kMaxPads; ++i)
+    {
+        const auto n = i < count ? notes[i] : -1;
+        p.padNotes[(size_t) i].store (n >= 0 && n < 128 ? n : -1);
+        if (n >= 0 && n < 128 && p.padOfNote[(size_t) n].load() < 0)
+            p.padOfNote[(size_t) n].store ((int8_t) i);
+    }
+    p.padChannel.store (std::clamp (l.padChannel, 0, 16));
+    p.padCount.store (count);
+}
+
+int KeyboardHub::attachDevice (uint32_t device, int layout)
+{
+    if (device == 0)
+        return -1;
+    if (const auto existing = profileOf (device); existing >= 0)
+        return existing;
+    int slot = -1;
+    for (int i = 0; i < kMaxKeyDevices && slot < 0; ++i)
+        if (profiles[(size_t) i].device.load() == 0)
+            slot = i;
+    if (slot < 0)
+    {
+        slot = 0;
+        for (int i = 1; i < kMaxKeyDevices; ++i)
+            if (profiles[(size_t) i].attachOrder < profiles[(size_t) slot].attachOrder)
+                slot = i;
+    }
+    auto& p = profiles[(size_t) slot];
+    applyLayout (p, layout);
+    p.attachOrder = ++attachCounter;
+    p.device.store (device, std::memory_order_release);
+    configVersion.fetch_add (1);
+    return slot;
+}
+
+int KeyboardHub::profileOf (uint32_t device) const noexcept
+{
+    for (int i = 0; i < kMaxKeyDevices; ++i)
+        if (device != 0 && profiles[(size_t) i].device.load() == device)
+            return i;
+    return -1;
+}
+
+uint32_t KeyboardHub::getDevice (int profile) const noexcept
+{
+    const auto* p = get (profile);
+    return p != nullptr ? p->device.load() : 0;
+}
+
+int KeyboardHub::getLayout (int profile) const noexcept
+{
+    const auto* p = get (profile);
+    return p != nullptr ? p->layout.load() : 0;
+}
+
+void KeyboardHub::setLayout (int profile, int layout) noexcept
+{
+    if (auto* p = get (profile))
+    {
+        applyLayout (*p, layout);
+        configVersion.fetch_add (1);
+    }
+}
+
+void KeyboardHub::push (uint32_t device, const uint8_t* data, int size) noexcept
+{
+    if (data == nullptr || size <= 0 || size > 3 || (data[0] & 0x80) == 0 || data[0] >= 0xf0)
+        return;   // channel voice messages only
+    const std::scoped_lock lock (producerLock);
+    const auto scope = fifo.write (1);
+    if (scope.blockSize1 > 0)
+    {
+        auto& item = items[(size_t) scope.startIndex1];
+        item.device = device;
+        item.size = (uint8_t) size;
+        std::copy (data, data + size, item.data);
+    }
+}
+
+void KeyboardHub::discardQueued() noexcept
+{
+    const auto ready = fifo.getNumReady();
+    fifo.finishedRead (ready);
+}
+
+void KeyboardHub::process (KeyboardHost& host) noexcept
+{
+    updateFocus (host);
+    for (;;)
+    {
+        const auto scope = fifo.read (1);
+        if (scope.blockSize1 <= 0)
+            break;
+        const auto item = items[(size_t) scope.startIndex1];
+        handle (host, item.device, item.data, item.size);
+    }
+}
+
+int KeyboardHub::padsTrack (const KeyboardHost& host) noexcept
+{
+    const auto n = host.numTracks();
+    const auto sel = host.selectedTrack();
+    if (sel >= 0 && sel < n && host.instrument (sel) != nullptr && host.instrument (sel)->isPads())
+        return sel;
+    for (int t = 0; t < n; ++t)
+        if (auto* inst = host.instrument (t); inst != nullptr && inst->isPads())
+            return t;
+    return -1;
+}
+
+void KeyboardHub::stepPadBank (KeyboardHost& host, int step) noexcept
+{
+    const auto t = padsTrack (host);
+    if (t < 0)
+        return;
+    auto* inst = host.instrument (t);
+    std::array<int, 16> padPresets {};
+    int count = 0, current = -1;
+    for (int i = 0; i < InstrumentPresets::count() && count < 16; ++i)
+        if (InstrumentPresets::get (i).engine == InstrumentEngine::Pads)
+        {
+            if (i == inst->getPresetIndex()) current = count;
+            padPresets[(size_t) count++] = i;
+        }
+    if (count == 0)
+        return;
+    const auto next = ((std::max (0, current) + step) % count + count) % count;
+    inst->selectVariant (padPresets[(size_t) next]);
+}
+
+uint16_t KeyboardHub::deviceTracks (const KeyboardHost& host, uint32_t device) const noexcept
+{
+    uint16_t mask = 0;
+    for (int t = 0; t < host.numTracks(); ++t)
+        if (host.instrument (t) != nullptr && device != 0 && host.trackMidiInput (t) == device)
+            mask |= (uint16_t) (1u << t);
+    return mask;
+}
+
+void KeyboardHub::sendToMask (KeyboardHost& host, uint16_t mask, const uint8_t* data, int size) noexcept
+{
+    for (int t = 0; mask != 0 && t < kMaxTracks; ++t, mask >>= 1)
+        if ((mask & 1u) != 0)
+            if (auto* inst = host.instrument (t))
+                inst->handleMidi (data, size);
+}
+
+
+void KeyboardHub::updateFocus (const KeyboardHost& host) noexcept
+{
+    for (auto& p : profiles)
+        if (p.takeoverReset.exchange (false, std::memory_order_acquire))
+            for (auto& t : p.takeover)
+                t.reset();
+
+    const auto n = host.numTracks();
+    const auto sel = host.selectedTrack();
+    auto previous = focus;
+    if (sel >= 0 && sel < n && host.instrument (sel) != nullptr && ! host.instrument (sel)->isPads())
+        focus = sel;
+    else if (focus < 0 || focus >= n || host.instrument (focus) == nullptr)
+    {
+        focus = -1;
+        for (int t = 0; t < n && focus < 0; ++t)
+            if (auto* inst = host.instrument (t); inst != nullptr && ! inst->isPads())
+                focus = t;
+        if (focus < 0 && sel >= 0 && sel < n && host.instrument (sel) != nullptr)
+            focus = sel;   // only pads tracks: the keys play the selected one
+        if (focus < 0)
+            for (int t = 0; t < n && focus < 0; ++t)
+                if (host.instrument (t) != nullptr)
+                    focus = t;
+    }
+    if (focus != previous)
+    {
+        for (auto& p : profiles)
+            for (int c = 0; c < kMaxKeyControls; ++c)
+                if (unpack (p.controls[(size_t) c].load (std::memory_order_relaxed)).target == KeyTarget::Macro)
+                    p.takeover[(size_t) c].reset();
+        focusPublished.store (focus, std::memory_order_relaxed);
+    }
+}
+
+void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* data, int size) noexcept
+{
+    if (data == nullptr || size < 1)
+        return;
+    const auto status = data[0] & 0xf0;
+    const auto channel = (data[0] & 0x0f) + 1;
+    const auto d1 = size > 1 ? (int) (data[1] & 0x7f) : 0;
+    const auto d2 = size > 2 ? (int) (data[2] & 0x7f) : 0;
+    const bool noteOn = status == 0x90 && size >= 3 && d2 > 0;
+    const bool noteOff = (status == 0x80 && size >= 2) || (status == 0x90 && size >= 3 && d2 == 0);
+    auto* profile = profileFor (device);
+
+    if (profile != nullptr)
+    {
+        auto& pr = *profile;
+        const auto numControls = KeyboardLayouts::get (pr.layout.load (std::memory_order_relaxed)).numControls;
+
+        // 1. learning a control: the next CC (or struck key / pad) becomes its binding
+        if (const auto lc = pr.learnControl.load (std::memory_order_relaxed); lc >= 0 && lc < numControls)
+        {
+            if ((status == 0xb0 && size >= 3) || noteOn)
+            {
+                KeyBinding b;
+                b.type = status == 0xb0 ? KeyBinding::CC : KeyBinding::Note;
+                b.channel = 0;
+                b.number = (uint8_t) d1;
+                for (int c = 0; c < kMaxKeyControls; ++c)
+                {
+                    auto k = unpack (pr.controls[(size_t) c].load());
+                    if (c != lc && k.binding == b)
+                    {
+                        k.binding = {};
+                        pr.controls[(size_t) c].store (pack (k));
+                    }
+                }
+                auto k = unpack (pr.controls[(size_t) lc].load());
+                k.binding = b;
+                pr.controls[(size_t) lc].store (pack (k));
+                pr.takeover[(size_t) lc].reset();
+                pr.learnControl.store (-1);
+                configVersion.fetch_add (1);
+                return;
+            }
+            if (noteOff)
+                return;
+        }
+
+        // 2. learning the pads: the next N distinct struck notes, in order
+        if (const auto wanted = pr.padLearnWanted.load (std::memory_order_relaxed); wanted > 0)
+        {
+            if (noteOn)
+            {
+                auto got = pr.padLearnGot.load (std::memory_order_relaxed);
+                if (got == 0)
+                    pr.learnChannel = channel;
+                bool seen = false;
+                for (int i = 0; i < got; ++i)
+                    seen = seen || pr.learnNotes[(size_t) i] == d1;
+                if (! seen && got < kMaxPads)
+                    pr.learnNotes[(size_t) got++] = d1;
+                pr.padLearnGot.store (got);
+                if (got >= wanted)
+                {
+                    pr.padLearnWanted.store (0);
+                    setPads (pr.learnChannel, pr.learnNotes.data(), got, (int) (&pr - profiles.data()));
+                }
+                return;
+            }
+            if (noteOff)
+                return;
+        }
+
+        // 3. pads
+        if ((noteOn || noteOff) && size >= 2)
+        {
+            const auto padChannel = pr.padChannel.load (std::memory_order_relaxed);
+            const auto pad = (padChannel == 0 || padChannel == channel) ? (int) pr.padOfNote[(size_t) d1].load (std::memory_order_relaxed) : -1;
+            if (pad >= 0)
+            {
+                auto& owners = noteOwners[(size_t) (channel - 1)][(size_t) d1];
+                auto& sent = padNoteOf[(size_t) (channel - 1)][(size_t) d1];
+                if (noteOn)
+                {
+                    pr.padHits[(size_t) pad].fetch_add (1, std::memory_order_relaxed);
+                    auto target = padsTrack (host);
+                    if (target < 0)
+                        target = focus;
+                    if (owners != 0 && sent >= 0)
+                    {
+                        const uint8_t off[3] { 0x80, (uint8_t) sent, 0 };
+                        sendToMask (host, owners, off, 3);
+                    }
+                    owners = target >= 0 ? (uint16_t) (1u << target) : 0;
+                    // without a pads track the focus instrument plays the pads' own notes
+                    sent = (int8_t) (target >= 0 && host.instrument (target)->isPads() ? kPadNoteBase + pad : d1);
+                    const uint8_t on[3] { 0x90, (uint8_t) sent, (uint8_t) d2 };
+                    sendToMask (host, owners, on, 3);
+                }
+                else
+                {
+                    if (owners != 0 && sent >= 0)
+                    {
+                        const uint8_t off[3] { 0x80, (uint8_t) sent, 0 };
+                        sendToMask (host, owners, off, 3);
+                    }
+                    owners = 0;
+                    sent = -1;
+                }
+                return;
+            }
+        }
+
+        // 4. program change on the pad channel: pad bank
+        if (status == 0xc0 && size >= 2 && channel == pr.padChannel.load (std::memory_order_relaxed))
+        {
+            const auto t = padsTrack (host);
+            if (t >= 0)
+            {
+                int k = 0;
+                for (int i = 0; i < InstrumentPresets::count(); ++i)
+                    if (InstrumentPresets::get (i).engine == InstrumentEngine::Pads && k++ == d1 % 5)
+                    {
+                        host.instrument (t)->selectVariant (i);
+                        break;
+                    }
+                return;
+            }
+        }
+
+        // 5. faders / knobs / encoders / buttons
+        if ((status == 0xb0 && size >= 3) || noteOn || noteOff)
+            if (applyControls (host, pr, status, channel, d1, noteOff ? 0 : d2))
+                return;
+
+        if (status == 0xe0 && size >= 3)
+            pr.pitchBend.store (d1 | (d2 << 7), std::memory_order_relaxed);
+        else if (status == 0xb0 && d1 == 1 && size >= 3)
+            pr.modWheel.store (d2, std::memory_order_relaxed);
+        else if (noteOn)
+        {
+            pr.noteHits.fetch_add (1, std::memory_order_relaxed);
+            pr.lastNote.store (d1, std::memory_order_relaxed);
+        }
+    }
+
+    // 6. playing
+    if (isPerformance (status, d1))
+    {
+        if (noteOn || noteOff)
+        {
+            auto& owners = noteOwners[(size_t) (channel - 1)][(size_t) d1];
+            if (noteOn)
+            {
+                if (owners != 0)
+                {
+                    const uint8_t off[3] { (uint8_t) (0x80 | (channel - 1)), (uint8_t) d1, 0 };
+                    sendToMask (host, owners, off, 3);
+                }
+                auto mask = deviceTracks (host, device);
+                if (mask == 0 && focus >= 0 && host.trackMidiInput (focus) == 0)
+                    mask = (uint16_t) (1u << focus);
+                owners = mask;
+                sendToMask (host, mask, data, size);
+            }
+            else
+            {
+                sendToMask (host, owners, data, size);
+                owners = 0;
+            }
+            return;
+        }
+
+        uint16_t mask = 0;
+        const bool releaseAll = (status == 0xb0 && ((d1 == 64 && d2 < 64) || d1 >= 120));
+        if (releaseAll)
+        {
+            // pedal up / all notes off reach every instrument track (no hanging sustain)
+            for (int t = 0; t < host.numTracks(); ++t)
+                if (host.instrument (t) != nullptr)
+                    mask |= (uint16_t) (1u << t);
+        }
+        else
+        {
+            mask = deviceTracks (host, device);
+            if (focus >= 0 && host.trackMidiInput (focus) == 0)
+                mask |= (uint16_t) (1u << focus);
+        }
+        sendToMask (host, mask, data, size);
+        return;
+    }
+
+    // 7. other CC / program change: learned board mappings only
+    if (status == 0xb0 || status == 0xc0)
+        host.boardMidi (data, size);
+}
+
+bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, int channel, int number, int value) noexcept
+{
+    const auto& layout = KeyboardLayouts::get (pr.layout.load (std::memory_order_relaxed));
+    const auto type = status == 0xb0 ? KeyBinding::CC : KeyBinding::Note;
+    bool consumed = false;
+    for (int c = 0; c < layout.numControls; ++c)
+    {
+        const auto k = unpack (pr.controls[(size_t) c].load (std::memory_order_relaxed));
+        if (k.binding.type != type || k.binding.number != number || (k.binding.channel != 0 && k.binding.channel != channel))
+            continue;
+        consumed = true;
+        pr.controlValues[(size_t) c].store (value, std::memory_order_relaxed);
+        pr.controlHits[(size_t) c].fetch_add (1, std::memory_order_relaxed);
+        const auto kind = layout.controls[(size_t) c].kind;
+        const auto v01 = (float) value / 127.0f;
+        // an encoder sends relative steps around 64 (binary offset); anything else is absolute
+        const int step = kind == KeyControlKind::Encoder ? (value > 64 ? 1 : (value < 64 ? -1 : 0))
+                                                         : (value >= 64 ? 1 : 0);
+        switch (k.target)
+        {
+            case KeyTarget::None:
+            case KeyTarget::Count:
+                break;
+            case KeyTarget::Action:
+                if (step != 0 && k.param < (int) Action::Count)
+                    host.action ((Action) k.param);
+                break;
+            case KeyTarget::PadBankNext: if (step != 0) stepPadBank (host, step); break;
+            case KeyTarget::PadBankPrev: if (step != 0) stepPadBank (host, -step); break;
+            case KeyTarget::TrackSelect:
+                if (step != 0)
+                    host.action (step > 0 ? Action::NextTrack : Action::PrevTrack);
+                break;
+            case KeyTarget::Macro:
+            {
+                auto* inst = focus >= 0 ? host.instrument (focus) : nullptr;
+                if (inst == nullptr)
+                    break;
+                float out = 0.0f;
+                if (kind == KeyControlKind::Encoder)
+                    inst->setMacro (k.param, std::clamp (inst->getMacro (k.param) + (float) step / 64.0f, 0.0f, 1.0f));
+                else if (pr.takeover[(size_t) c].apply (v01, inst->getMacro (k.param), out))
+                    inst->setMacro (k.param, out);
+                break;
+            }
+            default:
+            {
+                float out = 0.0f;
+                if (kind == KeyControlKind::Encoder)
+                    host.setValue (k.target, k.param, std::clamp (host.getValue (k.target, k.param) + (float) step / 64.0f, 0.0f, 1.0f));
+                else if (kind != KeyControlKind::Button && pr.takeover[(size_t) c].apply (v01, host.getValue (k.target, k.param), out))
+                    host.setValue (k.target, k.param, out);
+                break;
+            }
+        }
+    }
+    return consumed;
+}
+
+KeyControlConfig KeyboardHub::getControl (int c, int profile) const noexcept
+{
+    const auto* p = get (profile);
+    return p != nullptr && c >= 0 && c < kMaxKeyControls ? unpack (p->controls[(size_t) c].load()) : KeyControlConfig {};
+}
+
+void KeyboardHub::setControl (int c, const KeyControlConfig& k, int profile) noexcept
+{
+    auto* p = get (profile);
+    if (p == nullptr || c < 0 || c >= kMaxKeyControls)
+        return;
+    p->controls[(size_t) c].store (pack (k));
+    p->takeoverReset.store (true);
+    configVersion.fetch_add (1);
+}
+
+void KeyboardHub::resetControls (int profile) noexcept
+{
+    if (auto* p = get (profile))
+    {
+        applyLayout (*p, p->layout.load());
+        configVersion.fetch_add (1);
+    }
+}
+
+int KeyboardHub::getPadChannel (int profile) const noexcept { const auto* p = get (profile); return p != nullptr ? p->padChannel.load() : 10; }
+int KeyboardHub::getPadCount (int profile) const noexcept { const auto* p = get (profile); return p != nullptr ? p->padCount.load() : 0; }
+
+int KeyboardHub::getPadNote (int pad, int profile) const noexcept
+{
+    const auto* p = get (profile);
+    return p != nullptr && pad >= 0 && pad < kMaxPads ? p->padNotes[(size_t) pad].load() : -1;
+}
+
+void KeyboardHub::setPads (int channel, const int* notes, int count, int profile) noexcept
+{
+    auto* p = get (profile);
+    if (p == nullptr)
+        return;
+    count = std::clamp (count, 0, kMaxPads);
+    for (auto& n : p->padOfNote) n.store (-1);
+    for (int i = 0; i < kMaxPads; ++i)
+    {
+        const auto n = i < count && notes != nullptr ? notes[i] : -1;
+        p->padNotes[(size_t) i].store (n >= 0 && n < 128 ? n : -1);
+        if (n >= 0 && n < 128 && p->padOfNote[(size_t) n].load() < 0)
+            p->padOfNote[(size_t) n].store ((int8_t) i);
+    }
+    p->padChannel.store (std::clamp (channel, 0, 16));
+    p->padCount.store (count);
+    configVersion.fetch_add (1);
+}
+
+int KeyboardHub::padForNote (int channel, int note, int profile) const noexcept
+{
+    const auto* p = get (profile);
+    if (p == nullptr || note < 0 || note > 127)
+        return -1;
+    const auto ch = p->padChannel.load (std::memory_order_relaxed);
+    if (ch != 0 && ch != channel)
+        return -1;
+    return p->padOfNote[(size_t) note].load (std::memory_order_relaxed);
+}
+
+void KeyboardHub::beginPadLearn (int pads, int profile) noexcept
+{
+    if (auto* p = get (profile))
+    {
+        p->learnControl.store (-1);
+        p->padLearnGot.store (0);
+        p->padLearnWanted.store (std::clamp (pads, 1, kMaxPads));
+    }
+}
+
+bool KeyboardHub::isPadLearning (int profile) const noexcept { const auto* p = get (profile); return p != nullptr && p->padLearnWanted.load() > 0; }
+int KeyboardHub::getPadLearnProgress (int profile) const noexcept { const auto* p = get (profile); return p != nullptr ? p->padLearnGot.load() : 0; }
+
+void KeyboardHub::beginControlLearn (int control, int profile) noexcept
+{
+    if (auto* p = get (profile))
+    {
+        p->padLearnWanted.store (0);
+        p->learnControl.store (control);
+    }
+}
+
+int KeyboardHub::getControlLearn (int profile) const noexcept { const auto* p = get (profile); return p != nullptr ? p->learnControl.load() : -1; }
+
+void KeyboardHub::cancelLearn() noexcept
+{
+    for (auto& p : profiles)
+    {
+        p.learnControl.store (-1);
+        p.padLearnWanted.store (0);
+    }
+}
+
+uint32_t KeyboardHub::getPadHits (int pad, int profile) const noexcept
+{
+    const auto* p = get (profile);
+    return p != nullptr && pad >= 0 && pad < kMaxPads ? p->padHits[(size_t) pad].load() : 0;
+}
+uint32_t KeyboardHub::getControlHits (int c, int profile) const noexcept
+{
+    const auto* p = get (profile);
+    return p != nullptr && c >= 0 && c < kMaxKeyControls ? p->controlHits[(size_t) c].load() : 0;
+}
+int KeyboardHub::getControlValue (int c, int profile) const noexcept
+{
+    const auto* p = get (profile);
+    return p != nullptr && c >= 0 && c < kMaxKeyControls ? p->controlValues[(size_t) c].load() : -1;
+}
+uint32_t KeyboardHub::getNoteHits (int profile) const noexcept { const auto* p = get (profile); return p != nullptr ? p->noteHits.load() : 0; }
+int KeyboardHub::getLastNote (int profile) const noexcept { const auto* p = get (profile); return p != nullptr ? p->lastNote.load() : -1; }
+int KeyboardHub::getPitchBend (int profile) const noexcept { const auto* p = get (profile); return p != nullptr ? p->pitchBend.load() : 8192; }
+int KeyboardHub::getModWheel (int profile) const noexcept { const auto* p = get (profile); return p != nullptr ? p->modWheel.load() : 0; }
+
+juce::var KeyboardHub::toVar (int profile) const
+{
+    const auto& layout = layoutOf (profile);
+    auto* root = new juce::DynamicObject();
+    root->setProperty ("layout", juce::String (layout.id));
+    juce::Array<juce::var> list;
+    for (int c = 0; c < layout.numControls; ++c)
+    {
+        const auto k = getControl (c, profile);
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("control", juce::String (layout.controls[(size_t) c].name));
+        o->setProperty ("target", keyTargetId (k.target));
+        if (k.target == KeyTarget::Action)
+            o->setProperty ("action", actionId ((Action) k.param));
+        else
+            o->setProperty ("param", k.param);
+        o->setProperty ("type", k.binding.type == KeyBinding::CC ? "cc" : (k.binding.type == KeyBinding::Note ? "note" : "none"));
+        o->setProperty ("channel", (int) k.binding.channel);
+        o->setProperty ("number", (int) k.binding.number);
+        list.add (juce::var (o));
+    }
+    root->setProperty ("controls", list);
+    auto* pads = new juce::DynamicObject();
+    pads->setProperty ("channel", getPadChannel (profile));
+    juce::Array<juce::var> notes;
+    for (int i = 0; i < getPadCount (profile); ++i)
+        notes.add (getPadNote (i, profile));
+    pads->setProperty ("notes", notes);
+    root->setProperty ("pads", juce::var (pads));
+    return juce::var (root);
+}
+
+void KeyboardHub::fromVar (const juce::var& v, int profile)
+{
+    auto* p = get (profile);
+    if (p == nullptr || ! v.isObject())
+        return;
+    if (const auto layoutIndex = KeyboardLayouts::indexOf (v.getProperty ("layout", "").toString());
+        layoutIndex >= 0 && layoutIndex != p->layout.load())
+        applyLayout (*p, layoutIndex);
+    const auto& layout = layoutOf (profile);
+    if (const auto* list = v.getProperty ("controls", {}).getArray())
+        for (const auto& entry : *list)
+        {
+            const auto c = layout.find (entry.getProperty ("control", "").toString().toRawUTF8());
+            if (c < 0)
+                continue;
+            KeyControlConfig k;
+            const auto target = entry.getProperty ("target", "none").toString();
+            for (int t = 0; t < (int) KeyTarget::Count; ++t)
+                if (target == keyTargetId ((KeyTarget) t))
+                    k.target = (KeyTarget) t;
+            if (k.target == KeyTarget::Action)
+            {
+                const auto id = entry.getProperty ("action", "").toString();
+                k.target = KeyTarget::None;
+                for (int a = 0; a < (int) Action::Count; ++a)
+                    if (id == actionId ((Action) a))
+                    {
+                        k.target = KeyTarget::Action;
+                        k.param = a;
+                    }
+            }
+            else
+            {
+                k.param = juce::jlimit (0, 255, (int) entry.getProperty ("param", 0));
+            }
+            const auto type = entry.getProperty ("type", "none").toString();
+            k.binding.type = type == "cc" ? KeyBinding::CC : (type == "note" ? KeyBinding::Note : KeyBinding::None);
+            k.binding.channel = (uint8_t) juce::jlimit (0, 16, (int) entry.getProperty ("channel", 0));
+            k.binding.number = (uint8_t) juce::jlimit (0, 127, (int) entry.getProperty ("number", 0));
+            p->controls[(size_t) c].store (pack (k));
+        }
+    const auto pads = v.getProperty ("pads", {});
+    if (const auto* notes = pads.getProperty ("notes", {}).getArray())
+    {
+        std::array<int, kMaxPads> n {};
+        int count = 0;
+        for (const auto& note : *notes)
+            if (count < kMaxPads)
+                n[(size_t) count++] = (int) note;
+        setPads ((int) pads.getProperty ("channel", 10), n.data(), count, profile);
+    }
+    p->takeoverReset.store (true);
+    configVersion.fetch_add (1);
+}
+} // namespace lm

@@ -1,0 +1,747 @@
+#include "KeysBoard.h"
+#include "LoopMindLookAndFeel.h"
+#include "../model/InstrumentTracks.h"
+
+namespace lm
+{
+namespace
+{
+juce::String trackLabel (const ProjectInfo& project, int t)
+{
+    const auto& name = project.trackNames[(size_t) t];
+    return name.isNotEmpty() ? name : "Track " + juce::String (t + 1);
+}
+
+juce::String noteName (int note)
+{
+    return juce::MidiMessage::getMidiNoteName (note, true, true, 3);
+}
+
+int findPadsTrack (const Engine& engine)
+{
+    const auto n = engine.transport().numTracks.load();
+    const auto sel = engine.transport().selectedTrack.load();
+    if (auto* inst = engine.getTrackInstrument (sel); inst != nullptr && inst->isPads())
+        return sel;
+    for (int t = 0; t < n; ++t)
+        if (auto* inst = engine.getTrackInstrument (t); inst != nullptr && inst->isPads())
+            return t;
+    return -1;
+}
+
+juce::Rectangle<float> rel (juce::Rectangle<float> r, float x, float y, float w, float h)
+{
+    return { r.getX() + x * r.getWidth(), r.getY() + y * r.getHeight(), w * r.getWidth(), h * r.getHeight() };
+}
+
+/** Lay `count` cells out in `rows` rows across `area`. */
+juce::Rectangle<float> cell (juce::Rectangle<float> area, int index, int count, int rows)
+{
+    rows = std::max (1, rows);
+    const auto cols = std::max (1, (count + rows - 1) / rows);
+    const auto w = area.getWidth() / (float) cols, h = area.getHeight() / (float) rows;
+    return { area.getX() + w * (float) (index % cols), area.getY() + h * (float) (index / cols), w, h };
+}
+} // namespace
+
+juce::String describeKeyControl (const Engine& engine, const ProjectInfo& project, int control, int profile)
+{
+    const auto& hub = engine.keyboardHub();
+    const auto k = hub.getControl (control, profile);
+    switch (k.target)
+    {
+        case KeyTarget::None:                return "-";
+        case KeyTarget::TrackVolume:         return trackLabel (project, k.param) + " vol";
+        case KeyTarget::MasterVolume:        return "Master";
+        case KeyTarget::InputMonitor:        return "Input monitor";
+        case KeyTarget::SelectedTrackVolume: return "Selected vol";
+        case KeyTarget::SelectedTrackPan:    return "Selected pan";
+        case KeyTarget::PadBankNext:         return hub.layoutOf (profile).controls[(size_t) control].kind == KeyControlKind::Encoder
+                                                     ? "Pad sounds" : "Pad sounds +";
+        case KeyTarget::PadBankPrev:         return "Pad sounds -";
+        case KeyTarget::TrackSelect:         return "Select track";
+        case KeyTarget::Action:              return k.param < (int) Action::Count ? actionName ((Action) k.param) : "-";
+        case KeyTarget::Macro:
+        {
+            const auto focus = hub.getFocusTrack();
+            if (auto* inst = engine.getTrackInstrument (focus); inst != nullptr && k.param < kInstrumentMacros)
+                return inst->macroName (k.param);
+            return "Macro " + juce::String (k.param + 1);
+        }
+        case KeyTarget::Count: break;
+    }
+    return "-";
+}
+
+//==============================================================================
+KeysDiagram::KeysDiagram (Engine& e, ProjectInfo& p) : engine (e), project (p)
+{
+    setOpaque (false);
+}
+
+void KeysDiagram::setProfile (int p)
+{
+    if (p == profile)
+        return;
+    profile = p;
+    const auto& hub = engine.keyboardHub();
+    for (int i = 0; i < kMaxPads; ++i) lastPadHits[(size_t) i] = hub.getPadHits (i, profile);
+    for (int c = 0; c < kMaxKeyControls; ++c) lastControlHits[(size_t) c] = hub.getControlHits (c, profile);
+    lastNoteHits = hub.getNoteHits (profile);
+    padBankShown = 0;
+    layout();
+    repaint();
+}
+
+void KeysDiagram::visibilityChanged()
+{
+    if (isShowing()) startTimerHz (20);
+    else stopTimer();
+}
+
+void KeysDiagram::timerCallback()
+{
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    const auto& hub = engine.keyboardHub();
+    if (hub.getLayout (profile) != shownLayout)
+        layout();
+    const auto perBank = std::max (1, hub.layoutOf (profile).padsPerBank);
+    for (int p = 0; p < kMaxPads; ++p)
+        if (const auto hits = hub.getPadHits (p, profile); hits != lastPadHits[(size_t) p])
+        {
+            lastPadHits[(size_t) p] = hits;
+            padFlash[(size_t) p] = now + 180.0;
+            padBankShown = p / perBank;
+        }
+    for (int c = 0; c < kMaxKeyControls; ++c)
+        if (const auto hits = hub.getControlHits (c, profile); hits != lastControlHits[(size_t) c])
+        {
+            lastControlHits[(size_t) c] = hits;
+            controlFlash[(size_t) c] = now + 250.0;
+        }
+    if (const auto hits = hub.getNoteHits (profile); hits != lastNoteHits)
+    {
+        lastNoteHits = hits;
+        noteFlash = now + 300.0;
+    }
+    repaint();
+}
+
+void KeysDiagram::resized() { layout(); }
+
+void KeysDiagram::layout()
+{
+    const auto& l = engine.keyboardHub().layoutOf (profile);
+    shownLayout = engine.keyboardHub().getLayout (profile);
+    auto r = getLocalBounds().toFloat().reduced (4.0f);
+    const auto aspect = l.style == KeyboardStyle::MiniLab ? 2.2f : 2.5f;
+    if (r.getWidth() / std::max (1.0f, r.getHeight()) > aspect)
+        r = r.withSizeKeepingCentre (r.getHeight() * aspect, r.getHeight());
+    else
+        r = r.withSizeKeepingCentre (r.getWidth(), r.getWidth() / aspect);
+    body = r;
+
+    juce::Rectangle<float> faders, knobs, buttons, encoders;
+    int padRows = 2, buttonRows = 1;
+    if (l.style == KeyboardStyle::MiniLab)
+    {
+        // a small screen with the main encoder on the left, eight encoders over a row of
+        // eight pads, four faders, then the Shift + pad transport
+        displayArea = rel (body, 0.03f, 0.06f, 0.17f, 0.20f);
+        encoders = rel (body, 0.03f, 0.29f, 0.17f, 0.27f);
+        knobs = rel (body, 0.22f, 0.04f, 0.38f, 0.32f);
+        padArea = rel (body, 0.22f, 0.37f, 0.60f, 0.20f);
+        padRows = 1;
+        faders = rel (body, 0.62f, 0.04f, 0.20f, 0.32f);
+        buttons = rel (body, 0.84f, 0.04f, 0.14f, 0.53f);
+        buttonRows = 4;
+    }
+    else
+    {
+        displayArea = {};
+        padArea = rel (body, 0.025f, 0.05f, 0.28f, 0.50f);
+        knobs = rel (body, 0.33f, 0.07f, 0.27f, 0.32f);
+        buttons = rel (body, 0.33f, 0.42f, 0.27f, 0.13f);
+        encoders = rel (body, 0.33f, 0.42f, 0.10f, 0.13f);
+        faders = rel (body, 0.62f, 0.05f, 0.36f, 0.50f);
+    }
+
+    int counts[4] {}, seen[4] {};
+    for (int c = 0; c < l.numControls; ++c)
+        ++counts[(int) l.controls[(size_t) c].kind];
+    controlRects = {};
+    for (int c = 0; c < l.numControls; ++c)
+    {
+        const auto kind = (int) l.controls[(size_t) c].kind;
+        const auto i = seen[kind]++;
+        switch (l.controls[(size_t) c].kind)
+        {
+            case KeyControlKind::Fader:   controlRects[(size_t) c] = cell (faders, i, counts[kind], 1).reduced (2.0f, 0.0f); break;
+            case KeyControlKind::Knob:    controlRects[(size_t) c] = cell (knobs, i, counts[kind], counts[kind] > 4 ? 2 : 1).reduced (3.0f); break;
+            case KeyControlKind::Button:  controlRects[(size_t) c] = cell (buttons, i, counts[kind], buttonRows).reduced (2.0f); break;
+            case KeyControlKind::Encoder: controlRects[(size_t) c] = cell (encoders, i, counts[kind], 1).reduced (3.0f); break;
+        }
+    }
+
+    const auto shownPads = std::clamp (l.padsPerBank, 1, 8);
+    padRects = {};
+    const auto padGrid = padArea.withTrimmedTop (padArea.getHeight() * (padRows == 1 ? 0.0f : 0.16f));
+    for (int p = 0; p < shownPads; ++p)
+    {
+        if (padRows == 1)
+            padRects[(size_t) p] = cell (padGrid, p, shownPads, 1).reduced (3.0f);
+        else
+        {
+            const auto cols = (shownPads + 1) / 2;
+            const auto col = p % cols, row = p / cols;   // pads 1-4 bottom row, 5-8 top (as on the hardware)
+            padRects[(size_t) p] = rel (padGrid, (float) col / (float) cols, row == 0 ? 0.5f : 0.0f, 1.0f / (float) cols, 0.48f).reduced (4.0f);
+        }
+    }
+    stripArea = rel (body, 0.025f, 0.64f, 0.06f, 0.33f);
+    keyArea = rel (body, 0.095f, 0.64f, 0.88f, 0.33f);
+}
+
+void KeysDiagram::paintControl (juce::Graphics& g, int c, double now, float unit)
+{
+    const auto& hub = engine.keyboardHub();
+    const auto& lc = hub.layoutOf (profile).controls[(size_t) c];
+    const auto r = controlRects[(size_t) c];
+    const bool lit = now < controlFlash[(size_t) c];
+    const auto value = hub.getControlValue (c, profile);
+    const auto label = describeKeyControl (engine, project, c, profile);
+    const auto bound = hub.getControl (c, profile).binding.type != KeyBinding::None;
+    auto font = [unit] (float size, bool strong = false) { return uiFont (std::max (9.0f, size * unit), strong); };
+    const juce::String name (lc.name);
+
+    if (lc.kind == KeyControlKind::Knob || lc.kind == KeyControlKind::Encoder)
+    {
+        const auto size = std::min (r.getWidth(), r.getHeight() * 0.62f);
+        const auto knob = juce::Rectangle<float> (size, size).withCentre ({ r.getCentreX(), r.getY() + size * 0.5f + 2.0f });
+        g.setColour (Palette::panelLight);
+        g.fillEllipse (knob);
+        g.setColour (lit ? Palette::selected : Palette::line);
+        g.drawEllipse (knob, 1.5f);
+        const auto pi = juce::MathConstants<float>::pi;
+        if (lc.kind == KeyControlKind::Encoder)
+        {
+            // endless: a dot that turns with every step
+            const auto angle = (float) hub.getControlHits (c, profile) * 0.35f;
+            const auto dot = knob.getCentre().getPointOnCircumference (size * 0.36f, angle);
+            g.setColour (Palette::accent);
+            g.fillEllipse (juce::Rectangle<float> (5.0f * unit, 5.0f * unit).withCentre (dot));
+        }
+        else if (value >= 0)
+        {
+            juce::Path arc;
+            arc.addCentredArc (knob.getCentreX(), knob.getCentreY(), size * 0.42f, size * 0.42f, 0.0f,
+                               -pi * 0.75f, -pi * 0.75f + (float) value / 127.0f * pi * 1.5f, true);
+            g.setColour (Palette::accent);
+            g.strokePath (arc, juce::PathStrokeType (3.0f * unit));
+        }
+        g.setColour (Palette::textDim);
+        g.setFont (font (11.0f));
+        g.drawFittedText (name, knob.reduced (3.0f).toNearestInt(), juce::Justification::centred, 2);
+        g.setColour (bound ? Palette::text : Palette::textQuiet);
+        g.setFont (font (12.5f, true));
+        g.drawFittedText (label, r.withTop (knob.getBottom()).toNearestInt(), juce::Justification::centredTop, 2);
+    }
+    else if (lc.kind == KeyControlKind::Button)
+    {
+        const auto button = r.withHeight (r.getHeight() * 0.45f);
+        g.setColour (lit ? Palette::accent : Palette::panelLight);
+        g.fillRoundedRectangle (button, 4.0f * unit);
+        g.setColour (Palette::line);
+        g.drawRoundedRectangle (button, 4.0f * unit, 1.0f);
+        g.setColour (lit ? Palette::background : Palette::textDim);
+        g.setFont (font (11.5f));
+        g.drawFittedText (name, button.toNearestInt(), juce::Justification::centred, 1);
+        g.setColour (bound ? Palette::text : Palette::textQuiet);
+        g.setFont (font (11.0f, true));
+        g.drawFittedText (label, r.withTop (button.getBottom() + 2.0f).toNearestInt(), juce::Justification::centredTop, 2);
+    }
+    else
+    {
+        const auto labelHeight = r.getHeight() * 0.2f;
+        const auto slot = r.withTrimmedTop (r.getHeight() * 0.08f).withTrimmedBottom (labelHeight);
+        g.setColour (Palette::background);
+        g.fillRoundedRectangle (slot.withSizeKeepingCentre (5.0f * unit, slot.getHeight()), 2.0f);
+        const auto v = value >= 0 ? (float) value / 127.0f : 0.5f;
+        const auto capY = slot.getBottom() - v * slot.getHeight();
+        const auto cap = juce::Rectangle<float> (std::min (slot.getWidth() * 0.8f, 30.0f * unit), 12.0f * unit).withCentre ({ slot.getCentreX(), capY });
+        g.setColour (lit ? Palette::selected : (value >= 0 ? Palette::stopped : Palette::line));
+        g.fillRoundedRectangle (cap, 2.0f);
+        g.setColour (Palette::textDim);
+        g.setFont (font (11.0f));
+        g.drawText (name, r.withHeight (r.getHeight() * 0.08f).toNearestInt(), juce::Justification::centred);
+        g.setColour (bound ? Palette::text : Palette::textQuiet);
+        g.setFont (font (11.0f, true));
+        g.drawFittedText (label, r.withTop (r.getBottom() - labelHeight).toNearestInt(), juce::Justification::centredTop, 3);
+    }
+    if (c == hub.getControlLearn (profile))
+    {
+        g.setColour (Palette::overdubbing.withAlpha (0.5f + 0.5f * std::sin ((float) now * 0.01f)));
+        g.drawRoundedRectangle (r.expanded (2.0f), 5.0f, 2.5f);
+    }
+}
+
+void KeysDiagram::paintKeyboard (juce::Graphics& g, double now, float unit)
+{
+    const auto& hub = engine.keyboardHub();
+    const auto& l = hub.layoutOf (profile);
+    const auto focus = hub.getFocusTrack();
+    const auto* keysInstrument = focus >= 0 ? engine.getTrackInstrument (focus) : nullptr;
+    g.setColour (Palette::text);
+    g.setFont (uiFont (std::max (9.0f, 15.0f * unit), true));
+    const auto title = keysInstrument != nullptr
+                           ? "KEYS PLAY: " + trackLabel (project, focus) + "  -  " + juce::String::fromUTF8 (keysInstrument->displayName())
+                           : juce::String ("KEYS: no instrument track (right-click a track: New instrument track)");
+    if (l.style == KeyboardStyle::MiniLab)
+        g.drawFittedText (title, rel (body, 0.62f, 0.575f, 0.36f, 0.06f).toNearestInt(), juce::Justification::centredRight, 1);
+    else
+        g.drawFittedText (title, rel (body, 0.025f, 0.575f, 0.95f, 0.06f).toNearestInt(), juce::Justification::centredLeft, 1);
+
+    // pitch / mod: wheels or touch strips
+    const auto bend = (float) hub.getPitchBend (profile) / 16383.0f;
+    const auto mod = (float) hub.getModWheel (profile) / 127.0f;
+    for (int i = 0; i < 2; ++i)
+    {
+        const auto strip = rel (stripArea, (float) i * 0.5f, 0.0f, 0.5f, 1.0f).reduced (3.0f * unit, 0.0f);
+        g.setColour (Palette::background);
+        g.fillRoundedRectangle (strip, 3.0f * unit);
+        const auto v = i == 0 ? bend : mod;
+        g.setColour (i == 0 ? Palette::accent : Palette::playing);
+        const auto y = strip.getBottom() - v * strip.getHeight();
+        g.fillRect (strip.withTop (y - 2.0f * unit).withHeight (4.0f * unit));
+        g.setColour (Palette::textQuiet);
+        g.setFont (uiFont (std::max (8.0f, 9.5f * unit)));
+        g.drawText (i == 0 ? "Pitch" : "Mod", strip.withTop (strip.getBottom() - 14.0f * unit).toNearestInt(), juce::Justification::centred);
+    }
+
+    const auto firstNote = l.lowestNote, numKeys = std::clamp (l.keys, 12, 88);
+    const auto lastNote = hub.getLastNote (profile);
+    const bool noteLit = now < noteFlash;
+    auto shownNote = lastNote;   // a note outside the drawn range (octave buttons) lights its pitch class
+    while (shownNote >= 0 && shownNote < firstNote) shownNote += 12;
+    while (shownNote >= firstNote + numKeys) shownNote -= 12;
+    const auto isBlack = [] (int n) { const auto pc = n % 12; return pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10; };
+    int numWhite = 0;
+    for (int n = firstNote; n < firstNote + numKeys; ++n)
+        numWhite += isBlack (n) ? 0 : 1;
+    const auto whiteW = keyArea.getWidth() / (float) std::max (1, numWhite);
+    std::array<juce::Rectangle<float>, 88> keyRects {};
+    int white = 0;
+    for (int n = firstNote; n < firstNote + numKeys; ++n)
+        if (! isBlack (n))
+            keyRects[(size_t) (n - firstNote)] = { keyArea.getX() + whiteW * (float) white++, keyArea.getY(), whiteW, keyArea.getHeight() };
+    for (int n = firstNote; n < firstNote + numKeys; ++n)
+        if (isBlack (n) && n > firstNote)
+        {
+            const auto& left = keyRects[(size_t) (n - 1 - firstNote)];
+            keyRects[(size_t) (n - firstNote)] = { left.getRight() - whiteW * 0.3f, keyArea.getY(), whiteW * 0.6f, keyArea.getHeight() * 0.6f };
+        }
+    for (int pass = 0; pass < 2; ++pass)
+        for (int n = firstNote; n < firstNote + numKeys; ++n)
+        {
+            if (isBlack (n) != (pass == 1))
+                continue;
+            const auto r = keyRects[(size_t) (n - firstNote)];
+            juce::Colour fill = isBlack (n) ? juce::Colour (0xff1c1f26) : juce::Colour (0xffd9dce4);
+            if (noteLit && shownNote == n)
+                fill = focus >= 0 ? Palette::track (focus) : Palette::accent;
+            g.setColour (fill);
+            g.fillRect (r.reduced (0.8f, 0.0f));
+            g.setColour (Palette::background);
+            g.drawRect (r, 1.0f);
+            if (n % 12 == 0 && pass == 0)
+            {
+                g.setColour (juce::Colour (0xff60646e));
+                g.setFont (uiFont (std::max (8.0f, 10.5f * unit)));
+                g.drawText (noteName (n), r.withTrimmedTop (r.getHeight() * 0.75f).toNearestInt(), juce::Justification::centred);
+            }
+        }
+}
+
+void KeysDiagram::paint (juce::Graphics& g)
+{
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    const auto& hub = engine.keyboardHub();
+    const auto& l = hub.layoutOf (profile);
+    const auto unit = body.getHeight() / 420.0f;
+    auto font = [unit] (float size, bool strong = false) { return uiFont (std::max (9.0f, size * unit), strong); };
+
+    g.setColour (Palette::panel);
+    g.fillRoundedRectangle (body, 14.0f * unit);
+    g.setColour (Palette::line);
+    g.drawRoundedRectangle (body, 14.0f * unit, 1.5f);
+
+    // ---- pads
+    const auto padsTrack = findPadsTrack (engine);
+    const auto* padsInstrument = padsTrack >= 0 ? engine.getTrackInstrument (padsTrack) : nullptr;
+    const auto bankPreset = padsInstrument != nullptr ? padsInstrument->getPresetIndex() : -1;
+    const auto perBank = std::clamp (l.padsPerBank, 1, 8);
+    const auto banks = std::max (1, (hub.getPadCount (profile) + perBank - 1) / perBank);
+    const auto bank = std::clamp (padBankShown, 0, banks - 1);
+    const auto bankLetter = juce::String::charToString ((juce::juce_wchar) ('A' + bank));
+    juce::String padTitle = padsInstrument != nullptr ? "PADS: " + juce::String (padsInstrument->preset().name).toUpperCase()
+                                                           + "  (" + trackLabel (project, padsTrack) + ")"
+                                                     : juce::String ("PADS: no pads track (they play the keys' instrument)");
+    if (banks > 1)
+        padTitle << "   bank " << bankLetter;
+    g.setColour (Palette::text);
+    g.setFont (font (15.0f, true));
+    if (l.style == KeyboardStyle::MiniLab)
+        g.drawFittedText (padTitle, rel (body, 0.22f, 0.575f, 0.40f, 0.06f).toNearestInt(), juce::Justification::centredLeft, 1);
+    else
+        g.drawFittedText (padTitle, padArea.withHeight (padArea.getHeight() * 0.16f).toNearestInt(), juce::Justification::centredLeft, 1);
+    const auto padColour = padsTrack >= 0 ? Palette::track (padsTrack) : Palette::accent;
+    for (int i = 0; i < perBank; ++i)
+    {
+        const auto p = bank * perBank + i;
+        const auto r = padRects[(size_t) i];
+        const bool lit = p < kMaxPads && now < padFlash[(size_t) p];
+        g.setColour (lit ? padColour : Palette::panelLight);
+        g.fillRoundedRectangle (r, 6.0f * unit);
+        g.setColour (lit ? Palette::selected : Palette::line);
+        g.drawRoundedRectangle (r, 6.0f * unit, 1.2f);
+        g.setColour (lit ? Palette::background : Palette::textDim);
+        g.setFont (font (12.0f));
+        g.drawText ((banks > 1 ? bankLetter : juce::String ("P")) + juce::String (i + 1),
+                    r.reduced (5.0f * unit).toNearestInt(), juce::Justification::topLeft);
+        const auto note = hub.getPadNote (p, profile);
+        g.setColour (lit ? Palette::background : Palette::text);
+        g.setFont (font (14.0f, true));
+        const juce::String sound = bankPreset >= 0 ? padSoundName (bankPreset, p) : juce::String();
+        g.drawFittedText (sound.isNotEmpty() ? sound : (note >= 0 ? noteName (note) : "-"), r.reduced (4.0f).toNearestInt(),
+                          juce::Justification::centredBottom, 2);
+    }
+    if (hub.isPadLearning (profile))
+    {
+        g.setColour (Palette::overdubbing);
+        g.drawRoundedRectangle (padArea.reduced (2.0f), 8.0f, 2.5f);
+    }
+
+    // ---- MiniLab-style screen
+    if (! displayArea.isEmpty())
+    {
+        g.setColour (juce::Colour (0xff06080b));
+        g.fillRoundedRectangle (displayArea, 4.0f * unit);
+        g.setColour (Palette::line);
+        g.drawRoundedRectangle (displayArea, 4.0f * unit, 1.0f);
+        const auto focus = hub.getFocusTrack();
+        const auto* inst = focus >= 0 ? engine.getTrackInstrument (focus) : nullptr;
+        auto text = displayArea.reduced (6.0f * unit, 4.0f * unit);
+        g.setColour (Palette::text);
+        g.setFont (font (12.0f, true));
+        g.drawFittedText (inst != nullptr ? juce::String::fromUTF8 (inst->displayName()) : juce::String ("No instrument"),
+                          text.removeFromTop (text.getHeight() * 0.5f).toNearestInt(), juce::Justification::centredLeft, 1);
+        g.setColour (Palette::textDim);
+        g.setFont (font (11.0f));
+        g.drawFittedText (padsInstrument != nullptr ? "Pads: " + juce::String (padsInstrument->preset().name) : juce::String ("Pads: -"),
+                          text.toNearestInt(), juce::Justification::centredLeft, 1);
+    }
+
+    // ---- knobs, buttons, faders, encoders
+    for (int c = 0; c < l.numControls; ++c)
+        paintControl (g, c, now, unit);
+
+    paintKeyboard (g, now, unit);
+
+    g.setColour (Palette::textQuiet);
+    g.setFont (font (11.0f));
+    g.drawText (deviceName, body.reduced (14.0f * unit, 4.0f * unit).toNearestInt(), juce::Justification::topRight);
+}
+
+void KeysDiagram::mouseDown (const juce::MouseEvent& e)
+{
+    const auto p = e.position;
+    if (padArea.contains (p))
+    {
+        showPadsMenu();
+        return;
+    }
+    const auto& l = engine.keyboardHub().layoutOf (profile);
+    for (int c = 0; c < l.numControls; ++c)
+        if (controlRects[(size_t) c].contains (p))
+        {
+            showControlMenu (c);
+            return;
+        }
+}
+
+void KeysDiagram::showControlMenu (int control)
+{
+    auto& hub = engine.keyboardHub();
+    const auto current = hub.getControl (control, profile);
+    const auto& lc = hub.layoutOf (profile).controls[(size_t) control];
+    juce::PopupMenu menu, tracks, macros, actions;
+    menu.addSectionHeader (juce::String (lc.name) + ": " + describeKeyControl (engine, project, control, profile));
+    menu.addItem (1, "Learn: move or press this control on the keyboard now");
+    menu.addItem (2, "Forget its MIDI binding", current.binding.type != KeyBinding::None);
+    menu.addSeparator();
+    for (int t = 0; t < kMaxTracks; ++t)
+        tracks.addItem (100 + t, trackLabel (project, t) + " volume", true,
+                        current.target == KeyTarget::TrackVolume && current.param == t);
+    menu.addSubMenu ("Track volume", tracks);
+    for (int m = 0; m < kInstrumentMacros; ++m)
+        macros.addItem (200 + m, "Instrument knob " + juce::String (m + 1), true,
+                        current.target == KeyTarget::Macro && current.param == m);
+    menu.addSubMenu ("Instrument knob (keys' track)", macros);
+    menu.addItem (11, "Master volume", true, current.target == KeyTarget::MasterVolume);
+    menu.addItem (12, "Input monitor level", true, current.target == KeyTarget::InputMonitor);
+    menu.addItem (13, "Selected track volume", true, current.target == KeyTarget::SelectedTrackVolume);
+    menu.addItem (14, "Selected track pan", true, current.target == KeyTarget::SelectedTrackPan);
+    const bool encoder = lc.kind == KeyControlKind::Encoder;
+    menu.addItem (15, encoder ? "Pad sounds (turn)" : "Next pad sounds", true, current.target == KeyTarget::PadBankNext);
+    menu.addItem (16, "Previous pad sounds", true, current.target == KeyTarget::PadBankPrev);
+    menu.addItem (17, encoder ? "Select track (turn)" : "Select next track", true, current.target == KeyTarget::TrackSelect);
+    for (int a = 0; a < kNumActions; ++a)
+        actions.addItem (300 + a, actionName ((Action) a), true, current.target == KeyTarget::Action && current.param == a);
+    menu.addSubMenu ("Action", actions);
+    menu.addItem (10, "Nothing", true, current.target == KeyTarget::None);
+
+    const juce::Component::SafePointer<KeysDiagram> safe (this);
+    const auto p = profile;
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safe, control, p] (int result)
+    {
+        if (safe == nullptr || result == 0)
+            return;
+        auto& h = safe->engine.keyboardHub();
+        auto k = h.getControl (control, p);
+        if (result == 1) { h.beginControlLearn (control, p); return; }
+        if (result == 2) k.binding = {};
+        else if (result == 10) k.target = KeyTarget::None;
+        else if (result == 11) k.target = KeyTarget::MasterVolume;
+        else if (result == 12) k.target = KeyTarget::InputMonitor;
+        else if (result == 13) k.target = KeyTarget::SelectedTrackVolume;
+        else if (result == 14) k.target = KeyTarget::SelectedTrackPan;
+        else if (result == 15) k.target = KeyTarget::PadBankNext;
+        else if (result == 16) k.target = KeyTarget::PadBankPrev;
+        else if (result == 17) k.target = KeyTarget::TrackSelect;
+        else if (result >= 300) { k.target = KeyTarget::Action; k.param = result - 300; }
+        else if (result >= 200) { k.target = KeyTarget::Macro; k.param = result - 200; }
+        else if (result >= 100) { k.target = KeyTarget::TrackVolume; k.param = result - 100; }
+        h.setControl (control, k, p);
+        if (safe->onEdited) safe->onEdited();
+    });
+}
+
+void KeysDiagram::showPadsMenu()
+{
+    const auto& l = engine.keyboardHub().layoutOf (profile);
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Pads");
+    menu.addItem (1, "Learn 8 pads: hit pads 1-8 in order");
+    menu.addItem (2, "Learn 16 pads (both pad banks of the hardware)");
+    menu.addItem (3, "Reset to the " + juce::String (l.name) + " pads (channel " + juce::String (l.padChannel) + ")");
+    juce::PopupMenu banks;
+    const auto t = findPadsTrack (engine);
+    const auto* inst = t >= 0 ? engine.getTrackInstrument (t) : nullptr;
+    for (int i = 0; i < InstrumentPresets::count(); ++i)
+        if (InstrumentPresets::get (i).engine == InstrumentEngine::Pads)
+            banks.addItem (100 + i, InstrumentPresets::get (i).name, inst != nullptr, inst != nullptr && inst->getPresetIndex() == i);
+    menu.addSubMenu ("Pad sounds", banks, inst != nullptr);
+    const juce::Component::SafePointer<KeysDiagram> safe (this);
+    const auto p = profile;
+    menu.showMenuAsync (juce::PopupMenu::Options(), [safe, p] (int result)
+    {
+        if (safe == nullptr)
+            return;
+        auto& h = safe->engine.keyboardHub();
+        if (result == 1) h.beginPadLearn (8, p);
+        if (result == 2) h.beginPadLearn (16, p);
+        if (result == 3)
+        {
+            const auto& layout = h.layoutOf (p);
+            h.setPads (layout.padChannel, layout.padNotes.data(), layout.numPads, p);
+        }
+        if (result >= 100)
+        {
+            const auto track = findPadsTrack (safe->engine);
+            if (auto* pads = track >= 0 ? safe->engine.getTrackInstrument (track) : nullptr)
+                pads->selectVariant (result - 100);
+        }
+        if (safe->onEdited) safe->onEdited();
+    });
+}
+
+//==============================================================================
+KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p) : engine (e), project (p), diagram (e, p)
+{
+    for (auto* c : std::initializer_list<juce::Component*> { &heading, &status, &close, &diagram, &prevBank, &nextBank,
+                                                           &learnPads, &addPads, &defaults, &deviceBox, &layoutBox })
+        addAndMakeVisible (c);
+    heading.setFont (uiFont (30.0f, true));
+    heading.setText ("Keys", juce::dontSendNotification);
+    status.setFont (uiFont (15.0f));
+    status.setColour (juce::Label::textColourId, Palette::textDim);
+    close.onClick = [this] { if (onClose) onClose(); };
+    prevBank.onClick = [this] { stepBank (-1); };
+    nextBank.onClick = [this] { stepBank (1); };
+    prevBank.setTooltip ("Previous pad sounds (kits, bass notes, chord stabs)");
+    nextBank.setTooltip ("Next pad sounds (kits, bass notes, chord stabs)");
+    learnPads.onClick = [this] { engine.keyboardHub().beginPadLearn (8, diagram.getProfile()); };
+    defaults.onClick = [this]
+    {
+        engine.keyboardHub().resetControls (diagram.getProfile());
+        if (onEdited) onEdited();
+    };
+    defaults.setTooltip ("Back to this keyboard layout's own assignments (faders: track volumes, knobs: the instrument, transport)");
+    addPads.onClick = [this]
+    {
+        int created = -1;
+        juce::String error;
+        const auto preset = InstrumentPresets::indexOf ("pads-analog");
+        if (! InstrumentTracks::addInstrumentTrack (engine, project, preset, created, error))
+            status.setText (error, juce::dontSendNotification);
+        if (onEdited) onEdited();
+    };
+    deviceBox.setTooltip ("Which connected keyboard to show and set up");
+    deviceBox.onChange = [this]
+    {
+        const auto index = deviceBox.getSelectedItemIndex();
+        if (index >= 0 && index < (int) shownDevices.size())
+            if (const auto p = engine.keyboardHub().profileOf (shownDevices[(size_t) index]); p >= 0)
+                diagram.setProfile (p);
+        timerCallback();
+    };
+    layoutBox.setTooltip ("The controller model (chosen from the MIDI device name; pick another if it is wrong)");
+    for (int i = 0; i < KeyboardLayouts::count(); ++i)
+        layoutBox.addItem (KeyboardLayouts::get (i).name, i + 1);
+    layoutBox.onChange = [this]
+    {
+        const auto layout = layoutBox.getSelectedId() - 1;
+        if (layout >= 0 && layout != engine.keyboardHub().getLayout (diagram.getProfile()))
+        {
+            engine.keyboardHub().setLayout (diagram.getProfile(), layout);
+            if (onEdited) onEdited();
+        }
+    };
+    diagram.onEdited = [this] { if (onEdited) onEdited(); };
+    setWantsKeyboardFocus (true);
+    setOpaque (true);
+}
+
+int KeysOverlay::padsTrack() const { return findPadsTrack (engine); }
+
+void KeysOverlay::stepBank (int step)
+{
+    const auto t = padsTrack();
+    auto* inst = t >= 0 ? engine.getTrackInstrument (t) : nullptr;
+    if (inst == nullptr)
+        return;
+    std::vector<int> banks;
+    int current = 0;
+    for (int i = 0; i < InstrumentPresets::count(); ++i)
+        if (InstrumentPresets::get (i).engine == InstrumentEngine::Pads)
+        {
+            if (i == inst->getPresetIndex()) current = (int) banks.size();
+            banks.push_back (i);
+        }
+    if (banks.empty())
+        return;
+    const auto next = ((current + step) % (int) banks.size() + (int) banks.size()) % (int) banks.size();
+    inst->selectVariant (banks[(size_t) next]);
+    if (onEdited) onEdited();
+}
+
+void KeysOverlay::paint (juce::Graphics& g) { g.fillAll (Palette::background); }
+
+void KeysOverlay::resized()
+{
+    auto r = getLocalBounds().reduced (22, 15);
+    auto header = r.removeFromTop (50);
+    close.setBounds (header.removeFromRight (92).reduced (2, 6));
+    defaults.setBounds (header.removeFromRight (150).reduced (2, 6));
+    addPads.setBounds (header.removeFromRight (140).reduced (2, 6));
+    learnPads.setBounds (header.removeFromRight (110).reduced (2, 6));
+    nextBank.setBounds (header.removeFromRight (96).reduced (2, 6));
+    prevBank.setBounds (header.removeFromRight (96).reduced (2, 6));
+    layoutBox.setBounds (header.removeFromRight (170).reduced (2, 9));
+    deviceBox.setBounds (header.removeFromRight (220).reduced (2, 9));
+    heading.setBounds (header);
+    status.setBounds (r.removeFromTop (26));
+    r.removeFromTop (6);
+    diagram.setBounds (r);
+}
+
+void KeysOverlay::visibilityChanged()
+{
+    if (isVisible())
+    {
+        timerCallback();
+        startTimerHz (8);
+    }
+    else
+    {
+        stopTimer();
+        engine.keyboardHub().cancelLearn();
+    }
+}
+
+bool KeysOverlay::keyPressed (const juce::KeyPress& key)
+{
+    if (key.getKeyCode() != juce::KeyPress::escapeKey && key.getKeyCode() != 'K' && key.getKeyCode() != 'k')
+        return false;
+    if (onClose) onClose();
+    return true;
+}
+
+void KeysOverlay::timerCallback()
+{
+    auto& hub = engine.keyboardHub();
+    const auto list = keyboards ? keyboards() : std::vector<std::pair<uint32_t, juce::String>>();
+
+    // connected keyboards that have a profile
+    std::vector<uint32_t> devices;
+    juce::StringArray names;
+    for (const auto& k : list)
+        if (hub.profileOf (k.first) >= 0)
+        {
+            devices.push_back (k.first);
+            names.add (k.second);
+        }
+    if (devices != shownDevices)
+    {
+        shownDevices = devices;
+        deviceBox.clear (juce::dontSendNotification);
+        for (int i = 0; i < names.size(); ++i)
+            deviceBox.addItem (names[i], i + 1);
+    }
+    deviceBox.setVisible (! devices.empty());
+    int shownIndex = -1;
+    for (size_t i = 0; i < devices.size(); ++i)
+        if (hub.profileOf (devices[i]) == diagram.getProfile())
+            shownIndex = (int) i;
+    if (shownIndex < 0 && ! devices.empty())
+    {
+        shownIndex = 0;
+        diagram.setProfile (hub.profileOf (devices[0]));
+    }
+    if (shownIndex >= 0 && deviceBox.getSelectedItemIndex() != shownIndex)
+        deviceBox.setSelectedItemIndex (shownIndex, juce::dontSendNotification);
+    const auto p = diagram.getProfile();
+    if (layoutBox.getSelectedId() != hub.getLayout (p) + 1)
+        layoutBox.setSelectedId (hub.getLayout (p) + 1, juce::dontSendNotification);
+
+    const auto deviceName = shownIndex >= 0 ? names[shownIndex] : juce::String();
+    diagram.deviceName = devices.empty() ? juce::String ("No keyboard connected") : deviceName;
+    heading.setText (devices.empty() ? juce::String ("Keys") : "Keys  -  " + deviceName, juce::dontSendNotification);
+
+    const auto& layout = hub.layoutOf (p);
+    juce::String text;
+    if (const auto learning = hub.getControlLearn (p); learning >= 0 && learning < layout.numControls)
+        text = "Move or press " + juce::String (layout.controls[(size_t) learning].name) + " on the keyboard...";
+    else if (hub.isPadLearning (p))
+        text = "Hit the pads in order: " + juce::String (hub.getPadLearnProgress (p)) + " learned";
+    else if (devices.empty())
+        text = "Plug in a USB MIDI keyboard: it is enabled automatically. Click any control to change what it does.";
+    else
+        text = "Click a control to assign it or learn it. Faders pick up the current level before they move it. "
+               + juce::String (layout.notes);
+    status.setText (text, juce::dontSendNotification);
+    const bool hasPads = padsTrack() >= 0;
+    prevBank.setEnabled (hasPads);
+    nextBank.setEnabled (hasPads);
+    addPads.setVisible (! hasPads);
+}
+} // namespace lm

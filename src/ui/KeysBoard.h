@@ -1,0 +1,86 @@
+#pragma once
+
+#include "../engine/Engine.h"
+#include "../model/Project.h"
+
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <functional>
+
+namespace lm
+{
+/** "Track 2 vol", "Cutoff", "Play / stop"... what a keyboard control does right now. */
+juce::String describeKeyControl (const Engine&, const ProjectInfo&, int control, int profile = 0);
+
+/** A keyboard controller drawn as the player sees it, from its KeyboardLayout (an
+    Oxygen-49-style, MiniLab-37-style or generic panel; original drawings). Every control
+    shows its assignment and live value; pads flash on hits and show their sound. Click a
+    control to re-assign it or learn it from the hardware. */
+class KeysDiagram : public juce::Component, private juce::Timer
+{
+public:
+    KeysDiagram (Engine&, ProjectInfo&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void visibilityChanged() override;
+
+    /** Which connected keyboard (KeyboardHub profile) to show. */
+    void setProfile (int profile);
+    int getProfile() const noexcept { return profile; }
+
+    juce::String deviceName = "Keyboard";
+    std::function<void()> onEdited;
+
+private:
+    void timerCallback() override;
+    void layout();
+    void showControlMenu (int control);
+    void showPadsMenu();
+    void paintControl (juce::Graphics&, int control, double now, float unit);
+    void paintKeyboard (juce::Graphics&, double now, float unit);
+
+    Engine& engine;
+    ProjectInfo& project;
+    int profile = 0, shownLayout = -1;
+    juce::Rectangle<float> body, padArea, keyArea, displayArea, stripArea;
+    std::array<juce::Rectangle<float>, kMaxKeyControls> controlRects {};
+    std::array<juce::Rectangle<float>, 8> padRects {};
+    std::array<uint32_t, kMaxPads> lastPadHits {};
+    std::array<double, kMaxPads> padFlash {};
+    std::array<uint32_t, kMaxKeyControls> lastControlHits {};
+    std::array<double, kMaxKeyControls> controlFlash {};
+    uint32_t lastNoteHits = 0;
+    double noteFlash = 0.0;
+    int padBankShown = 0;   // the hardware pad bank last played (pads 1-8 / 9-16)
+};
+
+/** Full-window keyboard view (K, or the Keys button). */
+class KeysOverlay : public juce::Component, private juce::Timer
+{
+public:
+    KeysOverlay (Engine&, ProjectInfo&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void visibilityChanged() override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    std::function<void()> onClose;
+    std::function<void()> onEdited;
+    /** Connected keyboards: { device id (midiDeviceId), name } (MidiInputRouter). */
+    std::function<std::vector<std::pair<uint32_t, juce::String>>()> keyboards;
+
+private:
+    void timerCallback() override;
+    int padsTrack() const;
+    void stepBank (int step);
+
+    Engine& engine;
+    ProjectInfo& project;
+    KeysDiagram diagram;
+    juce::Label heading, status;
+    juce::ComboBox deviceBox, layoutBox;
+    std::vector<uint32_t> shownDevices;
+    juce::TextButton close { "Close" }, prevBank { "< Sounds" }, nextBank { "Sounds >" }, learnPads { "Learn pads" },
+                     addPads { "New pads track" }, defaults { "Default mapping" };
+};
+} // namespace lm

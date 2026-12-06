@@ -1,0 +1,489 @@
+# LoopMind
+
+A minimal, cross-platform DAW built around one thing first: a **loop grid you record
+and overdub into in real time**, driven from a foot controller (Line 6 FBV Shortboard
+MkII) while playing guitar. Design: [docs/DESIGN.md](docs/DESIGN.md).
+
+- C++20, JUCE 8.0.17 (pinned, fetched by CMake), standalone app
+- Windows: ASIO (Focusrite Scarlett etc.) with WASAPI fallback; macOS: CoreAudio;
+  Linux: ALSA (+ JACK when its headers are installed)
+- Lock-free real-time engine (no allocation, locks, logging or I/O in the audio
+  callback), offline sample-accurate tests
+
+## Build
+
+### Windows (Visual Studio 2022 or Build Tools, no admin needed)
+
+```powershell
+.\build.ps1             # loads vcvars64, configures (first run downloads JUCE), builds Release, runs tests
+.\build.ps1 -Clean      # from scratch
+.\build.ps1 -SkipTests
+.\build.ps1 -TestsOnly  # just the engine test runner
+```
+
+`build.ps1` finds Visual Studio via `vswhere` (or the default Build Tools path) and uses
+the CMake and Ninja that ship with it, so nothing has to be on `PATH`.
+
+App: `build\LoopMind_artefacts\Release\LoopMind.exe`
+
+**ASIO:** nothing to download. JUCE bundles the Steinberg ASIO SDK headers, and
+the Windows build sets `JUCE_ASIO=1`. See the licensing section for its terms.
+
+### macOS / Linux
+
+```bash
+./build.sh              # needs cmake (and ninja, optional)
+./build.sh --clean --skip-tests
+```
+
+Linux packages (Debian/Ubuntu): `build-essential cmake ninja-build libasound2-dev
+libjack-jackd2-dev libfreetype-dev libfontconfig1-dev libx11-dev libxrandr-dev
+libxinerama-dev libxcursor-dev libxext-dev libgl1-mesa-dev`.
+
+### Tests
+
+`ctest` runs `LoopMindTests` once per test case (also runnable directly, e.g.
+`LoopMindTests MidiLearnCC`). The tests drive the engine with simulated audio callbacks
+of many block sizes and a sample-index ramp as input, so every recorded sample proves
+exactly when it arrived. Every `process()` call runs under a counting global
+`operator new`/`delete` guard that must stay at zero.
+
+| Test | What it proves |
+|---|---|
+| RecordLengthFreeMode | first loop of a scene = press-to-press samples and sets its tempo; later takes start at once, phase-locked to the scene loop, and are k × L long (k = recorded span in loops, rounded half up): a close before that end keeps recording to it, a close past it ends at once and folds the overshoot into the clip start (fills a late take's silent start, crossfades instead of stacking); exact 1.5 L rounds up; overdub/undo on a folded clip; block sizes 32–1000 |
+| RecordLengthTempoMode | quantized start on the bar, lengths in whole bars (incl. non-integer bar lengths), count-in |
+| QuantizedStartAcrossBlocks | bar / beat / loop boundaries falling inside irregular blocks start on the exact sample |
+| OverdubSumWraparound | overdub sums into the loop and wraps at the loop end, with and without latency |
+| UndoRedoLayer | partial layer (region swap), full layer (pointer swap), undo while overdubbing |
+| SceneLaunch | scene launch on the grid stops other clips on those tracks only; sample-accurate playback |
+| LatencyCompensation | recordings shifted by input + output latency + calibration |
+| InputFxHook | dry recording, independent live and replay FX, scene stacks and recorded effect changes |
+| MidiLearnCC | learned CC fires at the exact sample; momentary vs toggle detection; toggle = one stomp per action; continuous pedal smoothing; toe switch; direct track cycle; learn exclusions; FBV defaults |
+| FbvPerformance | sample-accurate holds, the former FX mode through a user mapping, a switch with a hold taps on release (and not after its hold), tuner input and monitor mute, mapping migration (loopmind-2 FUNCTION / BANK entries move to the current layout); duplicate-port filtering; momentary press/release; MMC switches; no wizard on first run (status hint only); closing the learn-all run early |
+| FbvOneMode | built-in LoopMind profile maps CC20–36 with no saved mappings and yields to learned bindings; A cycles rec/play/overdub/play; holding A undoes (even after its press started an overdub) then clears; a new live track inherits the previous live track's FX; STOMP applies preset 1 to the live track only; FUNCTION 2 stop/play all, its hold switches A–D between TRACKS and SCENES without stopping anything; FUNCTION 1 adds a live empty track with the live track's chain and records nothing, says so at 16 tracks, and its hold undoes; SCENES: A–D launch a scene at the playing scene's loop end, select an empty one, holds do nothing; HOLD BANK pages A–D (A = track 5) and clamps, tap BANK still steps the FX bank; the A–D mode and page persist in the settings; the pedal through `Engine::pushMidi`: VOL scales the recorded input (heel silent, toe unity, audio taper), WAH switches the chain's wah on and CC35 off, the toe switch never double-toggles, PEDAL 2 is loop volume; pre-fix learned pedal overrides dropped; append-only ids |
+| NoAllocationInCallback | guard self-check + 600-step randomised session |
+| Metronome | sample-accurate beat patterns and subdivisions, sparse multi-output routing, level smoothing, count-in |
+| MixerRouting | input trim, hardware and nested bus routing, sends, output faders, metering and no callback allocations |
+| MixerFxStack | zero-latency effect stacks, bypass, mix, live edits and allocation-free processing |
+| TunerPitch | bass and guitar pitch with overtones, silence and unpitched noise |
+| ProjectRoundTrip | project folder (JSON + 32-bit float WAV) and settings round trip |
+| AudioDeviceSetup | simulated duplex interface, full input selection, small buffers and driver fallback |
+| AmpCab | every amp voicing and cabinet gives finite, bounded output; cabs and user IRs add 0 samples; IR import; allocation-free switching live, on replay and in the engine callback |
+| FxPresets | the four factory presets are full track chains; user presets save, list and round-trip; an older user preset maps onto the chain and names what was left out; recall sets the live or scene chain in place; FBV recall/bank actions reach the UI |
+| TrackChain | the documented 16-slot order, all off on a new track; every factory preset keeps the chain with its expected slots on and is applied in place; bypassed slots cost about nothing (in-chain Amp+Cab within 1.3x of the pair alone, all off under 10 %) and all off is an exact pass-through; a delay switched off rings out, then sleeps; switching is allocation-free |
+| TrackVolumeAndInput | track fader law (0 dB in the middle, +12 dB top, silence at the bottom), old-project gains, smooth boost, the volume pedal never boosts, the remembered input for new tracks, its fallback to the first enabled input, the remembered input reaching track 1 when the device opens late, click destinations that stay picked |
+| DuplicateTrack | a duplicate gets the FX stacks (live bypass included), input, routing and levels with empty clips; the track limit is reported |
+| LegacyProjectFx | a project saved before Amp/Cab existed loads into the track chain; unknown effect types are skipped; a project with a high-pass, three drives and a post-amp compressor is rebuilt into the chain, reports the High-pass and Drive 3 it left out, and saves and reloads clean |
+| PedalboardFx | Phaser, Tremolo, Auto-Funk and Whammy: finite at every parameter extreme, allocation-free, 0 latency, save/load round trip; Tremolo syncs to the scene tempo; Auto-Funk opens with picking strength |
+| DriveLevels | Drive 1 and Drive 2 on a DI guitar: each alone about +0.5 dB, matched within 0.5 dB, both on louder than one (loudness of all four combinations) |
+| Whammy | +1 oct on a 220 Hz sine lands within 10 cents of 440 Hz; −1 oct and +5th on their intervals; heel down is the dry input, sample for sample |
+| BoardBanks | BANK wraps over banks 1–4, and saved user presets add banks 5+; an effects switch flips its chain slot in place (same chain object); Drive 2 alone; TAP sets only the delay time; Whammy takes the pedal while on; the wah latch |
+| SceneLoops | each scene's first loop sets its own length and BPM; the click follows the active scene; launching a scene waits for the playing scene's boundary; scene loops save, and older projects take each scene's shortest clip |
+| DeviceSettings | every device change (inputs, rate, buffer) saves once it settles; a restart restores exactly that rate, buffer and input mask; a change made by the driver is saved too; a fallback device never replaces the chosen one |
+| AkCabs | every bundled AK-SPKRS IR loads at 44.1/48/96 kHz, finite, at most 2048 taps, no pre-delay, normalised; 0 latency and allocation-free crossfaded switching; presets using them round-trip through preset and project files; old cabinet ids still load; a second cab in an old project is reported |
+
+| UpdateVersion | plain x.y.z parsing and numeric comparison; only strictly newer versions count |
+| UpdateFeed | latest.json parsing: every field required, another app / platform / malformed entry refused, the loopback feed override only for loopback http |
+| UpdateUrlAllowlist | assets only from `https://github.com/chere005/LoopMind/releases/download/<tag>/<file>` (no other host, repo, scheme, query, escape or traversal) |
+| UpdateCrypto | SHA-512 (FIPS) and Ed25519 (RFC 8032) vectors, a minisign vector made with OpenSSL, the version bound in the trusted comment, tampering of data, comment, key and key id refused, key files round trip, the compiled-in key parses |
+| UpdateEligibility | Windows: only the installer's copy in `%LOCALAPPDATA%\Programs\LoopMind`; macOS (pure logic): codesign / spctl parsing, Applications-like writable location, Developer ID + Team ID + hardened + notarized + exact newer version, the swap helper's quoting and rollback |
+| UpdateGating | first look after 20 s then every 12 h; one prompt per version per launch; Skip this version; a badge instead of a dialog while playing or recording; never installs while playing or recording; asks to save an unsaved session first |
+| UpdateLoopback | end-to-end over 127.0.0.1: a signed fake installer is found, downloaded, verified and handed to the (stubbed) installer launch with `/S /UPDATE /RELAUNCH`; tampered hash, tampered file, another key, another version's signature, wrong size, older version and off-domain URL are all refused; the file is checked again just before it runs |
+
+## Run / first setup
+
+### Your first loop
+
+1. Optional: click **Start Click** for a click track (on the board, just start with A: see [Using the board](#using-the-board-fbv-shortboard-mkii)).
+2. Click an empty cell or **Record Loop** for the selected cell. On the FBV, press **A** for the first track; **B**, **C** or **D** record on tracks 2–4 (and add them if the project has fewer). LoopMind opens (and **New** starts) in Free mode: the first loop of a scene is as long as you play it and sets that scene's loop length and tempo.
+3. Click **Finish Loop** or press the same FBV switch again. The loop closes and starts playing. Later loops in the same scene start the moment you press and stay in time with it (see [Loop lengths](#loop-lengths-per-scene)).
+
+Use the arrow below **4/4** for recording presets. The Tempo presets (**4/4 Straight**, **4/4 with One-Bar Count-In**, 3/4, 6/8, 7/8) record whole bars at the set tempo and bring back the **Quantize** and **Count-in** menus. **Free Loop** returns to the per-scene loops.
+
+#### Loop lengths, per scene
+
+In Free mode every scene keeps its own loop length L. The transport bar shows it ("Loop 4.25 s · 113 BPM", or "free — first loop sets length" for an empty scene), and so does each scene header.
+
+- The first loop in an empty scene is free length. It sets L and the scene's BPM (a bar count that lands between about 70 and 160 BPM). The click follows the scene that is playing.
+- Any later take in that scene starts immediately and is phase-locked: what you play at loop position p is stored at p (the part of the first pass before your press stays silent).
+- Its length is a whole number of loops, k × L, where k is how long you recorded (start press to close press) in loops, rounded to the nearest: under 1.5 L gives 1 loop, 1.5 L up to 2.5 L gives 2, and so on.
+- If you close before that end, it keeps recording to it. If you close a little past it, the clip ends right away and what you played past the end wraps to the loop's start: it completes a phrase you started late (filling the silent start, crossfaded in), and where the start already has your playing it is crossfaded out at the loop point instead of doubling up.
+- Overdubs work as before. Launching another scene waits for the playing scene's next boundary.
+- Projects saved before this give each scene with clips the length of its shortest clip.
+
+### Audio setup
+
+1. In **Audio Settings**, use the named interface button when input and output are
+   split, or **Use low-latency audio**. This pairs the interface and enables all
+   supported inputs. Select a driver manually when needed, such as ASIO on Windows.
+   The panel shows the driver-reported round trip and the recording shift.
+2. **Monitoring**: software monitoring is **on** by default, so your guitar (Hi-Z
+   instrument input) is heard through the track's input FX chain. Turn **Direct Monitor
+   off in Focusrite Control**, otherwise you hear the dry signal as well.
+3. Pick a mono input or stereo pair in the track header or Mixer. LoopMind remembers
+   the input you picked last (across restarts): new tracks (+Track, the board's B-D)
+   and the project LoopMind opens with start on it. A duplicate keeps its source's
+   input. If that input is missing or disabled on the current interface, new tracks
+   use the live track's input, then the first enabled input; never a disabled one.
+   When the interface opens after LoopMind (or changes), the opening project's unused
+   tracks move to the remembered input. The Mixer shows the input device and opens Audio
+   Settings from **Audio Inputs**.
+4. Every change in Audio Settings (driver, device, sample rate, buffer, enabled
+   inputs and outputs) is saved a moment after you make it, including changes made in
+   the driver's own control panel, and the next start opens exactly that setup.
+5. **Calibration offset**: if overdubs land slightly early or late against what you
+   heard, nudge the calibration (ms) in Settings. Positive shifts recordings earlier.
+
+The low-latency profile tries a 16-frame buffer when the driver offers it, with
+32 and 64 as fallbacks. A session with recorded clips keeps its sample rate. Raise
+the buffer if live monitoring crackles.
+
+### Using the board (FBV Shortboard MkII)
+
+There is nothing to set up in LoopMind and only one layout: no wizard.
+
+**Once, in Line 6 FBV Control:** load the **LoopMind** preset (`LoopMind.fbv`) into
+the board. Every switch then sends its own MIDI CC on channel 1, USB port 1,
+momentary (127 on press, 0 on release). The exact settings are in
+[tools/fbv/LoopMind-profile.md](tools/fbv/LoopMind-profile.md). LoopMind has this map
+built in (`src/midi/FbvLoopMindProfile.h`):
+
+| Control | CC | | Control | CC |
+|---|---|---|---|---|
+| FUNCTION 1 | 20 | | A | 28 |
+| FUNCTION 2 | 21 | | B | 29 |
+| BANK UP | 22 | | C | 30 |
+| BANK DOWN | 23 | | D | 31 |
+| STOMP | 24 | | TAP | 32 |
+| MODULATION | 25 | | TOE SWITCH | 33 |
+| DELAY | 26 | | PEDAL in WAH mode | 34 |
+| REVERB | 27 | | PEDAL in VOL mode | 35 |
+| | | | PEDAL 2 (ext. expression jack) | 36 |
+
+When LoopMind opens, track 1 is the **live** track (the one whose sound you hear and
+record through) with the factory **Clean** sound, input monitoring on. The strip at
+the bottom of the window shows every switch with what it does right now
+("A · Track 1 / press to RECORD", "STOMP / Clean ✓") under **LIVE: Track 1 · Clean**.
+
+**The five-step workflow**
+
+1. **Pick a sound**: STOMP, MODULATION, DELAY or REVERB (bank 1: Clean, Crunch,
+   Lead, Ambient). BANK ▲ turns the same four switches into effect switches.
+2. **Press A**: track 1 records.
+3. **Press A** again: the loop closes and plays.
+4. **Press A** again to overdub a layer; **press A** once more to keep it and play.
+5. **Press B**: track 2 becomes live with the **same sound** and records. Pick
+   another sound at any time; it changes only the live track.
+
+| Control | Press | Hold (600 ms) |
+|---|---|---|
+| A, B, C, D in **TRACKS** (power-up) | Tracks 1–4 (or the page's four) of the scene: empty → record; recording → close loop and play; playing → overdub; overdubbing → play (keeps the layer). The pressed track becomes live. A switch past the last track adds it and records. | Undo that track's last layer; with one layer left, clear it |
+| A, B, C, D in **SCENES** | Launch scene 1–4 (or the page's four): it starts at the end of the playing scene's loop. An empty scene becomes the selected one, ready for its own first loop (switch back to TRACKS and record). | Nothing |
+| STOMP / MODULATION / DELAY / REVERB | What the current bank holds (below), on the live track only; other tracks keep playing | |
+| BANK ▲ / BANK ▼ | Next / previous FX bank | A–D page up / down by four: tracks 1–4 → 5–8 → 9–12 → 13–16, scenes 1–4 → 5–8 |
+| FUNCTION 1 | Add a track: a new empty track becomes live (input monitoring, the remembered input, the live track's sound). Records nothing, the transport keeps going. At 16 tracks the status bar says so | Undo the last layer on the live track |
+| FUNCTION 2 | Stop all / play all | A–D: TRACKS ↔ SCENES |
+| TAP | Delay time of the live track (two taps). Never switches the delay on or off and never changes the tempo; with no delay in the sound, one is added, off, at the tapped time | Tuner (press TAP again to close it) |
+| Pedal | VOL mode (power-up): input volume. WAH mode: the live track's wah. A Whammy that is on takes the pedal in either mode | |
+| Toe switch | Flips VOL / WAH (the pedal's own CC 34 / 35 decides; the switch never flips twice) | |
+| PEDAL 2 | Live track loop volume | |
+
+**Banks** (the middle row; the bottom strip shows each switch's state: ON or OFF):
+
+| Bank | STOMP | MODULATION | DELAY | REVERB |
+|---|---|---|---|---|
+| 1 | Clean | Crunch | Lead | Ambient |
+| 2 | Drive 1 | Drive 2 | Delay | Reverb |
+| 3 | Phaser | Tremolo | Chorus | Auto-Funk |
+| 4 | Whammy | Compressor | Wah latch | Room |
+| 5, 6 … | your saved presets, four per bank (with none, BANK wraps over 1–4) | | | |
+
+Every track carries the whole effects chain (see [Mixer and effects](#mixer-and-effects)),
+so an effect switch only turns that slot on or off in the live track's sound and keeps
+its settings; nothing is added or moved. Delay, Room and Reverb switched off ring out.
+**Drive 1** and **Drive 2** are two Tube-Screamer-style drives in series before the
+amp, Drive 1 a little cleaner. Each alone is about as loud as bypass (+0.5 dB); both
+on are a little louder than one (about +0.9 dB). **Wah latch** keeps the wah on without
+the toe switch, and the pedal moves it.
+
+**What A–D act on** is shown in a box at the right of the strip's headline: **A–D:
+TRACKS 1–4**, **A–D: TRACKS 5–8**, **A–D: SCENES 1–4** ... Hold FUNCTION 2 to switch
+between TRACKS and SCENES; hold BANK ▲ / ▼ to page by four (each mode keeps its own
+page; paging stops at the page holding the next new track, or the last scene). In
+SCENES the switches show each scene's name and PLAYING, QUEUED or "press to LAUNCH".
+The mode and page are kept across restarts. FUNCTION 1, FUNCTION 2 and BANK act when
+you lift your foot (a hold does not also tap); A–D and TAP act on the press.
+
+**The pedal.** In **VOL** mode (CC 35, how the board powers up) it is a volume pedal
+on the live track's input, before recording and before the effects: heel is silent,
+toe is unity, with an audio taper and a smooth (about 10 ms) response. The board's
+"VOL / WAH / PEDAL: Whammy" readout in the bottom strip shows the mode and position.
+Rocking into **WAH** (CC 34) switches the live track's wah on; going back to VOL
+(CC 35) switches it off again.
+While a **Whammy** is on, the pedal bends its pitch from the heel (no shift, no
+delay) to the toe (the full interval); switch the Whammy off and the pedal is VOL or
+WAH again. Whammy modes: +1 oct, +2 oct, −1 oct, −2 oct, +5th, +4th, −5th, detune and
+dive bomb. Its shifted sound is about 16 ms behind on average (shown in the Mixer); the dry path
+has no delay.
+
+Before this release the pedal set the track's loop playback level, which the guitar
+you play and record never passes through, so it seemed to do nothing. Pedal mappings
+learned in older versions (often to work around that) are dropped once; anything you
+learn now stays.
+
+A volume pedal never boosts: heel is silent and toe is unity.
+
+A track that becomes live with no effect on (and no finished loop) copies the
+previous live track's sound. B, C or D on a project with fewer tracks adds them.
+A track added with FUNCTION 1 beyond track 4 is live (you hear and can record it
+from the screen), but A–D reach it only after paging to its four (hold BANK ▲).
+Holding A while its loop plays still undoes the previous layer: the overdub the
+press started is taken back first. Undo has one level per track.
+
+If the board sends messages LoopMind does not know (for example Line 6's
+FBV-Default preset, which sends MMC), the status bar says *FBV is not on the
+LoopMind preset — load LoopMind.fbv in FBV Control*. Nothing pops up.
+
+**Optional: your own bindings.** **MIDI / FBV** shows the board with each switch's
+CC. **Learn** (or **Learn every switch...**) replaces a switch's built-in CC with
+any CC, Note, Program Change or MMC message, and the drop-downs change what a
+switch does. **Use the LoopMind preset** forgets every learned switch. If the board
+sends one message on several of its four USB ports, the copies are dropped.
+
+Open **Tuner** from the toolbar or hold TAP. The tuner reads the monitored
+input before effects and fades down live monitoring while the loops keep
+playing. Press TAP once, **Esc**, or **Close Tuner** to exit.
+
+MIDI learn and the footswitches use the audio device's timeline. LoopMind
+rescans for the FBV every two seconds and reopens it after a replug or sleep.
+
+### Using the grid
+
+- Click a cell = the one-switch cycle: empty → record → play → overdub → play …
+- Right-click a cell: clear, duplicate, halve / double length, rename, export WAV,
+  import audio. Drag a clip to move it, **Alt**-drag to copy. Drop WAV/AIFF/FLAC/OGG
+  files from the OS onto a cell to import (several files fill the following scenes).
+- Click a scene header to launch the scene; right-click to rename.
+- The white outline marks the selected slot for the footswitch and keyboard. Each explicit record action targets its cell directly.
+- Free mode (the default): each scene's first loop sets that scene's length and tempo,
+  later takes are phase-locked whole loops (see [Loop lengths](#loop-lengths-per-scene)).
+  Tempo mode records whole bars at the set tempo.
+
+### Mixer and effects
+
+Open **Mixer** (X) to choose each track's input, trim, output or group bus, and post-fader send. Track volume (header slider and mixer fader) is 0 dB in the middle, with up to +12 dB above it to lift a quiet track and silence at the bottom. Double-click a track volume for 0 dB. Projects saved before this keep their levels. The track and mixer input menus group mono, stereo, and S/PDIF choices by the interface's channel names. Group buses sum tracks and can feed another bus or a hardware output pair. Output strips and the master control the hardware mix. The click keeps its own destinations.
+
+Click **FX** on a track to open its chain. **Live FX** in the mixer controls what you hear while playing. **Replay FX** on the track controls how its raw loops play. Each scene shares the track stack until you give that scene its own stack.
+
+Enable **Capture FX changes** before a new take to save moves such as bypass switches and wah sweeps with that loop. The raw audio is saved separately. **Replay captured moves** switches between those moves and the current scene stack. The board's pedal (wah position) sweeps a Wah in the live track's stack.
+
+Select a track, group bus, or output to edit its effects. Use **Edit FX Stack** on the performance screen to jump to the selected track.
+
+**Every track has the same chain, always loaded, in this fixed order:** Whammy → Wah → Auto-Funk → Compressor → Drive 1 → Drive 2 → Amp → Cab → EQ 1 → EQ 2 → Phaser → Chorus → Tremolo → Delay → Room → Reverb. Each row has an **On / Off** switch in its heading; an off row folds to its heading and costs no CPU. A new track starts with everything off; a preset or the board switches slots on. Track chains can not be reordered (no add, remove or move); High-pass and Gain are not in it (the EQ and Cab low cuts and the track fader do their jobs). Group buses and outputs keep free stacks: add, reorder, bypass and adjust each effect and its wet/dry mix there. Projects from before the fixed chain are rebuilt into it when opened; anything with no slot (a High-pass, a third Drive ...) is named in the status line. Track, bus, output settings, and their effects save with the project.
+
+**Amp** and **Cab** turn a dry DI guitar into an amp sound with no added latency at the cab and a few samples (reported) at the amp's 2x oversampler. Amp voicings: Clean, Crunch, Lead, Modern high gain and Bass, each with Gain, Bass, Mid, Treble and Master. Cab models: 1x12 and 2x12 open back, 4x12 closed (modern and vintage), 1x10 combo and 4x10 bass (designed responses); eight measured cabinets from Adventure Kid's AK-SPKRS pack (CC BY 4.0), built into the app: **AK US 2x12 Vintage open**, **AK US 4x12 80s**, **AK US 4x12 Modern**, **AK US 4x12 Modern warm**, **AK UK 4x12 Vintage**, **AK UK 4x12 80s**, **AK UK 4x12 Modern** and **AK Lo-fi radio** (the names describe their measured response); plus **User IR**: click **IR…** to load a WAV/AIFF/FLAC impulse response. It is copied to `%APPDATA%\LoopMind\IRs`, trimmed to 2048 taps and resampled off the audio thread.
+
+Effect types: Gain, High-pass, Drive, Chorus, Delay, Reverb, Wah, Amp, Cab, Compressor, EQ, Room, **Phaser** (4 or 6 all-pass stages: rate, depth, feedback, stereo spread), **Tremolo** (rate, depth, sine to square, free or synced to the scene tempo in 1/2 to 1/16 notes, mono or stereo), **Auto-Funk** (an envelope filter: band or low-pass, sweeping up or down, with sensitivity, attack, release, range and resonance) and **Whammy** (a pitch shifter for the pedal). All of them add no latency except the Whammy's shifted signal.
+
+**Presets** in the Effects header sets the chain to a factory preset (Clean, Crunch, Lead, Ambient) or one of yours, and saves the current chain as a preset in `%APPDATA%\LoopMind\presets`. The FBV recalls the factory presets on bank 1 and yours on banks 5 and up. A preset saved before the fixed chain is mapped onto it; what has no slot is left out and named. Projects that used a removed factory preset (Funk, Blues, Modern High Gain, Slapback, Acoustic-ish, Bass-ish) still open with their sound: the project stores the effects themselves.
+
+**Duplicate Track** (in the Effects panel, or right-click a track header, or MIDI-learn "Duplicate selected track") adds a track with the same FX stacks, input, routing, levels and monitoring and no clips, ready to record another loop with the same sound.
+
+Overdub layers share their stack's playback level. Adding a playing track never turns the others down: every loop plays at its own fader level. The hardware outputs end in a soft limiter, transparent up to -1 dBFS, so a hot sum is rounded off instead of clipping. The click and live input monitor retain separate levels.
+
+### Instrument tracks and MIDI keyboards
+
+A track can play a built-in instrument from a USB MIDI keyboard instead of recording an audio
+input. Pick a sound in the track's input menu (**Instrument** section), or right-click a track
+header: **New instrument track**. Instrument tracks record, overdub, loop and take effects
+like audio tracks (they start with the track chain's EQ on and no amp or cab). Velocity,
+sustain pedal, pitch bend and mod wheel work. Click the track's **♪ ... ▸ sound** line for the
+instrument panel: preset, five knobs, and which keyboard plays it (**All keyboards** follows
+the selected instrument track; a named keyboard always plays this track).
+
+Sounds (all synthesised, no samples): **Pianos & keys** Concert / Bright / Mellow Grand
+(modal piano with hammer, stretch tuning, sympathetic resonance, pedal), Tine EP, Suitcase EP,
+Reed EP, Jazz / Rock / Full Organ (drawbars, percussion, Leslie on the mod wheel).
+**Synths** Analog Pad, String Ensemble, Super Lead, Poly Lead, Sub Bass, Analog Bass,
+Pluck Keys, FM Bell. **Ladder synths** (a three-oscillator mono synth with a 4-pole ladder
+filter): Ladder Bass, Mono Lead '70s, Sync Scream Lead, Ladder Brass, Wobble Pad. **Pads**:
+Analog / Acoustic / Electro Kit, Pad Bass Notes, Pad Chord Stabs.
+
+**Pads** of the keyboard play their own pads track (Keys view: **New pads track**), whatever
+track the keys play; switch the pad sounds from the keyboard or the Keys view.
+
+**Keys** (the footer button, or K) shows the connected keyboard drawn as it looks, with what
+every fader, knob, encoder, button and pad does and their live values. Click any control to
+assign it or **Learn** it. Layouts: **Oxygen 49** (faders 1-8 track volumes, fader 9 master,
+knobs 1-5 the instrument's knobs, transport buttons, Loop = next pad sounds), **MiniLab 37**
+(knobs 1-5 the instrument, faders 1-4 track volumes, main encoder selects the track,
+Shift + main encoder the pad sounds, click records / plays the slot, pads A and B) and
+**Generic**. The layout is chosen from the MIDI device name (pick another in the Keys view);
+each keyboard keeps its own learned map. Both can be connected at once. The factory MIDI
+numbers in these layouts are best guesses: learn any control that does not respond.
+
+The FBV never plays notes and keyboards never trigger the board's switches. The ports of one
+device are one entry in **Audio / Settings** (the FBV's four ports show as one
+**FBV Shortboard MkII**). A keyboard plugged in for the first time is enabled automatically.
+
+### Plugins (your own VST3 / AU effects and instruments)
+
+LoopMind hosts the plugins you already own: **VST3** on Windows and macOS, **Audio Units**
+on macOS (no VST2, no CLAP). It never downloads anything.
+
+- **Finding them.** At startup LoopMind looks for new or changed plugins in the background
+  (Windows: `C:\Program Files\Common Files\VST3` and `%LOCALAPPDATA%\Programs\Common\VST3`;
+  macOS: `/Library/Audio/Plug-Ins/VST3` and `~/Library/Audio/Plug-Ins/VST3`, Audio Units from
+  the system). Each plugin is checked in a separate process, so one that crashes or hangs
+  while loading is blacklisted instead of taking LoopMind down. **Plugins…** in the transport
+  bar shows what was found, the scan status, **Rescan all**, extra folders you add, and the
+  blacklist with **Retry**.
+- **Effects.** In the **Mixer**, select a track, bus or output and use **Add plugin…** in
+  the effects panel (up to 4 per strip). A track's plugin sits **Pre-amp** (after the
+  Compressor), **Post-cab** (after the Cab) or at the **End** (after the Reverb) of the fixed
+  chain. Each row has **On/Off**, **Edit** (the plugin's own window), **Remove**, its latency
+  and its status. A track's plugin can take an FBV effects-bank switch instead of that
+  switch's built-in effect.
+- **Instruments.** Plugin instruments appear after the built-in sounds in a track's input
+  menu and the instrument panel (**Plugin editor** opens their window). They play from your
+  keyboards exactly like the built-in instruments; the FBV never plays notes.
+- **Timing.** A plugin's latency is compensated when you record, so loops played through it
+  stay in time; switching it off keeps the same timing. A plugin that outputs invalid audio
+  (NaN, or absurd levels) is switched off with a message; one too slow for the audio buffer
+  shows an overload warning.
+- **Saving.** Projects and your FX presets keep each plugin and its settings. A project
+  opened on a machine without the plugin shows **Missing: <name>**; audio passes through
+  and the settings are kept for when it is installed again.
+
+### Click and count-in
+
+Click the time signature in the transport to choose the accent pattern, click sound, and subdivisions.
+Count-in uses the click even when the regular click is disabled. Send it to up to four mono or stereo
+destinations with separate levels. They are saved per audio interface and stay across restarts, new or opened projects and device restarts. Scarlett 18i20 defaults to outputs 7/8, Scarlett 8i8 to 3/4, and other
+devices to 1/2 when available. Use **Audio / Settings** to enable the outputs you want to send to.
+
+### Keyboard shortcuts (mirror the footswitch actions)
+
+| Key | Action |
+|---|---|
+| Space | rec / play / overdub on the selected slot |
+| 1–8 | rec / play / overdub on track N (selected scene) |
+| S | stop selected track |
+| Esc | close the tuner or board if open. Otherwise stop all. |
+| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | undo / redo layer (the board undoes with FUNCTION 1 hold; redo is keyboard only) |
+| ↑ ↓ | previous / next track |
+| ← → | previous / next scene |
+| Enter | launch selected scene |
+| B | show / hide the FBV board |
+| K | show / hide the MIDI keyboard (Keys view) |
+| M | start or mute the click |
+| T | tap tempo |
+| E | expression pedal target (volume / feedback) |
+| P | transport play / stop |
+| X or F9 | open the mixer |
+| Delete | clear selected slot |
+| Ctrl+S / Ctrl+Shift+S / Ctrl+O / Ctrl+N | save / save as / open / new project |
+
+## Files
+
+- Project = folder: `project.loopmind` (JSON) + `audio/*.wav` (32-bit float).
+- Settings (audio device, click destinations, MIDI mappings and inputs, calibration):
+  `%APPDATA%\LoopMind\settings.json` (Windows), `~/Library/Application Support/LoopMind/settings.json`
+  (macOS), `~/.config/LoopMind/settings.json` (Linux).
+
+## Updates
+
+LoopMind updates itself the way MindSuite does: from one fixed feed,
+`https://github.com/chere005/LoopMind/releases/download/LoopMind-updates/latest.json`.
+
+- It looks about 20 seconds after launch and every 12 hours (**About LoopMind > Check
+  automatically**), or when you click **Check for updates...** there.
+- It asks first. While the transport runs or a take is recording, a small badge appears at the
+  top right instead of a dialog. **Skip this version** stops the prompts for that version.
+- It downloads only after you click **Download**, and installs only after **Restart to update**.
+  That never happens while the transport is running or anything is recording. An unsaved session
+  is offered **Save** first.
+- Every download must match its size and SHA-512, carry an Ed25519 (minisign) signature from the
+  LoopMind update key for exactly that version, come from this repo's releases, and be newer than
+  the running copy.
+- **Windows:** the update is the per-user installer (`%LOCALAPPDATA%\Programs\LoopMind`, Start-menu
+  shortcut, uninstaller in Apps, no admin). It runs silently, and LoopMind reopens. Only a copy
+  installed by that installer updates itself.
+- **macOS:** the update is the zipped, Developer ID signed and notarized `LoopMind.app`. LoopMind
+  checks the bundle id, Team ID, hardened runtime, notarization and version, then swaps the app
+  and reopens. This works only from a writable folder such as /Applications (not the disk image).
+- Until the repo is public the feed answers 404, and LoopMind says nothing.
+
+Cutting a release (local scripts, no GitHub Actions): [docs/RELEASING.md](docs/RELEASING.md).
+
+## Source layout
+
+```
+src/engine   real-time engine: Engine (clips, tracks, transport, scenes, undo),
+             Command FIFO, ClipBuffer, TempoGrid, Metronome, LatencyCompensation,
+             InputProcessor (FX hook) - no GUI dependencies
+src/midi     MidiAction / MidiMapping (learn, trigger modes, continuous targets),
+             FbvShortboard (board layout + one-mode default mapping), FbvLoopMindProfile
+             (built-in CC map of the LoopMind FBV preset), MidiInputRouter
+             (device routing + 2 s hot-plug rescan)
+src/instruments  built-in instruments (piano, FM keys, organ, synths, pads), DSP kit,
+             KeyboardHub (keys / pads / controls routing, learn) and KeyboardLayouts
+src/plugins  third-party plugin hosting: HostedPlugin (RT wrapper: latency-keeping bypass,
+             NaN guard, load meter), PluginInsertSet (FxInserts), PluginInstrument,
+             PluginCatalog + PluginScanner (out-of-process scan, blacklist), PluginRack
+             (slots, JSON, hooks); UI in src/ui/PluginWindows
+src/model    Project (JSON + WAV save/load, import/export), AppSettings, FxPresets,
+             BoardController (presets on the live track, FX inheritance, startup sound)
+src/ui       MainComponent, GridComponent, TrackHeader, TransportBar, SettingsPanel,
+             MidiLearnPanel (board view + optional learn + action list), FbvBoard
+             (board strip footer and overlay), look and feel
+src/update   updater: UpdateCore (feed, versions, URL allowlist, minisign/Ed25519, eligibility
+             and gating rules - pure, tested everywhere), Updater (download, verify, controller),
+             MacUpdate (codesign/spctl/ditto, swap helper), AppUpdates (dialogs + badge),
+             UpdateKey.h (the public key)
+third_party  Monocypher 4.0.2 (Ed25519, SHA-512, BLAKE2b; CC0 / BSD-2-Clause)
+installer/   windows/LoopMind.nsi (per-user NSIS installer), macos/ entitlements
+tools/release  release-win.ps1, release-mac.sh, sign-from-release.ps1, new-update-key.ps1,
+             rehearse-installer.ps1; tools/update/LoopMindUpdateTool (keys, signing, feed)
+tests/       offline engine/model tests + allocation guard
+```
+
+No GitHub Actions workflows: build and test locally.
+
+### App icons
+
+The MindSuite LM mark in `assets/logo.svg` supplies the in-app logo and every platform icon.
+Regenerate and check the icon set with the tools in the sibling MindSuite checkout.
+
+```sh
+node ../MindSuite/tools/make-app-icons.mjs --svg assets/logo.svg --out assets/icons
+node ../MindSuite/tools/check-icons.mjs --root .
+```
+
+## Licence
+
+[LoopMind copyright](COPYRIGHT.txt) and the third-party notices are accessible
+from **About LoopMind**. The `ThirdPartyNotices.txt` file ships in
+`LoopMind.app/Contents/Resources/Licenses` on macOS and in the `Licenses`
+folder beside the executable on Windows and Linux.
+
+The AK cabinets are impulse responses from **AK-SPKRS by Adventure Kid**
+(https://www.adventurekid.se/akrt/free-reverb-impulse-responses/), licensed under
+CC BY 4.0 (http://creativecommons.org/licenses/by/4.0/). Eight of the pack's files are
+embedded unchanged in `assets/ir/ak-spkrs`; LoopMind folds them to mono, trims their
+pre-delay and tail, resamples them, caps them at 2048 taps and normalises their level
+when it uses them. The credit and licence notice are in About LoopMind and
+`ThirdPartyNotices.txt` (`assets/ir/ak-spkrs/NOTICE.txt`).
+
+Plugin hosting uses the **Steinberg VST3 SDK** that JUCE bundles (SDK 3.8, MIT licence,
+"Copyright (c) 2025, Steinberg Media Technologies GmbH"; JUCE edits two of its files for
+clang-tidy). MIT is compatible with AGPLv3; its notice is in `ThirdPartyNotices.txt`
+(`juce_audio_processors_headless/format_types/VST3_SDK/LICENSE.txt`). VST is a registered
+trademark of Steinberg Media Technologies GmbH. Plugins you load are separate programs under
+their own licences.
+
+LoopMind is free software under the **GNU Affero General Public License v3**
+(AGPL-3.0-only); see [LICENSE](LICENSE). It is built on JUCE 8, used under its
+AGPLv3 option, and on Windows the Steinberg ASIO SDK, used under its GPLv3 option
+(GPLv3 section 13 permits combining it with AGPLv3 code). Anyone distributing a
+modified LoopMind must offer its complete corresponding source under the same licence.

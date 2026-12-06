@@ -1,0 +1,546 @@
+#include "FbvBoard.h"
+#include "LoopMindLookAndFeel.h"
+#include "PerformanceLabels.h"
+
+namespace lm
+{
+namespace
+{
+const juce::String dot = juce::String::fromUTF8 (" \xc2\xb7 ");
+const juce::String tick = juce::String::fromUTF8 (" \xe2\x9c\x93");
+
+juce::Rectangle<int> place (juce::Rectangle<int> rect, BoardRect relative)
+{
+    return { rect.getX() + juce::roundToInt (relative.x * (float) rect.getWidth()),
+             rect.getY() + juce::roundToInt (relative.y * (float) rect.getHeight()),
+             juce::roundToInt (relative.w * (float) rect.getWidth()),
+             juce::roundToInt (relative.h * (float) rect.getHeight()) };
+}
+
+juce::Rectangle<int> verticalBand (juce::Rectangle<int> bounds, float start, float end)
+{
+    const auto top = juce::roundToInt ((float) bounds.getHeight() * start);
+    const auto bottom = juce::roundToInt ((float) bounds.getHeight() * end);
+    return bounds.withY (bounds.getY() + top).withHeight (bottom - top);
+}
+
+juce::Colour stateColour (ClipState state)
+{
+    switch (state)
+    {
+        case ClipState::ArmedRecord:
+        case ClipState::Recording:   return Palette::recording;
+        case ClipState::Overdubbing: return Palette::overdubbing;
+        case ClipState::Playing:     return Palette::playing;
+        case ClipState::Stopped:     return Palette::stopped;
+        case ClipState::Empty:       break;
+    }
+    return Palette::text;
+}
+
+/** "press to RECORD" ...: what the next press of a track switch does. */
+juce::String nextPress (const SlotStatus& slot)
+{
+    switch (slot.getState())
+    {
+        case ClipState::Empty:       return "press to RECORD";
+        case ClipState::ArmedRecord: return "armed" + dot + "press to CANCEL";
+        case ClipState::Recording:   return slot.getPending() == Pending::EndRecord ? "closing loop..." : "press to CLOSE LOOP";
+        case ClipState::Playing:     return "press to OVERDUB";
+        case ClipState::Overdubbing: return "press to PLAY";
+        case ClipState::Stopped:     return "press to PLAY";
+    }
+    return {};
+}
+
+juce::String pageRange (int page) { return juce::String (4 * page + 1) + juce::String::fromUTF8 ("â") + juce::String (4 * page + 4); }
+
+juce::String holdText (const Engine& engine, Action hold)
+{
+    if (hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4) return "hold: undo";
+    const auto& ts = engine.transport();
+    const auto switches = engine.boardSwitches();
+    const auto page = Engine::switchPage (switches, ts.numTracks.load(), ts.numScenes.load());
+    switch (hold)
+    {
+        case Action::Redo:               return "hold: redo";
+        case Action::Undo:               return "hold: undo";
+        case Action::ToggleSwitchMode:   return switches.scenes ? "hold: A-D TRACKS" : "hold: A-D SCENES";
+        case Action::PageSwitchesUp:
+        case Action::PageSwitchesDown:
+        {
+            auto next = switches;
+            (switches.scenes ? next.scenePage : next.trackPage) = page + (hold == Action::PageSwitchesUp ? 1 : -1);
+            const auto to = Engine::switchPage (next, ts.numTracks.load(), ts.numScenes.load());
+            if (to == page)
+                return hold == Action::PageSwitchesUp ? "hold: A-D (last page)" : "hold: A-D (first page)";
+            return "hold: A-D " + pageRange (to);
+        }
+        case Action::ToggleBoardOverlay: return "hold: board";
+        case Action::ShowTuner:          return "hold: tuner";
+        case Action::Count:              return {};
+        default:                         return "hold: " + juce::String (actionName (hold));
+    }
+}
+
+float overlayScale (juce::Rectangle<int> bounds)
+{
+    return juce::jlimit (0.80f, 1.65f, std::min ((float) bounds.getWidth() / 1000.0f,
+                                              (float) bounds.getHeight() / 640.0f));
+}
+} // namespace
+
+MappingEntry effectiveBoardEntry (const MidiMapping& mapping, BoardSlot slot)
+{
+    if (const auto own = mapping.findBoardEntry (slot); own >= 0)
+        if (const auto entry = mapping.getEntry (own); entry.valid)
+            return entry;
+    return mapping.factoryEntry (slot);
+}
+
+BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController* controller, BoardSlot slot)
+{
+    const auto mode = engine.fbv().mode();
+    const auto entry = effectiveBoardEntry (engine.mapping(), slot);
+    const auto target = entry.targetFor (mode);
+    const auto& ts = engine.transport();
+    const auto live = ts.selectedTrack.load();
+    const auto scene = ts.selectedScene.load();
+
+    BoardSwitchText text;
+    text.colour = Palette::text;
+    const auto abIndex = mode == BoardMode::Loop ? Engine::switchIndex (slot, target) : -1;
+    const auto switches = engine.boardSwitches();
+    const auto abBase = 4 * Engine::switchPage (switches, ts.numTracks.load(), ts.numScenes.load());
+    text.hold = entry.supportsHold() || ! entry.valid ? holdText (engine, entry.holdFor (mode)) : juce::String();
+    if (abIndex >= 0 && switches.scenes)
+    {
+        // SCENES: the switch launches scene 4 * page + 1.. at the playing scene's loop end
+        text.hold = {};
+        const auto s = abBase + abIndex;
+        if (s >= ts.numScenes.load())
+        {
+            text.meaning = "-";
+            text.colour = Palette::textDim;
+            return text;
+        }
+        text.detail = controller != nullptr ? controller->projectInfo().sceneNames[(size_t) s] : "Scene " + juce::String (s + 1);
+        bool playing = false, queued = false, hasLoops = false;
+        for (int t = 0; t < ts.numTracks.load(); ++t)
+        {
+            const auto& status = engine.slotStatus (t, s);
+            const auto state = status.getState();
+            playing = playing || state == ClipState::Playing || state == ClipState::Overdubbing || state == ClipState::Recording;
+            queued = queued || status.getPending() == Pending::Play;
+            hasLoops = hasLoops || state != ClipState::Empty;
+        }
+        text.active = s == scene;
+        if (queued)
+        {
+            text.meaning = "QUEUED" + dot + "starts at loop end";
+            text.colour = Palette::overdubbing;
+        }
+        else if (playing)
+        {
+            text.meaning = "PLAYING";
+            text.colour = Palette::playing;
+        }
+        else if (hasLoops)
+        {
+            text.meaning = "press to LAUNCH";
+            text.colour = Palette::stopped;
+        }
+        else
+        {
+            text.meaning = text.active ? "empty" + dot + "A-D TRACKS records here" : "empty" + dot + "press to SELECT";
+            text.colour = Palette::textDim;
+        }
+        return text;
+    }
+
+    if (target.isContinuous())
+    {
+        switch (target.getContinuous())
+        {
+            case Continuous::LivePedal:
+            {
+                const auto percent = juce::String (juce::roundToInt (engine.fbv().pedalPosition() * 100.0f)) + "%";
+                if (controller != nullptr && controller->liveEffectState (FxType::Whammy) == 1)
+                {
+                    text.meaning = "PEDAL: Whammy " + percent;
+                    text.colour = Palette::recording;
+                }
+                else if (engine.fbv().pedalWah() || ts.wahLatched.load())
+                {
+                    text.meaning = "WAH " + percent;
+                    text.colour = Palette::overdubbing;
+                }
+                else
+                {
+                    text.meaning = "VOL " + juce::String (juce::roundToInt (std::sqrt (ts.inputPedalGain.load()) * 100.0f)) + "%";
+                    text.colour = Palette::playing;
+                }
+                text.active = true;
+                break;
+            }
+            case Continuous::SelectedTrackVolume: text.meaning = "Loop volume"; break;
+            case Continuous::FxExpression:
+                text.meaning = engine.fbv().toeActive (BoardMode::Fx) ? "Volume" : "Wah"; break;
+            case Continuous::Expression:
+                text.meaning = engine.fbv().toeActive (BoardMode::Loop) ? "Overdub feedback" : "Track volume"; break;
+            default: text.meaning = targetName (target); break;
+        }
+        return text;
+    }
+
+    const auto action = target.getAction();
+    if (action >= Action::CycleTrack1 && action <= Action::CycleTrack8)
+    {
+        const auto track = abIndex >= 0 ? abBase + abIndex : (int) action - (int) Action::CycleTrack1;
+        const auto name = controller != nullptr ? controller->trackLabel (track) : "Track " + juce::String (track + 1);
+        text.detail = name;
+        text.active = track == live;
+        if (track >= ts.numTracks.load())
+        {
+            text.meaning = "press to RECORD";   // the press adds the track
+            return text;
+        }
+        const auto& status = engine.slotStatus (track, scene);
+        text.meaning = nextPress (status);
+        text.colour = stateColour (status.getState());
+        return text;
+    }
+    if (action >= Action::RecallPreset1 && action <= Action::RecallPreset4)
+    {
+        const auto bankSlot = (int) action - (int) Action::RecallPreset1;
+        if (controller == nullptr)
+        {
+            text.meaning = "Preset " + juce::String (bankSlot + 1);
+            return text;
+        }
+        const auto bankIndex = controller->bank();
+        if (BoardController::isEffectsBank (bankIndex))
+        {
+            const auto state = controller->effectState (bankIndex, bankSlot);
+            text.active = state == 1;
+            text.meaning = controller->switchName (bankIndex, bankSlot) + (state == 1 ? " ON" : state == 0 ? " OFF" : " (add)");
+            text.colour = text.active ? Palette::playing : Palette::textDim;
+            return text;
+        }
+        text.active = controller->activeBankSlot() == bankSlot;
+        text.meaning = controller->presetName (bankSlot) + (text.active ? tick : juce::String());
+        text.colour = text.active ? Palette::playing : Palette::text;
+        return text;
+    }
+
+    switch (action)
+    {
+        case Action::NextPresetBank:
+        case Action::PrevPresetBank:
+        {
+            if (controller == nullptr) { text.meaning = targetName (target); break; }
+            const auto banks = controller->bankCount();
+            const auto step = action == Action::NextPresetBank ? 1 : -1;
+            const auto next = ((controller->bank() + step) % banks + banks) % banks;
+            text.meaning = "Bank " + juce::String (next + 1) + dot + controller->bankName (next);
+            break;
+        }
+        case Action::Undo:        text.meaning = "Undo layer"; break;
+        case Action::AddTrack:
+            text.meaning = ts.numTracks.load() >= kMaxTracks ? "Add track (16 in use)" : "Add track";
+            break;
+        case Action::Redo:        text.meaning = "Redo layer"; break;
+        case Action::PlayStopAll:
+        {
+            bool active = false;
+            for (int t = 0; t < ts.numTracks.load() && ! active; ++t)
+                for (int s = 0; s < ts.numScenes.load() && ! active; ++s)
+                {
+                    const auto state = engine.slotStatus (t, s).getState();
+                    active = state == ClipState::ArmedRecord || state == ClipState::Recording
+                          || state == ClipState::Playing || state == ClipState::Overdubbing;
+                }
+            text.meaning = active && ! ts.stopping.load() ? "Stop all" : "Play all";
+            break;
+        }
+        case Action::TapTempo:    text.meaning = "Tap" + dot + juce::String (ts.bpm.load(), 1) + " BPM"; break;
+        case Action::TapDelay:
+        {
+            text.meaning = "Tap delay";
+            if (controller != nullptr)
+            {
+                const auto stack = ProjectIO::liveTrackFx (engine, controller->projectInfo(), live, scene);
+                for (const auto& effect : stack)
+                    if (effect.type == FxType::Delay)
+                    {
+                        text.meaning << dot << juce::String (juce::roundToInt (effect.values[DelayParam::Time])) << " ms";
+                        break;
+                    }
+            }
+            break;
+        }
+        case Action::TogglePedalMode:
+            text.meaning = engine.fbv().pedalWah() ? juce::String::fromUTF8 ("WAH \xe2\x86\x92 VOL")
+                                                   : juce::String::fromUTF8 ("VOL \xe2\x86\x92 WAH");
+            break;
+        case Action::ToggleMetronome: text.meaning = clickCommandLabel (ts); break;
+        case Action::ToggleBoardMode: text.meaning = mode == BoardMode::Loop ? "Switch to FX" : "Switch to LOOP"; break;
+        case Action::Cycle: text.meaning = loopCommandLabel (engine.slotStatus (live, scene)); break;
+        default: text.meaning = targetName (target); break;
+    }
+    return text;
+}
+
+juce::String switchModeText (const Engine& engine)
+{
+    const auto& ts = engine.transport();
+    const auto switches = engine.boardSwitches();
+    const auto page = Engine::switchPage (switches, ts.numTracks.load(), ts.numScenes.load());
+    return juce::String::fromUTF8 ("Aâ" "D: ") + (switches.scenes ? "SCENES " : "TRACKS ") + pageRange (page);
+}
+
+juce::String liveHeadline (const Engine& engine, const BoardController& controller)
+{
+    const auto live = controller.liveTrack();
+    juce::ignoreUnused (engine);
+    return "LIVE: " + controller.trackLabel (live) + dot + controller.soundName (live, controller.liveScene());
+}
+
+//==============================================================================
+FbvBoardDiagram::FbvBoardDiagram (Engine& e, bool forEditing, const BoardController* c)
+    : engine (e), editing (forEditing), controller (c)
+{
+    for (int i = 0; i < kNumBoardSlots; ++i)
+        lastPress[(size_t) i] = engine.fbv().presses ((BoardSlot) i);
+    setInterceptsMouseClicks (false, false);
+    startTimerHz (30);
+}
+
+void FbvBoardDiagram::setMode (BoardMode value)
+{
+    if (mode != value)
+    {
+        mode = value;
+        repaint();
+    }
+}
+
+void FbvBoardDiagram::setHighlighted (BoardSlot slot)
+{
+    if (highlight != slot)
+    {
+        highlight = slot;
+        repaint();
+    }
+}
+
+juce::Rectangle<int> FbvBoardDiagram::innerBounds() const
+{
+    const auto bounds = getLocalBounds();
+    if (editing)
+        return bounds.reduced (12, 12).withTrimmedBottom (24);
+    if (compact)
+        return bounds.reduced (4, 2);
+
+    const auto padding = juce::jlimit (12, 24, bounds.getWidth() / 74);
+    const auto footer = juce::jlimit (23, 39, bounds.getHeight() / 20);
+    return bounds.reduced (padding, 12).withTrimmedBottom (footer);
+}
+
+juce::Rectangle<int> FbvBoardDiagram::slotBounds (BoardSlot slot) const
+{
+    const auto& info = boardSlotInfo (slot);
+    return place (innerBounds(), { info.x, info.y, info.w, info.h });
+}
+
+void FbvBoardDiagram::timerCallback()
+{
+    const bool showing = isShowing();
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    for (int i = 0; i < kNumBoardSlots; ++i)
+    {
+        const auto count = engine.fbv().presses ((BoardSlot) i);
+        if (count != lastPress[(size_t) i])
+        {
+            lastPress[(size_t) i] = count;
+            flashUntil[(size_t) i] = showing ? now + 300.0 : 0.0;
+        }
+    }
+    if (showing)
+        repaint();
+}
+
+void FbvBoardDiagram::paint (juce::Graphics& g)
+{
+    if (! compact)
+    {
+        const auto housing = getLocalBounds().toFloat().reduced (1.0f);
+        g.setColour (Palette::background);
+        g.fillRoundedRectangle (housing, 16.0f);
+        g.setColour (Palette::line);
+        g.drawRoundedRectangle (housing, 16.0f, 1.5f);
+    }
+
+    // the board's display: the preset bank, as the real FBV shows its bank
+    auto display = place (innerBounds(), boardDisplayArea()).reduced (5, 3);
+    g.setColour (Palette::playing.withAlpha (0.10f));
+    g.fillRoundedRectangle (display.toFloat(), 8.0f);
+    {
+        const auto area = display.reduced (6, 4);
+        g.setColour (Palette::playing);
+        g.setFont (monoFont (juce::jlimit (14.0f, editing ? 30.0f : 60.0f, (float) area.getHeight() * 0.42f)));
+        const auto bankText = controller != nullptr ? "BANK " + juce::String (controller->bank() + 1) : juce::String ("LOOPMIND");
+        g.drawFittedText (bankText, verticalBand (area, 0.02f, 0.66f), juce::Justification::centred, 1);
+        g.setColour (Palette::textDim);
+        g.setFont (uiFont (juce::jlimit (11.0f, 22.0f, (float) area.getHeight() * 0.2f)));
+        g.drawFittedText (controller != nullptr ? (BoardController::isEffectsBank (controller->bank()) ? juce::String ("Effects")
+                                                                                                     : juce::String ("Presets"))
+                                                    + " " + juce::String (controller->bank() + 1) + "/" + juce::String (controller->bankCount())
+                                                : juce::String ("built-in board profile"),
+                          verticalBand (area, 0.66f, 1.0f), juce::Justification::centred, 1);
+    }
+
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    for (int i = 0; i < kNumBoardSlots; ++i)
+    {
+        const auto slot = (BoardSlot) i;
+        if (! editing && slot == BoardSlot::ExpressionPedal2)
+            continue;
+
+        const auto& info = boardSlotInfo (slot);
+        bool lit = engine.fbv().pressed (slot) || flashUntil[(size_t) i] > now;
+        const bool showPedal = ! editing && slot == BoardSlot::ExpressionPedal;
+        if (showPedal)
+            lit = lit || engine.fbv().pressed (BoardSlot::ExpressionPedal2) || flashUntil[(size_t) BoardSlot::ExpressionPedal2] > now;
+        auto bounds = slotBounds (slot);
+        if (showPedal)
+            bounds = bounds.getUnion (slotBounds (BoardSlot::ExpressionPedal2));
+        bounds.reduce (compact ? 2 : 4, compact ? 2 : 3);
+
+        const auto text = editing ? BoardSwitchText {} : describeBoardSwitch (engine, controller, slot);
+        const auto accent = text.active ? Palette::selected : Palette::accent;
+        const auto shape = bounds.toFloat();
+        g.setColour (lit ? Palette::accent.withAlpha (0.35f) : (text.active ? Palette::panelLight.brighter (0.12f) : Palette::panelLight));
+        g.fillRoundedRectangle (shape, 9.0f);
+        const bool outlined = slot == highlight || text.active || lit;
+        g.setColour (slot == highlight ? Palette::selected : (lit ? Palette::accent : (text.active ? accent : Palette::line)));
+        g.drawRoundedRectangle (shape, 9.0f, outlined ? 2.5f : 1.0f);
+
+        bounds.reduce (6, 4);
+        auto switchTitle = juce::String (juce::CharPointer_UTF8 (info.label));
+        if (text.detail.isNotEmpty())
+            switchTitle << dot << text.detail;
+        if (editing)
+        {
+            g.setColour (Palette::text);
+            g.setFont (monoFont (juce::jlimit (13.0f, 21.0f, (float) bounds.getWidth() / 7.8f)));
+            g.drawFittedText (switchTitle, bounds.removeFromTop (26), juce::Justification::centred, 1);
+            continue;
+        }
+
+        const auto h = (float) bounds.getHeight();
+        const bool hasFooter = text.hold.isNotEmpty() || info.continuous;
+        const bool isTrack = slot >= BoardSlot::A && slot <= BoardSlot::D;
+        g.setColour (isTrack ? Palette::track ((int) slot - (int) BoardSlot::A) : Palette::textQuiet);
+        g.setFont (monoFont (juce::jlimit (12.0f, 34.0f, h * (compact ? 0.21f : 0.16f))));
+        g.drawFittedText (switchTitle, verticalBand (bounds, 0.0f, hasFooter ? 0.24f : 0.28f),
+                          juce::Justification::centred, 1, 0.7f);
+
+        g.setColour (text.colour);
+        g.setFont (uiFont (juce::jlimit (16.0f, 52.0f, h * (compact ? 0.36f : 0.24f)), true));
+        g.drawFittedText (text.meaning, verticalBand (bounds, hasFooter ? 0.24f : 0.28f, hasFooter ? 0.80f : 1.0f),
+                          juce::Justification::centred, 2, 0.75f);
+
+        if (! hasFooter)
+            continue;
+        const auto footer = verticalBand (bounds, 0.80f, 1.0f);
+        if (info.continuous)
+        {
+            const float position = engine.fbv().pedalPosition();
+            auto meter = footer.toFloat().reduced (4.0f, 0.0f);
+            meter = meter.withSizeKeepingCentre (meter.getWidth(), juce::jmin (10.0f, meter.getHeight()));
+            g.setColour (Palette::line);
+            g.fillRoundedRectangle (meter, 3.0f);
+            g.setColour (Palette::playing);
+            g.fillRoundedRectangle (meter.withWidth (meter.getWidth() * (slot == BoardSlot::ExpressionJack ? 0.0f : position)), 3.0f);
+        }
+        else
+        {
+            g.setColour (Palette::textDim);
+            g.setFont (uiFont (juce::jlimit (12.0f, 26.0f, h * (compact ? 0.18f : 0.12f)), true));
+            g.drawFittedText (text.hold, footer, juce::Justification::centred, 1);
+        }
+    }
+
+    if (compact)
+        return;
+    g.setColour (Palette::textQuiet);
+    g.setFont (monoFont (editing ? 12.0f : juce::jlimit (13.0f, 21.0f, (float) getWidth() / 65.0f)));
+    g.drawText ("LINE 6  FBV SHORTBOARD MKII  " + juce::String::fromUTF8 ("\xc2\xb7") + "  LoopMind preset",
+                getLocalBounds().reduced (14, 4).removeFromBottom (editing ? 18 : 28),
+                juce::Justification::centredLeft);
+}
+
+//==============================================================================
+FbvBoardOverlay::FbvBoardOverlay (Engine& e, const BoardController& c) : engine (e), controller (c), diagram (e, false, &c)
+{
+    for (auto* component : std::array<juce::Component*, 4> { &heading, &status, &close, &diagram })
+        addAndMakeVisible (*component);
+
+    heading.setFont (uiFont (26.0f, true));
+    status.setFont (uiFont (14.0f));
+    status.setText ("B or Esc closes this view", juce::dontSendNotification);
+    status.setColour (juce::Label::textColourId, Palette::textDim);
+    close.onClick = [this] { if (onClose) onClose(); };
+    setWantsKeyboardFocus (true);
+    setOpaque (true);
+}
+
+void FbvBoardOverlay::paint (juce::Graphics& g)
+{
+    g.fillAll (Palette::background);
+}
+
+void FbvBoardOverlay::resized()
+{
+    const auto scale = overlayScale (getLocalBounds());
+    const auto scaled = [scale] (int size) { return juce::roundToInt (scale * (float) size); };
+    heading.setFont (uiFont (34.0f * scale, true));
+    status.setFont (uiFont (17.0f * scale));
+    auto bounds = getLocalBounds().reduced (scaled (22), scaled (15));
+    auto header = bounds.removeFromTop (scaled (52));
+    close.setBounds (header.removeFromRight (scaled (92)).reduced (2, 5));
+    heading.setBounds (header);
+    status.setBounds (bounds.removeFromTop (scaled (27)));
+    bounds.removeFromTop (scaled (6));
+    diagram.setBounds (bounds);
+}
+
+void FbvBoardOverlay::visibilityChanged()
+{
+    if (isVisible())
+    {
+        timerCallback();
+        startTimerHz (15);
+    }
+    else
+    {
+        stopTimer();
+    }
+}
+
+bool FbvBoardOverlay::keyPressed (const juce::KeyPress& key)
+{
+    if (key.getKeyCode() != juce::KeyPress::escapeKey && key.getKeyCode() != 'B' && key.getKeyCode() != 'b')
+        return false;
+
+    if (onClose) onClose();
+    return true;
+}
+
+void FbvBoardOverlay::timerCallback()
+{
+    heading.setText (liveHeadline (engine, controller) + "   " + switchModeText (engine), juce::dontSendNotification);
+    heading.setColour (juce::Label::textColourId, Palette::track (controller.liveTrack()));
+}
+} // namespace lm

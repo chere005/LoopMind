@@ -1,0 +1,45 @@
+#pragma once
+
+#include "FbvBoard.h"
+#include "../engine/Engine.h"
+#include "../model/BoardController.h"
+#include "../model/Project.h"
+#include <juce_gui_basics/juce_gui_basics.h>
+
+namespace lm
+{
+/** The permanent footer: the board as the player sees it, every switch with its current
+    meaning ("Track 1 · press to RECORD", "Clean ✓"), under a headline naming the live track
+    and its sound. Presses flash. Large type: it is the instructions, read from the floor. */
+class BoardStrip : public juce::Component
+{
+public:
+    BoardStrip (Engine&, const BoardController&);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void refresh() { repaint(); }
+
+    std::function<void()> onBoard, onTuner, onKeys;
+
+private:
+    Engine& engine;
+    const BoardController& controller;
+    FbvBoardDiagram diagram;
+    juce::TextButton board { "Board" }, tuner { "Tuner" }, keys { "Keys" };
+    juce::Rectangle<int> headline;
+};
+
+class TrackInspector : public juce::Component
+{
+public:
+    TrackInspector (Engine& e, ProjectInfo& p);
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    std::function<void()> onEdit;
+
+private:
+    Engine& engine;
+    ProjectInfo& project;
+    juce::TextButton edit { "Edit FX Stack" };
+};
+} // namespace lm

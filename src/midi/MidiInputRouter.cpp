@@ -1,0 +1,258 @@
+#include "MidiInputRouter.h"
+
+namespace lm
+{
+MidiInputRouter::MidiInputRouter (juce::AudioDeviceManager& dm, Engine& e)
+    : deviceManager (dm), engine (e)
+{
+}
+
+MidiInputRouter::~MidiInputRouter()
+{
+    stopTimer();
+    listConnection = {};
+    deviceManager.removeMidiInputDeviceCallback ({}, this);
+}
+
+void MidiInputRouter::start (const juce::StringArray& wantedNames, bool enableAllIfEmpty,
+                             const juce::StringArray& knownNames)
+{
+    wanted = wantedNames;
+    known = knownNames;
+    if (known.isEmpty())
+        // first run with hot-plug tracking: what is plugged in now keeps the user's choice
+        for (const auto& d : juce::MidiInput::getAvailableDevices())
+            known.addIfNotAlreadyThere (d.name);
+
+    if (wanted.isEmpty() && enableAllIfEmpty)
+        for (const auto& d : juce::MidiInput::getAvailableDevices())
+            wanted.addIfNotAlreadyThere (d.name);
+
+    // an empty identifier = receive from every enabled device
+    deviceManager.addMidiInputDeviceCallback ({}, this);
+
+    // the OS reports removals and arrivals: a quick replug between two polls is still seen
+    // as "gone, then back", so the dead handle gets reopened
+    listConnection = juce::MidiDeviceListConnection::make ([this] { rescan(); });
+
+    rescan();
+    lastTick = juce::Time::getMillisecondCounter();
+    startTimer (2000);
+}
+
+void MidiInputRouter::handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& m)
+{
+    // MIDI device thread (never the audio thread): drop copies of one message delivered on
+    // several ports of the same device, so a toggle or cycle fires once
+    if (source != nullptr)
+    {
+        const std::scoped_lock lock (duplicateLock);
+        if (! duplicates.accept (source->getIdentifier(), source->getName(), m.getRawData(), m.getRawDataSize(),
+                                 juce::Time::getMillisecondCounterHiRes()))
+            return;
+    }
+
+    if (source != nullptr && ! MidiDevices::isBoard (source->getName()))
+    {
+        // a keyboard controller: pads, faders / knobs and notes (never the board profile)
+        engine.pushKeyboardMidi (midiDeviceId (MidiDevices::groupKey (source->getName())),
+                                 m.getRawData(), m.getRawDataSize());
+        return;
+    }
+
+    if (source != nullptr && ! engine.isLearning()
+         && fbvPresetHint (source->getName(), m.getRawData(), m.getRawDataSize(), engine.mapping()).isNotEmpty())
+        unmappedFbv.fetch_add (1);
+
+    // -> lock-free queue; applied at the start of the next audio block
+    engine.pushMidi (m.getRawData(), m.getRawDataSize());
+}
+
+void MidiInputRouter::timerCallback()
+{
+    // timers do not run while the PC sleeps: a long gap means we just resumed, and
+    // handles that still look open may be dead
+    const auto nowMs = juce::Time::getMillisecondCounter();
+    if (lastTick != 0 && nowMs - lastTick > 6000)
+        forceReopen = true;
+    lastTick = nowMs;
+    rescan();
+}
+
+void MidiInputRouter::rescan()
+{
+    const auto devices = juce::MidiInput::getAvailableDevices();
+
+    // hot-plug: a device never seen before (a keyboard plugged in for the first time) is
+    // enabled automatically and remembered; one the user disabled stays disabled
+    bool knownChanged = false;
+    for (const auto& d : devices)
+        if (! known.contains (d.name))
+        {
+            known.add (d.name);
+            wanted.addIfNotAlreadyThere (d.name);
+            knownChanged = true;
+        }
+
+    std::vector<MidiDeviceSeen> now;
+    for (const auto& d : devices)
+        now.push_back ({ d.name, d.identifier, deviceManager.isMidiInputDeviceEnabled (d.identifier) });
+
+    const auto plan = planMidiRescan (now, lastScan, hadScan, wanted, forceReopen);
+    forceReopen = false;
+
+    bool statusChanged = false;
+    for (const auto& id : plan.disable)
+        if (deviceManager.isMidiInputDeviceEnabled (id))
+        {
+            deviceManager.setMidiInputDeviceEnabled (id, false);
+            statusChanged = true;
+        }
+    for (const auto& id : plan.reopen)
+    {
+        deviceManager.setMidiInputDeviceEnabled (id, false);
+        deviceManager.setMidiInputDeviceEnabled (id, true);
+        statusChanged = true;
+    }
+    for (const auto& id : plan.enable)
+    {
+        deviceManager.setMidiInputDeviceEnabled (id, true);
+        statusChanged = true;
+    }
+
+    // remember the state after our own changes, so they are not mistaken for the user's
+    for (auto& d : now)
+        d.enabled = deviceManager.isMidiInputDeviceEnabled (d.identifier);
+
+    if (now.size() != lastScan.size())
+        statusChanged = true;
+    else
+        for (size_t i = 0; i < now.size(); ++i)
+            if (now[i].identifier != lastScan[i].identifier || now[i].enabled != lastScan[i].enabled)
+                statusChanged = true;
+
+    lastScan = std::move (now);
+    hadScan = true;
+    wanted = plan.wanted;
+    updateStatus (devices);
+
+    if ((plan.wantedChanged || knownChanged) && onWantedChanged)
+        onWantedChanged();
+    if ((statusChanged || plan.wantedChanged) && onStatusChanged)
+        onStatusChanged();
+}
+
+void MidiInputRouter::updateStatus (const juce::Array<juce::MidiDeviceInfo>& devices)
+{
+    cachedStatus.clear();
+    for (const auto& name : wanted)
+    {
+        DeviceStatus st;
+        st.name = name;
+        for (const auto& d : devices)
+            if (d.name == name)
+            {
+                st.present = true;
+                st.enabled = st.enabled || deviceManager.isMidiInputDeviceEnabled (d.identifier);
+            }
+        cachedStatus.push_back (st);
+    }
+}
+
+std::vector<MidiDevices::Group> MidiInputRouter::getDeviceGroups() const
+{
+    std::vector<MidiDevices::Port> ports;
+    for (const auto& d : lastScan)
+        ports.push_back ({ d.name, true, d.enabled });
+    for (const auto& name : wanted)
+    {
+        bool present = false;
+        for (const auto& d : lastScan)
+            present = present || d.name == name;
+        if (! present)
+            ports.push_back ({ name, false, false });
+    }
+    return MidiDevices::group (ports);
+}
+
+std::vector<MidiDevices::Group> MidiInputRouter::getKeyboards() const
+{
+    std::vector<MidiDevices::Group> keys;
+    for (auto& g : getDeviceGroups())
+        if (! g.board && g.present > 0)
+            keys.push_back (g);
+    return keys;
+}
+
+void MidiInputRouter::setGroupEnabled (const juce::String& groupKey, bool enabled)
+{
+    for (const auto& d : juce::MidiInput::getAvailableDevices())
+    {
+        if (! MidiDevices::groupKey (d.name).equalsIgnoreCase (groupKey))
+            continue;
+        if (enabled) wanted.addIfNotAlreadyThere (d.name);
+        else wanted.removeString (d.name);
+        deviceManager.setMidiInputDeviceEnabled (d.identifier, enabled);
+    }
+    if (! enabled)
+        for (int i = wanted.size(); --i >= 0;)
+            if (MidiDevices::groupKey (wanted[i]).equalsIgnoreCase (groupKey))
+                wanted.remove (i);
+    rescan();
+    if (onWantedChanged) onWantedChanged();
+    if (onStatusChanged) onStatusChanged();
+}
+
+bool MidiInputRouter::isAnyWantedDisconnected() const
+{
+    for (const auto& s : getStatus())
+        if (! (s.present && s.enabled))
+            return true;
+    return false;
+}
+
+juce::StringArray MidiInputRouter::getConnectedNames() const
+{
+    juce::StringArray names;
+    for (const auto& s : getStatus())
+        if (s.present && s.enabled)
+            names.add (s.name);
+    return names;
+}
+
+juce::String MidiInputRouter::getSummary() const
+{
+    // one entry per physical device (the FBV's four ports are one board)
+    std::vector<MidiDevices::Group> groups;
+    for (auto& g : getDeviceGroups())
+        if (g.enabled > 0 || g.ports.size() > 0)
+        {
+            bool isWanted = false;
+            for (const auto& p : g.ports)
+                isWanted = isWanted || wanted.contains (p);
+            if (isWanted)
+                groups.push_back (g);
+        }
+    if (groups.empty())
+        return "MIDI: no input";
+
+    juce::String text;
+    for (const auto& g : groups)
+        if (g.board)
+            text = juce::String ("FBV: ") + (g.connected() ? "connected" : "DISCONNECTED");
+    int keys = 0, keysConnected = 0;
+    for (const auto& g : groups)
+        if (! g.board)
+        {
+            ++keys;
+            keysConnected += g.connected() ? 1 : 0;
+        }
+    if (keys > 0)
+    {
+        if (text.isNotEmpty()) text << "  |  ";
+        text << (keys == 1 ? "Keys: " + juce::String (keysConnected == 1 ? "connected" : "DISCONNECTED")
+                           : "Keys: " + juce::String (keysConnected) + "/" + juce::String (keys));
+    }
+    return text;
+}
+} // namespace lm

@@ -1,0 +1,21 @@
+AK-SPKRS speaker cabinet impulse responses by Adventure Kid
+https://www.adventurekid.se/akrt/free-reverb-impulse-responses/
+
+Licensed under the Creative Commons Attribution 4.0 International licence
+(CC BY 4.0): http://creativecommons.org/licenses/by/4.0/
+Full legal code: https://creativecommons.org/licenses/by/4.0/legalcode
+
+LoopMind bundles 8 of the pack's 36 files, embedded in the app binary with their
+original file names and contents: AK-SPKRS_VinUs_002.wav, AK-SPKRS_80sUs_002.wav,
+AK-SPKRS_ModUs_002.wav, AK-SPKRS_ModUs_003.wav, AK-SPKRS_VinUk_002.wav,
+AK-SPKRS_80sUk_002.wav, AK-SPKRS_ModUk_002.wav and AK-SPKRS_Radio_001.wav.
+
+Changes made: when LoopMind uses them, each response is folded from stereo to mono,
+its leading pre-delay is trimmed, it is resampled to the audio device rate, its tail
+below -60 dB is trimmed, it is capped at 2048 taps and faded out, and its level is
+normalised over 150 Hz - 3 kHz. LoopMind shows them under its own cabinet names
+(for example "AK UK 4x12 Vintage"); these names are LoopMind's descriptions, not the
+author's.
+
+The impulse responses are provided as-is, without warranties. Adventure Kid does
+not endorse LoopMind.

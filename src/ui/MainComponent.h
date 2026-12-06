@@ -1,0 +1,138 @@
+#pragma once
+
+#include "GridComponent.h"
+#include "LoopMindLookAndFeel.h"
+#include "TransportBar.h"
+#include "PerformancePanels.h"
+#include "TunerOverlay.h"
+#include "FbvBoard.h"
+#include "KeysBoard.h"
+#include "PluginWindows.h"
+#include "../engine/Engine.h"
+#include "../midi/MidiInputRouter.h"
+#include "../model/AppSettings.h"
+#include "../model/FxPresets.h"
+#include "../model/Project.h"
+#include "../audio/AudioSetup.h"
+#include "../update/AppUpdates.h"
+
+#include <juce_audio_devices/juce_audio_devices.h>
+#include <map>
+#include <juce_gui_basics/juce_gui_basics.h>
+
+namespace lm
+{
+class MainComponent : public juce::Component,
+                      private juce::Timer,
+                      private juce::AudioIODeviceCallback,
+                      private juce::ChangeListener
+{
+public:
+    explicit MainComponent (bool snapshot = false);
+    ~MainComponent() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+    void saveSettings();
+
+    /** Developer aid: render a dialog panel ("midi" or "settings") off-screen. */
+    juce::Image snapshotPanel (const juce::String& which);
+
+private:
+    // audio device callback (audio thread -> engine)
+    void audioDeviceIOCallbackWithContext (const float* const* inputs, int numInputs,
+                                           float* const* outputs, int numOutputs, int numSamples,
+                                           const juce::AudioIODeviceCallbackContext&) override;
+    void audioDeviceAboutToStart (juce::AudioIODevice*) override;
+    void audioDeviceStopped() override;
+
+    void timerCallback() override;
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
+
+    void initialiseAudio();
+    void chooseDefaultDevice();
+    void updateChannelNames();
+    /** The input a new track starts on (remembered choice, else the live track's, else In 1). */
+    TrackInput newTrackInput() const;
+    void trackInputChosen (int channel, bool stereo);    void showSettings();
+    void showMidiPanel();
+    void showMixer (int track = -1);
+    void selectMixerTrack (int track);
+    void duplicateTrack (int track);
+    void handleUiRequests();
+    void showMetronome();
+    void showAbout();
+    void toggleBoard();
+    void toggleKeys();
+    void installInstrumentHooks();
+    void attachKeyboards();   // a profile (layout + learned map) for every connected keyboard
+    void applyDeviceMetronomeRoutes();
+    bool selectDeviceMetronomeRoutes();   // settings follow the open device; false: none open
+    void layoutGrid();
+    void prepareSnapshotDemo();
+    void newProject();
+    void openProject();
+    void saveProject (bool saveAs, std::function<void (bool saved)> done = {});
+    update::SessionState updateSession() const;
+    uint64_t clipFingerprint() const;
+    void markSessionSaved() { savedClipFingerprint = clipFingerprint(); }
+    void showError (const juce::String& message);
+    void postAction (Action a) { engine.postAction (a); }
+    juce::String latencyShort() const;
+
+    const bool snapshotMode;
+    AppSettings settings;
+    bool hadSettings = false;
+    // user plugins: the formats outlive the engine (it may still hold plugin instances)
+    std::unique_ptr<PluginLibrary> pluginLibrary;
+    Engine engine;
+    ProjectInfo project;
+    juce::AudioDeviceManager deviceManager;
+    MidiInputRouter midiRouter { deviceManager, engine };
+    LoopMindLookAndFeel lookAndFeel;
+    TransportBar transportBar { engine };
+    GridComponent grid { engine, project };
+    juce::Viewport gridViewport;
+    TrackInspector inspector { engine, project };
+    BoardController boardController { engine, project };
+    BoardStrip boardStrip { engine, boardController };
+    FbvBoardOverlay board { engine, boardController };
+    TunerOverlay tuner { engine };
+    KeysOverlay keys { engine, project };
+    uint32_t keyboardConfigSeen = 0;
+    std::map<uint32_t, juce::String> keyboardKeys;   // device id -> device group key (settings)
+    int keyboardScanTicks = 0;
+    juce::TooltipWindow tooltips { this, 600 };
+    std::unique_ptr<juce::FileChooser> chooser;
+    juce::Component::SafePointer<juce::DialogWindow> settingsWindow, midiWindow, metronomeWindow, mixerWindow;
+    bool mixerEdited = false;
+    uint32_t boardRequests = 0;
+    uint32_t unmappedFbvSeen = 0;      // MidiInputRouter count behind the "load LoopMind.fbv" hint
+    uint32_t fxRequests = 0;
+    juce::StringArray deviceInputNames;   // current device, for the new-track input fallback
+    juce::BigInteger deviceActiveInputs;
+    // fresh tracks of the app-open (or new) project follow the remembered input when the device
+    // opens or changes, until an input is picked or a project is opened
+    bool freshTracksFollowInput = true;
+    std::unique_ptr<audio::DeviceStateSaver> deviceSaver;   // debounced save of every device change
+    bool settingsSaveFailed = false;
+    int pendingMixerTrack = -1;   // a duplicated track to select once the engine added it
+    int gridTracks = 0;
+    int gridScenes = 0;
+    juce::String statusMessage;
+    double statusUntil = 0;
+
+    // device sample-rate change with clips present: convert them once the stop has applied
+    double pendingRateFrom = 0.0;
+    uint32_t rateChangeBlock = 0;
+    void convertClipsAfterRateChange();
+
+    // updates (src/update): badge + dialogs; never while playing or recording
+    std::unique_ptr<update::AppUpdates> updates;
+    uint64_t savedClipFingerprint = 0;
+
+    std::unique_ptr<PluginHost> plugins;   // src/plugins + src/ui/PluginWindows
+};
+} // namespace lm

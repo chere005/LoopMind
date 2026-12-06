@@ -1,0 +1,200 @@
+#pragma once
+
+#include "Instrument.h"
+#include "KeyboardLayouts.h"
+#include "../engine/Types.h"
+#include "../midi/MidiAction.h"
+
+#include <juce_core/juce_core.h>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+
+namespace lm
+{
+/** Device id of a MIDI device group (MidiDevices::groupKey of its port names): a non-zero
+    hash. 0 means "all keyboards" in a track's MIDI-input choice. */
+uint32_t midiDeviceId (const juce::String& groupKey);
+
+/** Pickup ("soft takeover") for a hardware fader / knob: it only takes control once it
+    reaches or crosses the parameter's current value, so moving it never makes the value
+    jump. A parameter changed elsewhere (mouse, pedal) drops the pickup again. */
+struct SoftTakeover
+{
+    static constexpr float kCatch = 0.03f;
+    bool picked = false;
+    float lastWritten = -1.0f, lastIncoming = -1.0f;
+
+    bool apply (float incoming, float current, float& out) noexcept
+    {
+        if (picked && std::abs (current - lastWritten) > 0.02f)
+            picked = false;
+        if (! picked)
+        {
+            const bool near = std::abs (incoming - current) <= kCatch;
+            const bool crossed = lastIncoming >= 0.0f && (lastIncoming - current) * (incoming - current) <= 0.0f;
+            picked = near || crossed;
+        }
+        lastIncoming = incoming;
+        if (! picked)
+            return false;
+        lastWritten = out = incoming;
+        return true;
+    }
+    void reset() noexcept { picked = false; lastIncoming = -1.0f; }
+};
+
+/** What KeyboardHub needs from the engine (audio thread). Normalised values are 0..1
+    (track / master volume on the VolumeLaw fader curve, pan 0 = left). */
+struct KeyboardHost
+{
+    virtual ~KeyboardHost() = default;
+    virtual int numTracks() const noexcept = 0;
+    virtual int selectedTrack() const noexcept = 0;
+    virtual Instrument* instrument (int track) const noexcept = 0;
+    virtual uint32_t trackMidiInput (int track) const noexcept = 0;
+    virtual float getValue (KeyTarget, int param) const noexcept = 0;
+    virtual void setValue (KeyTarget, int param, float value01) noexcept = 0;
+    virtual void action (Action) noexcept = 0;
+    /** CC / program change no keyboard control claimed: only learned board mappings (or a
+        running MIDI learn) may use it. The built-in FBV profile never sees keyboard traffic. */
+    virtual void boardMidi (const uint8_t* data, int size) noexcept = 0;
+};
+
+/** Everything keyboard controllers do, on the audio thread. Each connected controller has a
+    profile (up to kMaxKeyDevices): its layout (KeyboardLayouts) and its learned map.
+      - pads (by channel + note, learnable) play the pads track's instrument, as notes
+        36 + pad; a program change on the pad channel or a PadBank control switches the bank;
+      - faders / knobs / encoders / buttons drive their targets (faders and knobs with soft
+        takeover);
+      - notes, pitch bend, aftertouch and performance CCs (mod wheel, sustain...) play the
+        instrument tracks: a track set to this device always, else the keyboard's focus
+        track (the selected instrument track, kept while an audio track is selected).
+        A note-off reaches the tracks its note-on did, so changing tracks never hangs notes;
+      - anything else may reach learned board mappings only (never the FBV profile).
+    Profile 0 starts unattached (device 0): it serves any keyboard that has no profile yet.
+    The FBV never feeds this hub (MidiInputRouter sends board ports to Engine::pushMidi). */
+class KeyboardHub
+{
+public:
+    static_assert (kMaxTracks <= 16, "track masks are 16 bits");
+    static constexpr int kMaxKeyDevices = 4;
+
+    KeyboardHub();
+
+    // ---- MIDI device threads
+    void push (uint32_t device, const uint8_t* data, int size) noexcept;
+
+    // ---- audio thread
+    /** Start of a block: update the focus track and apply the queued messages. */
+    void process (KeyboardHost&) noexcept;
+    void handle (KeyboardHost&, uint32_t device, const uint8_t* data, int size) noexcept;
+    void discardQueued() noexcept;
+
+    // ---- devices (message thread)
+    /** The profile of `device`, giving it one (on `layout`, at its defaults) if it has none:
+        a free profile, else the least recently attached one. */
+    int attachDevice (uint32_t device, int layout);
+    /** Profile of a device, or -1. */
+    int profileOf (uint32_t device) const noexcept;
+    uint32_t getDevice (int profile) const noexcept;
+    int getLayout (int profile = 0) const noexcept;
+    const KeyboardLayout& layoutOf (int profile = 0) const noexcept { return KeyboardLayouts::get (getLayout (profile)); }
+    /** Switch a profile to another layout, at that layout's defaults. */
+    void setLayout (int profile, int layout) noexcept;
+
+    // ---- configuration of a profile (any thread; the UI and settings)
+    KeyControlConfig getControl (int control, int profile = 0) const noexcept;
+    void setControl (int control, const KeyControlConfig&, int profile = 0) noexcept;
+    void resetControls (int profile = 0) noexcept;   // controls and pads back to the layout's
+    int getPadChannel (int profile = 0) const noexcept;
+    int getPadCount (int profile = 0) const noexcept;
+    int getPadNote (int pad, int profile = 0) const noexcept;
+    void setPads (int channel, const int* notes, int count, int profile = 0) noexcept;
+    /** Pad index for a note-on/off on `channel` (1..16), or -1. */
+    int padForNote (int channel, int note, int profile = 0) const noexcept;
+
+    void beginPadLearn (int pads = 8, int profile = 0) noexcept;
+    bool isPadLearning (int profile = 0) const noexcept;
+    int getPadLearnProgress (int profile = 0) const noexcept;
+    void beginControlLearn (int control, int profile = 0) noexcept;
+    int getControlLearn (int profile = 0) const noexcept;
+    void cancelLearn() noexcept;
+
+    // ---- status for the UI
+    uint32_t getPadHits (int pad, int profile = 0) const noexcept;
+    uint32_t getControlHits (int c, int profile = 0) const noexcept;
+    int getControlValue (int c, int profile = 0) const noexcept;
+    uint32_t getNoteHits (int profile = 0) const noexcept;
+    int getLastNote (int profile = 0) const noexcept;
+    int getPitchBend (int profile = 0) const noexcept;   // 0..16383, 8192 centre
+    int getModWheel (int profile = 0) const noexcept;
+    /** The track the keyboard plays (-1 none). */
+    int getFocusTrack() const noexcept { return focusPublished.load(); }
+    /** Bumps when the configuration changed (save settings, refresh the UI). */
+    uint32_t getConfigVersion() const noexcept { return configVersion.load(); }
+
+    /** A profile's layout and map: { layout, controls: [...], pads: {...} }. */
+    juce::var toVar (int profile = 0) const;
+    void fromVar (const juce::var&, int profile = 0);
+
+    /** Track the pads play: the selected track if it holds a pads instrument, else the
+        first track that does, else -1. */
+    static int padsTrack (const KeyboardHost&) noexcept;
+    /** Step the pads track's bank (wraps). Audio thread. */
+    static void stepPadBank (KeyboardHost&, int step) noexcept;
+
+private:
+    struct Item { uint32_t device = 0; uint8_t data[3] {}; uint8_t size = 0; };
+
+    struct Profile
+    {
+        std::atomic<uint32_t> device { 0 };
+        std::atomic<int> layout { 0 };
+        uint32_t attachOrder = 0;   // message thread
+
+        std::array<std::atomic<uint64_t>, kMaxKeyControls> controls {};
+        std::array<std::atomic<int8_t>, 128> padOfNote {};
+        std::array<std::atomic<int>, kMaxPads> padNotes {};
+        std::atomic<int> padChannel { 10 }, padCount { 8 };
+
+        std::atomic<int> learnControl { -1 };
+        std::atomic<int> padLearnWanted { 0 }, padLearnGot { 0 };
+        std::array<int, kMaxPads> learnNotes {};   // audio thread
+        int learnChannel = 10;
+
+        std::array<SoftTakeover, kMaxKeyControls> takeover {};   // audio thread
+        std::atomic<bool> takeoverReset { false };
+
+        std::array<std::atomic<uint32_t>, kMaxPads> padHits {};
+        std::array<std::atomic<uint32_t>, kMaxKeyControls> controlHits {};
+        std::array<std::atomic<int>, kMaxKeyControls> controlValues {};
+        std::atomic<uint32_t> noteHits { 0 };
+        std::atomic<int> lastNote { -1 }, pitchBend { 8192 }, modWheel { 0 };
+    };
+
+    Profile* profileFor (uint32_t device) noexcept;
+    const Profile* get (int profile) const noexcept;
+    Profile* get (int profile) noexcept;
+    void applyLayout (Profile&, int layout) noexcept;
+    void updateFocus (const KeyboardHost&) noexcept;
+    bool applyControls (KeyboardHost&, Profile&, int status, int channel, int number, int value) noexcept;
+    void sendToMask (KeyboardHost&, uint16_t mask, const uint8_t* data, int size) noexcept;
+    uint16_t deviceTracks (const KeyboardHost&, uint32_t device) const noexcept;
+
+    std::mutex producerLock;
+    juce::AbstractFifo fifo { 1024 };
+    std::array<Item, 1024> items {};
+
+    std::array<Profile, kMaxKeyDevices> profiles;
+    uint32_t attachCounter = 0;
+
+    int focus = -1;
+    std::atomic<int> focusPublished { -1 };
+    std::array<std::array<uint16_t, 128>, 16> noteOwners {};
+    std::array<std::array<int8_t, 128>, 16> padNoteOf {};   // pad note sent for a held pad (ch, note)
+    std::atomic<uint32_t> configVersion { 0 };
+};
+} // namespace lm

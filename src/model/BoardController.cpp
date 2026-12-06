@@ -1,0 +1,366 @@
+#include "BoardController.h"
+
+#include <algorithm>
+
+namespace lm
+{
+BoardController::BoardController (Engine& e, ProjectInfo& p, juce::File folder)
+    : engine (e), project (p), userFolder (std::move (folder))
+{
+    reloadPresets();
+}
+
+void BoardController::reloadPresets()
+{
+    presets = FxPresets::all (userFolder);
+    engine.setBoardBankCount (bankCount());
+}
+
+int BoardController::bank() const noexcept
+{
+    return juce::jlimit (0, bankCount() - 1, engine.transport().boardBank.load());
+}
+
+int BoardController::bankCount() const noexcept
+{
+    const auto rest = std::max (0, (int) presets.size() - FxPresets::kBankSize);
+    return 1 + Engine::kNumEffectsBanks + (rest + FxPresets::kBankSize - 1) / FxPresets::kBankSize;
+}
+
+int BoardController::presetIndex (int bankIndex, int bankSlot) const noexcept
+{
+    if (bankSlot < 0 || bankSlot >= FxPresets::kBankSize || isEffectsBank (bankIndex))
+        return -1;
+    const auto first = bankIndex == 0 ? 0 : FxPresets::kBankSize * (bankIndex - Engine::kNumEffectsBanks);
+    const auto index = first + bankSlot;
+    return index < (int) presets.size() ? index : -1;
+}
+
+juce::String BoardController::bankName (int bankIndex) const
+{
+    if (isEffectsBank (bankIndex))
+    {
+        juce::StringArray names;
+        for (int slot = 0; slot < FxPresets::kBankSize; ++slot)
+            names.add (effectName (bankIndex, slot));
+        return names.joinIntoString (" / ");
+    }
+    const auto first = presetIndex (bankIndex, 0);
+    if (first < 0)
+        return "Presets";
+    auto last = first;
+    for (int slot = 1; slot < FxPresets::kBankSize; ++slot)
+        last = std::max (last, presetIndex (bankIndex, slot));
+    return "Presets " + juce::String (first + 1) + juce::String::fromUTF8 ("\xe2\x80\x93") + juce::String (last + 1);
+}
+
+juce::String BoardController::effectName (int bankIndex, int bankSlot)
+{
+    const auto effect = Engine::bankEffect (bankIndex, bankSlot);
+    if (effect.type == FxType::Wah && effect.instance == Engine::kWahLatch)
+        return "Wah latch";
+    if (effect.type == FxType::Drive)
+        return "Drive " + juce::String (effect.instance + 1);
+    return fxTypeInfo (effect.type).name;
+}
+
+int BoardController::liveEffectState (FxType type, int instance) const
+{
+    const auto stack = ProjectIO::liveTrackFx (engine, project, liveTrack(), liveScene());
+    int seen = 0;
+    for (const auto& slot : stack)
+        if (slot.type == type && seen++ == instance)
+            return slot.bypassed ? 0 : 1;
+    return -1;
+}
+
+juce::String BoardController::switchName (int bankIndex, int bankSlot) const
+{
+    if (const auto* plugins = engine.getTrackInserts (liveTrack()))
+        if (const auto name = plugins->boardSwitchName (bankIndex, bankSlot); name.isNotEmpty())
+            return name;
+    return effectName (bankIndex, bankSlot);
+}
+
+int BoardController::effectState (int bankIndex, int bankSlot) const
+{
+    if (const auto* plugins = engine.getTrackInserts (liveTrack()))
+        if (const auto state = plugins->boardSwitchState (bankIndex, bankSlot); state >= 0)
+            return state;
+    const auto effect = Engine::bankEffect (bankIndex, bankSlot);
+    if (effect.type == FxType::Wah && effect.instance == Engine::kWahLatch)
+        return engine.transport().wahLatched.load() ? 1 : 0;
+    return liveEffectState (effect.type, effect.instance);
+}
+
+int BoardController::liveTrack() const noexcept
+{
+    const auto& ts = engine.transport();
+    return juce::jlimit (0, juce::jmax (0, ts.numTracks.load() - 1), ts.selectedTrack.load());
+}
+
+int BoardController::liveScene() const noexcept
+{
+    return engine.transport().selectedScene.load();
+}
+
+juce::String BoardController::trackLabel (int track) const
+{
+    if (track < 0 || track >= kMaxTracks)
+        return {};
+    const auto& name = project.trackNames[(size_t) track];
+    return name.isNotEmpty() ? name : "Track " + juce::String (track + 1);
+}
+
+juce::String BoardController::presetName (int bankSlot) const
+{
+    const auto index = presetIndex (bank(), bankSlot);
+    return index >= 0 ? presets[(size_t) index].name : juce::String ("-");
+}
+
+juce::String BoardController::soundName (int track, int scene) const
+{
+    if (track < 0 || track >= kMaxTracks)
+        return {};
+    const auto& stack = project.trackFxForScene (track, scene);
+    if (fxStackIsDry (stack))
+        return "Dry";
+    const auto& known = sounds[(size_t) track];
+    if (known.name.isNotEmpty() && known.stack == stack)
+        return known.name;
+    for (const auto& preset : presets)
+        if (preset.stack == stack)
+            return preset.name;
+    return "Custom";
+}
+
+int BoardController::activeBankSlot() const
+{
+    const auto name = soundName (liveTrack(), liveScene());
+    for (int slot = 0; slot < FxPresets::kBankSize; ++slot)
+    {
+        const auto index = presetIndex (bank(), slot);
+        if (index >= 0 && presets[(size_t) index].name == name)
+            return slot;
+    }
+    return -1;
+}
+
+bool BoardController::liveHasWah() const
+{
+    for (const auto& effect : ProjectIO::liveTrackFx (engine, project, liveTrack(), liveScene()))
+        if (effect.type == FxType::Wah && ! effect.bypassed)
+            return true;
+    return false;
+}
+
+void BoardController::remember (int track, const juce::String& name, int scene)
+{
+    if (track >= 0 && track < kMaxTracks)
+        sounds[(size_t) track] = { name, project.trackFxForScene (track, scene) };
+}
+
+void BoardController::recall (int bankSlot, int track, int scene, int bankIndex)
+{
+    reloadPresets();
+    const auto found = presetIndex (bankIndex, bankSlot);
+    if (found < 0)
+    {
+        status ("Bank " + juce::String (bankIndex + 1) + " has no preset " + juce::String (bankSlot + 1));
+        return;
+    }
+    const auto index = (size_t) found;
+    if (track < 0 || track >= kMaxTracks)
+        return;
+
+    const auto preset = presets[index];   // copy: applying never reloads, but stay safe
+    FxPresets::applyPreset (engine, project, track, scene, preset);
+    remember (track, preset.name, scene);
+    if (onFxChanged) onFxChanged();
+    status (preset.name + " on " + trackLabel (track));
+}
+
+void BoardController::switchEffect (int track, int scene, FxType type, int instance, bool bypassed, float value)
+{
+    // Every track carries the whole chain, so the slot is always there: this only switches it
+    // (and sets the value a request carries). It runs when the engine had no live stack to
+    // switch on the audio thread; a stack of an older layout is mapped onto the chain first.
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    auto stack = toTrackChain (ProjectIO::liveTrackFx (engine, project, track, scene)).chain;
+    // the value a request carries: the wah's position, the tapped delay time, the Whammy's pedal
+    const auto valueIndex = type == FxType::Whammy ? (size_t) WhammyParam::Pedal : (size_t) 0;
+    int seen = 0;
+    for (auto& slot : stack)
+        if (slot.type == type && seen++ == instance)
+        {
+            slot.bypassed = bypassed;
+            if (value >= 0.0f)
+                slot.values[valueIndex] = value;
+            FxPresets::applyToTrack (engine, project, track, scene, stack);
+            if (onFxChanged) onFxChanged();
+            return;
+        }
+    status (juce::String (fxTypeInfo (type).name) + " is not in the track chain");
+}
+
+bool BoardController::handle (const Engine::UiRequest& request)
+{
+    const auto onOff = [] (bool on) { return juce::String (on ? " ON" : " OFF"); };
+    if (request.effect == Engine::kPluginEffect)
+    {
+        // a user plugin on an effects-bank switch: the engine already flipped it
+        if (onPluginSwitched)
+            onPluginSwitched (request);
+        else
+            status ("Plugin " + juce::String (request.instance + 1) + onOff (! request.bypassed) + " on " + trackLabel (request.track));
+        return true;
+    }
+    if (request.action == Action::AddTrack)
+    {
+        // FUNCTION 1: the engine appended the track and made it live; update() then gives
+        // it the previous live track's chain
+        if (! request.done)
+        {
+            status ("All " + juce::String (kMaxTracks) + " tracks are in use: no track added");
+            return true;
+        }
+        if (request.track >= 0 && request.track < kMaxTracks)
+        {
+            engine.trackParams (request.track).monitor.store (true);
+            status (trackLabel (request.track) + " added and live (nothing recording)");
+        }
+        return true;
+    }
+    if (request.effect >= 0 && request.effect < (int) FxType::Count)
+    {
+        const auto type = (FxType) request.effect;
+        juce::String name = type == FxType::Drive ? "Drive " + juce::String (request.instance + 1)
+                                                  : juce::String (fxTypeInfo (type).name);
+        if (type == FxType::Wah && request.instance == Engine::kWahLatch)
+        {
+            status ("Wah latch" + onOff (! request.bypassed) + " (the pedal moves the wah)");
+            return true;
+        }
+        if (request.action == Action::TogglePedalMode)   // the pedal's wah mode on a stack without a wah
+        {
+            if (engine.fbv().pedalWah() || engine.transport().wahLatched.load())
+            {
+                switchEffect (request.track, request.scene, FxType::Wah, 0, false, request.value);
+                status ("Wah on " + trackLabel (request.track));
+            }
+            return true;
+        }
+        if (request.action == Action::TapDelay)
+        {
+            switchEffect (request.track, request.scene, FxType::Delay, 0, true, request.value);
+            status ("Delay time " + juce::String (juce::roundToInt (request.value)) + " ms on " + trackLabel (request.track)
+                    + " (delay stays off)");
+            return true;
+        }
+        if (request.track < 0 || request.track >= kMaxTracks)
+            return true;
+        if (! request.done)
+            switchEffect (request.track, request.scene, type, std::max (0, request.instance), false, request.value);
+        // keep the project's copy of the stack in step with the live bypass
+        const auto live = ProjectIO::liveTrackFx (engine, project, request.track, request.scene);
+        if (request.done)
+        {
+            const bool sceneOverride = request.scene >= 0 && request.scene < kMaxScenes
+                                    && project.sceneTrackFx[(size_t) request.track][(size_t) request.scene];
+            if (sceneOverride)
+                project.sceneTrackFx[(size_t) request.track][(size_t) request.scene] = live;
+            else
+                project.trackFx[(size_t) request.track] = live;
+            if (onFxChanged) onFxChanged();
+        }
+        int seen = 0;
+        bool on = false;
+        for (const auto& slot : live)
+            if (slot.type == type && seen++ == std::max (0, request.instance))
+                on = ! slot.bypassed;
+        status (name + onOff (on) + " on " + trackLabel (request.track)
+                + (type == FxType::Whammy && on ? juce::String (" (the pedal bends the pitch)") : juce::String()));
+        return true;
+    }
+
+    switch (request.action)
+    {
+        case Action::RecallPreset1:
+        case Action::RecallPreset2:
+        case Action::RecallPreset3:
+        case Action::RecallPreset4:
+            recall ((int) request.action - (int) Action::RecallPreset1, request.track, request.scene, request.bank);
+            return true;
+        case Action::PrevPresetBank:
+        case Action::NextPresetBank:
+            status ("Bank " + juce::String (request.bank + 1) + "/" + juce::String (bankCount()) + ":  " + bankName (request.bank));
+            return true;
+        default: return false;
+    }
+}
+
+bool BoardController::isFresh (int track, int scene) const
+{
+    if (! fxStackIsDry (project.trackFxForScene (track, scene)))
+        return false;
+    // a take in progress is the first loop being made with this sound; a finished loop
+    // belongs to a track the player already set up (maybe dry on purpose)
+    for (int s = 0; s < kMaxScenes; ++s)
+    {
+        const auto state = engine.slotStatus (track, s).getState();
+        if (state == ClipState::Playing || state == ClipState::Overdubbing || state == ClipState::Stopped)
+            return false;
+    }
+    return true;
+}
+
+void BoardController::inherit (int from, int to, int scene)
+{
+    const auto stack = ProjectIO::liveTrackFx (engine, project, from, scene);
+    if (fxStackIsDry (stack))
+        return;
+    const auto name = soundName (from, scene);
+    FxPresets::applyToTrack (engine, project, to, scene, stack);
+    remember (to, name, scene);
+    if (onFxChanged) onFxChanged();
+    status (trackLabel (to) + " keeps the sound of " + trackLabel (from) + " (" + name + ")");
+}
+
+void BoardController::update (const std::function<void (const Engine::UiRequest&)>& others)
+{
+    Engine::UiRequest request;
+    while (engine.popUiRequest (request))
+        if (! handle (request) && others)
+            others (request);
+
+    const auto live = liveTrack();
+    if (lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && isFresh (live, liveScene()))
+        inherit (lastLive, live, liveScene());
+    lastLive = live;
+}
+
+void BoardController::projectChanged()
+{
+    lastLive = -1;
+    sounds = {};
+}
+
+bool BoardController::loadStartupSound (bool ignoreLoops)
+{
+    if (! fxStackIsDry (project.trackFx[0]))
+        return false;
+    for (int s = 0; s < kMaxScenes; ++s)
+        if (project.sceneTrackFx[0][(size_t) s] || (! ignoreLoops && engine.slotStatus (0, s).getState() != ClipState::Empty))
+            return false;
+
+    const auto& factory = FxPresets::factory();
+    const auto clean = std::find_if (factory.begin(), factory.end(), [] (const FxPreset& p) { return p.name == "Clean"; });
+    if (clean == factory.end())
+        return false;
+    FxPresets::applyToTrack (engine, project, 0, -1, clean->stack);
+    remember (0, clean->name, -1);
+    engine.trackParams (0).monitor.store (true);
+    return true;
+}
+} // namespace lm

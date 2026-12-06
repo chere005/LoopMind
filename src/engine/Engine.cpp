@@ -1,0 +1,4622 @@
+#include "Engine.h"
+#include "MixerFx.h"
+#include "VolumeLaw.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <new>
+
+namespace lm
+{
+namespace
+{
+    int64_t wrapIndex (int64_t v, int64_t len) noexcept
+    {
+        auto r = v % len;
+        return r < 0 ? r + len : r;
+    }
+
+    /** Folds the overshoot of a phase-locked take (`over`: what was recorded past the clip's
+        end, `overLen` samples) into the clip start of `dst` (`len` samples), phase-locked:
+        overshoot offset o goes to clip index o. `seam` is the first index the take itself
+        recorded; [0, seam) is its silent start. A start shorter than `seamFade` counts as
+        occupied. Silent start: the overshoot fills it, crossfades into the take over
+        `seamFade` where it reaches the take, or fades out over `tailFade` where it ends first.
+        Occupied start: the overshoot only crossfades out across the loop seam over
+        `boundaryFade`; the rest is dropped (the take already holds that part of the loop). */
+    void foldOvershoot (float* dst, const float* over, int64_t len, int64_t overLen, int64_t seam,
+                        int64_t seamFade, int64_t tailFade, int64_t boundaryFade) noexcept
+    {
+        if (len <= 0 || overLen <= 0)
+            return;
+        const bool silentStart = seam >= std::max<int64_t> (1, seamFade);
+        const auto start = silentStart ? std::min (seam, len) : (int64_t) 0;
+        const auto fill = std::min (overLen, start);
+        const auto tail = overLen < start ? std::clamp<int64_t> (tailFade, 1, fill) : (int64_t) 0;
+        for (int64_t w = 0; w < fill; ++w)
+        {
+            // added, not replaced: an overdub made before the fold stays
+            const auto g = w >= fill - tail && tail > 0 ? (float) (fill - w) / (float) (tail + 1) : 1.0f;
+            dst[w] += over[w] * g;
+        }
+        if (overLen > start)
+        {
+            const auto fade = std::min ({ silentStart ? seamFade : boundaryFade, overLen - start, len - start });
+            for (int64_t i = 0; i < fade; ++i)
+            {
+                const auto g = (float) (i + 1) / (float) (fade + 1);   // the clip's own audio fades in
+                dst[start + i] = dst[start + i] * g + over[start + i] * (1.0f - g);
+            }
+        }
+    }
+
+    int busDestination (uint32_t routes, int bus) noexcept
+    {
+        return (int) ((routes >> (4u * (unsigned) bus)) & 0x0fu) - 1;
+    }
+
+    /** Output safety: transparent up to -1 dBFS, then a tanh knee that approaches 0 dBFS,
+        continuous in level and slope. Per sample, so no latency and no state. */
+    float outputSoftLimit (float x) noexcept
+    {
+        constexpr float knee = 0.891251f;   // -1 dBFS
+        const auto magnitude = std::abs (x);
+        if (! (magnitude > knee))
+            return std::isnan (x) ? 0.0f : x;
+        const auto room = 1.0f - knee;
+        const auto limited = knee + room * std::tanh ((magnitude - knee) / room);
+        return x < 0.0f ? -limited : limited;
+    }
+
+    bool isMixerBus (int bus) noexcept
+    {
+        return bus >= 0 && bus < kMixerBusCount;
+    }
+
+    float mixerGain (float gain, float maximum) noexcept
+    {
+        return std::isfinite (gain) ? std::clamp (gain, 0.0f, maximum) : 0.0f;
+    }
+
+    float mixerFader (const MixerOutputParams& params) noexcept
+    {
+        constexpr auto relaxed = std::memory_order_relaxed;
+        return params.mute.load (relaxed) ? 0.0f : mixerGain (params.volume.load (relaxed), 2.0f);
+    }
+
+    bool appendFxPoint (FxAutomation& automation, int64_t sample, const FxState& state) noexcept
+    {
+        if (automation.count > 0)
+        {
+            auto& last = automation.points[(size_t) (automation.count - 1)];
+            if (sample < last.sample || last.state == state)
+                return false;
+            if (sample == last.sample)
+            {
+                last.state = state;
+                return true;
+            }
+        }
+        if (automation.count == kMaxFxAutomationPoints)
+            return false;
+        automation.points[(size_t) automation.count++] = { sample, state };
+        return true;
+    }
+
+    void copyFxPoints (FxAutomation& destination, const FxAutomation& source, int64_t length,
+                       int64_t offset = 0) noexcept
+    {
+        const auto count = std::clamp (source.count, 0, kMaxFxAutomationPoints);
+        for (int i = 0; i < count; ++i)
+        {
+            const auto& point = source.points[(size_t) i];
+            if (point.sample >= 0 && point.sample < length)
+                appendFxPoint (destination, point.sample + offset, point.state);
+        }
+    }
+
+    bool discreteFxChange (const FxState& before, const FxState& after) noexcept
+    {
+        if (before.count != after.count)
+            return true;
+        for (int i = 0; i < before.count; ++i)
+        {
+            const auto& a = before.slots[(size_t) i];
+            const auto& b = after.slots[(size_t) i];
+            if (a.type != b.type || a.bypassed != b.bypassed)
+                return true;
+        }
+        return false;
+    }
+
+    void thinFxPoints (FxAutomation& automation, int64_t spacing, int targetCount) noexcept
+    {
+        const auto originalCount = automation.count;
+        if (originalCount <= 2)
+            return;
+
+        auto& points = automation.points;
+        int kept = 1; // retain the starting rack state
+        bool previousChange = false;
+        for (int i = 1; i < originalCount - 1; ++i)
+        {
+            const auto& point = points[(size_t) i];
+            const bool change = discreteFxChange (points[(size_t) (i - 1)].state, point.state);
+            const bool nextChange = discreteFxChange (point.state, points[(size_t) (i + 1)].state);
+            if (previousChange || change || nextChange || point.sample - points[(size_t) (kept - 1)].sample >= spacing)
+                points[(size_t) kept++] = point;
+            previousChange = change;
+        }
+        points[(size_t) kept++] = points[(size_t) (originalCount - 1)];
+        automation.count = kept;
+
+        // A long run dominated by switch changes can exceed the fixed capacity even with
+        // no continuous points. Distribute the retained points evenly to keep both ends.
+        if (kept > targetCount)
+        {
+            for (int i = 1; i < targetCount; ++i)
+                points[(size_t) i] = points[(size_t) (i * (kept - 1) / (targetCount - 1))];
+            automation.count = targetCount;
+        }
+    }
+
+    void trimFxPoints (FxAutomation& automation, int64_t length) noexcept
+    {
+        while (automation.count > 0 && automation.points[(size_t) automation.count - 1].sample >= length)
+            --automation.count;
+    }
+}
+
+//==============================================================================
+/** Keeps the record pool full off the message thread, so a blocked message thread (a save,
+    an import) can never starve the footswitch of record buffers. */
+class Engine::PoolThread final : public juce::Thread
+{
+public:
+    explicit PoolThread (Engine& e) : juce::Thread ("LoopMind record pool"), engine (e) {}
+    ~PoolThread() override { stopThread (10000); }
+
+    void run() override
+    {
+        while (! threadShouldExit())
+        {
+            engine.refillPool();
+            wait (100);   // also woken by service()
+        }
+    }
+
+private:
+    Engine& engine;
+};
+
+//==============================================================================
+Engine::Engine (EngineConfig cfg) : config (cfg)
+{
+    maxClipSecondsAtomic.store (cfg.maxClipSeconds);
+    inMap.fill (-1);
+    outMap.fill (-1);
+    for (int i = 0; i < kMaxDeviceChannels; ++i)
+        inMap[(size_t) i] = outMap[(size_t) i] = i;
+    sceneMaster.fill (-1);
+    retiredChains.reserve (64);
+    pendingFree.reserve (2048);
+    pendingUndo.reserve (256);
+    pendingWrap.reserve (256);
+    metronome.prepare (sampleRate);
+    monitorStep = (float) (1.0 / (kMonitorFadeSeconds * sampleRate));
+
+    if (config.asyncPoolRefill)
+    {
+        poolThread = std::make_unique<PoolThread> (*this);
+        poolThread->startThread (juce::Thread::Priority::low);
+    }
+}
+
+Engine::~Engine()
+{
+    poolThread.reset();
+    freeAllFrozen();
+
+    Command c;
+    while (commands.pop (c))
+    {
+        if (c.type == Command::Type::Install || c.type == Command::Type::SwapBuffers
+             || c.type == Command::Type::RegionEdit)
+        {
+            delete c.a;
+            delete c.b;
+        }
+        else if (c.type == Command::Type::UndoInstall)
+        {
+            delete c.a;
+        }
+        else if (c.type == Command::Type::WrapInstall)
+        {
+            delete c.a;
+            delete c.b;
+        }
+    }
+
+    Retired g;
+    while (garbage.pop (g))
+        delete g.buffer;
+    for (auto& r : pendingFree)
+        delete r.buffer;
+    pendingFree.clear();
+
+    for (int i = 0; i < region.count; ++i)
+    {
+        delete region.entries[(size_t) i].heldAudio;
+        delete region.entries[(size_t) i].heldUndo;
+    }
+    region = {};
+
+    for (auto& row : slots)
+        for (auto& s : row)
+        {
+            delete s.audio;
+            delete s.undo;
+            s.audio = s.undo = nullptr;
+        }
+
+    for (auto& p : pool)
+        delete p.exchange (nullptr);
+}
+
+//==============================================================================
+void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numActiveOutputs)
+{
+    sampleRate = sr > 0 ? sr : 48000.0;
+    sampleRateAtomic.store (sampleRate);
+    maxBlock = std::max (1, maxBlockSize);
+    smoothCoeff = (float) (1.0 - std::exp (-1.0 / (0.015 * sampleRate))); // ~15 ms one-pole
+    monitorStep = (float) (1.0 / (kMonitorFadeSeconds * sampleRate));     // ~8 ms linear crossfade
+    metronome.prepare (sampleRate);
+    ticksPerSecond = (double) juce::Time::getHighResolutionTicksPerSecond();
+    load.overloads.store (0);
+    load.peak.store (0.0f);
+
+    // an overdub started by an A-D press, saved until its hold can no longer fire
+    const auto tentativeCapacity = (size_t) std::llround ((kHoldSeconds + 0.15) * sampleRate) + (size_t) maxBlock;
+    tentative = {};
+    tentativeIndex.assign (tentativeCapacity, 0);
+    for (auto* saved : { &tentativeAudio0, &tentativeAudio1, &tentativeUndo0, &tentativeUndo1 })
+        saved->assign (tentativeCapacity, 0.0f);
+
+    std::vector<int> ins, outs;
+    for (int i = 0; i < numActiveInputs; ++i)  ins.push_back (i);
+    for (int i = 0; i < numActiveOutputs; ++i) outs.push_back (i);
+    setChannelMaps (ins, outs);
+
+    // snap smoothers to their targets so a fresh engine starts exactly at unity
+    masterSm.current = masterVolumeTarget.load();
+    feedbackSm.current = feedbackTarget.load();
+    metroSm.current = metronomeLevelTarget.load();
+    metroAccentSm.current = metronomeAccentGain;
+    metroDivisionSm.current = metronomeSubdivisionGain;
+    for (size_t i = 0; i < metroRouteSm.size(); ++i)
+        metroRouteSm[i].current = metronomeRouteGains[i];
+    inputMonitorSm.current = inputMonitorTarget.load();
+    inputPedalSm.current = inputPedalTarget.load();
+    pedalCoeff = (float) (1.0 - std::exp (-1.0 / (0.010 * sampleRate)));   // ~10 ms: click-free swells
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        const auto& tp = tracks[(size_t) t];
+        const auto vol = VolumeLaw::clampTrackGain (tp.volume.load());
+        const auto pan = tp.pan.load();
+        panLSm[(size_t) t].current = vol * std::min (1.0f, 1.0f - pan);
+        panRSm[(size_t) t].current = vol * std::min (1.0f, 1.0f + pan);
+        inputTrimSm[(size_t) t].current = mixerGain (tp.inputTrim.load(), 4.0f);
+        sendSm[(size_t) t].current = mixerGain (tp.sendLevel.load(), 1.0f);
+    }
+    for (size_t i = 0; i < buses.size(); ++i)
+        busGainSm[i].current = mixerFader (buses[i]);
+    for (size_t i = 0; i < outputPairs.size(); ++i)
+        outputGainSm[i].current = mixerFader (outputPairs[i]);
+
+    // monitoring starts at its owners' full level (no fade-in from silence)
+    computeMonitorOwners();
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        monLSm[(size_t) t].current = (monitorMask[(size_t) t] & 1) != 0 ? 1.0f : 0.0f;
+        monRSm[(size_t) t].current = (monitorMask[(size_t) t] & 2) != 0 ? 1.0f : 0.0f;
+    }
+
+    const auto prepareChains = [this] (auto& chains)
+    {
+        for (auto& chain : chains)
+            if (chain.owned != nullptr)
+                chain.owned->prepare (sampleRate, kChunk);
+    };
+    prepareChains (trackChains);
+    for (auto& chains : sceneTrackChains)
+        prepareChains (chains);
+    prepareChains (replayChains);
+    prepareChains (busChains);
+    prepareChains (outputChains);
+    prepareChains (instrumentSlots);
+    prepareChains (trackInserts);
+    prepareChains (replayInserts);
+    prepareChains (busInserts);
+    prepareChains (outputInserts);
+    freeAllFrozen();   // renders are at the old rate (the audio thread is stopped here)
+
+    transportStatus.latencySamples.store (latencySamples);
+}
+
+void Engine::setChannelMaps (const std::vector<int>& activeIn, const std::vector<int>& activeOut)
+{
+    inMap.fill (-1);
+    outMap.fill (-1);
+    for (size_t i = 0; i < activeIn.size(); ++i)
+        if (activeIn[i] >= 0 && activeIn[i] < kMaxDeviceChannels)
+            inMap[(size_t) activeIn[i]] = (int) i;
+    for (size_t i = 0; i < activeOut.size(); ++i)
+        if (activeOut[i] >= 0 && activeOut[i] < kMaxDeviceChannels)
+            outMap[(size_t) activeOut[i]] = (int) i;
+}
+
+//==============================================================================
+bool Engine::post (const Command& c)
+{
+    return commands.push (c);
+}
+
+bool Engine::postMetronomeRoute (int index, MetronomeRoute route)
+{
+    Command c;
+    c.type = Command::Type::SetMetronomeRoute;
+    c.track = index;
+    c.i64 = route.channel;
+    c.channels = route.channels;
+    c.value = route.levelDb;
+    c.flag = route.enabled;
+    return post (c);
+}
+
+bool Engine::postAction (Action a)
+{
+    Command c;
+    c.type = Command::Type::Action;
+    c.i64 = (int64_t) a;
+    return post (c);
+}
+
+void Engine::beginLearn (int entry, bool excludeUsedControls) noexcept
+{
+    learnExclude.store (excludeUsedControls);
+    learnEntry.store (entry);
+}
+
+void Engine::setMaxClipSeconds (double seconds)
+{
+    maxClipSecondsAtomic.store (seconds);
+    if (poolThread != nullptr)
+        poolThread->notify();
+}
+
+int64_t Engine::getMaxClipSamples() const noexcept
+{
+    return (int64_t) (getMaxClipSeconds() * sampleRateAtomic.load());
+}
+
+void Engine::setTrackChain (int track, std::unique_ptr<InputProcessor> chain)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    if (dynamic_cast<MixerFxStack*> (chain.get()) != nullptr)
+        ensureReplayChain (track);
+    setChain (trackChains[(size_t) track], std::move (chain));
+}
+
+void Engine::setSceneTrackChain (int track, int scene, std::unique_ptr<InputProcessor> chain)
+{
+    if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
+        return;
+    if (dynamic_cast<MixerFxStack*> (chain.get()) != nullptr)
+        ensureReplayChain (track);
+    setChain (sceneTrackChains[(size_t) track][(size_t) scene], std::move (chain));
+}
+
+void Engine::ensureReplayChain (int track)
+{
+    auto& replay = replayChains[(size_t) track];
+    if (replay.owned == nullptr)
+        setChain (replay, std::make_unique<MixerFxPlayback>());
+}
+
+void Engine::setBusChain (int bus, std::unique_ptr<InputProcessor> chain)
+{
+    if (isMixerBus (bus))
+        setChain (busChains[(size_t) bus], std::move (chain));
+}
+
+void Engine::setOutputChain (int pair, std::unique_ptr<InputProcessor> chain)
+{
+    if (pair >= 0 && pair < kMixerOutputCount)
+        setChain (outputChains[(size_t) pair], std::move (chain));
+}
+
+void Engine::setChain (ChainSlot& slot, std::unique_ptr<InputProcessor> chain)
+{
+    if (chain != nullptr)
+        chain->prepare (sampleRateAtomic.load(), kChunk);
+
+    if (slot.owned != nullptr)
+        retiredChains.push_back ({ nullptr, 0 });
+    slot.current.exchange (chain.get());
+    if (slot.owned != nullptr)
+        retiredChains.back() = { std::move (slot.owned), transportStatus.blocksProcessed.load() + 2 };
+    slot.owned = std::move (chain);
+}
+
+void Engine::setTrackInstrument (int track, std::unique_ptr<Instrument> instrument)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    setChain (instrumentSlots[(size_t) track], std::move (instrument));
+}
+
+Instrument* Engine::getTrackInstrument (int track) const noexcept
+{
+    return track >= 0 && track < kMaxTracks
+               ? static_cast<Instrument*> (instrumentSlots[(size_t) track].current.load()) : nullptr;
+}
+
+void Engine::setTrackMidiInput (int track, uint32_t device) noexcept
+{
+    if (track >= 0 && track < kMaxTracks)
+        trackMidiInputs[(size_t) track].store (device);
+}
+
+uint32_t Engine::getTrackMidiInput (int track) const noexcept
+{
+    return track >= 0 && track < kMaxTracks ? trackMidiInputs[(size_t) track].load() : 0u;
+}
+
+void Engine::setTrackInserts (int track, std::unique_ptr<FxInserts> live, std::unique_ptr<FxInserts> replay)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    if (replay != nullptr)
+        ensureReplayChain (track);   // loop playback runs the inserts inside the replay rack
+    setChain (trackInserts[(size_t) track], std::move (live));
+    setChain (replayInserts[(size_t) track], std::move (replay));
+}
+
+void Engine::setBusInserts (int bus, std::unique_ptr<FxInserts> inserts)
+{
+    if (isMixerBus (bus))
+        setChain (busInserts[(size_t) bus], std::move (inserts));
+}
+
+void Engine::setOutputInserts (int pair, std::unique_ptr<FxInserts> inserts)
+{
+    if (pair >= 0 && pair < kMixerOutputCount)
+        setChain (outputInserts[(size_t) pair], std::move (inserts));
+}
+
+FxInserts* Engine::getTrackInserts (int track) const noexcept
+{
+    return track >= 0 && track < kMaxTracks ? static_cast<FxInserts*> (trackInserts[(size_t) track].current.load()) : nullptr;
+}
+
+FxInserts* Engine::getReplayInserts (int track) const noexcept
+{
+    return track >= 0 && track < kMaxTracks ? static_cast<FxInserts*> (replayInserts[(size_t) track].current.load()) : nullptr;
+}
+
+FxInserts* Engine::getBusInserts (int bus) const noexcept
+{
+    return isMixerBus (bus) ? static_cast<FxInserts*> (busInserts[(size_t) bus].current.load()) : nullptr;
+}
+
+FxInserts* Engine::getOutputInserts (int pair) const noexcept
+{
+    return pair >= 0 && pair < kMixerOutputCount ? static_cast<FxInserts*> (outputInserts[(size_t) pair].current.load()) : nullptr;
+}
+
+void Engine::runFx (InputProcessor* chain, FxInserts* inserts, float* const* channels, int numChannels, int numSamples) noexcept
+{
+    if (chain != nullptr)
+        chain->processWithInserts (channels, numChannels, numSamples, inserts);
+    else if (inserts != nullptr)
+        inserts->process (channels, numChannels, numSamples);
+}
+
+int64_t Engine::recordLatencyFor (int track) const noexcept
+{
+    if (track < 0 || track >= kMaxTracks)
+        return latencySamples;
+    // An instrument is rendered right here: what the player heard while playing it was only
+    // delayed by the output (and the instrument's own latency, a plugin's), not by the input.
+    int64_t lat = latencySamples;
+    if (const auto* instrument = liveInstrument (track))
+        lat = std::max<int64_t> (0, latency.outputSamples) + std::max (0, instrument->latencySamples());
+    // Loop playback runs through the replay plugins: a dry take written that much earlier
+    // comes out of them exactly where it was played.
+    if (tracks[(size_t) track].replayFx.load (std::memory_order_relaxed))
+        if (const auto* replay = activeInserts (replayInserts[(size_t) track]))
+            lat += std::max (0, replay->latencySamples());
+    return lat;
+}
+
+int Engine::trackOfSlot (const Slot& c) const noexcept
+{
+    const auto index = &c - &slots[0][0];
+    return index >= 0 && index < (std::ptrdiff_t) (kMaxTracks * kMaxScenes) ? (int) (index / kMaxScenes) : -1;
+}
+
+int Engine::KeysHost::numTracks() const noexcept { return e.numTracks; }
+int Engine::KeysHost::selectedTrack() const noexcept { return e.selTrack; }
+Instrument* Engine::KeysHost::instrument (int track) const noexcept
+{
+    return track >= 0 && track < kMaxTracks ? e.liveInstrument (track) : nullptr;
+}
+uint32_t Engine::KeysHost::trackMidiInput (int track) const noexcept
+{
+    return track >= 0 && track < kMaxTracks ? e.trackMidiInputs[(size_t) track].load (std::memory_order_relaxed) : 0u;
+}
+float Engine::KeysHost::getValue (KeyTarget target, int param) const noexcept
+{
+    const auto trackVolume = [this] (int t)
+    {
+        return t >= 0 && t < kMaxTracks ? (float) VolumeLaw::gainToFader (e.tracks[(size_t) t].volume.load (std::memory_order_relaxed)) : 0.0f;
+    };
+    switch (target)
+    {
+        case KeyTarget::TrackVolume:         return trackVolume (param);
+        case KeyTarget::SelectedTrackVolume: return trackVolume (e.selTrack);
+        case KeyTarget::MasterVolume:        return (float) VolumeLaw::gainToFader (e.masterVolumeTarget.load (std::memory_order_relaxed));
+        case KeyTarget::InputMonitor:        return e.inputMonitorTarget.load (std::memory_order_relaxed);
+        case KeyTarget::SelectedTrackPan:    return 0.5f * (e.tracks[(size_t) e.selTrack].pan.load (std::memory_order_relaxed) + 1.0f);
+        default:                             return 0.0f;
+    }
+}
+void Engine::KeysHost::setValue (KeyTarget target, int param, float v) noexcept
+{
+    v = std::clamp (v, 0.0f, 1.0f);
+    switch (target)
+    {
+        case KeyTarget::TrackVolume:
+            if (param >= 0 && param < e.numTracks)
+                e.tracks[(size_t) param].volume.store (VolumeLaw::faderToGain (v), std::memory_order_relaxed);
+            break;
+        case KeyTarget::SelectedTrackVolume:
+            e.tracks[(size_t) e.selTrack].volume.store (VolumeLaw::faderToGain (v), std::memory_order_relaxed);
+            break;
+        case KeyTarget::MasterVolume: e.masterVolumeTarget.store (VolumeLaw::faderToGain (v), std::memory_order_relaxed); break;
+        case KeyTarget::InputMonitor: e.inputMonitorTarget.store (v, std::memory_order_relaxed); break;
+        case KeyTarget::SelectedTrackPan: e.tracks[(size_t) e.selTrack].pan.store (v * 2.0f - 1.0f, std::memory_order_relaxed); break;
+        default: break;
+    }
+}
+void Engine::KeysHost::action (Action a) noexcept
+{
+    if (a < Action::Count)
+        e.doAction (a);
+}
+void Engine::KeysHost::boardMidi (const uint8_t* data, int size) noexcept
+{
+    // only what the player learned (or is learning) - never the built-in FBV profile
+    MidiBinding control;
+    int value = 0;
+    if (! MidiBinding::identify (data, size, control, value))
+        return;
+    if (e.learnEntry.load() >= 0 || e.mapping().isControlUsed (control, -1))
+        e.handleMidi (data, size);
+}
+
+InputProcessor* Engine::getTrackChain (int track) const noexcept
+{
+    return track >= 0 && track < kMaxTracks ? trackChains[(size_t) track].current.load() : nullptr;
+}
+
+InputProcessor* Engine::getSceneTrackChain (int track, int scene) const noexcept
+{
+    if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
+        return nullptr;
+    return sceneTrackChains[(size_t) track][(size_t) scene].current.load();
+}
+
+InputProcessor* Engine::getBusChain (int bus) const noexcept
+{
+    return isMixerBus (bus) ? busChains[(size_t) bus].current.load() : nullptr;
+}
+
+InputProcessor* Engine::getOutputChain (int pair) const noexcept
+{
+    return pair >= 0 && pair < kMixerOutputCount ? outputChains[(size_t) pair].current.load() : nullptr;
+}
+
+int Engine::getBusOutputBus (int bus) const noexcept
+{
+    return isMixerBus (bus) ? busDestination (busRoutes.load (std::memory_order_relaxed), bus) : kMixerHardware;
+}
+
+bool Engine::setBusOutputBus (int bus, int destination) noexcept
+{
+    if (! isMixerBus (bus) || (destination != kMixerHardware && ! isMixerBus (destination)))
+        return false;
+
+    constexpr auto relaxed = std::memory_order_relaxed;
+    const auto shift = 4u * (unsigned) bus;
+    auto routes = busRoutes.load (relaxed);
+    do
+    {
+        for (int next = destination; next != kMixerHardware; next = busDestination (routes, next))
+            if (next == bus)
+                return false;
+        const auto updated = (routes & ~(0x0fu << shift)) | ((uint32_t) (destination + 1) << shift);
+        if (busRoutes.compare_exchange_weak (routes, updated, std::memory_order_release, relaxed))
+            return true;
+    }
+    while (true);
+}
+
+//==============================================================================
+int Engine::getPoolTarget() const noexcept
+{
+    if (config.recordPoolBuffers > 0)
+        return std::clamp (config.recordPoolBuffers, 2, kPoolMax);
+    // two buffers (audio + undo) per track so every track can start a recording at the
+    // same time, plus one spare recording
+    return std::clamp (2 * transportStatus.numTracks.load() + 2, 4, kPoolMax);
+}
+
+int Engine::countReadyPoolBuffers() const noexcept
+{
+    int n = 0;
+    for (auto& p : pool)
+        if (p.load() != nullptr)
+            ++n;
+    return n;
+}
+
+void Engine::refillPool()
+{
+    // message thread or pool thread; both may run this concurrently (CAS keeps it safe)
+    const auto capacity = getMaxClipSamples();
+    if (capacity <= 0)
+        return;
+
+    const int want = getPoolTarget();
+    bool failed = false;
+    for (int i = 0; i < kPoolMax; ++i)
+    {
+        auto& entry = pool[(size_t) i];
+        auto* current = entry.load();
+
+        if (current != nullptr && (current->capacity != capacity || i >= want))
+        {
+            // wrong size (max length or rate changed) or surplus: replace / drop it
+            if (entry.compare_exchange_strong (current, nullptr))
+                delete current;
+            current = nullptr;
+        }
+
+        if (current == nullptr && i < want && ! failed)
+        {
+            ClipBuffer* fresh = nullptr;
+            try
+            {
+                fresh = new ClipBuffer (2, capacity);
+            }
+            catch (const std::bad_alloc&)
+            {
+                failed = true;
+                continue;
+            }
+
+            ClipBuffer* expected = nullptr;
+            if (! entry.compare_exchange_strong (expected, fresh))
+                delete fresh;
+        }
+    }
+    poolAllocFailed.store (failed);
+}
+
+//==============================================================================
+void Engine::serviceRetired()
+{
+    // A buffer retired during block k may still be named by SlotStatus until block k has
+    // published. Free it only once blocksProcessed has moved past k (or audio is stopped,
+    // in which case the retiring block has completed and published).
+    Retired r;
+    while (garbage.pop (r))
+        pendingFree.push_back (r);
+
+    const auto done = transportStatus.blocksProcessed.load (std::memory_order_acquire);
+    const auto live = audioRunning.load();
+    for (auto it = pendingFree.begin(); it != pendingFree.end();)
+    {
+        if (! live || (int32_t) (done - it->block) >= 1)
+        {
+            delete it->buffer;
+            it = pendingFree.erase (it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+
+    // retired FX chains: free once the audio thread has started a block after the swap
+    for (auto it = retiredChains.begin(); it != retiredChains.end();)
+    {
+        if (! live || (int32_t) (done - it->afterBlock) >= 0)
+            it = retiredChains.erase (it);
+        else
+            ++it;
+    }
+}
+
+void Engine::serviceUndo()
+{
+    UndoRequest req;
+    while (undoRequests.pop (req))
+        pendingUndo.push_back (req);
+
+    for (auto it = pendingUndo.begin(); it != pendingUndo.end();)
+    {
+        const auto& st = slotStatus (it->track, it->scene);
+        if (st.audio.load() != it->audio || st.undo.load() != it->undo || ! st.undoPending.load())
+        {
+            it = pendingUndo.erase (it);   // slot changed meanwhile (cleared, replaced...)
+            continue;
+        }
+        if (st.capturing.load())
+        {
+            ++it;                          // a latency tail is still being written: next tick
+            continue;
+        }
+
+        const auto gen = st.gen.load (std::memory_order_acquire);
+        const auto len = it->length;
+        const auto ch = it->channels;
+        if (len <= 0 || len > it->audio->capacity || len > it->undo->capacity
+             || ch > it->audio->numChannels || ch > it->undo->numChannels)
+        {
+            it = pendingUndo.erase (it);
+            continue;
+        }
+
+        // the other version of the clip: current audio with the layer's region taken from
+        // the undo buffer. The current audio buffer becomes the new undo buffer, so the
+        // audio thread only swaps pointers.
+        ClipBuffer* na = nullptr;
+        try { na = new ClipBuffer (ch, len); }
+        catch (const std::bad_alloc&) { ++it; continue; }
+        copyFxPoints (na->fxAutomation, it->audio->fxAutomation, len);
+        na->legacyPrintedFx = it->audio->legacyPrintedFx;
+
+        const auto start = std::clamp<int64_t> (it->start, 0, len - 1);
+        const auto written = std::clamp<int64_t> (it->written, 0, len);
+        const auto first = std::min (written, len - start);
+        const auto second = written - first;
+        for (int c = 0; c < ch; ++c)
+        {
+            auto* dst = na->channel (c);
+            const auto* a = it->audio->channel (c);
+            const auto* u = it->undo->channel (c);
+            std::memcpy (dst, a, sizeof (float) * (size_t) len);
+            std::memcpy (dst + start, u + start, sizeof (float) * (size_t) first);
+            std::memcpy (dst, u, sizeof (float) * (size_t) second);
+        }
+
+        Command cmd;
+        cmd.type = Command::Type::UndoInstall;
+        cmd.track = it->track;
+        cmd.scene = it->scene;
+        cmd.a = na;
+        cmd.expected = it->audio;
+        cmd.gen = gen;
+        if (post (cmd))
+        {
+            it = pendingUndo.erase (it);
+        }
+        else
+        {
+            delete na;
+            ++it;
+        }
+    }
+}
+
+void Engine::serviceWrap()
+{
+    WrapRequest req;
+    while (wrapRequests.pop (req))
+        pendingWrap.push_back (req);
+
+    for (auto it = pendingWrap.begin(); it != pendingWrap.end();)
+    {
+        const auto& st = slotStatus (it->track, it->scene);
+        if (st.audio.load() != it->audio || st.undo.load() != it->undo || ! st.wrapPending.load())
+        {
+            it = pendingWrap.erase (it);   // slot changed meanwhile (cleared, replaced...)
+            continue;
+        }
+        if (st.capturing.load())
+        {
+            ++it;                          // the overshoot's latency tail is still arriving
+            continue;
+        }
+
+        const auto gen = st.gen.load (std::memory_order_acquire);
+        const auto len = it->length;
+        const auto ch = it->channels;
+        const auto over = it->over;
+        if (len <= 0 || over <= 0 || len + over > it->audio->capacity || ch > it->audio->numChannels)
+        {
+            it = pendingWrap.erase (it);
+            continue;
+        }
+
+        // new exact-length buffers with the overshoot folded in; the audio thread only swaps
+        // pointers. The undo copy gets the same fold, so an overdub made meanwhile undoes cleanly.
+        ClipBuffer* na = nullptr;
+        ClipBuffer* nu = nullptr;
+        try
+        {
+            na = new ClipBuffer (ch, len);
+            nu = new ClipBuffer (ch, len);
+        }
+        catch (const std::bad_alloc&)
+        {
+            delete na;
+            ++it;
+            continue;
+        }
+        copyFxPoints (na->fxAutomation, it->audio->fxAutomation, len);
+        na->legacyPrintedFx = it->audio->legacyPrintedFx;
+        const auto* u = it->undo;
+        if (u != nullptr)
+        {
+            copyFxPoints (nu->fxAutomation, u->fxAutomation, len);
+            nu->legacyPrintedFx = u->legacyPrintedFx;
+        }
+
+        const auto seamFade = std::max<int64_t> (1, (int64_t) std::llround (kWrapSeamFadeSeconds * sampleRate));
+        const auto tailFade = std::max<int64_t> (1, (int64_t) std::llround (kTailFadeSeconds * sampleRate));
+        const auto boundaryFade = std::max<int64_t> (1, (int64_t) std::llround (kWrapBoundaryFadeSeconds * sampleRate));
+        for (int c = 0; c < ch; ++c)
+        {
+            const auto* a = it->audio->channel (c);
+            std::memcpy (na->channel (c), a, sizeof (float) * (size_t) len);
+            foldOvershoot (na->channel (c), a + len, len, over, it->seam, seamFade, tailFade, boundaryFade);
+            if (u != nullptr && u->capacity >= len && c < u->numChannels)
+            {
+                std::memcpy (nu->channel (c), u->channel (c), sizeof (float) * (size_t) len);
+                foldOvershoot (nu->channel (c), a + len, len, over, it->seam, seamFade, tailFade, boundaryFade);
+            }
+        }
+
+        Command cmd;
+        cmd.type = Command::Type::WrapInstall;
+        cmd.track = it->track;
+        cmd.scene = it->scene;
+        cmd.a = na;
+        cmd.b = nu;
+        cmd.expected = it->audio;
+        cmd.gen = gen;
+        if (post (cmd))
+        {
+            it = pendingWrap.erase (it);
+        }
+        else
+        {
+            delete na;
+            delete nu;
+            ++it;
+        }
+    }
+}
+
+void Engine::serviceCompaction()
+{
+    // shrink one finished clip per call to its exact length
+    const auto blocks = transportStatus.blocksProcessed.load();
+    if (blocks == lastCompactBlock)
+        return;
+
+    const auto nt = transportStatus.numTracks.load();
+    const auto ns = transportStatus.numScenes.load();
+    for (int t = 0; t < nt; ++t)
+    {
+        for (int s = 0; s < ns; ++s)
+        {
+            const auto& st = slotStatus (t, s);
+            const auto state = st.getState();
+            if (state != ClipState::Playing && state != ClipState::Stopped)
+                continue;
+            if (st.capturing.load() || st.undoPending.load() || st.wrapPending.load())
+                continue;
+
+            const auto gen = st.gen.load (std::memory_order_acquire);
+            auto* a = st.audio.load();
+            auto* u = st.undo.load();
+            const auto len = st.length.load();
+            const auto ch = st.channels.load();
+            if (a == nullptr || len <= 0 || len > a->capacity || ch > a->numChannels)
+                continue;
+            if (a->capacity <= len + len / 8 + 4800 && a->numChannels == ch)
+                continue;
+            if (compactRequested[(size_t) t][(size_t) s] == a)
+                continue;
+
+            auto* na = new ClipBuffer (ch, len);
+            auto* nu = new ClipBuffer (ch, len);
+            copyFxPoints (na->fxAutomation, a->fxAutomation, len);
+            nu->fxAutomation = na->fxAutomation;
+            na->legacyPrintedFx = nu->legacyPrintedFx = a->legacyPrintedFx;
+            for (int c = 0; c < ch; ++c)
+            {
+                std::memcpy (na->channel (c), a->channel (c), sizeof (float) * (size_t) len);
+                if (u != nullptr && u->capacity >= len && c < u->numChannels)
+                    std::memcpy (nu->channel (c), u->channel (c), sizeof (float) * (size_t) len);
+            }
+
+            Command cmd;
+            cmd.type = Command::Type::SwapBuffers;
+            cmd.track = t;
+            cmd.scene = s;
+            cmd.a = na;
+            cmd.b = nu;
+            cmd.expected = a;
+            cmd.gen = gen;
+            cmd.i64 = len;
+            cmd.flag = true;
+            if (post (cmd))
+            {
+                compactRequested[(size_t) t][(size_t) s] = a;
+                lastCompactBlock = blocks;
+            }
+            else
+            {
+                delete na;
+                delete nu;
+            }
+            return;
+        }
+    }
+}
+
+void Engine::service()
+{
+    // free first: every status read below then sees only buffers that stay alive until the
+    // next service() call
+    serviceRetired();
+    serviceUndo();
+    serviceWrap();
+
+    if (poolThread != nullptr)
+        poolThread->notify();
+    else
+        refillPool();
+
+    serviceCompaction();
+    serviceFreeze();
+}
+
+//==============================================================================
+bool Engine::readClip (int t, int s, ClipSnapshot& out) const noexcept
+{
+    if (t < 0 || t >= kMaxTracks || s < 0 || s >= kMaxScenes)
+        return false;
+
+    const auto& st = slotStatus (t, s);
+    for (int attempt = 0; attempt < 8; ++attempt)
+    {
+        const auto g1 = st.gen.load (std::memory_order_acquire);
+        out.audio = st.audio.load (std::memory_order_acquire);
+        out.length = st.length.load();
+        out.exactLength = st.exactLength.load();
+        out.channels = st.channels.load();
+        out.layerCount = st.layerCount.load();
+        out.state = st.getState();
+        const auto g2 = st.gen.load (std::memory_order_acquire);
+        out.gen = g2;
+        if (g1 == g2)
+            break;
+    }
+
+    if (out.exactLength <= 0.0)
+        out.exactLength = (double) out.length;
+    return out.audio != nullptr && out.length > 0 && out.length <= out.audio->capacity
+            && out.channels >= 1 && out.channels <= out.audio->numChannels;
+}
+
+bool Engine::installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
+                          double exactLength, int layerCount, const FxAutomation* automation, bool legacyPrintedFx)
+{
+    if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes || length <= 0 || numChannels <= 0)
+        return false;
+
+    const auto ch = std::clamp (numChannels, 1, 2);
+    ClipBuffer* a = nullptr;
+    ClipBuffer* u = nullptr;
+    try
+    {
+        a = new ClipBuffer (ch, length);
+        u = new ClipBuffer (ch, length);
+        a->legacyPrintedFx = u->legacyPrintedFx = legacyPrintedFx;
+        if (automation != nullptr)
+        {
+            copyFxPoints (a->fxAutomation, *automation, length);
+            if (a->fxAutomation.count > 0)
+                ensureReplayChain (track);
+            u->fxAutomation = a->fxAutomation;
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        delete a;
+        delete u;
+        return false;
+    }
+    for (int c = 0; c < ch; ++c)
+        std::memcpy (a->channel (c), data[std::min (c, numChannels - 1)], sizeof (float) * (size_t) length);
+
+    Command cmd;
+    cmd.type = Command::Type::Install;
+    cmd.track = track;
+    cmd.scene = scene;
+    cmd.a = a;
+    cmd.b = u;
+    cmd.i64 = length;
+    cmd.value = exactLength > 0.0 && std::abs (exactLength - (double) length) < 1.0 ? exactLength : 0.0;
+    cmd.channels = ch;
+    cmd.layerCount = layerCount;
+    if (! post (cmd))
+    {
+        delete a;
+        delete u;
+        return false;
+    }
+    return true;
+}
+
+bool Engine::copyClip (int st, int ss, int dt, int ds)
+{
+    if (st == dt && ss == ds)
+        return false;
+
+    ClipSnapshot snap;
+    if (! readClip (st, ss, snap))
+        return false;
+    // never copy a clip that is being written (an overdub layer would be torn)
+    if (snap.state != ClipState::Playing && snap.state != ClipState::Stopped)
+        return false;
+    if (slotStatus (st, ss).capturing.load())
+        return false;
+
+    auto* a = snap.audio;
+    const float* ptrs[2] = { a->channel (0), a->channel (std::min (1, a->numChannels - 1)) };
+    return installClip (dt, ds, ptrs, snap.channels, snap.length, snap.exactLength, snap.layerCount,
+                        &snap.audio->fxAutomation, snap.audio->legacyPrintedFx);
+}
+
+bool Engine::moveClip (int st, int ss, int dt, int ds)
+{
+    if (! copyClip (st, ss, dt, ds))
+        return false;
+
+    Command c;
+    c.type = Command::Type::Clear;
+    c.track = st;
+    c.scene = ss;
+    return post (c);
+}
+
+int Engine::duplicateClip (int track, int scene)
+{
+    const auto ns = transport().numScenes.load();
+    for (int s = scene + 1; s < ns; ++s)
+        if (slotStatus (track, s).getState() == ClipState::Empty)
+            return copyClip (track, scene, track, s) ? s : -1;
+    return -1;
+}
+
+bool Engine::doubleClipLength (int track, int scene)
+{
+    ClipSnapshot snap;
+    if (! readClip (track, scene, snap))
+        return false;
+    if (snap.state != ClipState::Playing && snap.state != ClipState::Stopped)
+        return false;
+
+    const auto len = snap.length;
+    const auto exact2 = 2.0 * snap.exactLength;
+    const auto newLen = std::max<int64_t> (1, (int64_t) std::llround (exact2));
+    const auto second = std::max<int64_t> (0, (int64_t) std::llround (snap.exactLength));  // start of the 2nd pass
+    auto* na = new ClipBuffer (snap.channels, newLen);
+    auto* nu = new ClipBuffer (snap.channels, newLen);
+    auto& automation = na->fxAutomation;
+    copyFxPoints (automation, snap.audio->fxAutomation, std::min (len, newLen));
+    if (automation.count > kMaxFxAutomationPoints / 2)
+        thinFxPoints (automation, std::max<int64_t> (1, len / (kMaxFxAutomationPoints / 2)),
+                      kMaxFxAutomationPoints / 2);
+    const auto originalPoints = automation.count;
+    for (int i = 0; i < originalPoints; ++i)
+    {
+        const auto& point = automation.points[(size_t) i];
+        if (point.sample < newLen - second)
+            appendFxPoint (automation, point.sample + second, point.state);
+    }
+    nu->fxAutomation = na->fxAutomation;
+    na->legacyPrintedFx = nu->legacyPrintedFx = snap.audio->legacyPrintedFx;
+    for (int c = 0; c < snap.channels; ++c)
+    {
+        const auto* src = snap.audio->channel (c);
+        auto* dst = na->channel (c);
+        std::memcpy (dst, src, sizeof (float) * (size_t) std::min (len, newLen));
+        if (second < newLen)
+            std::memcpy (dst + second, src, sizeof (float) * (size_t) std::min (len, newLen - second));
+    }
+
+    Command cmd;
+    cmd.type = Command::Type::SwapBuffers;
+    cmd.track = track;
+    cmd.scene = scene;
+    cmd.a = na;
+    cmd.b = nu;
+    cmd.expected = snap.audio;
+    cmd.gen = snap.gen;
+    cmd.i64 = newLen;
+    cmd.value = exact2;
+    cmd.flag = false;
+    if (! post (cmd))
+    {
+        delete na;
+        delete nu;
+        return false;
+    }
+    return true;
+}
+
+//==============================================================================
+// Audio thread
+//==============================================================================
+TempoGrid Engine::grid() const noexcept
+{
+    TempoGrid g;
+    g.sampleRate = sampleRate;
+    g.bpm = bpm;
+    g.numerator = numerator;
+    g.denominator = denominator;
+    g.origin = origin;
+    return g;
+}
+
+double Engine::snapUnit() const noexcept
+{
+    if (mode == LoopMode::Tempo)
+        return grid().barLength();
+    return masterLength > 0 ? (double) masterLength : 0.0;
+}
+
+int64_t Engine::quantizedStart (int64_t earliest) const noexcept
+{
+    // Free mode never waits for a grid: recordings start on the press and are phase-locked
+    // to their scene's loop instead (startRecord / requestEndRecord).
+    if (quantize == Quantize::Off || mode == LoopMode::Free)
+        return earliest;
+
+    const auto g = grid();
+    const double bar = g.barLength();
+
+    double unit = bar;
+    switch (quantize)
+    {
+        case Quantize::Beat: unit = bar / (double) std::max (1, numerator); break;
+        case Quantize::Bar:  unit = bar; break;
+        case Quantize::Loop: unit = masterLength > 0 ? (double) masterLength : bar; break;
+        case Quantize::Off:  return earliest;
+    }
+    return g.ceilToGrid (earliest, unit);
+}
+
+double Engine::gridPhase (int64_t p) const noexcept
+{
+    // Exact (fractional) grid position of a loop start that was quantized to the grid, so
+    // tempo-mode loops repeat on the same llround grid as the metronome and ceilToGrid.
+    if (mode != LoopMode::Tempo)
+        return (double) p;
+    const auto beat = grid().beatLength();
+    if (beat <= 0.0)
+        return (double) p;
+    const auto k = std::round ((double) (p - origin) / beat);
+    const auto exact = (double) origin + k * beat;
+    return std::abs (exact - (double) p) <= 0.5 ? exact : (double) p;
+}
+
+void Engine::closeCaptureWindows() noexcept
+{
+    for (auto& row : slots)
+        for (auto& c : row)
+        {
+            c.recStart = c.recEnd = 0;
+            c.dubStart = c.dubEnd = 0;
+        }
+}
+
+int64_t Engine::ensureRunning (bool forRecord) noexcept
+{
+    if (stopping)
+        finishStop();   // a start during the Stop All tail: end the old timeline now
+
+    if (running)
+        return pos;
+
+    running = true;
+    pos = 0;
+    origin = 0;
+    sceneOrigin.fill (0);    // every scene's loop restarts with the new timeline
+    metronome.reset();
+    closeCaptureWindows();   // windows from an earlier run are on the old timeline
+
+    if (forRecord && countInBars > 0 && mode == LoopMode::Tempo)
+    {
+        countInEnd = (int64_t) std::llround ((double) countInBars * grid().barLength());
+        return countInEnd;
+    }
+
+    countInEnd = 0;
+    return 0;
+}
+
+bool Engine::anyClips() const noexcept
+{
+    for (int t = 0; t < kMaxTracks; ++t)
+        for (int s = 0; s < kMaxScenes; ++s)
+        {
+            const auto st = slots[(size_t) t][(size_t) s].state;
+            if (st != ClipState::Empty && st != ClipState::ArmedRecord)
+                return true;
+        }
+    return false;
+}
+
+void Engine::retire (ClipBuffer* b) noexcept
+{
+    // stamped with the block that retires it: freed once that block has published
+    if (b != nullptr)
+        garbage.push ({ b, transportStatus.blocksProcessed.load (std::memory_order_relaxed) });
+        // if this ever fails the buffer leaks rather than freeing on the audio thread
+}
+
+bool Engine::takeFromPool (ClipBuffer*& a, ClipBuffer*& b) noexcept
+{
+    ClipBuffer* got[2] = { nullptr, nullptr };
+    int n = 0;
+    for (auto& entry : pool)
+    {
+        if (n == 2)
+            break;
+        if (auto* p = entry.exchange (nullptr))
+            got[n++] = p;
+    }
+
+    if (n < 2)
+    {
+        for (int i = 0; i < n; ++i)
+            for (auto& entry : pool)
+            {
+                ClipBuffer* expected = nullptr;
+                if (entry.compare_exchange_strong (expected, got[i]))
+                    break;
+            }
+        return false;
+    }
+
+    a = got[0];
+    b = got[1];
+    return true;
+}
+
+int64_t Engine::retryRecordAt() const noexcept
+{
+    // armed without buffers: try again at the next quantize point (never sooner than one
+    // chunk, so the block is not split into single samples)
+    const auto q = quantizedStart (pos + 1);
+    return std::max<int64_t> (q, pos + kChunk);
+}
+
+void Engine::setTempo (double requested) noexcept
+{
+    if (! (requested > 0.0))
+        return;
+
+    if (mode == LoopMode::Free && masterLength > 0)
+    {
+        // Free mode: the master loop defines the timeline. Pick the tempo closest to the
+        // request that divides the master into whole bars, so the bar grid, the click and
+        // every loop stay locked together.
+        auto g = grid();
+        g.bpm = requested;
+        const auto bars = std::max<int64_t> (1, (int64_t) std::llround ((double) masterLength / g.barLength()));
+        bpm = TempoGrid::bpmForLength (sampleRate, masterLength, (int) std::min<int64_t> (bars, 4096),
+                                       numerator, denominator);
+    }
+    else
+    {
+        bpm = requested;
+    }
+    if (mode == LoopMode::Free && sceneLen[(size_t) activeScene] > 0)
+        sceneTempo[(size_t) activeScene] = bpm;
+}
+
+//==============================================================================
+// Free mode: every scene has its own loop length L (see docs/DESIGN.md, "Scene loops")
+double Engine::snapUnitFor (int s) const noexcept
+{
+    if (mode == LoopMode::Tempo)
+        return grid().barLength();
+    return (double) sceneLen[(size_t) s];
+}
+
+bool Engine::sceneHasClips (int s) const noexcept
+{
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        const auto st = slots[(size_t) t][(size_t) s].state;
+        if (st != ClipState::Empty && st != ClipState::ArmedRecord)
+            return true;
+    }
+    return false;
+}
+
+bool Engine::sceneRunning (int s, bool includeClick) const noexcept
+{
+    if (! running || stopping)
+        return false;
+    for (int t = 0; t < numTracks; ++t)
+    {
+        const auto st = slots[(size_t) t][(size_t) s].state;
+        if (st == ClipState::Playing || st == ClipState::Overdubbing || st == ClipState::Recording)
+            return true;
+    }
+    return includeClick && s == activeScene && metronomeOn;
+}
+
+int64_t Engine::sceneBoundaryAtOrBefore (int s, int64_t p) const noexcept
+{
+    const auto len = sceneLen[(size_t) s];
+    if (len <= 0)
+        return p;
+    const auto d = p - sceneOrigin[(size_t) s];
+    auto k = d / len;
+    if (d < 0 && k * len != d)
+        --k;   // floor division
+    return sceneOrigin[(size_t) s] + k * len;
+}
+
+void Engine::activateScene (int s) noexcept
+{
+    activeScene = s;
+    if (mode != LoopMode::Free)
+        return;
+    const auto len = sceneLen[(size_t) s];
+    masterLength = len;
+    if (len <= 0)
+        return;
+    origin = sceneOrigin[(size_t) s];
+    const auto wanted = sceneTempo[(size_t) s] > 0.0 ? sceneTempo[(size_t) s]
+                                                     : TempoGrid::bpmForLength (sampleRate, len,
+                                                           TempoGrid::autoBarsForLength (sampleRate, len, numerator, denominator),
+                                                           numerator, denominator);
+    setTempo (wanted);   // whole bars of L at the current time signature
+}
+
+void Engine::setSceneFromClip (int s, const Slot& c) noexcept
+{
+    const auto bars = freeBars > 0 ? freeBars
+                                   : TempoGrid::autoBarsForLength (sampleRate, c.length, numerator, denominator);
+    sceneLen[(size_t) s] = c.length;
+    sceneOrigin[(size_t) s] = c.anchor;
+    sceneTempo[(size_t) s] = TempoGrid::bpmForLength (sampleRate, c.length, bars, numerator, denominator);
+    for (int t = 0; t < kMaxTracks; ++t)
+        if (&slot (t, s) == &c)
+            sceneMaster[(size_t) s] = t;   // the loop-region editor lets only this clip trim L
+    activateScene (s);
+}
+
+void Engine::setSceneLoop (int s, int64_t len, double tempo) noexcept
+{
+    sceneLen[(size_t) s] = std::max<int64_t> (0, len);
+    sceneTempo[(size_t) s] = len > 0 ? std::max (0.0, tempo) : 0.0;
+    if (s == activeScene)
+        activateScene (s);
+}
+
+void Engine::setMasterFromClip (const Slot& c) noexcept
+{
+    masterLength = c.length;
+    if (mode == LoopMode::Free)
+    {
+        const auto bars = freeBars > 0 ? freeBars
+                                       : TempoGrid::autoBarsForLength (sampleRate, c.length, numerator, denominator);
+        bpm = TempoGrid::bpmForLength (sampleRate, c.length, bars, numerator, denominator);
+        origin = c.anchor;
+    }
+}
+
+//==============================================================================
+void Engine::initCursor (const Slot& c, int64_t p, LoopCursor& cur) noexcept
+{
+    auto k = std::floor (((double) p - c.phase) / c.exactLen);
+    auto start = (int64_t) std::llround (c.phase + k * c.exactLen);
+    if (start > p)
+    {
+        k -= 1.0;
+        start = (int64_t) std::llround (c.phase + k * c.exactLen);
+    }
+    auto next = (int64_t) std::llround (c.phase + (k + 1.0) * c.exactLen);
+    if (next <= p)
+    {
+        k += 1.0;
+        start = next;
+        next = (int64_t) std::llround (c.phase + (k + 1.0) * c.exactLen);
+    }
+    cur.k = k;
+    cur.start = start;
+    cur.next = next;
+}
+
+int64_t Engine::cursorIndex (const Slot& c, LoopCursor& cur, int64_t p) noexcept
+{
+    while (p >= cur.next)
+    {
+        cur.k += 1.0;
+        cur.start = cur.next;
+        cur.next = (int64_t) std::llround (c.phase + (cur.k + 1.0) * c.exactLen);
+    }
+    // a period of length+1 repeats the last sample once; nothing accumulates
+    return std::clamp<int64_t> (p - cur.start, 0, c.length - 1);
+}
+
+//==============================================================================
+void Engine::cycle (int t, int s) noexcept
+{
+    auto& c = slot (t, s);
+    switch (c.state)
+    {
+        case ClipState::Empty:       requestRecord (t, s); break;
+        case ClipState::ArmedRecord: c.state = ClipState::Empty; c.pending = Pending::None; c.needsBuffers = false; break;
+        case ClipState::Recording:
+            if (c.pending != Pending::EndRecord || c.pendingAuto)
+                requestEndRecord (t, s, false);
+            break;
+        case ClipState::Playing:
+            if (c.pending == Pending::Stop)
+                c.pending = Pending::None;
+            else
+                startOverdub (c);
+            break;
+        case ClipState::Overdubbing: endOverdub (c); break;
+        case ClipState::Stopped:     requestPlay (t, s); break;
+    }
+}
+
+void Engine::requestRecord (int t, int s) noexcept
+{
+    auto& c = slot (t, s);
+    const bool haveBuffers = c.audio != nullptr || takeFromPool (c.audio, c.undo);
+
+    const auto earliest = ensureRunning (true);
+    const auto at = quantizedStart (earliest);
+
+    // armed either way: if the pool ran dry the press is kept and retried at the next
+    // quantize point, and the cell shows that it is waiting for buffers
+    c.state = ClipState::ArmedRecord;
+    c.pending = Pending::Record;
+    c.fireAt = at;
+    c.needsBuffers = ! haveBuffers;
+
+    if (at <= pos)
+    {
+        if (haveBuffers)
+        {
+            c.pending = Pending::None;
+            startRecord (t, s);
+        }
+        else
+        {
+            c.fireAt = retryRecordAt();
+        }
+    }
+}
+
+void Engine::startRecord (int t, int s) noexcept
+{
+    stopOthersOnTrack (t, s);
+
+    auto& c = slot (t, s);
+    const auto lat = recordLatencyFor (t);
+    const auto stereo = tracks[(size_t) t].stereoInput.load() || liveInstrument (t) != nullptr;
+
+    // Free mode with a scene loop L: start now, phase-locked. The clip's phase 0 is the
+    // scene's last loop boundary, so audio played at loop position p is stored at p (the
+    // part of the first cycle before the press stays silent).
+    auto anchor = pos;
+    if (mode == LoopMode::Free && sceneLen[(size_t) s] > 0)
+    {
+        if (sceneRunning (s, true))
+            anchor = sceneBoundaryAtOrBefore (s, pos);
+        else
+            sceneOrigin[(size_t) s] = pos;   // nothing of the scene is playing: it starts here
+        activateScene (s);
+    }
+
+    c.state = ClipState::Recording;
+    c.needsBuffers = false;
+    c.anchor = anchor;
+    c.phase = mode == LoopMode::Free ? (double) anchor : gridPhase (pos);
+    c.wrapPending = false;
+    c.wrapLen = 0;
+    c.wrapSeam = 0;
+    c.length = 0;
+    c.exactLen = 0.0;
+    c.channels = std::min (stereo ? 2 : 1, c.audio->numChannels);
+    c.recStart = pos + lat;
+    c.recEnd = kForever;
+    c.recLatency = lat;
+    c.audio->fxAutomation.count = 0;
+    c.audio->legacyPrintedFx = false;
+    if (c.undo != nullptr)
+    {
+        c.undo->fxAutomation.count = 0;
+        c.undo->legacyPrintedFx = false;
+    }
+    c.capturingFx = tracks[(size_t) t].captureFxChanges.load (std::memory_order_relaxed);
+    c.fxPointSpacing = std::max<int64_t> (1, (int64_t) (sampleRate / 60.0));
+    if (c.capturingFx)
+    {
+        const bool liveFx = tracks[(size_t) t].liveFx.load (std::memory_order_relaxed);
+        captureTrackFx (c, 0, liveFx ? trackFxState (t, s) : FxState {});
+    }
+    c.dubStart = c.dubEnd = 0;
+    c.layerWritten = 0;
+    c.layerStartIdx = 0;
+    c.canUndo = c.canRedo = false;
+    c.undoPending = 0;
+    c.pending = Pending::EndRecord;
+    c.pendingAuto = true;
+    c.stopAfterEnd = false;
+    c.fireAt = anchor + std::max<int64_t> (1, c.audio->capacity - lat);
+    ++c.gen;
+    ++c.contentVersion;
+}
+
+void Engine::requestEndRecord (int t, int s, bool stopAfter) noexcept
+{
+    auto& c = slot (t, s);
+    const auto elapsed = pos - c.anchor;
+
+    if (pos <= c.recStart - c.recLatency)
+    {
+        // pressed again on the very first sample: cancel
+        c.state = ClipState::Empty;
+        c.pending = Pending::None;
+        c.recEnd = pos;
+        return;
+    }
+
+    const auto unit = snapUnitFor (s);
+    if (mode == LoopMode::Free && unit > 0.0)
+    {
+        // Scene loop L: the clip is k * L long from its phase 0, k = the recorded span (start
+        // press to close press) in loops, rounded half up, at least 1: under 1.5 L -> 1 loop,
+        // 1.5 L to under 2.5 L -> 2 loops ... A close before the k * L end keeps recording to
+        // it; a close past it ends the clip there now and the overshoot is folded into the
+        // clip start (message thread, see foldOvershoot).
+        const auto len = (int64_t) unit;
+        const auto limitUnits = std::max<int64_t> (1, (c.audio->capacity - c.recLatency) / len);
+        const auto pressedAt = c.recStart - c.recLatency;
+        const auto span = std::max<int64_t> (0, pos - pressedAt);
+        auto k = std::max<int64_t> (1, (2 * span + len) / (2 * len));
+        k = std::min (k, limitUnits);
+        const auto end = c.anchor + k * len;
+        if (end > pos)
+        {
+            c.pending = Pending::EndRecord;
+            c.pendingAuto = false;
+            c.stopAfterEnd = stopAfter;
+            c.fireAt = end;
+            c.pendingLen = k * len;
+            c.pendingExact = (double) (k * len);
+            return;
+        }
+        endRecord (t, s, k * len, (double) (k * len));
+        const auto over = std::min (pos - end, c.audio->capacity - c.length);
+        if (over > 0)
+        {
+            // the latency tail still lands in [length, length + over); folded in once it has
+            c.wrapLen = over;
+            c.wrapSeam = std::clamp<int64_t> (pressedAt - c.anchor, 0, c.length);
+            requestWrap (t, s);
+        }
+        if (stopAfter)
+            stopClip (c);
+        return;
+    }
+    if (unit <= 0.0)
+    {
+        endRecord (t, s, elapsed, (double) elapsed);
+        if (stopAfter)
+            stopClip (c);
+        return;
+    }
+
+    const auto limit = std::max<int64_t> (1, c.audio->capacity - c.recLatency);
+    auto n = std::max<int64_t> (1, (int64_t) std::llround ((double) elapsed / unit));
+    n = std::min (n, std::max<int64_t> (1, (int64_t) std::floor ((double) limit / unit)));
+    const auto exact = (double) n * unit;
+    const auto len = (int64_t) std::llround (exact);
+    const auto end = (int64_t) std::llround (c.phase + exact);   // on the grid
+
+    if (end > pos)
+    {
+        c.pending = Pending::EndRecord;
+        c.pendingAuto = false;
+        c.stopAfterEnd = stopAfter;
+        c.fireAt = end;
+        c.pendingLen = len;
+        c.pendingExact = exact;
+    }
+    else
+    {
+        endRecord (t, s, len, exact);
+        if (stopAfter)
+            stopClip (c);
+    }
+}
+
+void Engine::forceEndRecord (int t, int s) noexcept
+{
+    auto& c = slot (t, s);
+    const auto elapsed = pos - c.anchor;
+    if (pos <= c.recStart - c.recLatency)
+    {
+        c.state = ClipState::Empty;
+        c.pending = Pending::None;
+        c.recEnd = pos;
+        return;
+    }
+
+    auto len = elapsed;
+    auto exact = (double) elapsed;
+    const auto unit = snapUnitFor (s);
+    if (unit > 0.0)
+    {
+        // the take ends now: round down to whole units (never past what was recorded,
+        // which would leave an unrecorded hole at the loop seam), at least one unit
+        const auto n = std::max<int64_t> (1, (int64_t) std::floor ((double) elapsed / unit + 1.0e-9));
+        exact = (double) n * unit;
+        len = (int64_t) std::llround (exact);
+    }
+    if (len > c.audio->capacity)
+    {
+        len = c.audio->capacity;
+        exact = (double) len;
+    }
+    endRecord (t, s, len, exact);
+    stopClip (c);
+}
+
+void Engine::endRecord (int t, int s, int64_t len, double exact) noexcept
+{
+    auto& c = slot (t, s);
+    c.length = std::max<int64_t> (1, std::min (len, c.audio->capacity));
+    c.exactLen = (exact > 0.0 && std::abs (exact - (double) c.length) < 1.0) ? exact : (double) c.length;
+    c.state = ClipState::Playing;
+    c.capturingFx = false; // publish immutable motion now, then finish the dry input tail
+    trimFxPoints (c.audio->fxAutomation, c.length);
+    if (c.undo != nullptr)
+        trimFxPoints (c.undo->fxAutomation, c.length);
+    c.layerCount = 1;
+    c.playbackGain.current = c.averageLevel();
+    c.recEnd = pos + c.recLatency;   // keep capturing the latency tail
+    c.pending = Pending::None;
+    c.pendingAuto = false;
+    ++c.gen;
+    ++c.contentVersion;
+
+    if (mode == LoopMode::Free)
+    {
+        if (sceneLen[(size_t) s] == 0)
+            setSceneFromClip (s, c);   // the scene's first loop sets its length and tempo
+    }
+    else if (masterLength == 0)
+    {
+        setMasterFromClip (c);
+    }
+}
+
+void Engine::requestPlay (int t, int s) noexcept
+{
+    auto& c = slot (t, s);
+    if (c.state != ClipState::Stopped || c.length <= 0)
+        return;
+
+    const auto earliest = ensureRunning (false);
+    auto at = quantizedStart (earliest);
+    if (mode == LoopMode::Free && activeScene != s && sceneLen[(size_t) activeScene] > 0
+         && sceneRunning (activeScene, false) && ! sceneRunning (s, false))
+    {
+        // switching scenes: the playing scene finishes its loop first
+        const auto b = sceneBoundaryAtOrBefore (activeScene, earliest);
+        at = b == earliest ? b : b + sceneLen[(size_t) activeScene];
+    }
+    if (at <= pos)
+    {
+        c.pending = Pending::None;
+        startPlay (t, s);
+    }
+    else
+    {
+        c.pending = Pending::Play;
+        c.fireAt = at;
+    }
+}
+
+void Engine::startPlay (int t, int s) noexcept
+{
+    selectReplayScene (t, -1);
+    stopOthersOnTrack (t, s);
+    auto anchor = pos;
+    auto phase = gridPhase (pos);
+    if (mode == LoopMode::Free)
+    {
+        phase = (double) pos;
+        if (sceneLen[(size_t) s] > 0)
+        {
+            if (sceneRunning (s, true))
+                anchor = sceneBoundaryAtOrBefore (s, pos);   // join the scene in phase
+            else
+                sceneOrigin[(size_t) s] = pos;
+            phase = (double) anchor;
+            activateScene (s);
+        }
+    }
+    auto& c = slot (t, s);
+    c.state = ClipState::Playing;
+    c.playbackGain.current = c.averageLevel();
+    c.anchor = anchor;
+    c.phase = phase;
+    c.pending = Pending::None;
+}
+
+void Engine::startOverdub (Slot& c) noexcept
+{
+    if (c.length <= 0 || c.undoPending != 0)
+        return;   // an undo/redo is being installed: the buffers must stay as they are
+
+    c.state = ClipState::Overdubbing;
+
+    if (c.dubEnd > pos && c.dubEnd != kForever)
+    {
+        // previous layer's latency tail still open: continue that layer
+        c.dubEnd = kForever;
+        return;
+    }
+
+    const auto lat = recordLatencyFor (trackOfSlot (c));
+    c.dubStart = pos + lat;
+    c.dubEnd = kForever;
+    c.dubLatency = lat;
+    c.layerWritten = 0;
+    c.layerStartIdx = 0;
+    c.canUndo = false;
+    c.canRedo = false;
+}
+
+void Engine::endOverdub (Slot& c) noexcept
+{
+    if (tentative.slot == &c)
+        tentative.slot = nullptr;   // the layer is finished: nothing left to take back
+    c.state = ClipState::Playing;
+    if (c.dubEnd == kForever)
+        c.dubEnd = pos + c.dubLatency;
+    ++c.contentVersion;
+}
+
+void Engine::stopClip (Slot& c) noexcept
+{
+    if (c.state == ClipState::Overdubbing)
+        endOverdub (c);
+    if (c.state == ClipState::Playing)
+        c.state = ClipState::Stopped;
+    c.pending = Pending::None;
+}
+
+void Engine::stopOthersOnTrack (int t, int exceptScene) noexcept
+{
+    for (int s = 0; s < kMaxScenes; ++s)
+    {
+        if (s == exceptScene)
+            continue;
+
+        auto& o = slot (t, s);
+        switch (o.state)
+        {
+            case ClipState::Playing:
+            case ClipState::Overdubbing: stopClip (o); break;
+            case ClipState::Recording:   forceEndRecord (t, s); break;
+            case ClipState::ArmedRecord: o.state = ClipState::Empty; o.pending = Pending::None; o.needsBuffers = false; break;
+            case ClipState::Stopped:     o.pending = Pending::None; break;
+            case ClipState::Empty:       break;
+        }
+    }
+}
+
+void Engine::stopTrack (int t) noexcept
+{
+    for (int s = 0; s < kMaxScenes; ++s)
+    {
+        auto& c = slot (t, s);
+        switch (c.state)
+        {
+            case ClipState::Playing:
+            case ClipState::Overdubbing:
+            {
+                const auto at = quantizedStart (pos);
+                if (at <= pos)
+                    stopClip (c);
+                else
+                {
+                    c.pending = Pending::Stop;
+                    c.fireAt = at;
+                }
+                break;
+            }
+            case ClipState::Recording:   requestEndRecord (t, s, true); break;
+            case ClipState::ArmedRecord: c.state = ClipState::Empty; c.pending = Pending::None; c.needsBuffers = false; break;
+            case ClipState::Stopped:     c.pending = Pending::None; break;
+            case ClipState::Empty:       break;
+        }
+    }
+}
+
+void Engine::stopAll() noexcept
+{
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        for (int s = 0; s < kMaxScenes; ++s)
+        {
+            auto& c = slot (t, s);
+            switch (c.state)
+            {
+                case ClipState::Recording:   forceEndRecord (t, s); break;   // opens the rec latency tail
+                case ClipState::Playing:
+                case ClipState::Overdubbing: stopClip (c); break;           // opens the dub latency tail
+                case ClipState::ArmedRecord: c.state = ClipState::Empty; c.needsBuffers = false; break;
+                case ClipState::Stopped:
+                case ClipState::Empty:       break;
+            }
+            c.pending = Pending::None;
+        }
+    }
+
+    if (! running)
+    {
+        stopping = false;
+        countInEnd = 0;
+        closeCaptureWindows();
+        return;
+    }
+
+    // Keep the transport going (silently) until the last latency tail has been captured,
+    // then reset the timeline: the takes keep their last samples.
+    auto tailEnd = pos;
+    for (auto& row : slots)
+        for (auto& c : row)
+        {
+            if (c.recEnd == kForever) c.recEnd = pos;   // defensive: nothing may stay open
+            if (c.dubEnd == kForever) c.dubEnd = pos;
+            if (c.recEnd > pos) tailEnd = std::max (tailEnd, c.recEnd);
+            if (c.dubEnd > pos) tailEnd = std::max (tailEnd, c.dubEnd);
+        }
+
+    if (tailEnd > pos)
+    {
+        stopping = true;
+        stopAt = tailEnd;
+        countInEnd = 0;
+    }
+    else
+    {
+        finishStop();
+    }
+}
+
+void Engine::finishStop() noexcept
+{
+    stopping = false;
+    stopAt = 0;
+    running = false;
+    pos = 0;
+    countInEnd = 0;
+    metronome.reset();
+    closeCaptureWindows();   // pos is back at 0: no window from the old timeline may reopen
+}
+
+void Engine::launchScene (int s) noexcept
+{
+    bool requested = false;
+    for (int t = 0; t < numTracks; ++t)
+        if (slot (t, s).state == ClipState::Stopped && slot (t, s).length > 0)
+        {
+            requestPlay (t, s);
+            requested = true;
+        }
+    // every clip of the scene already plays: launching it still makes it the active scene
+    // (its loop length and tempo drive the click)
+    if (! requested && mode == LoopMode::Free && s != activeScene && sceneRunning (s, false))
+        activateScene (s);
+}
+
+void Engine::undoLayer (int t, int s, bool redo) noexcept
+{
+    auto& c = slot (t, s);
+    if (tentative.slot == &c)
+        tentative.slot = nullptr;
+    if (regionUndo (t, s, redo))
+        return;   // the last change to this clip was a loop-region edit
+    if ((redo ? ! c.canRedo : ! c.canUndo) || c.undo == nullptr || c.length <= 0 || c.undoPending != 0
+         || c.wrapPending)
+        return;
+
+    if (c.state == ClipState::Overdubbing)
+        c.state = ClipState::Playing;
+    c.dubEnd = std::min (c.dubEnd, pos);
+
+    if (c.layerWritten >= c.length)
+    {
+        std::swap (c.audio, c.undo);   // full layer: O(1) pointer swap
+        std::swap (c.layerCount, c.undoLayerCount);
+        c.canUndo = redo;
+        c.canRedo = ! redo;
+        ++c.gen;
+        ++c.contentVersion;
+        return;
+    }
+
+    // Partial layer: the other version is rebuilt on the message thread (service()) and
+    // installed with a pointer swap (UndoInstall). The audio thread does no O(n) work.
+    UndoRequest req;
+    req.track = t;
+    req.scene = s;
+    req.audio = c.audio;
+    req.undo = c.undo;
+    req.length = c.length;
+    req.start = c.layerStartIdx;
+    req.written = c.layerWritten;
+    req.channels = c.channels;
+    if (! undoRequests.push (req))
+        return;
+
+    c.undoPending = redo ? 2 : 1;
+    c.canUndo = c.canRedo = false;
+    ++c.gen;
+}
+
+void Engine::undoOrClear (int t, int s) noexcept
+{
+    if (t < 0 || t >= numTracks || s < 0 || s >= numScenes)
+        return;
+
+    // the press of this very hold may have started an overdub: take it back first
+    restoreTentativeDub (t, s);
+
+    auto& c = slot (t, s);
+    switch (c.state)
+    {
+        case ClipState::Empty: return;
+        case ClipState::ArmedRecord:
+        case ClipState::Recording:
+            clearSlot (t, s);   // the first layer is not finished: drop it
+            return;
+        case ClipState::Playing:
+        case ClipState::Overdubbing:
+        case ClipState::Stopped:
+            break;
+    }
+
+    if (regionUndo (t, s, false))
+        return;   // a loop-region edit is undone before anything is cleared
+    if (c.layerCount <= 1)
+        clearSlot (t, s);
+    else
+        undoLayer (t, s, false);   // one level of undo: a second hold finds one layer left and clears
+}
+
+void Engine::playStopAll() noexcept
+{
+    bool active = false;
+    for (int t = 0; t < numTracks && ! active; ++t)
+        for (int s = 0; s < numScenes && ! active; ++s)
+        {
+            const auto state = slots[(size_t) t][(size_t) s].state;
+            active = state == ClipState::ArmedRecord || state == ClipState::Recording
+                  || state == ClipState::Playing || state == ClipState::Overdubbing;
+        }
+
+    if (active && ! stopping)
+        stopAll();
+    else
+        launchScene (selScene);
+}
+
+void Engine::beginTentativeDub (int t, int s, const Slot& before) noexcept
+{
+    auto& c = slot (t, s);
+    if (tentativeIndex.empty() || c.state != ClipState::Overdubbing || before.state != ClipState::Playing)
+        return;
+
+    tentative.slot = &c;
+    tentative.track = t;
+    tentative.scene = s;
+    tentative.until = clock + (int64_t) std::llround (kHoldSeconds * sampleRate) + maxBlock;
+    tentative.count = 0;
+    tentative.overflow = false;
+    tentative.before = before;
+}
+
+bool Engine::restoreTentativeDub (int t, int s) noexcept
+{
+    auto& c = slot (t, s);
+    const auto& before = tentative.before;
+    const bool mine = tentative.slot == &c && tentative.track == t && tentative.scene == s;
+    tentative.slot = nullptr;
+    if (! mine || tentative.overflow || c.state != ClipState::Overdubbing || c.undoPending != 0
+         || c.audio != before.audio || c.undo != before.undo || c.length != before.length)
+        return false;
+
+    auto* a0 = c.audio->channel (0);
+    auto* a1 = c.channels > 1 ? c.audio->channel (1) : nullptr;
+    auto* u0 = c.undo != nullptr ? c.undo->channel (0) : nullptr;
+    auto* u1 = c.undo != nullptr && c.channels > 1 ? c.undo->channel (1) : nullptr;
+    for (int i = tentative.count - 1; i >= 0; --i)
+    {
+        const auto w = tentativeIndex[(size_t) i];
+        a0[w] = tentativeAudio0[(size_t) i];
+        if (a1 != nullptr) a1[w] = tentativeAudio1[(size_t) i];
+        if (u0 != nullptr) u0[w] = tentativeUndo0[(size_t) i];
+        if (u1 != nullptr) u1[w] = tentativeUndo1[(size_t) i];
+    }
+
+    c.state = ClipState::Playing;
+    c.dubStart = before.dubStart;
+    c.dubEnd = std::min (before.dubEnd, pos);
+    c.dubLatency = before.dubLatency;
+    c.layerStartIdx = before.layerStartIdx;
+    c.layerWritten = before.layerWritten;
+    c.layerCount = before.layerCount;
+    c.undoLayerCount = before.undoLayerCount;
+    c.canUndo = before.canUndo;
+    c.canRedo = before.canRedo;
+    ++c.gen;
+    ++c.contentVersion;
+    return true;
+}
+
+void Engine::installUndo (const Command& cmd) noexcept
+{
+    auto& c = slot (cmd.track, cmd.scene);
+    if (c.undoPending == 0 || c.audio != cmd.expected || c.undo == nullptr)
+    {
+        retire (cmd.a);
+        return;
+    }
+
+    const bool capturing = running && (c.recEnd > pos || c.dubEnd > pos);
+    if (c.gen != cmd.gen || capturing)
+    {
+        // something was written after the copy was made: build it again
+        retire (cmd.a);
+        UndoRequest req;
+        req.track = cmd.track;
+        req.scene = cmd.scene;
+        req.audio = c.audio;
+        req.undo = c.undo;
+        req.length = c.length;
+        req.start = c.layerStartIdx;
+        req.written = c.layerWritten;
+        req.channels = c.channels;
+        if (! undoRequests.push (req))
+        {
+            const bool redo = c.undoPending == 2;
+            c.undoPending = 0;
+            c.canUndo = ! redo;   // give the action back
+            c.canRedo = redo;
+        }
+        return;
+    }
+
+    const bool redo = c.undoPending == 2;
+    retire (c.undo);
+    c.undo = c.audio;     // holds the version we just left (inside the layer region)
+    c.audio = cmd.a;
+    std::swap (c.layerCount, c.undoLayerCount);
+    c.undoPending = 0;
+    c.canUndo = redo;
+    c.canRedo = ! redo;
+    ++c.gen;
+    ++c.contentVersion;
+}
+
+void Engine::requestWrap (int t, int s) noexcept
+{
+    auto& c = slot (t, s);
+    WrapRequest req;
+    req.track = t;
+    req.scene = s;
+    req.audio = c.audio;
+    req.undo = c.undo;
+    req.length = c.length;
+    req.over = c.wrapLen;
+    req.seam = c.wrapSeam;
+    req.channels = c.channels;
+    c.wrapPending = c.wrapLen > 0 && c.audio != nullptr && wrapRequests.push (req);
+    if (! c.wrapPending)
+        c.wrapLen = 0;   // queue full: the clip simply ends at its boundary
+}
+
+void Engine::installWrap (const Command& cmd) noexcept
+{
+    auto& c = slot (cmd.track, cmd.scene);
+    if (! c.wrapPending || c.audio != cmd.expected || cmd.a == nullptr || cmd.a->capacity < c.length)
+    {
+        retire (cmd.a);
+        retire (cmd.b);
+        return;
+    }
+
+    const bool capturing = running && (c.recEnd > pos || c.dubEnd > pos);
+    if (c.gen != cmd.gen || capturing || garbage.getFreeSpace() < 4)
+    {
+        // something was written after the copy was made: build it again
+        retire (cmd.a);
+        retire (cmd.b);
+        requestWrap (cmd.track, cmd.scene);
+        return;
+    }
+
+    retire (c.audio);
+    retire (c.undo);
+    c.audio = cmd.a;
+    c.undo = cmd.b;
+    c.wrapPending = false;
+    c.wrapLen = 0;
+    ++c.gen;
+    ++c.contentVersion;
+}
+
+void Engine::clearSlot (int t, int s) noexcept
+{
+    if (tentative.slot == &slot (t, s))
+        tentative.slot = nullptr;
+    if (trackMix[(size_t) t].replayScene == s)
+        selectReplayScene (t, -1);
+    auto& c = slot (t, s);
+    retire (c.audio);
+    retire (c.undo);
+    const auto g = c.gen;
+    const auto v = c.contentVersion;
+    c = Slot {};
+    c.gen = g + 1;
+    c.contentVersion = v + 1;
+
+    if (! sceneHasClips (s))
+    {
+        sceneLen[(size_t) s] = 0;   // an empty scene is free again: its next loop sets L
+        sceneTempo[(size_t) s] = 0.0;
+        sceneMaster[(size_t) s] = -1;
+        if (s == activeScene && mode == LoopMode::Free)
+            masterLength = 0;
+    }
+    if (! anyClips())
+        masterLength = 0;
+}
+
+void Engine::halve (Slot& c) noexcept
+{
+    if ((c.state != ClipState::Playing && c.state != ClipState::Stopped) || c.length < 2 || c.undoPending != 0
+         || c.wrapPending)
+        return;
+    c.exactLen = c.exactLen / 2.0;
+    c.length = std::clamp<int64_t> ((int64_t) std::llround (c.exactLen), 1, c.length);
+    if (std::abs (c.exactLen - (double) c.length) >= 1.0)
+        c.exactLen = (double) c.length;
+    c.canUndo = c.canRedo = false;
+    ++c.gen;
+    ++c.contentVersion;
+}
+
+void Engine::install (const Command& cmd) noexcept
+{
+    auto& c = slot (cmd.track, cmd.scene);
+
+    // never replace a take that is being recorded or overdubbed
+    const bool capturing = c.state == ClipState::Recording || c.state == ClipState::ArmedRecord
+                            || c.state == ClipState::Overdubbing
+                            || (running && (c.recEnd > pos || c.dubEnd > pos));
+    if (capturing)
+    {
+        retire (cmd.a);
+        retire (cmd.b);
+        return;
+    }
+
+    retire (c.audio);
+    retire (c.undo);
+    const auto g = c.gen;
+    const auto v = c.contentVersion;
+    c = Slot {};
+    c.gen = g + 1;
+    c.contentVersion = v + 1;
+    c.audio = cmd.a;
+    c.undo = cmd.b;
+    c.channels = cmd.channels;
+    c.layerCount = std::max (1, cmd.layerCount);
+    c.length = cmd.i64;
+    c.exactLen = cmd.value > 0.0 ? cmd.value : (double) cmd.i64;
+    c.state = ClipState::Stopped;
+
+    if (mode == LoopMode::Free)
+    {
+        if (sceneLen[(size_t) cmd.scene] == 0)
+        {
+            sceneLen[(size_t) cmd.scene] = c.length;   // a loaded project posts SetSceneLoop after this
+            sceneTempo[(size_t) cmd.scene] = 0.0;
+            sceneMaster[(size_t) cmd.scene] = cmd.track;   // ... and SetSceneMaster
+            if (cmd.scene == activeScene)
+                activateScene (cmd.scene);
+        }
+    }
+    else if (masterLength == 0)
+    {
+        setMasterFromClip (c);
+    }
+}
+
+void Engine::swapBuffers (const Command& cmd) noexcept
+{
+    auto& c = slot (cmd.track, cmd.scene);
+    const bool capturing = running && (c.recEnd > pos || c.dubEnd > pos);
+    const bool ok = c.audio == cmd.expected && c.gen == cmd.gen
+                     && (c.state == ClipState::Playing || c.state == ClipState::Stopped)
+                     && ! capturing && c.undoPending == 0 && ! c.wrapPending && garbage.getFreeSpace() >= 2
+                     && cmd.a != nullptr && cmd.a->capacity >= cmd.i64;
+
+    if (! ok)
+    {
+        retire (cmd.a);
+        retire (cmd.b);
+        return;
+    }
+
+    retire (c.audio);
+    retire (c.undo);
+    c.audio = cmd.a;
+    c.undo = cmd.b;
+    if (c.length != cmd.i64)
+        ++c.contentVersion;
+    c.length = cmd.i64;
+    if (cmd.value > 0.0)
+        c.exactLen = cmd.value;
+    if (std::abs (c.exactLen - (double) c.length) >= 1.0)
+        c.exactLen = (double) c.length;
+    if (! cmd.flag)
+    {
+        c.canUndo = c.canRedo = false;
+        c.layerWritten = 0;
+    }
+    ++c.gen;
+}
+
+void Engine::resetAll() noexcept
+{
+    stopAll();
+    if (stopping)
+        finishStop();
+    for (int t = 0; t < kMaxTracks; ++t)
+        for (int s = 0; s < kMaxScenes; ++s)
+            clearSlot (t, s);
+    masterLength = 0;
+    origin = 0;
+    selTrack = selScene = 0;
+    sceneLen.fill (0);
+    sceneOrigin.fill (0);
+    sceneTempo.fill (0.0);
+    sceneMaster.fill (-1);
+    activeScene = 0;
+    discardRegion();
+}
+
+void Engine::tapTempo() noexcept
+{
+    if (lastTapClock >= 0)
+    {
+        const auto iv = clock - lastTapClock;
+        if (iv <= 0 || iv > (int64_t) (2.0 * sampleRate))
+        {
+            numTapIntervals = 0;
+        }
+        else
+        {
+            for (int i = (int) tapIntervals.size() - 1; i > 0; --i)
+                tapIntervals[(size_t) i] = tapIntervals[(size_t) i - 1];
+            tapIntervals[0] = iv;
+            numTapIntervals = std::min (numTapIntervals + 1, (int) tapIntervals.size());
+
+            double sum = 0;
+            for (int i = 0; i < numTapIntervals; ++i)
+                sum += (double) tapIntervals[(size_t) i];
+            const auto avg = sum / numTapIntervals;
+            // beat = 1/denominator note: beatLen = sr*60/bpm*4/den
+            setTempo (std::clamp (sampleRate * 240.0 / ((double) denominator * avg), 30.0, 300.0));
+        }
+    }
+    lastTapClock = clock;
+}
+
+//==============================================================================
+MixerFxStack* Engine::liveStack (int track) const noexcept
+{
+    if (track < 0 || track >= kMaxTracks)
+        return nullptr;
+    return dynamic_cast<MixerFxStack*> (liveTrackChain (track));
+}
+
+void Engine::stepBoardBank (int step) noexcept
+{
+    const auto banks = std::max (1, boardBankCount.load (std::memory_order_relaxed));
+    boardBank = ((boardBank + step) % banks + banks) % banks;
+}
+
+void Engine::cycleTrack (int t) noexcept
+{
+    if (t >= numTracks && t < kMaxTracks)
+        numTracks = t + 1;   // B on a one-track project: the second track appears
+    if (t >= 0 && t < numTracks)
+    {
+        selTrack = t;   // the highlight follows the feet: this is the live track now
+        cycle (t, selScene);
+    }
+}
+
+void Engine::addTrack() noexcept
+{
+    // a new empty track becomes live: the input monitors through it (its input is the
+    // remembered one, set while it was unused) and the message thread copies the previous
+    // live track's chain onto it. Nothing records and the transport is untouched.
+    UiRequest request;
+    request.action = Action::AddTrack;
+    request.scene = selScene;
+    request.bank = boardBank;
+    if (numTracks < kMaxTracks)
+    {
+        selTrack = numTracks++;
+        request.done = true;
+    }
+    request.track = selTrack;
+    uiRequests.push (request);
+}
+
+void Engine::launchBoardScene (int s) noexcept
+{
+    if (s < 0 || s >= numScenes)
+        return;
+    // the scene's clips start at the playing scene's next loop boundary (launchScene); an
+    // empty scene becomes the selected one, so the next A-D press records its own first loop
+    selScene = s;
+    launchScene (s);
+}
+
+void Engine::pageSwitches (int step) noexcept
+{
+    auto value = boardSwitches();
+    const auto page = switchPage (value, numTracks, numScenes);
+    auto next = value;
+    (value.scenes ? next.scenePage : next.trackPage) = page + step;
+    (value.scenes ? next.scenePage : next.trackPage) = switchPage (next, numTracks, numScenes);
+    setBoardSwitches (next);
+}
+
+bool Engine::togglePluginSwitch (int bankSlot, Action source) noexcept
+{
+    // The live track's plugin slot assigned to this effects-bank switch flips its bypass
+    // (live and replay instances share it). Nothing to build: the message thread only reports.
+    auto* live = selTrack >= 0 && selTrack < kMaxTracks ? activeInserts (trackInserts[(size_t) selTrack]) : nullptr;
+    if (live == nullptr)
+        return false;
+    const auto slot = live->toggleBoardSwitch (boardBank, bankSlot);
+    if (slot < 0)
+        return false;
+    UiRequest request;
+    request.action = source;
+    request.track = selTrack;
+    request.scene = selScene;
+    request.bank = boardBank;
+    request.effect = kPluginEffect;
+    request.instance = slot;
+    request.done = true;
+    request.bypassed = live->boardSwitchState (boardBank, bankSlot) == 0;
+    uiRequests.push (request);
+    return true;
+}
+
+void Engine::toggleBankEffect (FxType type, int instance, Action source) noexcept
+{
+    // Every track carries the whole chain: the switch flips the slot's bypass at once
+    // (settings kept). Only a track with no live stack yet falls back to the message thread.
+    UiRequest request;
+    request.action = source;
+    request.track = selTrack;
+    request.scene = selScene;
+    request.bank = boardBank;
+    request.effect = (int) type;
+    request.instance = instance;
+    if (type == FxType::Wah && instance == kWahLatch)
+    {
+        wahLatch = ! wahLatch;
+        if (wahLatch)
+            engageWah (true);
+        else if (! fbvPerformance.pedalWah())
+            engageWah (false);
+        request.done = true;   // engageWah asks the message thread only if there is no live stack
+        request.bypassed = ! wahLatch;
+        uiRequests.push (request);
+        return;
+    }
+    auto* stack = liveStack (selTrack);
+    request.done = stack != nullptr && stack->toggleEffect (type, instance);
+    if (request.done && type == FxType::Whammy && stack->effectState (FxType::Whammy) == 1)
+        stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, fbvPerformance.pedalPosition());
+    request.value = type == FxType::Whammy ? fbvPerformance.pedalPosition() : -1.0f;
+    uiRequests.push (request);
+}
+
+void Engine::tapDelay() noexcept
+{
+    // TAP: two taps set the live track's delay time. Never turns the delay on or off (with no
+    // live stack yet, the message thread stores the time in the track's chain).
+    const auto previous = lastDelayTapClock;
+    lastDelayTapClock = clock;
+    if (previous < 0)
+        return;
+    const auto interval = clock - previous;
+    if (interval <= 0 || interval > (int64_t) (2.0 * sampleRate))
+        return;
+    const auto& spec = fxTypeInfo (FxType::Delay).parameters[DelayParam::Time];
+    const auto ms = std::clamp ((float) ((double) interval * 1000.0 / sampleRate), spec.minimum, spec.maximum);
+    auto* stack = liveStack (selTrack);
+    if (stack != nullptr && stack->setEffectParameter (FxType::Delay, DelayParam::Time, ms))
+        return;
+    UiRequest request;
+    request.action = Action::TapDelay;
+    request.track = selTrack;
+    request.scene = selScene;
+    request.bank = boardBank;
+    request.effect = (int) FxType::Delay;
+    request.bypassed = true;
+    request.value = ms;
+    uiRequests.push (request);
+}
+
+void Engine::setPedalWah (bool wah) noexcept
+{
+    pedalModeClock = clock;
+    if (fbvPerformance.pedalWah() == wah)
+        return;
+    fbvPerformance.setPedalWah (wah);
+    engageWah (wah);   // the input volume stays where it was
+}
+
+void Engine::engageWah (bool on) noexcept
+{
+    if (! on && wahLatch)
+        return;   // the latched wah stays on until its switch releases it
+    if (! on)
+    {
+        if (auto* stack = liveStack (wahTrack))
+            stack->setEffectBypassed (FxType::Wah, true);
+        wahTrack = -1;
+        return;
+    }
+
+    if (wahTrack >= 0 && wahTrack != selTrack)
+        if (auto* stack = liveStack (wahTrack))
+            stack->setEffectBypassed (FxType::Wah, true);
+    wahTrack = selTrack;
+    auto* stack = liveStack (selTrack);
+    if (stack != nullptr && stack->setEffectBypassed (FxType::Wah, false))
+    {
+        stack->setWahPosition (fbvPerformance.pedalPosition());
+        return;
+    }
+    UiRequest request;   // no live stack yet: the message thread switches the chain's wah on
+    request.action = Action::TogglePedalMode;
+    request.track = selTrack;
+    request.scene = selScene;
+    request.bank = boardBank;
+    request.effect = (int) FxType::Wah;
+    request.value = fbvPerformance.pedalPosition();
+    uiRequests.push (request);
+}
+
+void Engine::doAction (Action a) noexcept
+{
+    switch (a)
+    {
+        case Action::Cycle:           cycle (selTrack, selScene); break;
+        case Action::StopTrack:       stopTrack (selTrack); break;
+        case Action::StopAll:         stopAll(); break;
+        case Action::Undo:            undoLayer (selTrack, selScene, false); break;
+        case Action::Redo:            undoLayer (selTrack, selScene, true); break;
+        case Action::PrevTrack:       selTrack = std::max (0, selTrack - 1); break;
+        case Action::NextTrack:       selTrack = std::min (numTracks - 1, selTrack + 1); break;
+        case Action::PrevScene:       selScene = std::max (0, selScene - 1); break;
+        case Action::NextScene:       selScene = std::min (numScenes - 1, selScene + 1); break;
+        case Action::LaunchScene:     launchScene (selScene); break;
+        case Action::ToggleMetronome:
+            if (! running || stopping)
+            {
+                metronomeOn = true;
+                ensureRunning (false);
+            }
+            else
+            {
+                metronomeOn = ! metronomeOn;
+            }
+            break;
+        case Action::TapTempo:        tapTempo(); break;
+        case Action::ClearSlot:       clearSlot (selTrack, selScene); break;
+        case Action::CycleTrack1:
+        case Action::CycleTrack2:
+        case Action::CycleTrack3:
+        case Action::CycleTrack4:
+        case Action::CycleTrack5:
+        case Action::CycleTrack6:
+        case Action::CycleTrack7:
+        case Action::CycleTrack8:
+            cycleTrack ((int) a - (int) Action::CycleTrack1);
+            break;
+        case Action::ToggleExpressionTarget:
+            exprTarget = exprTarget == ExpressionTarget::TrackVolume ? ExpressionTarget::Feedback
+                                                                     : ExpressionTarget::TrackVolume;
+            fbvPerformance.setToeActive (BoardMode::Loop, exprTarget == ExpressionTarget::Feedback);
+            break;
+        case Action::ToggleBoardMode: fbvPerformance.toggleMode(); break;
+        case Action::ToggleBoardOverlay: fbvPerformance.requestOverlay(); break;
+        case Action::ShowTuner: fbvPerformance.setTunerActive (true); break;
+        case Action::DismissTuner: fbvPerformance.setTunerActive (false); break;
+        case Action::ClearTrack1:
+        case Action::ClearTrack2:
+        case Action::ClearTrack3:
+        case Action::ClearTrack4:
+        {
+            const auto track = (int) a - (int) Action::ClearTrack1;
+            if (track < numTracks)
+                clearSlot (track, selScene);
+            break;
+        }
+        case Action::ToggleFxExpression:
+            fbvPerformance.setToeActive (BoardMode::Fx, ! fbvPerformance.toeActive (BoardMode::Fx));
+            break;
+        case Action::RecallPreset1:
+        case Action::RecallPreset2:
+        case Action::RecallPreset3:
+        case Action::RecallPreset4:
+        {
+            const auto bankSlot = (int) a - (int) Action::RecallPreset1;
+            if (isEffectsBank (boardBank))
+            {
+                if (togglePluginSwitch (bankSlot, a))   // a plugin slot assigned to this switch
+                    break;
+                const auto effect = bankEffect (boardBank, bankSlot);
+                toggleBankEffect (effect.type, effect.instance, a);
+                break;
+            }
+            // Building a stack allocates: the message thread installs the preset on the live
+            // (selected) track. Other tracks keep playing untouched.
+            UiRequest request;
+            request.action = a;
+            request.track = selTrack;
+            request.scene = selScene;
+            request.bank = boardBank;
+            uiRequests.push (request);
+            break;
+        }
+        case Action::PrevPresetBank:
+        case Action::NextPresetBank:
+        {
+            stepBoardBank (a == Action::NextPresetBank ? 1 : -1);
+            UiRequest request;
+            request.action = a;
+            request.track = selTrack;
+            request.scene = selScene;
+            request.bank = boardBank;
+            uiRequests.push (request);
+            break;
+        }
+        case Action::DuplicateTrack:
+            uiRequests.push ({ a, selTrack, selScene });
+            break;
+        case Action::TapDelay: tapDelay(); break;
+        case Action::ToggleDrive:
+        case Action::ToggleChorus:
+        case Action::ToggleDelay:
+        case Action::ToggleReverb:
+        {
+            constexpr std::array types { FxType::Drive, FxType::Chorus, FxType::Delay, FxType::Reverb };
+            toggleBankEffect (types[(size_t) ((int) a - (int) Action::ToggleDrive)], 0, a);
+            break;
+        }
+        case Action::UndoTrack1:
+        case Action::UndoTrack2:
+        case Action::UndoTrack3:
+        case Action::UndoTrack4:
+            undoOrClear ((int) a - (int) Action::UndoTrack1, selScene);
+            break;
+        case Action::PlayStopAll: playStopAll(); break;
+        case Action::TogglePedalMode:
+            // The toe switch (CC33) is only a hint: the CC the pedal then sends (34 = wah,
+            // 35 = volume) decides. If a pedal CC just switched the mode, this press caused it.
+            if (pedalModeClock >= 0 && clock - pedalModeClock < (int64_t) std::llround (kToeHintSeconds * sampleRate))
+                break;
+            setPedalWah (! fbvPerformance.pedalWah());
+            break;
+        case Action::AddTrack: addTrack(); break;
+        case Action::ToggleSwitchMode:
+        {
+            auto value = boardSwitches();
+            value.scenes = ! value.scenes;
+            setBoardSwitches (value);
+            break;
+        }
+        case Action::PageSwitchesUp:   pageSwitches (1); break;
+        case Action::PageSwitchesDown: pageSwitches (-1); break;
+        case Action::Count: break;
+    }
+}
+
+void Engine::applyContinuous (Continuous c, float v) noexcept
+{
+    // audio taper, full travel = unity: a pedal or knob never boosts a track (VolumeLaw.h)
+    const auto vol = VolumeLaw::pedalToGain (v);
+    switch (c)
+    {
+        case Continuous::SelectedTrackVolume: tracks[(size_t) selTrack].volume.store (vol); break;
+        case Continuous::MasterVolume:        masterVolumeTarget.store (vol); break;
+        case Continuous::OverdubFeedback:     feedbackTarget.store (v); break;
+        case Continuous::MetronomeLevel:      metronomeLevelTarget.store (metronomeGainFromDb (-60.0f + 66.0f * v)); break;
+        case Continuous::Expression:
+            if (exprTarget == ExpressionTarget::TrackVolume)
+                tracks[(size_t) selTrack].volume.store (vol);
+            else
+                feedbackTarget.store (v);
+            break;
+        case Continuous::FxExpression:
+        {
+            if (fbvPerformance.toeActive (BoardMode::Fx))
+                inputMonitorTarget.store (vol);
+            else
+            {
+                auto* stack = dynamic_cast<MixerFxStack*> (liveTrackChain (monitoredTrack()));
+                if (stack == nullptr || ! stack->setWahPosition (v))
+                    fbvPerformance.requestFx();
+            }
+            break;
+        }
+        case Continuous::LivePedal:
+        {
+            // A Whammy that is on owns the pedal. Otherwise VOL mode: a volume pedal on the
+            // live input (before recording and the FX); WAH mode or the latched wah: the live
+            // track's wah (engaged when the mode was entered).
+            if (auto* stack = liveStack (selTrack); stack != nullptr && stack->effectState (FxType::Whammy) == 1)
+            {
+                stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, v);
+                break;
+            }
+            if (! fbvPerformance.pedalWah() && ! wahLatch)
+            {
+                inputPedalTarget.store (vol);
+                break;
+            }
+            if (wahTrack != selTrack)
+                engageWah (true);   // the live track changed while in wah mode
+            if (auto* stack = liveStack (selTrack))
+                stack->setWahPosition (v);
+            break;
+        }
+        case Continuous::Count: break;
+    }
+}
+
+void Engine::finishLearn (TriggerMode m) noexcept
+{
+    const auto entry = learnObserving;
+    const auto candidate = learnCandidate;
+    const auto e = midiMapping.updateEntry (entry, [candidate, m] (MappingEntry& x)
+    {
+        x.used = true;
+        x.valid = true;
+        x.binding = candidate;
+        x.binding.mode = m;
+    });
+
+    Learned l { entry, e.pack(), -1, 0 };
+    if (learnExclude.load())
+    {
+        // wizard: the switch now belongs to its board slot; a generic mapping of the same
+        // control is taken over (the panel tells the user)
+        for (int i = 0; i < MidiMapping::kMaxEntries; ++i)
+        {
+            if (i == entry)
+                continue;
+            const auto o = midiMapping.getEntry (i);
+            if (! (o.used && o.valid && o.boardSlot == BoardSlot::None && o.binding.sameControl (candidate)))
+                continue;
+            midiMapping.updateEntry (i, [] (MappingEntry& x) { x.valid = false; });
+            if (l.stolen < 0)
+            {
+                l.stolen = i;
+                l.stolenPacked = o.pack();
+            }
+        }
+    }
+    learnedFifo.push (l);
+
+    auto expected = entry;
+    learnEntry.compare_exchange_strong (expected, -1);
+    learnObserving = -1;
+}
+
+void Engine::handleMidi (const uint8_t* data, int size) noexcept
+{
+    // the trailing release of a switch that was held through the toggle-detect window
+    if (suppressUntil >= 0)
+    {
+        MidiBinding ctl;
+        int value = 0;
+        if (MidiBinding::identify (data, size, ctl, value) && ctl.sameControl (suppressControl))
+        {
+            const bool inTime = clock <= suppressUntil;
+            suppressUntil = -1;
+            if (inTime && value <= 63)
+                return;
+        }
+        else if (clock > suppressUntil)
+        {
+            suppressUntil = -1;
+        }
+    }
+
+    const auto le = learnEntry.load();
+
+    if (learnObserving >= 0)
+    {
+        if (le != learnObserving)
+        {
+            learnObserving = -1;   // cancelled or retargeted
+        }
+        else
+        {
+            MidiBinding ctl;
+            int value = 0;
+            if (MidiBinding::identify (data, size, ctl, value) && ctl.sameControl (learnCandidate) && value <= 63)
+                finishLearn (TriggerMode::Press);   // release followed the press: momentary switch
+            return;
+        }
+    }
+
+    if (le >= 0 && le < MidiMapping::kMaxEntries)
+    {
+        MidiBinding ctl;
+        int value = 0;
+        if (! MidiBinding::identify (data, size, ctl, value))
+            return;
+
+        const auto e = midiMapping.getEntry (le);
+        if (e.target.isContinuous() && ctl.type != MidiBinding::Type::CC)
+            return;
+        if (learnExclude.load() && midiMapping.isControlUsedByBoard (ctl, le))
+            return;
+
+        learnCandidate = ctl;
+        learnObserving = le;
+
+        if (e.target.isContinuous() || ctl.type != MidiBinding::Type::CC)
+            finishLearn (TriggerMode::Press);
+        else if (value <= 63)
+            finishLearn (TriggerMode::AnyChange);   // first message was "off": toggle switch
+        else
+            learnDeadline = clock + (int64_t) std::llround (kToggleDetectSeconds * sampleRate);
+        return;
+    }
+
+    // the former layouts (Expression / FxExpression targets) only trust a learned second pedal CC
+    const auto learnedPedal2 = [this]
+    {
+        const auto other = midiMapping.findBoardEntry (BoardSlot::ExpressionPedal2);
+        return other >= 0 && midiMapping.getEntry (other).valid;
+    };
+    const auto modeAtPress = fbvPerformance.mode();
+    MidiMatch matches[16];
+    const auto n = midiMapping.match (data, size, matches, 16, modeAtPress);
+    for (int i = 0; i < n; ++i)
+    {
+        const auto& hit = matches[i];
+        const auto slot = hit.mapping.boardSlot;
+        if (hit.released)
+        {
+            const auto tap = fbvPerformance.release (slot, hit.mapping.binding);
+            // released before the hold: an overdub this press started is kept
+            if (slot >= BoardSlot::A && slot <= BoardSlot::D && tentative.track >= 0
+                 && tentative.track == switchTrack[(size_t) ((int) slot - (int) BoardSlot::A)])
+                tentative.slot = nullptr;
+            if (tap != Action::Count)
+                doAction (tap);   // a tap that waited for the release: the hold did not fire
+            continue;
+        }
+
+        const bool dismissTuner = slot == BoardSlot::Tap && fbvPerformance.tunerActive();
+        // A-D follow the TRACKS / SCENES mode and its page: A = track (or scene) 4 * page + 1
+        const auto abIndex = modeAtPress == BoardMode::Loop ? switchIndex (slot, hit.target) : -1;
+        const auto switches = boardSwitches();
+        const auto abBase = 4 * switchPage (switches, numTracks, numScenes);
+        auto hold = dismissTuner || slot == BoardSlot::None ? Action::Count : hit.mapping.holdFor (modeAtPress);
+        int holdTrack = hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4 ? (int) hold - (int) Action::UndoTrack1 : -1;
+        if (abIndex >= 0 && holdTrack >= 0)
+        {
+            if (switches.scenes)
+                hold = Action::Count, holdTrack = -1;   // SCENES: a hold does nothing
+            else
+                holdTrack += abBase;
+        }
+        bool tapOnRelease = false;
+        if (slot != BoardSlot::None && ! hit.target.isContinuous())
+        {
+            const auto deadline = clock + (int64_t) std::llround (kHoldSeconds * sampleRate);
+            tapOnRelease = hit.mapping.supportsHold() && tapWaitsForRelease (hold);
+            if (! fbvPerformance.press (hit, hold, deadline, selScene, holdTrack,
+                                        tapOnRelease ? hit.target.getAction() : Action::Count))
+                continue;
+        }
+
+        transportStatus.lastMidiEntry.store (hit.entry, std::memory_order_relaxed);
+        transportStatus.midiHits.fetch_add (1, std::memory_order_relaxed);
+
+        if (dismissTuner)
+        {
+            fbvPerformance.setTunerActive (false);
+        }
+        else if (hit.target.isContinuous())
+        {
+            if (slot == BoardSlot::ExpressionPedal || slot == BoardSlot::ExpressionPedal2)
+            {
+                fbvPerformance.setPedalPosition (hit.value);
+                if (hit.target.getContinuous() == Continuous::LivePedal)
+                {
+                    // the board's toe switch is hard-wired: in wah mode the pedal sends CC34
+                    // (wah position), in volume mode CC35. The CC itself says the mode.
+                    setPedalWah (slot == BoardSlot::ExpressionPedal);
+                }
+                else if (hit.target.getContinuous() == Continuous::Expression)
+                {
+                    // The two physical pedal modes may send distinct CCs.
+                    if (slot == BoardSlot::ExpressionPedal2)
+                        exprTarget = ExpressionTarget::Feedback;
+                    else if (learnedPedal2())
+                        exprTarget = ExpressionTarget::TrackVolume;
+                    fbvPerformance.setToeActive (BoardMode::Loop, exprTarget == ExpressionTarget::Feedback);
+                }
+                else if (hit.target.getContinuous() == Continuous::FxExpression)
+                {
+                    if (slot == BoardSlot::ExpressionPedal2)
+                        fbvPerformance.setToeActive (BoardMode::Fx, true);
+                    else if (learnedPedal2())
+                        fbvPerformance.setToeActive (BoardMode::Fx, false);
+                }
+            }
+            applyContinuous (hit.target.getContinuous(), hit.value);
+        }
+        else if (slot == BoardSlot::Tap && hit.target.getAction() == Action::TapTempo)
+        {
+            tapDelay();   // a TAP binding learned with the former tap-tempo target: TAP is delay time now
+        }
+        else if (tapOnRelease)
+        {
+            // fires on the release, unless the hold fires first
+        }
+        else if (abIndex >= 0 && switches.scenes)
+        {
+            launchBoardScene (abBase + abIndex);
+        }
+        else
+        {
+            // A-D whose hold undoes: remember the loop as it was, in case this press starts an
+            // overdub that the hold must take back
+            const bool watch = holdTrack >= 0 && holdTrack < numTracks && hit.mapping.supportsHold();
+            if (slot >= BoardSlot::A && slot <= BoardSlot::D)
+                switchTrack[(size_t) ((int) slot - (int) BoardSlot::A)] = holdTrack;
+            Slot before;
+            if (watch)
+                before = this->slot (holdTrack, selScene);
+            if (abIndex >= 0)
+                cycleTrack (abBase + abIndex);
+            else
+                doAction (hit.target.getAction());
+            if (watch)
+                beginTentativeDub (holdTrack, selScene, before);
+        }
+    }
+}
+
+void Engine::fireFbvHolds() noexcept
+{
+    if (tentative.slot != nullptr && clock > tentative.until)
+        tentative.slot = nullptr;   // the hold can no longer come: the overdub stays
+
+    fbvPerformance.fireDue (clock, midiMapping, [this] (Action action, int scene, int pressTrack)
+    {
+        if (action >= Action::UndoTrack1 && action <= Action::UndoTrack4)
+        {
+            // the track the press acted on (A-D paged), else the action's own track
+            undoOrClear (pressTrack >= 0 ? pressTrack : (int) action - (int) Action::UndoTrack1, scene);
+            return;
+        }
+        if (action >= Action::ClearTrack1 && action <= Action::ClearTrack4)
+        {
+            const auto track = (int) action - (int) Action::ClearTrack1;
+            if (track < numTracks && scene < numScenes)
+                clearSlot (track, scene);
+        }
+        else
+        {
+            doAction (action);
+        }
+    });
+}
+
+void Engine::handleCommand (const Command& c) noexcept
+{
+    const auto validSlot = c.track >= 0 && c.track < kMaxTracks && c.scene >= 0 && c.scene < kMaxScenes;
+
+    switch (c.type)
+    {
+        case Command::Type::None: break;
+        case Command::Type::Action:
+            if (c.i64 >= 0 && c.i64 < kNumActions)
+                doAction ((Action) c.i64);
+            break;
+        case Command::Type::Cycle:       if (validSlot) cycle (c.track, c.scene); break;
+        case Command::Type::Launch:      if (validSlot) requestPlay (c.track, c.scene); break;
+        case Command::Type::StopTrack:   if (validSlot) stopTrack (c.track); break;
+        case Command::Type::StopAll:     stopAll(); break;
+        case Command::Type::LaunchScene: if (validSlot) launchScene (c.scene); break;
+        case Command::Type::Undo:        if (validSlot) undoLayer (c.track, c.scene, false); break;
+        case Command::Type::Redo:        if (validSlot) undoLayer (c.track, c.scene, true); break;
+        case Command::Type::Select:
+            selTrack = std::clamp (c.track, 0, numTracks - 1);
+            selScene = std::clamp (c.scene, 0, numScenes - 1);
+            break;
+        case Command::Type::Clear:       if (validSlot) clearSlot (c.track, c.scene); break;
+        case Command::Type::Halve:       if (validSlot) halve (slot (c.track, c.scene)); break;
+        case Command::Type::Install:
+            if (validSlot) install (c);
+            else { retire (c.a); retire (c.b); }
+            break;
+        case Command::Type::SwapBuffers:
+            if (validSlot) swapBuffers (c);
+            else { retire (c.a); retire (c.b); }
+            break;
+        case Command::Type::UndoInstall:
+            if (validSlot) installUndo (c);
+            else retire (c.a);
+            break;
+        case Command::Type::WrapInstall:
+            if (validSlot) installWrap (c);
+            else { retire (c.a); retire (c.b); }
+            break;
+        case Command::Type::RegionEdit:
+            if (validSlot) regionEdit (c);
+            else { retire (c.a); retire (c.b); }
+            break;
+        case Command::Type::RegionScene:  if (validSlot) regionScene (c); break;
+        case Command::Type::RegionRevert: regionRevert (c); break;
+        case Command::Type::SetSceneMaster:
+            if (c.scene >= 0 && c.scene < kMaxScenes)
+                sceneMaster[(size_t) c.scene] = c.track >= 0 && c.track < kMaxTracks ? c.track : -1;
+            break;
+        case Command::Type::TransportPlay: ensureRunning (false); break;
+        case Command::Type::SetTempo:      setTempo (std::clamp (c.value, 20.0, 400.0)); break;
+        case Command::Type::SetTimeSignature:
+            numerator = (int) std::clamp<int64_t> (c.i64, 1, 32);
+            denominator = std::clamp (c.channels, 1, 32);
+            setTempo (bpm);   // free mode: keep whole bars in the master loop
+            break;
+        case Command::Type::SetRecordingPreset:
+            mode = (LoopMode) std::clamp (c.track, 0, 1);
+            countInBars = std::clamp (c.scene, 0, 4);
+            numerator = (int) std::clamp<int64_t> (c.i64, 1, 32);
+            denominator = std::clamp (c.channels, 1, 32);
+            quantize = Quantize::Bar;
+            freeBars = 0;
+            setTempo (bpm);
+            break;
+        case Command::Type::SetQuantize:   quantize = (Quantize) std::clamp<int64_t> (c.i64, 0, 3); break;
+        case Command::Type::SetMode:
+            mode = (LoopMode) std::clamp<int64_t> (c.i64, 0, 1);
+            setTempo (bpm);
+            break;
+        case Command::Type::SetCountIn:    countInBars = (int) std::clamp<int64_t> (c.i64, 0, 4); break;
+        case Command::Type::SetFreeBars:   freeBars = (int) std::clamp<int64_t> (c.i64, 0, 64); break;
+        case Command::Type::SetMetronome:  metronomeOn = c.i64 != 0; break;
+        case Command::Type::SetMetronomeLevel:
+            metronomeLevelTarget.store ((float) std::clamp (c.value, 0.0, (double) metronomeGainFromDb (6.0f)));
+            break;
+        case Command::Type::SetMetronomeOutput:
+            metronomeRoutes[0] = { (int) std::clamp<int64_t> (c.i64, 0, kMaxDeviceChannels - 2), 2, 0.0f, true };
+            metronomeRouteGains[0] = 1.0f;
+            break;
+        case Command::Type::SetMetronomeRoute:
+            if (c.track >= 0 && c.track < kMetronomeRouteCount)
+            {
+                const auto i = (size_t) c.track;
+                const auto channels = std::clamp (c.channels, 1, 2);
+                const auto channel = (int) std::clamp<int64_t> (c.i64, 0, kMaxDeviceChannels - channels);
+                const auto levelDb = (float) std::clamp (c.value, -60.0, 6.0);
+                metronomeRoutes[i] = { channel, channels, levelDb, c.flag };
+                metronomeRouteGains[i] = c.flag ? metronomeGainFromDb (levelDb) : 0.0f;
+            }
+            break;
+        case Command::Type::SetMetronomeBeat:
+            if (c.track >= 0 && c.track < kMetronomeBeatCount)
+                metronomeBeats[(size_t) c.track] = (MetronomeBeat) std::clamp<int64_t> (c.i64, 0, 2);
+            break;
+        case Command::Type::SetMetronomeSound:
+            metronomeSound = (MetronomeSound) std::clamp<int64_t> (c.i64, 0, 2);
+            break;
+        case Command::Type::SetMetronomeTiming:
+            metronomeTiming = (MetronomeTiming) std::clamp<int64_t> (c.i64, 0, 2);
+            break;
+        case Command::Type::SetMetronomeSubdivision:
+            metronomeSubdivision = (MetronomeSubdivision) std::clamp<int64_t> (c.i64, 0, 3);
+            break;
+        case Command::Type::SetMetronomeAccentLevel:
+            metronomeAccentDb = (float) std::clamp (c.value, -60.0, 6.0);
+            metronomeAccentGain = metronomeGainFromDb (metronomeAccentDb);
+            break;
+        case Command::Type::SetMetronomeSubdivisionLevel:
+            metronomeSubdivisionDb = (float) std::clamp (c.value, -60.0, 0.0);
+            metronomeSubdivisionGain = metronomeGainFromDb (metronomeSubdivisionDb);
+            break;
+        case Command::Type::SetFeedback:   feedbackTarget.store ((float) std::clamp (c.value, 0.0, 1.0)); break;
+        case Command::Type::SetDeviceLatency:
+            latency.inputSamples = (int) c.i64;
+            latency.outputSamples = c.channels;
+            latencySamples = latency.totalSamples (sampleRate);
+            break;
+        case Command::Type::SetCalibration:
+            latency.calibrationMs = c.value;
+            latencySamples = latency.totalSamples (sampleRate);
+            break;
+        case Command::Type::SetGridSize:
+            numTracks = std::clamp (c.track, 1, kMaxTracks);
+            numScenes = std::clamp (c.scene, 1, kMaxScenes);
+            for (int t = 0; t < kMaxTracks; ++t)
+                for (int s = 0; s < kMaxScenes; ++s)
+                    if ((t >= numTracks || s >= numScenes) && slot (t, s).state != ClipState::Empty)
+                        clearSlot (t, s);
+            selTrack = std::min (selTrack, numTracks - 1);
+            selScene = std::min (selScene, numScenes - 1);
+            break;
+        case Command::Type::SetMasterLength:
+            masterLength = std::max<int64_t> (0, c.i64);
+            setTempo (bpm);
+            break;
+        case Command::Type::ResetAll:        resetAll(); break;
+        case Command::Type::SetSceneLoop:
+            if (c.scene >= 0 && c.scene < kMaxScenes)
+                setSceneLoop (c.scene, c.i64, c.value);
+            break;
+    }
+}
+
+//==============================================================================
+void Engine::firePending() noexcept
+{
+    if (stopping)
+        return;   // Stop All cleared every pending action; nothing new starts in the tail
+
+    for (int t = 0; t < numTracks; ++t)
+    {
+        for (int s = 0; s < numScenes; ++s)
+        {
+            auto& c = slot (t, s);
+            if (c.pending == Pending::None || c.fireAt > pos)
+                continue;
+
+            const auto p = c.pending;
+            c.pending = Pending::None;
+
+            switch (p)
+            {
+                case Pending::Record:
+                    if (c.state == ClipState::ArmedRecord)
+                    {
+                        if (c.audio == nullptr && ! takeFromPool (c.audio, c.undo))
+                        {
+                            c.needsBuffers = true;      // still waiting: try again later
+                            c.pending = Pending::Record;
+                            c.fireAt = retryRecordAt();
+                        }
+                        else
+                        {
+                            startRecord (t, s);
+                        }
+                    }
+                    break;
+                case Pending::EndRecord:
+                    if (c.state == ClipState::Recording)
+                    {
+                        const auto stop = c.stopAfterEnd;
+                        if (c.pendingAuto)
+                        {
+                            // capacity limit reached: keep whole snap units like a press would
+                            auto len = pos - c.anchor;
+                            auto exact = (double) len;
+                            const auto unit = snapUnitFor (s);
+                            if (unit > 0.0)
+                            {
+                                const auto limit = std::max<int64_t> (1, c.audio->capacity - c.recLatency);
+                                const auto n = std::max<int64_t> (1, (int64_t) std::floor ((double) limit / unit));
+                                exact = (double) n * unit;
+                                len = std::min ((int64_t) std::llround (exact), c.audio->capacity);
+                            }
+                            endRecord (t, s, len, exact);
+                        }
+                        else
+                        {
+                            endRecord (t, s, c.pendingLen, c.pendingExact);
+                        }
+                        if (stop)
+                            stopClip (c);
+                    }
+                    break;
+                case Pending::Play:
+                    if (c.state == ClipState::Stopped)
+                        startPlay (t, s);
+                    break;
+                case Pending::Stop:
+                    stopClip (c);
+                    break;
+                case Pending::None:
+                    break;
+            }
+        }
+    }
+}
+
+int64_t Engine::earliestPending() const noexcept
+{
+    auto best = kForever;
+    for (int t = 0; t < numTracks; ++t)
+        for (int s = 0; s < numScenes; ++s)
+        {
+            const auto& c = slots[(size_t) t][(size_t) s];
+            if (c.pending != Pending::None)
+                best = std::min (best, c.fireAt);
+        }
+    if (stopping)
+        best = std::min (best, stopAt);
+    return best;
+}
+
+const float* Engine::inPtr (int ch) const noexcept
+{
+    if (ch < 0 || ch >= kMaxDeviceChannels)
+        return nullptr;
+    const auto idx = inMap[(size_t) ch];
+    return (idx >= 0 && idx < curNumIn) ? curIn[idx] : nullptr;
+}
+
+float* Engine::outPtr (int ch) const noexcept
+{
+    if (ch < 0 || ch >= kMaxDeviceChannels)
+        return nullptr;
+    const auto idx = outMap[(size_t) ch];
+    return (idx >= 0 && idx < curNumOut) ? curOut[idx] : nullptr;
+}
+
+void Engine::computeMonitorOwners() noexcept
+{
+    // Several tracks usually record the same guitar input. Monitoring is on for every
+    // track by default, but each physical input channel is heard only once: through the
+    // selected track if it monitors that channel, otherwise through the lowest such track.
+    // A stereo track whose one channel is already heard elsewhere monitors only the other.
+    std::array<bool, kMaxDeviceChannels> claimed {};
+    monitorMask.fill (0);
+
+    auto claim = [this, &claimed] (int t)
+    {
+        if (liveInstrument (t) != nullptr)
+        {
+            monitorMask[(size_t) t] = 3;   // an instrument claims no input channel
+            return;
+        }
+        const auto& tp = tracks[(size_t) t];
+        const auto inCh = tp.inputChannel.load (std::memory_order_relaxed);
+        const auto stereo = tp.stereoInput.load (std::memory_order_relaxed);
+        auto isFree = [&claimed] (int ch) { return ch >= 0 && ch < kMaxDeviceChannels && ! claimed[(size_t) ch]; };
+
+        uint8_t mask = 0;
+        if (stereo)
+        {
+            if (isFree (inCh))     mask |= 1;
+            if (isFree (inCh + 1)) mask |= 2;
+        }
+        else if (isFree (inCh))
+        {
+            mask = 3;   // mono input feeds both sides of the bus
+        }
+
+        if ((mask & 1) != 0) claimed[(size_t) inCh] = true;
+        if (stereo && (mask & 2) != 0) claimed[(size_t) (inCh + 1)] = true;
+        monitorMask[(size_t) t] = mask;
+    };
+
+    if (selTrack < numTracks && tracks[(size_t) selTrack].monitor.load (std::memory_order_relaxed))
+        claim (selTrack);
+
+    for (int t = 0; t < numTracks; ++t)
+        if (t != selTrack && tracks[(size_t) t].monitor.load (std::memory_order_relaxed))
+            claim (t);
+}
+
+void Engine::prepareLoopMix (bool anySolo) noexcept
+{
+    constexpr auto relaxed = std::memory_order_relaxed;
+    std::array<bool, kMixerBusCount> busAudible {};
+    // Downstream routing is already resolved when an upstream bus reads it.
+    for (auto bus = busOrder.rbegin(); bus != busOrder.rend(); ++bus)
+    {
+        const auto index = (size_t) *bus;
+        const auto destination = busDestination (activeBusRoutes, *bus);
+        const auto downstream = isMixerBus (destination);
+        busOutputChannels[index] = downstream ? busOutputChannels[(size_t) destination]
+                                              : buses[index].outputChannel.load (relaxed);
+        busAudible[index] = ! buses[index].mute.load (relaxed)
+                            && (! downstream || busAudible[(size_t) destination]);
+    }
+
+    std::array<int, kMaxTracks> destinations {};
+    std::array<bool, kMaxTracks> starting {};
+    destinations.fill (-1);
+    for (int track = 0; track < numTracks; ++track)
+    {
+        const auto index = (size_t) track;
+        const auto& params = tracks[index];
+        auto& mix = trackMix[index];
+        mix.bus = params.outputBus.load (std::memory_order_acquire);
+        mix.channel = params.outputChannel.load (relaxed);
+        mix.audible = ! params.mute.load (relaxed) && (! anySolo || params.solo.load (relaxed));
+        const auto wasPlaying = mix.playing;
+        mix.playing = false;
+        if (running && ! stopping)
+            for (int scene = 0; scene < numScenes && ! mix.playing; ++scene)
+            {
+                const auto& clip = slot (track, scene);
+                mix.playing = (clip.state == ClipState::Playing || clip.state == ClipState::Overdubbing) && clip.length > 0;
+            }
+        starting[index] = mix.playing && ! wasPlaying;
+
+        if (! mix.playing || ! mix.audible)
+            continue;
+        const auto grouped = isMixerBus (mix.bus);
+        const auto output = grouped ? busOutputChannels[(size_t) mix.bus] : mix.channel;
+        if (output >= 0 && output < kMaxDeviceChannels && (! grouped || busAudible[(size_t) mix.bus]))
+            destinations[index] = output;
+    }
+
+    // Every playing loop stays at its own level (unity before its fader): adding a track
+    // never turns the others down. The hardware outputs end in a soft limiter instead
+    // (renderOutputFaders), so a hot sum is rounded off rather than clipped harshly.
+    for (int track = 0; track < numTracks; ++track)
+    {
+        const auto index = (size_t) track;
+        auto& mix = trackMix[index];
+        mix.level = 1.0f;
+        if (starting[index] || ! mix.playing)
+            mix.gain.current = mix.level;
+    }
+}
+
+InputProcessor* Engine::activeTrackChain (int track, int scene) const noexcept
+{
+    const auto index = (size_t) track;
+    if (auto* chain = sceneTrackChains[index][(size_t) scene].active)
+        return chain;
+    return trackChains[index].active;
+}
+
+InputProcessor* Engine::liveTrackChain (int track) const noexcept
+{
+    for (int scene = 0; scene < numScenes; ++scene)
+    {
+        const auto state = slots[(size_t) track][(size_t) scene].state;
+        if (state == ClipState::Recording || state == ClipState::Overdubbing)
+            return activeTrackChain (track, scene);
+    }
+    return activeTrackChain (track, selScene);
+}
+
+FxState Engine::trackFxState (int track, int scene) const noexcept
+{
+    if (const auto* fx = dynamic_cast<const MixerFxStack*> (activeTrackChain (track, scene)))
+        return fx->snapshot();
+    return {};
+}
+
+void Engine::captureTrackFx (Slot& clip, int64_t sample, const FxState& state) noexcept
+{
+    auto& automation = clip.audio->fxAutomation;
+    if (automation.count > 0)
+    {
+        const auto& last = automation.points[(size_t) (automation.count - 1)];
+        if (sample < last.sample || state == last.state)
+            return;
+        if (sample > last.sample)
+        {
+            if (sample - last.sample < clip.fxPointSpacing && ! discreteFxChange (last.state, state))
+                return;
+
+            if (automation.count == kMaxFxAutomationPoints)
+            {
+                const auto capacity = clip.audio->capacity;
+                clip.fxPointSpacing = clip.fxPointSpacing >= capacity / 2 ? capacity : clip.fxPointSpacing * 2;
+                thinFxPoints (automation, clip.fxPointSpacing, kMaxFxAutomationPoints * 3 / 4);
+                if (clip.undo != nullptr)
+                    std::copy_n (automation.points.begin(), automation.count, clip.undo->fxAutomation.points.begin());
+            }
+        }
+    }
+
+    if (appendFxPoint (automation, sample, state) && clip.undo != nullptr)
+    {
+        auto& undo = clip.undo->fxAutomation;
+        const auto index = (size_t) (automation.count - 1);
+        undo.points[index] = automation.points[index];
+        undo.count = automation.count;
+    }
+}
+
+void Engine::renderReplayFx (int track, int scene, const FxAutomation* automation,
+                             float* left, float* right, int n) noexcept
+{
+    auto* replay = static_cast<MixerFxPlayback*> (replayChains[(size_t) track].active);
+    if (replay == nullptr)
+        return;
+
+    auto* plugins = activeInserts (replayInserts[(size_t) track]);
+    const auto renderPart = [replay, plugins, left, right] (int start, int end)
+    {
+        float* channels[] { left + start, right + start };
+        replay->processWithInserts (channels, 2, end - start, plugins);
+    };
+
+    if (automation == nullptr || automation->count == 0)
+    {
+        replay->setState (trackFxState (track, scene));
+        renderPart (0, n);
+        return;
+    }
+
+    // The loop cursor that filled the dry signal also supplies the relative sample indices.
+    // At a wrap, start the event scan again and keep the playback rack's independent history.
+    int currentPoint = -1;
+    int appliedPoint = -2;
+    int segmentStart = 0;
+    int64_t previousSample = kForever;
+    const auto points = automation->points.begin();
+    const auto end = points + automation->count;
+    for (int i = 0; i < n; ++i)
+    {
+        const auto sample = scratchReplayPhase[(size_t) i];
+        if (sample < previousSample)
+        {
+            const auto next = std::upper_bound (points, end, sample, [] (int64_t phase, const FxAutomationPoint& point)
+            {
+                return phase < point.sample;
+            });
+            currentPoint = (int) (next - points) - 1;
+        }
+        previousSample = sample;
+        while (currentPoint + 1 < automation->count && points[currentPoint + 1].sample <= sample)
+            ++currentPoint;
+        if (currentPoint == appliedPoint)
+            continue;
+
+        if (i > segmentStart)
+            renderPart (segmentStart, i);
+        appliedPoint = currentPoint;
+        segmentStart = i;
+        if (currentPoint >= 0)
+            replay->setState (points[currentPoint].state);
+        else
+            replay->setState ({});
+    }
+    renderPart (segmentStart, n);
+}
+
+void Engine::selectReplayScene (int track, int scene) noexcept
+{
+    const auto index = (size_t) track;
+    auto& replayScene = trackMix[index].replayScene;
+    if (scene == replayScene)
+        return;
+
+    if (auto* replay = static_cast<MixerFxPlayback*> (replayChains[index].active))
+        replay->setState ({});
+    replayScene = scene;
+}
+
+void Engine::renderTrack (int t, int off, int n) noexcept
+{
+    const auto index = (size_t) t;
+    auto& tp = tracks[index];
+    auto& mix = trackMix[index];
+    const auto vol = VolumeLaw::clampTrackGain (tp.volume.load (std::memory_order_relaxed));
+    const auto pan = tp.pan.load (std::memory_order_relaxed);
+    const auto targetL = mix.audible ? vol * std::min (1.0f, 1.0f - pan) : 0.0f;
+    const auto targetR = mix.audible ? vol * std::min (1.0f, 1.0f + pan) : 0.0f;
+
+    auto* instrument = liveInstrument (t);
+    const auto inCh = instrument != nullptr ? -1 : tp.inputChannel.load (std::memory_order_relaxed);
+    const auto stereoIn = instrument != nullptr || tp.stereoInput.load (std::memory_order_relaxed);
+    const float* inL = inPtr (inCh);
+    const float* inR = stereoIn ? inPtr (inCh + 1) : nullptr;
+    if (instrument != nullptr)
+    {
+        // the instrument renders straight into the track input (stereo), then the same
+        // trim / record / monitor / FX path as an audio input
+        float* rendered[] { scratchInstrument[0].data(), scratchInstrument[1].data() };
+        instrument->process (rendered, 2, n);
+        inL = rendered[0];
+        inR = rendered[1];
+    }
+    const int readOff = instrument != nullptr ? 0 : off;
+    const bool liveFx = tp.liveFx.load (std::memory_order_relaxed);
+    const bool replayFx = tp.replayFx.load (std::memory_order_relaxed);
+    const bool replayChanges = tp.replayFxChanges.load (std::memory_order_relaxed);
+
+    // 1. input -> trim -> scratch (dry)
+    float* x0 = scratchIn[0].data();
+    float* x1 = scratchIn[1].data();
+    auto& trim = inputTrimSm[index];
+    const auto trimTarget = mixerGain (tp.inputTrim.load (std::memory_order_relaxed), 4.0f);
+    auto& inputPeak = inputPeaks[index];
+    // The volume pedal scales the physical input the live track records from, before
+    // recording and before the FX: every track on that input hears (and records) the swell.
+    const bool pedalInstrument = instrument != nullptr && t == selTrack;
+    const bool pedalL = pedalInstrument || (instrument == nullptr && (inCh == pedalChannel || inCh == pedalChannel2));
+    const bool pedalR = pedalInstrument || (stereoIn && instrument == nullptr && (inCh + 1 == pedalChannel || inCh + 1 == pedalChannel2));
+    const auto* pedal = scratchPedal.data();
+    for (int i = 0; i < n; ++i)
+    {
+        const auto gain = trim.next (trimTarget, smoothCoeff);
+        x0[i] = inL != nullptr ? inL[readOff + i] * gain * (pedalL ? pedal[i] : 1.0f) : 0.0f;
+        x1[i] = stereoIn ? (inR != nullptr ? inR[readOff + i] * gain * (pedalR ? pedal[i] : 1.0f) : 0.0f) : x0[i];
+        inputPeak.observe (x0[i], x1[i]);
+    }
+
+    // 2. The looper always captures the trimmed dry input and collects dry playback.
+    float* b0 = scratchBus[0].data();
+    float* b1 = scratchBus[1].data();
+    std::fill (b0, b0 + n, 0.0f);
+    std::fill (b1, b1 + n, 0.0f);
+    int playingScene = -1;
+    int playingCount = 0;
+
+    if (running)
+    {
+        const auto* fb = scratchFeedback.data();
+        for (int s = 0; s < numScenes; ++s)
+        {
+            auto& c = slot (t, s);
+            if (c.audio == nullptr)
+                continue;
+
+            if (c.state == ClipState::Recording && c.capturingFx)
+            {
+                const auto recordedSample = std::max (pos, c.recStart) - c.recLatency - c.anchor;
+                captureTrackFx (c, recordedSample, liveFx ? trackFxState (t, s) : FxState {});
+            }
+
+            const bool playing = ! stopping && (c.state == ClipState::Playing || c.state == ClipState::Overdubbing)
+                                  && c.length > 0;
+            if (playing)
+            {
+                playingScene = s;
+                ++playingCount;
+            }
+            const bool rec = c.recEnd > pos && c.recStart < pos + n;
+            const bool dub = c.length > 0 && c.dubEnd > pos && c.dubStart < pos + n;
+            if (c.regionFadeLeft > 0 && (! playing || clock >= c.regionFadeUntil))
+            {
+                c.regionFadeLeft = 0;   // stopped (or a stale fade): the replaced audio is gone soon
+                c.regionFadeFrom = nullptr;
+            }
+            if (! playing && ! rec && ! dub)
+                continue;
+
+            float* a0 = c.audio->channel (0);
+            float* a1 = c.channels > 1 ? c.audio->channel (1) : nullptr;
+            const bool haveUndo = c.undo != nullptr && c.undo->capacity >= c.length && c.undo->numChannels >= c.channels;
+            float* u0 = haveUndo ? c.undo->channel (0) : nullptr;
+            float* u1 = (haveUndo && c.channels > 1) ? c.undo->channel (1) : nullptr;
+            // an overshoot close keeps its latency tail past the end, for the fold
+            const auto recLimit = c.length > 0 ? std::min (c.length + (c.wrapPending ? c.wrapLen : 0), c.audio->capacity)
+                                               : c.audio->capacity;
+            const bool fractional = c.length > 0 && c.exactLen > 0.0 && c.fractional();
+            LoopCursor playCur, dubCur;
+            if (fractional)
+            {
+                initCursor (c, pos, playCur);
+                initCursor (c, pos - c.dubLatency, dubCur);
+            }
+            bool wrote = false;
+            auto averageLevel = c.averageLevel();
+
+            for (int i = 0; i < n; ++i)
+            {
+                const auto p = pos + i;
+
+                if (playing)
+                {
+                    const auto idx = fractional ? cursorIndex (c, playCur, p) : wrapIndex (p - c.anchor, c.length);
+                    scratchReplayPhase[(size_t) i] = idx;   // replay automation and the frozen render
+                    const auto gain = c.playbackGain.next (averageLevel, smoothCoeff);
+                    auto v0 = a0[idx];
+                    auto v1 = a1 != nullptr ? a1[idx] : v0;
+                    if (c.regionFadeLeft > 0)
+                    {
+                        // loop-region edit: crossfade from the replaced audio (click-free swap)
+                        const auto* from = c.regionFadeFrom;
+                        const auto oi = wrapIndex (p - c.anchor, c.regionFadeLength);
+                        const auto o0 = from->channel (0)[oi];
+                        const auto o1 = c.regionFadeChannels > 1 ? from->channel (1)[oi] : o0;
+                        const auto w = (float) c.regionFadeLeft / (float) c.regionFadeTotal;
+                        v0 += (o0 - v0) * w;
+                        v1 += (o1 - v1) * w;
+                        if (--c.regionFadeLeft == 0)
+                            c.regionFadeFrom = nullptr;
+                    }
+                    b0[i] += v0 * gain;
+                    b1[i] += v1 * gain;
+                }
+
+                if (rec && p >= c.recStart && p < c.recEnd)
+                {
+                    const auto w = p - c.recLatency - c.anchor;
+                    if (w >= 0 && w < recLimit)
+                    {
+                        a0[w] = x0[i];
+                        if (a1 != nullptr) a1[w] = x1[i];
+                        wrote = true;
+                    }
+                }
+                else if (dub && p >= c.dubStart && p < c.dubEnd)
+                {
+                    const auto w = fractional ? cursorIndex (c, dubCur, p - c.dubLatency)
+                                              : wrapIndex (p - c.dubLatency - c.anchor, c.length);
+                    if (tentative.slot == &c && ! tentative.overflow)
+                    {
+                        // a hold may still take this overdub back: keep what it overwrites
+                        const auto k = (size_t) tentative.count;
+                        if (k < tentativeIndex.size())
+                        {
+                            tentativeIndex[k] = w;
+                            tentativeAudio0[k] = a0[w];
+                            tentativeAudio1[k] = a1 != nullptr ? a1[w] : 0.0f;
+                            tentativeUndo0[k] = u0 != nullptr ? u0[w] : 0.0f;
+                            tentativeUndo1[k] = u1 != nullptr ? u1[w] : 0.0f;
+                            ++tentative.count;
+                        }
+                        else
+                        {
+                            tentative.overflow = true;
+                        }
+                    }
+                    if (c.layerWritten < c.length)
+                    {
+                        if (c.layerWritten == 0)
+                        {
+                            c.layerStartIdx = w;
+                            c.undoLayerCount = c.layerCount;
+                            c.layerCount += c.layerCount < std::numeric_limits<int>::max();
+                            averageLevel = c.averageLevel();
+                        }
+                        if (u0 != nullptr) u0[w] = a0[w];
+                        if (u1 != nullptr) u1[w] = a1[w];
+                        ++c.layerWritten;
+                    }
+                    a0[w] = a0[w] * fb[i] + x0[i];
+                    if (a1 != nullptr) a1[w] = a1[w] * fb[i] + x1[i];
+                    wrote = true;
+                    c.canUndo = u0 != nullptr;
+                    c.canRedo = false;
+                }
+            }
+
+            if (wrote)
+                ++c.gen;
+        }
+    }
+
+    // 3. Apply the independent playback rack before mixing in live monitoring.
+    const auto* playing = playingScene >= 0 ? slot (t, playingScene).audio : nullptr;
+    const bool appliesReplay = replayFx && playing != nullptr && ! playing->legacyPrintedFx;
+    selectReplayScene (t, appliesReplay ? playingScene : -1);
+    if (appliesReplay)
+    {
+        const auto* motion = replayChanges ? &playing->fxAutomation : nullptr;
+        if (! renderFrozenReplay (t, playingScene, playingCount, motion, b0, b1, n))
+            renderReplayFx (t, playingScene, motion, b0, b1, n);
+    }
+    else
+    {
+        dropFreeze (t);
+    }
+
+    // 4. Mix loops at the track's volume/pan/mute/solo and input at the monitor level.
+    //    (own control), crossfaded when the monitor owner changes
+    const auto mask = monitorMask[(size_t) t];
+    auto& monL = monLSm[(size_t) t];
+    auto& monR = monRSm[(size_t) t];
+    const auto monTargetL = (mask & 1) != 0 ? 1.0f : 0.0f;
+    const auto monTargetR = (mask & 2) != 0 ? 1.0f : 0.0f;
+    const bool monitorSilent = monTargetL == 0.0f && monTargetR == 0.0f && monL.current == 0.0f && monR.current == 0.0f;
+    const auto* level = scratchMonitor.data();
+    auto& smL = panLSm[(size_t) t];
+    auto& smR = panRSm[(size_t) t];
+    const float* liveL = x0;
+    const float* liveR = x1;
+    auto* livePlugins = liveFx && ! monitorSilent ? activeInserts (trackInserts[index]) : nullptr;
+    if (auto* chain = liveFx && ! monitorSilent ? liveTrackChain (t) : nullptr; chain != nullptr || livePlugins != nullptr)
+    {
+        // A mono input feeds both channels, so stereo effects (chorus, room, reverb) keep
+        // their width on the monitor.
+        float* live[] { scratchLive[0].data(), scratchLive[1].data() };
+        std::copy_n (x0, n, live[0]);
+        std::copy_n (stereoIn ? x1 : x0, n, live[1]);
+        runFx (chain, livePlugins, live, 2, n);
+        liveL = live[0];
+        liveR = live[1];
+    }
+
+    for (int i = 0; i < n; ++i)
+    {
+        const auto loopLevel = mix.gain.next (mix.level, smoothCoeff);
+        const auto gl = smL.next (targetL, smoothCoeff);
+        const auto gr = smR.next (targetR, smoothCoeff);
+        const auto ml = monitorSilent ? 0.0f : monL.next (monTargetL, monitorStep) * level[i];
+        const auto mr = monitorSilent ? 0.0f : monR.next (monTargetR, monitorStep) * level[i];
+        b0[i] = b0[i] * loopLevel * gl + liveL[i] * ml;
+        b1[i] = b1[i] * loopLevel * gr + liveR[i] * mr;
+    }
+
+    auto& peak = trackPeaks[index];
+    for (int i = 0; i < n; ++i)
+        peak.observe (b0[i], b1[i]);
+
+    if (isMixerBus (mix.bus))
+        mixToBus (mix.bus, b0, b1, n);
+    else
+        mixToHardware (mix.channel, b0, b1, off, n);
+
+    const auto send = tp.sendBus.load (std::memory_order_relaxed);
+    const auto sendTarget = mixerGain (tp.sendLevel.load (std::memory_order_relaxed), 1.0f);
+    auto& sendGain = sendSm[index];
+    if (isMixerBus (send))
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const auto gain = sendGain.next (sendTarget, smoothCoeff);
+            scratchSendLeft[(size_t) i] = b0[i] * gain;
+            scratchSendRight[(size_t) i] = b1[i] * gain;
+        }
+        mixToBus (send, scratchSendLeft.data(), scratchSendRight.data(), n);
+    }
+    else
+    {
+        sendGain.current = sendTarget;
+    }
+}
+
+void Engine::syncBusRouting() noexcept
+{
+    const auto routes = busRoutes.load (std::memory_order_acquire);
+    if (routes == activeBusRoutes)
+        return;
+
+    // The graph is cycle-free. Buses with more downstream hops must render first.
+    activeBusRoutes = routes;
+    std::array<int, kMixerBusCount> depth {};
+    for (int bus = 0; bus < kMixerBusCount; ++bus)
+    {
+        busOrder[(size_t) bus] = bus;
+        for (auto next = busDestination (routes, bus); next != kMixerHardware; next = busDestination (routes, next))
+            ++depth[(size_t) bus];
+    }
+    std::sort (busOrder.begin(), busOrder.end(), [&depth] (int a, int b)
+    {
+        return depth[(size_t) a] > depth[(size_t) b];
+    });
+}
+
+void Engine::mixToHardware (int channel, const float* left, const float* right, int off, int n) noexcept
+{
+    if (channel < 0 || channel >= kMaxDeviceChannels)
+        return;
+    if (auto* out = outPtr (channel))
+        juce::FloatVectorOperations::add (out + off, left, n);
+    if (auto* out = outPtr (channel + 1))
+        juce::FloatVectorOperations::add (out + off, right, n);
+}
+
+void Engine::mixToBus (int bus, const float* left, const float* right, int n) noexcept
+{
+    const auto index = (size_t) bus;
+    auto& dest = groupBuffers[index];
+    if (groupHasSignal[index])
+    {
+        juce::FloatVectorOperations::add (dest[0].data(), left, n);
+        juce::FloatVectorOperations::add (dest[1].data(), right, n);
+    }
+    else
+    {
+        std::copy_n (left, n, dest[0].data());
+        std::copy_n (right, n, dest[1].data());
+        groupHasSignal[index] = true;
+    }
+}
+
+void Engine::renderBuses (int off, int n) noexcept
+{
+    for (const auto bus : busOrder)
+    {
+        const auto index = (size_t) bus;
+        const auto& params = buses[index];
+        auto& gain = busGainSm[index];
+        const auto target = mixerFader (params);
+        auto* chain = busChains[index].active;
+        auto* plugins = activeInserts (busInserts[index]);
+        auto& buffer = groupBuffers[index];
+        if (! groupHasSignal[index])
+        {
+            if (chain == nullptr && plugins == nullptr)
+            {
+                gain.current = target;
+                continue;
+            }
+            for (auto& channel : buffer)
+                std::fill_n (channel.data(), n, 0.0f);
+        }
+
+        auto* left = buffer[0].data();
+        auto* right = buffer[1].data();
+        if (chain != nullptr || plugins != nullptr)
+        {
+            float* channels[] { left, right };
+            runFx (chain, plugins, channels, 2, n);
+        }
+
+        auto& peak = groupPeaks[index];
+        for (int i = 0; i < n; ++i)
+        {
+            const auto value = gain.next (target, smoothCoeff);
+            left[i] *= value;
+            right[i] *= value;
+            peak.observe (left[i], right[i]);
+        }
+
+        const auto destination = busDestination (activeBusRoutes, bus);
+        if (isMixerBus (destination))
+            mixToBus (destination, left, right, n);
+        else
+            mixToHardware (busOutputChannels[index], left, right, off, n);
+    }
+}
+
+void Engine::renderOutputEffects (int off, int n) noexcept
+{
+    for (size_t pair = 0; pair < outputChains.size(); ++pair)
+    {
+        auto* chain = outputChains[pair].active;
+        auto* plugins = activeInserts (outputInserts[pair]);
+        if (chain == nullptr && plugins == nullptr)
+            continue;
+        auto* left = outPtr ((int) pair * 2);
+        auto* right = outPtr ((int) pair * 2 + 1);
+        if (left == nullptr && right == nullptr)
+            continue;
+        auto* missing = scratchMissingOutput.data();
+        if (left == nullptr || right == nullptr)
+            std::fill_n (missing, n, 0.0f);
+        float* channels[] { left != nullptr ? left + off : missing, right != nullptr ? right + off : missing };
+        runFx (chain, plugins, channels, 2, n);
+    }
+}
+
+void Engine::renderOutputFaders (int off, int n) noexcept
+{
+    for (size_t pair = 0; pair < outputPairs.size(); ++pair)
+    {
+        auto* left = outPtr ((int) pair * 2);
+        auto* right = outPtr ((int) pair * 2 + 1);
+        if (left == nullptr && right == nullptr)
+            continue;
+        auto& gain = outputGainSm[pair];
+        auto& peak = outputPeaks[pair];
+        const auto target = mixerFader (outputPairs[pair]);
+        for (int i = 0; i < n; ++i)
+        {
+            const auto effectiveGain = gain.next (target, smoothCoeff) * scratchMaster[(size_t) i];
+            const auto l = left != nullptr ? left[off + i] * effectiveGain : 0.0f;
+            const auto r = right != nullptr ? right[off + i] * effectiveGain : 0.0f;
+            peak.observe (l, r);   // the meter shows the level before the limiter: overs stay visible
+            if (left != nullptr) left[off + i] = config.outputLimiter ? outputSoftLimit (l) : l;
+            if (right != nullptr) right[off + i] = config.outputLimiter ? outputSoftLimit (r) : r;
+        }
+    }
+}
+
+void Engine::StereoPeaks::publish (MixerMeter& meter, float decay) const noexcept
+{
+    constexpr auto relaxed = std::memory_order_relaxed;
+    meter.peakLeft.store (std::max (left, meter.peakLeft.load (relaxed) * decay), relaxed);
+    meter.peakRight.store (std::max (right, meter.peakRight.load (relaxed) * decay), relaxed);
+}
+
+void Engine::publishMixerMeters (int n) noexcept
+{
+    if (n <= 0)
+        return;
+    const auto decay = (float) std::exp (-(double) n / (0.15 * sampleRate));
+    for (size_t i = 0; i < tracks.size(); ++i)
+    {
+        inputPeaks[i].publish (tracks[i].inputMeter, decay);
+        trackPeaks[i].publish (tracks[i].outputMeter, decay);
+    }
+    for (size_t i = 0; i < buses.size(); ++i)
+        groupPeaks[i].publish (buses[i].meter, decay);
+    for (size_t i = 0; i < outputPairs.size(); ++i)
+        outputPeaks[i].publish (outputPairs[i].meter, decay);
+}
+
+bool Engine::metronomeFollowsRecording() const noexcept
+{
+    if (metronomeTiming == MetronomeTiming::Always)
+        return true;
+
+    for (int t = 0; t < numTracks; ++t)
+        for (int s = 0; s < numScenes; ++s)
+        {
+            const auto state = slots[(size_t) t][(size_t) s].state;
+            if (state == ClipState::Recording
+                || (state == ClipState::Overdubbing && metronomeTiming == MetronomeTiming::RecordingAndOverdub))
+                return true;
+        }
+    return false;
+}
+
+void Engine::renderMetronome (int off, int n) noexcept
+{
+    const auto target = metronomeLevelTarget.load (std::memory_order_relaxed);
+    const bool active = running && ! stopping;
+    const bool steadyClick = active && metronomeOn && metronomeFollowsRecording();
+    const bool countIn = active && pos < countInEnd;
+    if (! steadyClick && ! countIn)
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            metroSm.next (target, smoothCoeff);
+            metroAccentSm.next (metronomeAccentGain, smoothCoeff);
+            metroDivisionSm.next (metronomeSubdivisionGain, smoothCoeff);
+            for (size_t route = 0; route < metroRouteSm.size(); ++route)
+                metroRouteSm[route].next (metronomeRouteGains[route], smoothCoeff);
+        }
+        metronome.reset();
+        return;
+    }
+
+    std::array<float*, kMetronomeRouteCount> left {}, right {};
+    for (size_t i = 0; i < metronomeRoutes.size(); ++i)
+    {
+        const auto& route = metronomeRoutes[i];
+        left[i] = outPtr (route.channel);
+        if (route.channels == 2)
+            right[i] = outPtr (route.channel + 1);
+    }
+
+    const auto g = grid();
+    const auto subdivisions = metronomeSubdivisionsPerBeat (metronomeSubdivision, denominator);
+    const auto subdivisionsPerBar = numerator * subdivisions;
+    const auto interval = g.beatLength() / (double) subdivisions;
+    // Start below the requested position so a fractional boundary rounded up to this
+    // sample is still found when it lands at the start of a render segment.
+    auto index = (int64_t) std::floor ((double) (pos - g.origin) / interval);
+    const auto eventPosition = [&] { return g.origin + (int64_t) std::llround ((double) index * interval); };
+    auto event = eventPosition();
+    while (event < pos)
+    {
+        ++index;
+        event = eventPosition();
+    }
+
+    for (int i = 0; i < n; ++i)
+    {
+        const auto p = pos + i;
+        const auto audible = steadyClick || p < countInEnd;
+        if (! audible)
+            metronome.reset();
+        else if (p == event)
+        {
+            const auto withinBar = ((index % subdivisionsPerBar) + subdivisionsPerBar) % subdivisionsPerBar;
+            const auto beat = metronomeBeats[(size_t) (withinBar / subdivisions)];
+            const auto offbeat = withinBar % subdivisions != 0;
+            if (beat != MetronomeBeat::Silent)
+                metronome.trigger (metronomeSound, ! offbeat && beat == MetronomeBeat::Accent, offbeat);
+            else
+                metronome.reset();
+            do
+            {
+                ++index;
+                event = eventPosition();
+            }
+            while (event <= p);
+        }
+
+        const auto accent = metroAccentSm.next (metronomeAccentGain, smoothCoeff);
+        const auto division = metroDivisionSm.next (metronomeSubdivisionGain, smoothCoeff);
+        const auto v = metronome.next (accent, division) * metroSm.next (target, smoothCoeff);
+        for (size_t route = 0; route < metroRouteSm.size(); ++route)
+        {
+            const auto sample = v * metroRouteSm[route].next (metronomeRouteGains[route], smoothCoeff);
+            if (left[route] != nullptr)  left[route][off + i] += sample;
+            if (right[route] != nullptr) right[route][off + i] += sample;
+        }
+    }
+}
+
+const float* Engine::trackInput (int track) const noexcept
+{
+    if (liveInstrument (track) != nullptr)
+        return nullptr;   // the tuner listens to audio inputs only
+    const auto& params = tracks[(size_t) track];
+    const auto channel = params.inputChannel.load (std::memory_order_relaxed);
+    if (const auto* left = inPtr (channel))
+        return left;
+    return params.stereoInput.load (std::memory_order_relaxed) ? inPtr (channel + 1) : nullptr;
+}
+
+int Engine::monitoredTrack() const noexcept
+{
+    const auto monitorsInput = [this] (int track)
+    {
+        const auto& params = tracks[(size_t) track];
+        return params.monitor.load (std::memory_order_relaxed)
+            && trackInput (track) != nullptr;
+    };
+
+    if (monitorsInput (selTrack))
+        return selTrack;
+    for (int track = 0; track < numTracks; ++track)
+        if (monitorsInput (track))
+            return track;
+    return selTrack;
+}
+
+void Engine::render (int offset, int numSamples) noexcept
+{
+    bool anySolo = false;
+    for (int t = 0; t < numTracks; ++t)
+        anySolo = anySolo || tracks[(size_t) t].solo.load (std::memory_order_relaxed);
+
+    const auto fbTarget = feedbackTarget.load (std::memory_order_relaxed);
+    const auto masterTarget = masterVolumeTarget.load (std::memory_order_relaxed);
+    const auto tunerRevision = fbvPerformance.tunerRevision();
+    const bool tuning = (tunerRevision & 1u) != 0;
+    const auto monitorTarget = tuning ? 0.0f : inputMonitorTarget.load (std::memory_order_relaxed);
+    const auto* tunerInput = tuning ? trackInput (monitoredTrack()) : nullptr;
+    {
+        // the volume pedal swells the live track: its input channel(s), or its instrument
+        const auto& live = tracks[(size_t) selTrack];
+        const bool instrumentLive = liveInstrument (selTrack) != nullptr;
+        pedalChannel = instrumentLive ? -1 : live.inputChannel.load (std::memory_order_relaxed);
+        pedalChannel2 = ! instrumentLive && live.stereoInput.load (std::memory_order_relaxed) ? pedalChannel + 1 : -1;
+    }
+
+    int done = 0;
+    while (done < numSamples)
+    {
+        const auto n = std::min (kChunk, numSamples - done);
+        const auto off = offset + done;
+
+        if (tunerInput != nullptr)
+            pitchTap.capture (tunerInput + off, n, tunerRevision, sampleRate);
+
+        const auto pedalTarget = inputPedalTarget.load (std::memory_order_relaxed);
+        for (int i = 0; i < n; ++i)
+        {
+            scratchPedal[(size_t) i] = inputPedalSm.next (pedalTarget, pedalCoeff);
+            scratchFeedback[(size_t) i] = feedbackSm.next (fbTarget, smoothCoeff);
+            scratchMaster[(size_t) i] = masterSm.next (masterTarget, smoothCoeff);
+            scratchMonitor[(size_t) i] = inputMonitorSm.next (monitorTarget, smoothCoeff);
+        }
+
+        groupHasSignal.fill (false);
+        prepareLoopMix (anySolo);
+        computeMonitorOwners();
+        for (int t = 0; t < numTracks; ++t)
+            renderTrack (t, off, n);
+        renderBuses (off, n);
+
+        // Keep the click out of the output inserts while honoring the hardware fader.
+        renderOutputEffects (off, n);
+        renderMetronome (off, n);
+        renderOutputFaders (off, n);
+
+        if (running)
+        {
+            pos += n;
+            if (stopping && pos >= stopAt)
+                finishStop();
+        }
+        clock += n;
+        done += n;
+    }
+}
+
+void Engine::process (const float* const* inputs, int numInputs,
+                      float* const* outputs, int numOutputs,
+                      int numSamples, const juce::MidiBuffer* timedMidi) noexcept
+{
+    const juce::ScopedNoDenormals noDenormals;   // FTZ/DAZ for the whole callback
+    const auto startTicks = juce::Time::getHighResolutionTicks();
+
+    const bool wasRunning = audioRunning.exchange (true, std::memory_order_acq_rel);
+    curIn = inputs;
+    curNumIn = inputs != nullptr ? numInputs : 0;
+    curOut = outputs;
+    curNumOut = outputs != nullptr ? numOutputs : 0;
+
+    for (int ch = 0; ch < curNumOut; ++ch)
+        if (outputs[ch] != nullptr)
+            std::fill (outputs[ch], outputs[ch] + numSamples, 0.0f);
+
+    const auto snapshotChains = [] (auto& chains)
+    {
+        for (auto& chain : chains)
+            chain.active = chain.current.load (std::memory_order_acquire);
+    };
+    snapshotChains (trackChains);
+    for (auto& chains : sceneTrackChains)
+        snapshotChains (chains);
+    snapshotChains (replayChains);
+    snapshotChains (busChains);
+    snapshotChains (outputChains);
+    snapshotChains (instrumentSlots);
+    snapshotChains (trackInserts);
+    snapshotChains (replayInserts);
+    snapshotChains (busInserts);
+    snapshotChains (outputInserts);
+    const auto hostTempo = [this] (auto& chains)
+    {
+        for (auto& chain : chains)
+            if (chain.active != nullptr)
+                chain.active->setHostTempo (bpm);
+    };
+    hostTempo (trackChains);
+    for (auto& chains : sceneTrackChains)
+        hostTempo (chains);
+    hostTempo (replayChains);
+    hostTempo (busChains);
+    hostTempo (outputChains);
+    hostTempo (instrumentSlots);
+    hostTempo (trackInserts);
+    hostTempo (replayInserts);
+    hostTempo (busInserts);
+    hostTempo (outputInserts);
+    syncBusRouting();
+    inputPeaks.fill ({});
+    trackPeaks.fill ({});
+    groupPeaks.fill ({});
+    outputPeaks.fill ({});
+
+    if (learnObserving >= 0 && learnEntry.load() != learnObserving)
+        learnObserving = -1;
+
+    Command cmd;
+    while (commands.pop (cmd))
+        handleCommand (cmd);
+
+    RawMidi m;
+    if (! wasRunning)
+    {
+        // footswitch presses made while the device was stopped (driver reset, settings
+        // change) are stale: never replay them in one burst
+        while (midiQueue.pop (m)) {}
+        fbvPerformance.resetButtons();
+    }
+    fireFbvHolds();
+    while (midiQueue.pop (m))
+        handleMidi (m.data, m.size);
+    if (! wasRunning)
+        keyboard.discardQueued();   // stale keys / pads from while the device was stopped
+    keyboard.process (keysHost);
+
+    const auto& midi = timedMidi != nullptr ? *timedMidi : emptyMidi;
+    auto it = midi.cbegin();
+    const auto end = midi.cend();
+
+    int cur = 0;
+    while (cur < numSamples)
+    {
+        fireFbvHolds();
+        while (it != end && (*it).samplePosition <= cur)
+        {
+            const auto meta = *it;
+            handleMidi (meta.data, meta.numBytes);
+            ++it;
+        }
+
+        if (running)
+            firePending();
+
+        int next = numSamples;
+        if (it != end)
+            next = std::min (next, std::max (cur + 1, (*it).samplePosition));
+
+        const auto holdDistance = fbvPerformance.nextHold() - clock;
+        if (holdDistance > 0 && holdDistance < next - cur)
+            next = cur + (int) holdDistance;
+
+        if (running)
+        {
+            const auto ep = earliestPending();
+            if (ep < kForever)
+            {
+                const auto d = ep - pos;
+                if (d > 0 && d < (int64_t) (next - cur))
+                    next = cur + (int) d;
+            }
+        }
+
+        render (cur, next - cur);
+        cur = next;
+    }
+
+    fireFbvHolds();
+    while (it != end)
+    {
+        const auto meta = *it;
+        handleMidi (meta.data, meta.numBytes);
+        ++it;
+    }
+
+    if (running)
+        firePending();
+
+    // learn: no release within the window -> toggle switch. Checked after this block's MIDI,
+    // so a release in the same block still counts as momentary.
+    if (learnObserving >= 0)
+    {
+        if (learnEntry.load() != learnObserving)
+        {
+            learnObserving = -1;
+        }
+        else if (clock >= learnDeadline)
+        {
+            suppressControl = learnCandidate;   // a held stomp's release must not fire it
+            suppressUntil = clock + (int64_t) std::llround (kHeldReleaseGraceSeconds * sampleRate);
+            finishLearn (TriggerMode::AnyChange);
+        }
+    }
+
+    publishMixerMeters (numSamples);
+    publish();
+
+    // Load: this callback's processing time against the real-time budget of its block.
+    if (numSamples > 0)
+    {
+        const auto seconds = (double) (juce::Time::getHighResolutionTicks() - startTicks) / ticksPerSecond;
+        const auto fraction = (float) (seconds * sampleRate / numSamples);
+        if (fraction > load.peak.load (std::memory_order_relaxed))
+            load.peak.store (fraction, std::memory_order_relaxed);
+        if (fraction > 1.0f)
+            load.overloads.fetch_add (1, std::memory_order_relaxed);
+    }
+}
+
+void Engine::publishWaveforms() noexcept
+{
+    constexpr int totalSlots = kMaxTracks * kMaxScenes;
+    constexpr int previewsPerBlock = 2;
+    constexpr int probesPerBin = 8;
+    int rendered = 0;
+    for (int i = 0; i < totalSlots && rendered < previewsPerBlock; ++i)
+    {
+        const auto cursor = waveformCursor;
+        waveformCursor = (waveformCursor + 1) % totalSlots;
+        const auto track = (size_t) (cursor / kMaxScenes);
+        const auto scene = (size_t) (cursor % kMaxScenes);
+        const auto& clip = slots[track][scene];
+        auto& published = status[track][scene];
+        if (clip.audio == nullptr || clip.length <= 0 || clip.length > clip.audio->capacity
+            || published.waveformVersion.load (std::memory_order_relaxed) == clip.contentVersion)
+            continue;
+
+        published.waveformSequence.fetch_add (1);
+        for (int64_t bin = 0; bin < (int64_t) SlotStatus::waveformBins; ++bin)
+        {
+            const auto start = bin * clip.length / (int64_t) SlotStatus::waveformBins;
+            const auto end = (bin + 1) * clip.length / (int64_t) SlotStatus::waveformBins;
+            const auto span = std::max<int64_t> (1, end - start);
+            const auto stride = std::max<int64_t> (1, (span + probesPerBin - 1) / probesPerBin);
+            float peak = 0.0f;
+            for (int channel = 0; channel < clip.channels; ++channel)
+            {
+                const auto* samples = clip.audio->channel (channel);
+                for (auto sample = start; sample < start + span; sample += stride)
+                    peak = std::max (peak, std::abs (samples[sample]));
+            }
+            published.waveform[(size_t) bin].store (peak);
+        }
+        published.waveformVersion.store (clip.contentVersion);
+        published.waveformSequence.fetch_add (1);
+        ++rendered;
+    }
+}
+
+void Engine::publish() noexcept
+{
+    constexpr auto rl = std::memory_order_relaxed;
+    bool starved = false;
+
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        for (int s = 0; s < kMaxScenes; ++s)
+        {
+            const auto& c = slots[(size_t) t][(size_t) s];
+            auto& st = status[(size_t) t][(size_t) s];
+            starved = starved || (c.state == ClipState::ArmedRecord && c.needsBuffers);
+
+            // cheap skip for untouched empty slots outside the grid
+            if ((t >= numTracks || s >= numScenes) && c.state == ClipState::Empty
+                 && st.state.load (rl) == (uint8_t) ClipState::Empty && st.audio.load (rl) == nullptr)
+                continue;
+
+            st.audio.store (c.audio, std::memory_order_release);
+            st.undo.store (c.undo, std::memory_order_release);
+            st.state.store ((uint8_t) c.state, rl);
+            st.pending.store ((uint8_t) (c.pendingAuto ? Pending::None : c.pending), rl);
+            st.length.store (c.length, rl);
+            st.exactLength.store (c.exactLen, rl);
+            st.anchor.store (c.anchor, rl);
+            st.channels.store (c.channels, rl);
+            st.layerCount.store (c.state == ClipState::Recording ? 1 : c.layerCount, rl);
+            st.hasFxAutomation.store (c.length > 0 && c.audio != nullptr && c.audio->fxAutomation.count > 0, rl);
+            st.canUndo.store (c.canUndo, rl);
+            st.canRedo.store (c.canRedo, rl);
+            st.capturing.store (running && (c.recEnd > pos || c.dubEnd > pos), rl);
+            st.waitingForBuffers.store (c.state == ClipState::ArmedRecord && c.needsBuffers, rl);
+            st.undoPending.store (c.undoPending != 0, rl);
+            st.wrapPending.store (c.wrapPending, rl);
+            st.contentVersion.store (c.contentVersion, rl);
+            st.gen.store (c.gen, std::memory_order_release);
+        }
+    }
+
+    publishWaveforms();
+    auto& ts = transportStatus;
+    ts.running.store (running && ! stopping, rl);
+    ts.stopping.store (stopping, rl);
+    ts.position.store (pos, rl);
+    ts.bpm.store (bpm, rl);
+    ts.numerator.store (numerator, rl);
+    ts.denominator.store (denominator, rl);
+    ts.origin.store (origin, rl);
+    ts.masterLength.store (masterLength, rl);
+    ts.selectedTrack.store (selTrack, rl);
+    ts.selectedScene.store (selScene, rl);
+    ts.numTracks.store (numTracks, rl);
+    ts.numScenes.store (numScenes, rl);
+    ts.metronomeOn.store (metronomeOn, rl);
+    ts.metronomeLevel.store (metronomeLevelTarget.load (rl), rl);
+    for (size_t i = 0; i < metronomeRoutes.size(); ++i)
+    {
+        auto& destination = ts.metronomeRoutes[i];
+        const auto& route = metronomeRoutes[i];
+        destination.channel.store (route.channel, rl);
+        destination.channels.store (route.channels, rl);
+        destination.levelDb.store (route.levelDb, rl);
+        destination.enabled.store (route.enabled, rl);
+    }
+    for (size_t i = 0; i < metronomeBeats.size(); ++i)
+        ts.metronomeBeats[i].store (metronomeBeats[i], rl);
+    ts.metronomeSubdivision.store (metronomeSubdivision, rl);
+    ts.metronomeSound.store (metronomeSound, rl);
+    ts.metronomeTiming.store (metronomeTiming, rl);
+    ts.metronomeAccentDb.store (metronomeAccentDb, rl);
+    ts.metronomeSubdivisionDb.store (metronomeSubdivisionDb, rl);
+    ts.quantize.store ((int) quantize, rl);
+    ts.mode.store ((int) mode, rl);
+    ts.countInBars.store (countInBars, rl);
+    ts.freeBars.store (freeBars, rl);
+    ts.countingIn.store (running && pos < countInEnd, rl);
+    ts.latencySamples.store (latencySamples, rl);
+    ts.deviceInputLatency.store (latency.inputSamples, rl);
+    ts.deviceOutputLatency.store (latency.outputSamples, rl);
+    ts.calibrationMs.store (latency.calibrationMs, rl);
+    ts.feedback.store (feedbackTarget.load (rl), rl);
+    ts.masterVolume.store (masterVolumeTarget.load (rl), rl);
+    ts.inputMonitorLevel.store (inputMonitorTarget.load (rl), rl);
+    ts.expressionTarget.store ((int) exprTarget, rl);
+    ts.poolStarved.store (starved, rl);
+    for (size_t sc = 0; sc < sceneLen.size(); ++sc)
+    {
+        ts.sceneLength[sc].store (mode == LoopMode::Free ? sceneLen[sc] : 0, rl);
+        ts.sceneBpm[sc].store (sceneLen[sc] > 0 ? (sceneTempo[sc] > 0.0 ? sceneTempo[sc] : 0.0) : 0.0, rl);
+    }
+    ts.activeScene.store (activeScene, rl);
+    ts.boardBank.store (boardBank, rl);
+    ts.inputPedalGain.store (inputPedalTarget.load (rl), rl);
+    ts.wahLatched.store (wahLatch, rl);
+    for (size_t sc = 0; sc < sceneMaster.size(); ++sc)
+        ts.sceneMasterTrack[sc].store (sceneMaster[sc], rl);
+    ts.regionSession.store (region.active ? region.session : 0, rl);
+    ts.regionUndone.store (region.undone, rl);
+    ts.regionRejects.store (regionRejectCount, rl);
+    ts.blocksProcessed.fetch_add (1, std::memory_order_release);
+}
+
+//==============================================================================
+// Loop-region editor (audio thread). The edited audio is built on the message thread
+// (LoopRegionSession); here buffers are only swapped, with a short crossfade from the
+// replaced audio. The record keeps the other version of every clip the edit changed, so
+// undo / redo / cancel are pointer swaps too. Work is bounded by kMaxTracks.
+//==============================================================================
+bool Engine::regionEditable (const Slot& c) const noexcept
+{
+    const bool capturing = running && (c.recEnd > pos || c.dubEnd > pos);
+    return (c.state == ClipState::Playing || c.state == ClipState::Stopped) && ! capturing
+            && c.undoPending == 0 && ! c.wrapPending && c.audio != nullptr && c.length > 0;
+}
+
+void Engine::retireAfterRegionFade (ClipBuffer* b) noexcept
+{
+    // A fade may still read this buffer for kRegionFadeSeconds. Every block advances the
+    // clock by at least one sample, so stamping it that many blocks ahead keeps it alive
+    // until the fade is over (renderTrack also ends any fade at regionFadeUntil).
+    if (b == nullptr)
+        return;
+    const auto fade = (uint32_t) std::ceil (kRegionFadeSeconds * sampleRate) + (uint32_t) maxBlock + 2u;
+    garbage.push ({ b, transportStatus.blocksProcessed.load (std::memory_order_relaxed) + fade });
+}
+
+void Engine::startRegionFade (Slot& c) noexcept
+{
+    if (c.state != ClipState::Playing || ! running || c.audio == nullptr || c.length <= 0)
+    {
+        c.regionFadeLeft = 0;
+        c.regionFadeFrom = nullptr;
+        return;
+    }
+    const auto n = std::max (1, (int) std::lround (kRegionFadeSeconds * sampleRate));
+    c.regionFadeFrom = c.audio;
+    c.regionFadeLength = c.length;
+    c.regionFadeChannels = std::min (c.channels, c.audio->numChannels);
+    c.regionFadeTotal = n;
+    c.regionFadeLeft = n;
+    c.regionFadeUntil = clock + n;
+}
+
+void Engine::discardRegion() noexcept
+{
+    for (int i = 0; i < region.count; ++i)
+    {
+        auto& e = region.entries[(size_t) i];
+        if (region.scene >= 0)
+        {
+            // the region undo / redo these clips offered is gone with the record
+            auto& c = slot (e.track, region.scene);
+            if (c.audio == e.current && c.layerWritten == 0)
+                c.canUndo = c.canRedo = false;
+        }
+        retireAfterRegionFade (e.heldAudio);
+        retireAfterRegionFade (e.heldUndo);
+    }
+    region = {};
+}
+
+bool Engine::regionValid() const noexcept
+{
+    if (! region.active || region.scene < 0 || region.count <= 0)
+        return false;
+    for (int i = 0; i < region.count; ++i)
+    {
+        const auto& e = region.entries[(size_t) i];
+        const auto& c = slots[(size_t) e.track][(size_t) region.scene];
+        // an overdub layer, a layer undo, a clear or a replacement since the edit ends it
+        if (! regionEditable (c) || c.audio != e.current || c.length != e.currentLength || c.layerWritten != 0)
+            return false;
+    }
+    return true;
+}
+
+void Engine::regionSwap() noexcept
+{
+    const auto s = region.scene;
+    for (int i = 0; i < region.count; ++i)
+    {
+        auto& e = region.entries[(size_t) i];
+        auto& c = slot (e.track, s);
+        if (tentative.slot == &c)
+            tentative.slot = nullptr;
+        startRegionFade (c);
+        std::swap (c.audio, e.heldAudio);
+        std::swap (c.undo, e.heldUndo);
+        std::swap (c.length, e.heldLength);
+        std::swap (c.exactLen, e.heldExact);
+        e.current = c.audio;
+        e.currentLength = c.length;
+        c.layerWritten = 0;
+        c.layerStartIdx = 0;
+        ++c.gen;
+        ++c.contentVersion;
+    }
+    if (region.sceneSaved)
+    {
+        const auto len = sceneLen[(size_t) s];
+        const auto tempo = sceneTempo[(size_t) s];
+        setSceneLoop (s, region.heldSceneLength, region.heldSceneTempo);
+        region.heldSceneLength = len;
+        region.heldSceneTempo = tempo;
+    }
+}
+
+void Engine::regionEdit (const Command& cmd) noexcept
+{
+    const auto t = cmd.track;
+    const auto s = cmd.scene;
+    const auto session = (uint64_t) (uint32_t) cmd.layerCount;
+    auto& c = slot (t, s);
+
+    if (cmd.flag)
+    {
+        // first command of an apply: continue this session's record, or start a new one
+        const bool same = region.active && region.session == session && region.scene == s && ! region.undone;
+        if (! same)
+        {
+            discardRegion();
+            region.active = true;
+            region.session = session;
+            region.scene = s;
+        }
+        region.rejected = false;
+    }
+
+    RegionEntry* entry = nullptr;
+    for (int i = 0; i < region.count; ++i)
+        if (region.entries[(size_t) i].track == t)
+            entry = &region.entries[(size_t) i];
+
+    bool ok = region.active && region.session == session && region.scene == s && ! region.undone && ! region.rejected
+               && regionEditable (c) && cmd.a != nullptr && cmd.b != nullptr && cmd.i64 > 0
+               && cmd.a->capacity >= cmd.i64 && cmd.b->capacity >= cmd.i64
+               && cmd.a->numChannels >= c.channels && cmd.b->numChannels >= c.channels
+               && garbage.getFreeSpace() >= 2 * kMaxTracks + 8;
+    if (ok)
+        ok = entry != nullptr ? c.audio == entry->current && c.length == entry->currentLength && c.layerWritten == 0
+                              : c.audio == cmd.expected && c.gen == cmd.gen && region.count < kMaxTracks;
+    if (! ok)
+    {
+        retire (cmd.a);
+        retire (cmd.b);
+        region.rejected = region.active && region.session == session;
+        ++regionRejectCount;
+        return;
+    }
+
+    if (tentative.slot == &c)
+        tentative.slot = nullptr;
+    startRegionFade (c);
+    if (entry != nullptr)
+    {
+        // a newer version of this session's edit: the record keeps the original
+        retireAfterRegionFade (c.audio);
+        retireAfterRegionFade (c.undo);
+    }
+    else
+    {
+        entry = &region.entries[(size_t) region.count++];
+        entry->track = t;
+        entry->heldAudio = c.audio;
+        entry->heldUndo = c.undo;
+        entry->heldLength = c.length;
+        entry->heldExact = c.exactLen;
+    }
+
+    c.audio = cmd.a;
+    c.undo = cmd.b;
+    c.length = cmd.i64;
+    c.exactLen = cmd.value > 0.0 && std::abs (cmd.value - (double) cmd.i64) < 1.0 ? cmd.value : (double) cmd.i64;
+    c.layerWritten = 0;
+    c.layerStartIdx = 0;
+    c.canUndo = true;    // undo restores the region as it was (see regionUndo)
+    c.canRedo = false;
+    ++c.gen;
+    ++c.contentVersion;
+    entry->current = c.audio;
+    entry->currentLength = c.length;
+}
+
+void Engine::regionScene (const Command& cmd) noexcept
+{
+    const auto session = (uint64_t) (uint32_t) cmd.layerCount;
+    if (! region.active || region.session != session || region.scene != cmd.scene || region.undone
+         || region.rejected || mode != LoopMode::Free || cmd.i64 <= 0)
+        return;
+    if (! region.sceneSaved)
+    {
+        region.heldSceneLength = sceneLen[(size_t) cmd.scene];
+        region.heldSceneTempo = sceneTempo[(size_t) cmd.scene];
+        region.sceneSaved = true;
+    }
+    setSceneLoop (cmd.scene, cmd.i64, cmd.value);
+}
+
+void Engine::regionRevert (const Command& cmd) noexcept
+{
+    const auto session = (uint64_t) (uint32_t) cmd.layerCount;
+    if (! region.active || region.session != session)
+        return;
+    if (! region.undone && regionValid())
+        regionSwap();   // the originals go back; the record then holds the edit, which is freed
+    discardRegion();
+}
+
+bool Engine::regionUndo (int t, int s, bool redo) noexcept
+{
+    if (! region.active || region.scene != s || region.undone != redo)
+        return false;
+    bool member = false;
+    for (int i = 0; i < region.count; ++i)
+        member = member || region.entries[(size_t) i].track == t;
+    if (! member)
+        return false;
+    if (! regionValid())
+    {
+        discardRegion();   // the clips changed since: their own undo applies
+        return false;
+    }
+
+    regionSwap();
+    region.undone = ! redo;
+    for (int i = 0; i < region.count; ++i)
+    {
+        auto& c = slot (region.entries[(size_t) i].track, s);
+        c.canUndo = ! region.undone;
+        c.canRedo = region.undone;
+    }
+    return true;
+}
+} // namespace lm

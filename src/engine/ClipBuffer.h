@@ -1,0 +1,53 @@
+#pragma once
+
+#include "MixerFx.h"
+
+#include <array>
+#include <cstdint>
+#include <vector>
+
+namespace lm
+{
+constexpr int kMaxFxAutomationPoints = 1024;
+
+struct FxAutomationPoint
+{
+    int64_t sample = 0;
+    FxState state;
+};
+
+/** Changes to the replay rack at zero-based sample positions inside the loop.
+    Count zero uses the track rack. A recorded point with no effects is explicit dry audio. */
+struct FxAutomation
+{
+    std::array<FxAutomationPoint, kMaxFxAutomationPoints> points;
+    int count = 0;
+};
+
+/** A preallocated, zero-filled block of audio for one clip (or its undo copy).
+
+    Always created and destroyed on the message thread. The audio thread only reads and
+    writes samples inside [0, capacity). Zero-filling at construction commits every page,
+    so the audio thread never takes a first-touch page fault. */
+struct ClipBuffer
+{
+    ClipBuffer (int channels, int64_t capacitySamples)
+        : numChannels (channels), capacity (capacitySamples)
+    {
+        data.resize ((size_t) channels);
+        for (auto& ch : data)
+            ch.assign ((size_t) capacitySamples, 0.0f);
+    }
+
+    float* channel (int c) noexcept              { return data[(size_t) c].data(); }
+    const float* channel (int c) const noexcept  { return data[(size_t) c].data(); }
+
+    const int numChannels;
+    const int64_t capacity;
+    FxAutomation fxAutomation;
+    bool legacyPrintedFx = false; // an older take already has the track rack baked into its audio
+
+private:
+    std::vector<std::vector<float>> data;
+};
+} // namespace lm

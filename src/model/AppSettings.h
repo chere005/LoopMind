@@ -1,0 +1,62 @@
+#pragma once
+
+#include "../engine/Metronome.h"
+#include "../engine/Types.h"
+#include <juce_core/juce_core.h>
+#include <functional>
+#include <map>
+#include <optional>
+
+namespace lm
+{
+class MidiMapping;
+
+/** App-wide settings (not per project), stored as JSON in the user app-data folder:
+    Windows %APPDATA%\LoopMind\settings.json, macOS ~/Library/Application Support/LoopMind/settings.json,
+    Linux ~/.config/LoopMind/settings.json. */
+
+struct AppSettings
+{
+    using MetronomeRoutes = std::array<MetronomeRoute, kMetronomeRouteCount>;
+
+    juce::String audioDeviceState;      // AudioDeviceManager::createStateXml() as text
+    double calibrationMs = 0.0;
+    double maxClipSeconds = 120.0;
+    double feedback = 1.0;
+    double inputMonitorLevel = 1.0;     // live input monitoring level
+    int metronomeOutput = -1;           // v0 single stereo output, migrated on first use
+    bool hasMetronomeRoutes = false;
+    juce::String metronomeRouteDevice;
+    MetronomeRoutes metronomeRoutes = defaultMetronomeRoutes();
+    juce::StringArray wantedMidiInputs; // device identifiers the user enabled
+    juce::StringArray knownMidiInputs;  // every MIDI input seen (a new one is enabled when plugged in)
+    juce::var keyboardControls;         // KeyboardHub::toVar(): pads, faders, knobs, buttons
+    juce::String lastInstrument;        // preset id last chosen for an instrument track
+    juce::var midiMappings;             // MidiMapping::toVar()
+    juce::String lastProject;
+    /** The input most recently chosen in any track's input selector. New tracks (+Track,
+        the board adding one) and the app-open project start on it. */
+    std::optional<TrackInput> lastTrackInput;
+    /** Board A-D: SCENES (else TRACKS) and each mode's page of four (Engine::BoardSwitches). */
+    bool boardSwitchScenes = false;
+    int boardTrackPage = 0, boardScenePage = 0;
+    /** Updates (src/update): look for one ~20 s after launch and every 12 h; a skipped version is not offered again. */
+    bool updateAutoCheck = true;
+    juce::String updateSkippedVersion;
+
+    /** The input a new track starts on: the remembered one whenever the device has it enabled,
+        else `selectedTrack`'s (the live track), else the first enabled input, skipping any that
+        `available` rejects (missing or disabled on this device). */
+    TrackInput newTrackInput (TrackInput selectedTrack, const std::function<bool (TrackInput)>& available) const;
+
+    static juce::File defaultFile();
+    bool load();
+    bool load (const juce::File& file);
+    bool save (const juce::File& file = defaultFile()) const;
+    bool selectMetronomeRoutes (const juce::String& device, const MetronomeRoutes& defaults);
+    void setMetronomeRoute (int index, MetronomeRoute);
+
+private:
+    std::map<juce::String, MetronomeRoutes> otherMetronomeRoutes;
+};
+} // namespace lm

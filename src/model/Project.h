@@ -1,0 +1,142 @@
+#pragma once
+
+#include "../engine/Engine.h"
+#include "../engine/MixerFx.h"
+
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <array>
+#include <functional>
+#include <vector>
+
+namespace lm
+{
+enum class MixerStripKind { Track, Bus, Output, Master };
+
+/** Names and other non-audio project data owned by the message thread. */
+struct ProjectInfo
+{
+    ProjectInfo();
+    void applyFxStack (Engine&, MixerStripKind, int index, int scene = -1) const;
+    const FxStackConfig& trackFxForScene (int track, int scene) const;
+
+    std::array<juce::String, kMaxTracks> trackNames;
+    std::array<juce::String, kMaxScenes> sceneNames;
+    std::array<std::array<juce::String, kMaxScenes>, kMaxTracks> clipNames;
+    std::array<juce::String, kMixerBusCount> busNames;
+    /** Every track's stack is the full track chain (MixerFx.h trackChain): fixed slots in a
+        fixed order, switched on and off. A scene override is a full chain as well. */
+    std::array<FxStackConfig, kMaxTracks> trackFx;
+    std::array<std::array<std::optional<FxStackConfig>, kMaxScenes>, kMaxTracks> sceneTrackFx;
+    std::array<FxStackConfig, kMixerBusCount> busFx;
+    std::array<FxStackConfig, kMixerOutputCount> outputFx;
+    /** Instrument tracks: the keyboard (MIDI device group) that plays the track; empty = all. */
+    std::array<juce::String, kMaxTracks> trackMidiInputs;
+    juce::File folder;   // empty until saved / loaded
+
+    /** Clip entries of the loaded project whose audio could not be imported (locked or
+        cloud-only file, unreadable...). Saving keeps them (and never deletes their WAVs) so
+        a failed open can never turn into lost recordings. */
+    juce::Array<juce::var> unloadedClips;
+
+    /** Set by load: effects of an older project that had no slot in the track chain. */
+    juce::StringArray fxNotes;
+};
+
+/** A project folder contains project.loopmind (JSON) and 32-bit float WAVs under audio. */
+namespace ProjectIO
+{
+    constexpr const char* kProjectFileName = "project.loopmind";
+    constexpr int kFormatVersion = 1;
+
+    /** Saves without ever damaging the previous save: every clip is written to a new,
+        uniquely named WAV and verified, the JSON is written to a temporary file and then
+        swapped in, and only after that are the WAVs the old JSON used (and the new one does
+        not) deleted. If anything fails, the files written so far are removed and the
+        existing project is left exactly as it was. */
+    bool save (const Engine& engine, const ProjectInfo& info, const juce::File& folder, juce::String& error);
+
+    /** Posts commands to the engine (ResetAll, settings, clip installs). The engine applies
+        them at its next block. Clips are resampled to the engine's rate when the project
+        was saved at another rate, keeping whole multiples of the master loop. */
+    bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error,
+               TrackInput newTrackInput = {});
+
+    /** Clear the mixer state that belongs to the previous project. Message thread only.
+        Every track's record input becomes `newTrackInput` (the remembered input choice). */
+    void resetMixer (Engine&, TrackInput newTrackInput = {});
+
+    /** Writes `file` (never deletes first) and verifies it by reading the header back. */
+    bool writeWav (const juce::File& file, const float* const* data, int numChannels,
+                   int64_t length, double sampleRate, juce::String& error);
+
+    struct ReadOptions
+    {
+        int64_t maxLength = 0;     // > 0: truncate the result to this many samples
+        int64_t exactLength = 0;   // > 0: resample to exactly this many samples
+        bool cyclic = false;       // the file is one loop period (seamless resampling)
+        bool* truncated = nullptr; // set when maxLength cut the file
+    };
+
+    /** Read WAV/AIFF/FLAC/Ogg (max 2 channels), resampled to targetSampleRate with a
+        band-limited (anti-aliased) windowed-sinc resampler. Thread-safe: imports run it on
+        a background thread. */
+    bool readAudio (const juce::File& file, double targetSampleRate,
+                    std::vector<std::vector<float>>& out, juce::String& error,
+                    const ReadOptions& options = {});
+
+    bool exportClip (const Engine& engine, int track, int scene, const juce::File& file, juce::String& error);
+    /** Synchronous import, capped at the engine's max clip length. */
+    bool importClip (Engine& engine, int track, int scene, const juce::File& file, juce::String& error,
+                     bool* truncated = nullptr);
+
+    /** After the device sample rate changed from oldRate to the engine's current rate:
+        resample every clip (message thread) and reinstall it, rescaling the master loop
+        and keeping whole-multiple clip lengths. The transport must be stopped. */
+    bool resampleSession (Engine& engine, double oldRate, juce::String& error);
+
+    /** Target length of a clip when moving it from one rate to another. */
+    int64_t rescaledLength (int64_t length, double exactLength, int64_t oldMaster, int64_t newMaster,
+                            double ratio, double& newExactLength);
+
+    bool isSupportedAudioFile (const juce::File& f);
+
+    /** The JSON form of an FX stack used by projects and presets. Unknown effect types
+        (e.g. from a newer LoopMind) are skipped; missing parameters keep their defaults. */
+    juce::var fxStackToJson (const FxStackConfig&);
+    /** Message thread. Installs every track's chain (ProjectInfo::trackFx) in the engine, so
+        the board and the mixer switch slots on the audio thread from the start. */
+    void installTrackChains (Engine&, const ProjectInfo&);
+    FxStackConfig fxStackFromJson (const juce::var&);
+
+    /** The stack a track's live chain uses in `scene`, with the live bypass and wah moves. */
+    FxStackConfig liveTrackFx (const Engine&, const ProjectInfo&, int track, int scene);
+
+    /** Message thread. Appends a track after the last one with a copy of `source`'s FX
+        stacks (shared and per-scene), input, routing, levels and monitoring. Its clips are
+        empty. Fails with a message when all kMaxTracks tracks are in use. The new track
+        exists once the engine applied the grid change (its next block). */
+    bool duplicateTrack (Engine&, ProjectInfo&, int source, int& created, juce::String& error);
+
+    /** Message thread. Sets the record input of tracks firstTrack..kMaxTracks-1, the ones
+        not in use yet, so a track added later (+Track, the board's B/C/D) starts on it. */
+    void setNewTrackInput (Engine&, int firstTrack, TrackInput);
+
+    /** Message thread. The audio device opened or changed: tracks not in use yet follow `input`
+        (the remembered one, or the first enabled input). While `freshTracksToo` (the app-open
+        project, before any input was picked) the visible tracks with no clips follow it as well,
+        so track 1 gets the remembered input even when the device opens after startup. */
+    void applyDeviceTrackInput (Engine&, TrackInput input, bool freshTracksToo);
+
+    /** User plugin slots (src/plugins/PluginRack) of a track, bus or output. The app installs
+        these; projects store save()'s value as "plugins" (identity + base64 state) and hand
+        it to load() (void = no plugins: resetMixer clears every strip this way). copyTrack
+        runs for duplicateTrack. Message thread. Unset in the tests that do not host plugins. */
+    struct PluginHooks
+    {
+        std::function<juce::var (MixerStripKind, int index)> save;
+        std::function<void (MixerStripKind, int index, const juce::var&)> load;
+        std::function<void (int source, int target)> copyTrack;
+    };
+    PluginHooks& pluginHooks();
+}
+} // namespace lm

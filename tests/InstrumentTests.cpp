@@ -1,0 +1,697 @@
+// Built-in instruments, keyboard routing (pads, faders, notes vs the FBV), instrument tracks.
+
+#include "TestRig.h"
+#include "instruments/Instrument.h"
+#include "instruments/KeyboardHub.h"
+#include "midi/MidiDevices.h"
+#include "model/InstrumentTracks.h"
+
+#include <juce_core/juce_core.h>
+#include <chrono>
+#include <cmath>
+#include <iostream>
+
+namespace
+{
+using namespace lmtest;
+const juce::String kCategory = "Instruments";
+constexpr double kRate = 48000.0;
+
+struct Player
+{
+    explicit Player (int preset, int block = 512) : instrument (createInstrument (preset)), blockSize (block)
+    {
+        instrument->prepare (kRate, 512);
+        left.assign (8192, 0.0f);
+        right.assign (8192, 0.0f);
+    }
+    void midi (uint8_t a, uint8_t b, uint8_t c) { const uint8_t m[3] { a, b, c }; instrument->handleMidi (m, 3); }
+    void on (int note, int vel = 100) { midi (0x90, (uint8_t) note, (uint8_t) vel); }
+    void off (int note) { midi (0x80, (uint8_t) note, 0); }
+    void pedal (bool down) { midi (0xb0, 64, down ? 127 : 0); }
+    /** Renders `samples`; returns the RMS of the last `tail` samples (stereo), checks finite / bounded. */
+    float render (int samples, int tail = 0)
+    {
+        double sum = 0.0;
+        int counted = 0;
+        for (int done = 0; done < samples;)
+        {
+            const auto n = std::min (blockSize, samples - done);
+            float* ch[] { left.data(), right.data() };
+            instrument->process (ch, 2, n);
+            for (int i = 0; i < n; ++i)
+            {
+                finite = finite && std::isfinite (left[(size_t) i]) && std::isfinite (right[(size_t) i]);
+                peak = std::max ({ peak, std::abs (left[(size_t) i]), std::abs (right[(size_t) i]) });
+                if (done + i >= samples - (tail > 0 ? tail : samples))
+                {
+                    sum += (double) left[(size_t) i] * left[(size_t) i] + (double) right[(size_t) i] * right[(size_t) i];
+                    counted += 2;
+                }
+            }
+            done += n;
+        }
+        return counted > 0 ? (float) std::sqrt (sum / counted) : 0.0f;
+    }
+
+    std::unique_ptr<Instrument> instrument;
+    int blockSize;
+    std::vector<float> left, right;
+    bool finite = true;
+    float peak = 0.0f;
+};
+
+int presetIndex (const char* id) { return InstrumentPresets::indexOf (id); }
+
+//==============================================================================
+class InstrumentSoundsTest : public juce::UnitTest
+{
+public:
+    InstrumentSoundsTest() : juce::UnitTest ("InstrumentSounds", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("every preset: non-silent, finite and bounded over all notes and velocities");
+        for (int p = 0; p < InstrumentPresets::count(); ++p)
+        {
+            const auto& info = InstrumentPresets::get (p);
+            Player player (p);
+            bool allAudible = true, allFinite = true;
+            float worstPeak = 0.0f;
+            juce::String quiet;
+            for (int note = 0; note < 128; ++note)
+                for (int vel : { 1, 100, 127 })
+                {
+                    player.instrument->panic();
+                    player.on (note, vel);
+                    auto rms = player.render (1024);
+                    if (rms < 1.0e-4f)
+                        rms = player.render (12000, 2400);   // slow attacks (pads, strings)
+                    player.off (note);
+                    player.render (512);
+                    const bool playable = note >= 21 && note <= 108 && vel >= 100;
+                    if (playable && rms < 1.0e-4f)
+                    {
+                        allAudible = false;
+                        quiet << note << "/" << vel << " ";
+                    }
+                    allFinite = allFinite && player.finite;
+                    worstPeak = std::max (worstPeak, player.peak);
+                }
+            expect (allAudible, juce::String (info.name) + " silent at " + quiet);
+            expect (allFinite, juce::String (info.name) + " produced NaN / Inf");
+            expect (worstPeak <= 1.0001f, juce::String (info.name) + " peak " + juce::String (worstPeak));
+        }
+
+        beginTest ("abuse: chords, extreme bend / mod / macros stay finite and bounded");
+        for (int p = 0; p < InstrumentPresets::count(); ++p)
+        {
+            Player player (p, 37);
+            for (int m = 0; m < kInstrumentMacros; ++m)
+                player.instrument->setMacro (m, m % 2 == 0 ? 1.0f : 0.0f);
+            player.midi (0xe0, 0, 127);
+            player.midi (0xb0, 1, 127);
+            for (int note = 20; note < 110; note += 3)
+                player.on (note, 127);
+            player.render (4800);
+            player.midi (0xe0, 0, 0);
+            player.render (4800);
+            for (int m = 0; m < kInstrumentMacros; ++m)
+                player.instrument->setMacro (m, m % 2 == 0 ? 0.0f : 1.0f);
+            player.render (4800);
+            expect (player.finite, InstrumentPresets::get (p).name);
+            expect (player.peak <= 1.0001f, InstrumentPresets::get (p).name);
+        }
+    }
+};
+
+//==============================================================================
+class InstrumentVoicesTest : public juce::UnitTest
+{
+public:
+    InstrumentVoicesTest() : juce::UnitTest ("InstrumentVoices", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("sustain pedal holds released notes; pedal up lets them go");
+        for (int p = 0; p < InstrumentPresets::count(); ++p)
+        {
+            const auto& info = InstrumentPresets::get (p);
+            if (info.engine == InstrumentEngine::Pads)
+                continue;   // one-shot drums
+            Player held (p), free (p);
+            for (auto* pl : { &held, &free })
+            {
+                pl->on (60);
+                pl->render (2400);
+            }
+            held.pedal (true);
+            held.off (60);
+            free.off (60);
+            const auto heldRms = held.render (24000, 2400);
+            const auto freeRms = free.render (24000, 2400);
+            // (plucked / struck sounds decay on their own; the pedal still keeps them longer)
+            expectGreaterThan (heldRms, freeRms * 1.15f + 1.0e-6f, juce::String (info.name) + " pedal");
+            expect (held.instrument->activeVoices() == 1, juce::String (info.name) + " voice held");
+            held.pedal (false);
+            held.render (192000);
+            expectEquals (held.instrument->activeVoices(), 0, juce::String (info.name) + " released after pedal up");
+        }
+
+        beginTest ("voice stealing at the limit");
+        {
+            Player piano (presetIndex ("grand"));
+            for (int note = 40; note < 60; ++note)
+            {
+                piano.on (note);
+                piano.render (64);
+            }
+            expectEquals (piano.instrument->activeVoices(), kInstrumentVoiceLimit);
+            piano.render (4800);
+            expectEquals (piano.instrument->activeVoices(), kInstrumentVoiceLimit);
+            expect (piano.finite && piano.peak <= 1.0001f);
+        }
+
+        beginTest ("mono ladder synth: last-note priority, legato");
+        {
+            Player lead (presetIndex ("ladder-lead"));
+            lead.on (60);
+            lead.render (2400);
+            lead.on (67);
+            lead.render (2400);
+            expectEquals (lead.instrument->activeVoices(), 1);
+            lead.off (67);   // back to the held 60
+            const auto stillPlaying = lead.render (4800, 2400);
+            expectGreaterThan (stillPlaying, 1.0e-3f);
+            lead.off (60);
+            lead.render (48000);
+            expectEquals (lead.instrument->activeVoices(), 0);
+        }
+
+        beginTest ("ladder self-oscillates at full resonance and stays bounded");
+        {
+            Player lead (presetIndex ("ladder-lead"));
+            lead.instrument->setMacro (1, 1.0f);
+            lead.instrument->setMacro (4, 1.0f);
+            lead.on (48, 127);
+            lead.render (48000);
+            expect (lead.finite && lead.peak <= 1.0001f);
+        }
+
+        beginTest ("pads: bank switch keeps the instrument, closed hat chokes the open hat");
+        {
+            Player pads (presetIndex ("pads-analog"));
+            expect (pads.instrument->isPads());
+            expect (pads.instrument->selectVariant (presetIndex ("pads-electro")));
+            expectEquals (pads.instrument->getPresetIndex(), presetIndex ("pads-electro"));
+            expect (! pads.instrument->selectVariant (presetIndex ("grand")));
+            pads.on (kPadNoteBase + 3);   // open hat
+            pads.render (480);
+            pads.on (kPadNoteBase + 2);   // closed hat
+            pads.render (14400);
+            expectEquals (pads.instrument->activeVoices(), 0, "both hats short: open choked, closed done");
+            expect (juce::String (padSoundName (presetIndex ("pads-analog"), 0)) == "Kick");
+        }
+    }
+};
+
+//==============================================================================
+struct FakeHost final : KeyboardHost
+{
+    int numTracks() const noexcept override { return tracks; }
+    int selectedTrack() const noexcept override { return selected; }
+    Instrument* instrument (int t) const noexcept override { return instruments[(size_t) t].get(); }
+    uint32_t trackMidiInput (int t) const noexcept override { return midiIn[(size_t) t]; }
+    float getValue (KeyTarget, int param) const noexcept override { return values[(size_t) param]; }
+    void setValue (KeyTarget, int param, float v) noexcept override { values[(size_t) param] = v; ++writes; }
+    void action (Action a) noexcept override { actions.push_back (a); }
+    void boardMidi (const uint8_t*, int) noexcept override { ++boardMessages; }
+
+    int tracks = 3, selected = 0;
+    std::array<std::unique_ptr<Instrument>, kMaxTracks> instruments;
+    std::array<uint32_t, kMaxTracks> midiIn {};
+    std::array<float, kMaxTracks> values {};
+    std::vector<Action> actions;
+    int writes = 0, boardMessages = 0;
+};
+
+class KeyboardRoutingTest : public juce::UnitTest
+{
+public:
+    KeyboardRoutingTest() : juce::UnitTest ("KeyboardRouting", kCategory) {}
+
+    static void send (KeyboardHub& hub, KeyboardHost& host, uint32_t device, uint8_t a, uint8_t b, uint8_t c)
+    {
+        const uint8_t m[3] { a, b, c };
+        hub.handle (host, device, m, 3);
+    }
+
+    void runTest() override
+    {
+        beginTest ("notes follow the focus track; note-off reaches the note-on's track");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.actions.reserve (16);
+            for (int t = 0; t < 2; ++t)
+            {
+                host.instruments[(size_t) t] = createInstrument (presetIndex ("grand"));
+                host.instruments[(size_t) t]->prepare (kRate, 512);
+            }
+            hub.process (host);
+            send (hub, host, 5, 0x90, 60, 100);
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+            host.selected = 1;   // switch tracks with the key held
+            hub.process (host);
+            send (hub, host, 5, 0x90, 64, 100);
+            expectEquals (host.instruments[1]->activeVoices(), 1);
+            send (hub, host, 5, 0x80, 60, 0);
+            float l[64], r[64];
+            float* ch[] { l, r };
+            for (int i = 0; i < 2000; ++i)
+                host.instruments[0]->process (ch, 2, 64);
+            expectEquals (host.instruments[0]->activeVoices(), 0, "the old track got its note-off");
+            host.selected = 2;   // an audio track: the keyboard keeps playing track 1
+            hub.process (host);
+            expectEquals (hub.getFocusTrack(), 1);
+        }
+
+        beginTest ("a track set to a device always gets that device; other keyboards follow focus");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            for (int t = 0; t < 2; ++t)
+            {
+                host.instruments[(size_t) t] = createInstrument (presetIndex ("ep-tine"));
+                host.instruments[(size_t) t]->prepare (kRate, 512);
+            }
+            host.midiIn[1] = 77;
+            hub.process (host);
+            send (hub, host, 77, 0x90, 60, 100);
+            expectEquals (host.instruments[1]->activeVoices(), 1);
+            expectEquals (host.instruments[0]->activeVoices(), 0);
+            send (hub, host, 12, 0x90, 62, 100);
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+        }
+
+        beginTest ("pads play the pads track; bank switching from a button and program change");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("grand"));
+            host.instruments[1] = createInstrument (presetIndex ("pads-analog"));
+            for (int t = 0; t < 2; ++t)
+                host.instruments[(size_t) t]->prepare (kRate, 512);
+            hub.process (host);
+            send (hub, host, 5, 0x99, 36, 120);   // pad 1 on channel 10
+            expectEquals (host.instruments[1]->activeVoices(), 1);
+            expectEquals (host.instruments[0]->activeVoices(), 0);
+            expectEquals ((int) hub.getPadHits (0), 1);
+            send (hub, host, 5, 0x90, 36, 120);   // the same note on channel 1 is a key
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+
+            send (hub, host, 5, 0xb0, 113, 127);  // Loop button (default: next pad bank)
+            expectEquals (host.instruments[1]->getPresetIndex(), presetIndex ("pads-acoustic"));
+            const uint8_t pc[2] { 0xc9, 3 };
+            hub.handle (host, 5, pc, 2);
+            expectEquals (host.instruments[1]->getPresetIndex(), presetIndex ("pads-bass"));
+            expectEquals (host.boardMessages, 0);
+        }
+
+        beginTest ("pad learn takes the next distinct notes in order");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            hub.beginPadLearn (4);
+            for (int n : { 60, 60, 62, 64, 65 })
+                send (hub, host, 5, 0x92, (uint8_t) n, 100);
+            expect (! hub.isPadLearning());
+            expectEquals (hub.getPadChannel(), 3);
+            expectEquals (hub.padForNote (3, 62), 1);
+            expectEquals (hub.padForNote (3, 65), 3);
+            expectEquals (hub.padForNote (10, 36), -1);
+        }
+
+        beginTest ("faders: soft takeover never jumps the value");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.values[0] = 0.5f;               // track 1 at unity (fader middle)
+            send (hub, host, 5, 0xb0, 12, 127);   // F1 far above: ignored
+            expectEquals (host.writes, 0);
+            send (hub, host, 5, 0xb0, 12, 72);
+            expectEquals (host.writes, 0);
+            send (hub, host, 5, 0xb0, 12, 60);    // crossed the current value: picked up
+            expectEquals (host.writes, 1);
+            send (hub, host, 5, 0xb0, 12, 100);
+            expectWithinAbsoluteError (host.values[0], 100.0f / 127.0f, 1.0e-6f);
+            host.values[0] = 0.1f;               // moved with the mouse: pickup lost
+            send (hub, host, 5, 0xb0, 12, 110);
+            expectWithinAbsoluteError (host.values[0], 0.1f, 1.0e-6f);
+        }
+
+        beginTest ("control learn rebinds; transport buttons fire actions; unknown CCs go to learned board mappings only");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            hub.beginControlLearn (KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find ("Play"));   // Play
+            send (hub, host, 5, 0xb0, 41, 127);
+            expectEquals (hub.getControlLearn(), -1);
+            send (hub, host, 5, 0xb0, 41, 127);
+            expect (host.actions.size() == 1 && host.actions[0] == Action::PlayStopAll);
+            send (hub, host, 5, 0xb0, 28, 127);   // FBV-profile CC from a keyboard
+            expectEquals (host.boardMessages, 1); // offered to learned mappings only (the engine checks)
+            const auto saved = hub.toVar();
+            KeyboardHub restored;
+            restored.fromVar (saved);
+            expect (restored.getControl (KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find ("Play")).binding.number == 41);
+        }
+
+        beginTest ("layouts: chosen from the MIDI port name");
+        {
+            using namespace KeyboardLayouts;
+            expectEquals (forDeviceName ("Oxygen 49"), kOxygen49);
+            expectEquals (forDeviceName ("Oxygen 49 MKIV"), kOxygen49);
+            expectEquals (forDeviceName ("Minilab37 MIDI"), kMiniLab37);
+            expectEquals (forDeviceName ("MIDIIN2 (Minilab37 MIDI)"), kMiniLab37);
+            expectEquals (forDeviceName ("Arturia MiniLab 37"), kMiniLab37);
+            expectEquals (forDeviceName ("Some USB Keyboard"), kGeneric);
+            for (int i = 0; i < count(); ++i)
+            {
+                const auto& l = get (i);
+                expect (l.numControls > 0 && l.numControls <= kMaxKeyControls);
+                for (int c = 0; c < l.numControls; ++c)
+                    for (int d = c + 1; d < l.numControls; ++d)
+                    {
+                        const auto& a = l.controls[(size_t) c].defaults.binding;
+                        expect (a.type == KeyBinding::None || ! (a == l.controls[(size_t) d].defaults.binding),
+                                juce::String (l.name) + ": two controls share a default binding");
+                    }
+            }
+        }
+
+        beginTest ("MiniLab 37 defaults: knobs play the macros, faders the track volumes, pads A/B, main encoder");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("ladder-bass"));
+            host.instruments[1] = createInstrument (presetIndex ("pads-analog"));
+            for (int t = 0; t < 2; ++t)
+                host.instruments[(size_t) t]->prepare (kRate, 512);
+            constexpr uint32_t minilab = 21;
+            const auto p = hub.attachDevice (minilab, KeyboardLayouts::kMiniLab37);
+            expectEquals (p, 0);
+            expectEquals (hub.getLayout (p), KeyboardLayouts::kMiniLab37);
+            hub.process (host);
+
+            // K1 (CC74) is the instrument's first macro (Cutoff): soft takeover from its value
+            auto* bass = host.instruments[0].get();
+            const auto before = bass->getMacro (0);
+            send (hub, host, minilab, 0xb0, 74, (uint8_t) std::lround (before * 127.0f));
+            send (hub, host, minilab, 0xb0, 74, 127);
+            expectWithinAbsoluteError (bass->getMacro (0), 1.0f, 1.0e-6f);
+            // F1 (CC82) = track 1 volume
+            host.values[0] = 0.5f;
+            send (hub, host, minilab, 0xb0, 82, 64);
+            send (hub, host, minilab, 0xb0, 82, 90);
+            expectWithinAbsoluteError (host.values[0], 90.0f / 127.0f, 1.0e-6f);
+            // pads: bank A note 36 = pad 1, bank B note 44 = pad 9, both on channel 10
+            send (hub, host, minilab, 0x99, 36, 100);
+            send (hub, host, minilab, 0x99, 44, 100);
+            expectEquals ((int) hub.getPadHits (0, p), 1);
+            expectEquals ((int) hub.getPadHits (8, p), 1);
+            expectEquals (host.instruments[1]->activeVoices(), 2);
+            expectEquals (bass->activeVoices(), 0);
+            // main encoder (CC114, relative around 64): select track; Shift + turn: pad sounds
+            send (hub, host, minilab, 0xb0, 114, 65);
+            send (hub, host, minilab, 0xb0, 114, 63);
+            expect (host.actions.size() == 2 && host.actions[0] == Action::NextTrack && host.actions[1] == Action::PrevTrack);
+            send (hub, host, minilab, 0xb0, 112, 65);
+            expectEquals (host.instruments[1]->getPresetIndex(), presetIndex ("pads-acoustic"));
+            send (hub, host, minilab, 0xb0, 112, 62);
+            expectEquals (host.instruments[1]->getPresetIndex(), presetIndex ("pads-analog"));
+            // Shift + pad transport (DAW-mode CCs)
+            send (hub, host, minilab, 0xb0, 107, 127);
+            expect (host.actions.size() == 3 && host.actions[2] == Action::PlayStopAll);
+            expectEquals (host.boardMessages, 0);
+        }
+
+        beginTest ("two keyboards at once: each its own layout and learned map");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("grand"));
+            host.instruments[0]->prepare (kRate, 512);
+            constexpr uint32_t oxygen = 31, minilab = 32, stranger = 33;
+            const auto po = hub.attachDevice (oxygen, KeyboardLayouts::kOxygen49);
+            const auto pm = hub.attachDevice (minilab, KeyboardLayouts::kMiniLab37);
+            expect (po != pm && po >= 0 && pm >= 0);
+            expectEquals (hub.attachDevice (oxygen, KeyboardLayouts::kGeneric), po, "attaching again keeps the profile");
+            expectEquals (hub.getLayout (po), KeyboardLayouts::kOxygen49);
+            hub.process (host);
+            // CC113 is the Oxygen's Loop button but nothing on the MiniLab
+            send (hub, host, minilab, 0xb0, 113, 127);
+            expectEquals (host.boardMessages, 1);
+            expect (host.actions.empty());
+            // learn on the MiniLab does not touch the Oxygen
+            const auto play = KeyboardLayouts::get (KeyboardLayouts::kMiniLab37).find ("Play");
+            hub.beginControlLearn (play, pm);
+            send (hub, host, oxygen, 0xb0, 50, 127);   // the other keyboard: not learned
+            expectEquals (hub.getControlLearn (pm), play);
+            send (hub, host, minilab, 0xb0, 50, 127);
+            expectEquals (hub.getControlLearn (pm), -1);
+            expectEquals ((int) hub.getControl (play, pm).binding.number, 50);
+            expectEquals ((int) hub.getControl (KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find ("Play"), po).binding.number, 117);
+            // a keyboard with no profile still plays notes, but its CCs are no controls
+            hub.attachDevice (34, KeyboardLayouts::kGeneric);
+            hub.attachDevice (35, KeyboardLayouts::kGeneric);
+            send (hub, host, stranger, 0x90, 60, 100);
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+            // a profile round-trips with its layout
+            const auto saved = hub.toVar (pm);
+            KeyboardHub other;
+            other.fromVar (saved, 2);
+            expectEquals (other.getLayout (2), KeyboardLayouts::kMiniLab37);
+            expectEquals ((int) other.getControl (play, 2).binding.number, 50);
+            other.setLayout (2, KeyboardLayouts::kOxygen49);
+            expectEquals ((int) other.getControl (KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find ("F9"), 2).binding.number, 7);
+        }
+
+        beginTest ("engine: keyboard traffic never fires the board; the board never plays notes");
+        {
+            Rig r;
+            r.engine->setTrackInstrument (0, createInstrument (presetIndex ("grand")));
+            r.block (64);
+            // the FBV's A switch (CC28 ch1 = record track 1) sent from a keyboard does nothing
+            uint8_t press[3] { 0xb0, 28, 127 }, release[3] { 0xb0, 28, 0 };
+            r.engine->pushKeyboardMidi (9, press, 3);
+            r.engine->pushKeyboardMidi (9, release, 3);
+            r.run (4800);
+            expect (r.state (0, 0) == ClipState::Empty);
+            expect (! r.engine->transport().running.load());
+            // notes on the board port never reach the instrument
+            uint8_t note[3] { 0x90, 60, 100 };
+            r.engine->pushMidi (note, 3);
+            r.run (640);
+            expectEquals (r.engine->getTrackInstrument (0)->activeVoices(), 0);
+            // the same CC from the board records
+            r.engine->pushMidi (press, 3);
+            r.engine->pushMidi (release, 3);
+            r.run (4800);
+            expect (r.state (0, 0) != ClipState::Empty);
+            // and a keyboard note plays
+            r.engine->pushKeyboardMidi (9, note, 3);
+            r.run (64);
+            expectEquals (r.engine->getTrackInstrument (0)->activeVoices(), 1);
+        }
+    }
+};
+
+//==============================================================================
+class InstrumentTrackTest : public juce::UnitTest
+{
+public:
+    InstrumentTrackTest() : juce::UnitTest ("InstrumentTrack", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("recording an instrument track makes a stereo loop, shifted by output latency only");
+        {
+            Rig r;
+            r.source = [] (int64_t, int) { return 0.0f; };   // silent audio inputs
+            r.engine->setTrackInstrument (0, createInstrument (presetIndex ("ep-tine")));
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 300, 0.0, 100);
+            r.post (Command::Type::SetQuantize, 0, 0, (int64_t) Quantize::Off);
+            r.block (64);
+            r.cycle (0, 0);
+            r.run (4800);
+            expect (r.state (0, 0) == ClipState::Recording);
+            const auto struck = r.pos();
+            uint8_t on[3] { 0x90, 60, 100 }, off[3] { 0x80, 60, 0 };
+            r.engine->pushKeyboardMidi (3, on, 3);
+            r.run (24000);
+            r.engine->pushKeyboardMidi (3, off, 3);
+            r.run (4800);
+            r.cycle (0, 0);
+            r.run (4800);
+            expect (r.state (0, 0) == ClipState::Playing);
+            expectEquals (r.slot (0, 0).channels.load(), 2);
+            const auto left = r.copyClip (0, 0, 0);
+            int64_t onset = -1;
+            for (size_t i = 0; i < left.size() && onset < 0; ++i)
+                if (std::abs (left[i]) > 1.0e-5f)
+                    onset = (int64_t) i;
+            const auto expected = struck - 100 - r.anchor (0, 0);
+            expect (onset >= expected && onset <= expected + 8,
+                    "onset " + juce::String (onset) + " expected " + juce::String (expected));
+            double sum = 0.0;
+            for (auto v : left) sum += (double) v * v;
+            expectGreaterThan (std::sqrt (sum / (double) left.size()), 1.0e-3);
+        }
+
+        beginTest ("project JSON round trip keeps preset, macros and MIDI input");
+        {
+            Rig r;
+            ProjectInfo info;
+            int created = -1;
+            juce::String error;
+            expect (InstrumentTracks::addInstrumentTrack (*r.engine, info, presetIndex ("ladder-bass"), created, error));
+            r.block (64);
+            r.engine->getTrackInstrument (created)->setMacro (2, 0.9f);
+            info.trackMidiInputs[(size_t) created] = "Oxygen 49";
+            const auto v = InstrumentTracks::toVar (*r.engine, info, created);
+            InstrumentTracks::fromVar (*r.engine, info, 0, v);
+            auto* copy = r.engine->getTrackInstrument (0);
+            expect (copy != nullptr && copy->getPresetIndex() == presetIndex ("ladder-bass"));
+            expectWithinAbsoluteError (copy->getMacro (2), 0.9f, 1.0e-6f);
+            expectEquals ((int64_t) r.engine->getTrackMidiInput (0), (int64_t) midiDeviceId ("Oxygen 49"));
+            bool amp = false;
+            for (const auto& slot : info.trackFx[(size_t) created])
+                amp = amp || ((slot.type == FxType::Amp || slot.type == FxType::Cab) && ! slot.bypassed);
+            expect (! amp, "no guitar amp / cab on an instrument track");
+            expect (isTrackChain (info.trackFx[(size_t) created]), "instrument tracks carry the fixed track chain");
+        }
+
+        beginTest ("no allocation in the callback with instrument tracks playing");
+        {
+            Rig r;
+            r.sizes = { 1, 32, 64, 128, 333, 512, 1024 };
+            juce::Random rng (99);
+            for (int step = 0; step < 300; ++step)
+            {
+                const auto t = rng.nextInt (4);
+                switch (rng.nextInt (8))
+                {
+                    case 0: r.engine->setTrackInstrument (t, rng.nextInt (4) == 0 ? nullptr
+                                                          : createInstrument (rng.nextInt (InstrumentPresets::count()))); break;
+                    case 1: case 2: r.cycle (t, rng.nextInt (3)); break;
+                    case 3: r.post (Command::Type::Select, t, 0); break;
+                    default:
+                    {
+                        const uint8_t on[3] { (uint8_t) (rng.nextBool() ? 0x90 : 0x99), (uint8_t) (30 + rng.nextInt (60)), 100 };
+                        const uint8_t cc[3] { 0xb0, (uint8_t) (rng.nextBool() ? 64 : 12 + rng.nextInt (8)), (uint8_t) rng.nextInt (128) };
+                        r.engine->pushKeyboardMidi (4, on, 3);
+                        r.engine->pushKeyboardMidi (4, cc, 3);
+                        break;
+                    }
+                }
+                r.run (512);
+            }
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+    }
+};
+
+//==============================================================================
+class MidiDeviceGroupsTest : public juce::UnitTest
+{
+public:
+    MidiDeviceGroupsTest() : juce::UnitTest ("MidiDeviceGroups", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("the FBV's four Windows ports are one board; keyboards group too");
+        std::vector<MidiDevices::Port> ports {
+            { "FBV Shortboard Mk II", true, true },
+            { "MIDIIN2 (FBV Shortboard Mk II)", true, true },
+            { "MIDIIN3 (FBV Shortboard Mk II)", true, true },
+            { "MIDIIN4 (FBV Shortboard Mk II)", true, false },
+            { "Oxygen 49", true, true },
+            { "MIDIIN2 (Oxygen 49)", true, true },
+        };
+        const auto groups = MidiDevices::group (ports);
+        expectEquals ((int) groups.size(), 2);
+        expect (groups[0].board && groups[0].name == "FBV Shortboard MkII");
+        expectEquals (groups[0].ports.size(), 4);
+        expect (groups[0].connected());
+        expect (! groups[1].board && groups[1].name == "Oxygen 49");
+        expectEquals (groups[1].ports.size(), 2);
+        expect (midiDeviceId (MidiDevices::groupKey ("MIDIIN2 (Oxygen 49)")) == midiDeviceId ("Oxygen 49"));
+    }
+};
+
+//==============================================================================
+class InstrumentCpuTest : public juce::UnitTest
+{
+public:
+    InstrumentCpuTest() : juce::UnitTest ("InstrumentCpu", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("per-block cost at 32 / 64 / 128 samples, 8 and 16 voices");
+        const juce::ScopedNoDenormals noDenormals;
+        std::cout << "\n  preset              voices    32 smp    64 smp   128 smp   (% of the block's real time at 48 kHz)\n";
+        float worstPiano64 = 0.0f, worst64 = 0.0f;
+        for (int p = 0; p < InstrumentPresets::count(); ++p)
+        {
+            const auto& info = InstrumentPresets::get (p);
+            for (int voices : { 8, 16 })
+            {
+                juce::String line = juce::String (info.name).paddedRight (' ', 20) + juce::String (voices).paddedLeft (' ', 6);
+                for (int block : { 32, 64, 128 })
+                {
+                    Player player (p, block);
+                    auto strike = [&]
+                    {
+                        for (int v = 0; v < voices; ++v)
+                            player.on (info.engine == InstrumentEngine::Pads ? kPadNoteBase + v % 10 : 36 + v * 3, 100);
+                    };
+                    strike();
+                    player.render (2400);
+                    const int blocks = (int) (0.25 * kRate) / block;
+                    float* ch[] { player.left.data(), player.right.data() };
+                    const auto start = std::chrono::steady_clock::now();
+                    for (int b = 0; b < blocks; ++b)
+                    {
+                        if (info.engine == InstrumentEngine::Pads && b % 64 == 0)
+                            strike();
+                        player.instrument->process (ch, 2, block);
+                    }
+                    const auto seconds = std::chrono::duration<double> (std::chrono::steady_clock::now() - start).count();
+                    const auto percent = (float) (100.0 * seconds / ((double) blocks * block / kRate));
+                    line << juce::String (percent, 2).paddedLeft (' ', 9) << "%";
+                    if (block == 64)
+                    {
+                        worst64 = std::max (worst64, percent);
+                        if (info.engine == InstrumentEngine::Piano && voices == 16)
+                            worstPiano64 = std::max (worstPiano64, percent);
+                    }
+                }
+                std::cout << "  " << line << "\n";
+            }
+        }
+        std::cout << std::endl;
+#if ! JUCE_DEBUG
+        expectLessThan (worstPiano64, 25.0f, "full piano, 16 voices, 64-sample block");
+        expectLessThan (worst64, 50.0f, "every preset, 16 voices, 64-sample block");
+#endif
+    }
+};
+
+InstrumentSoundsTest instrumentSoundsTest;
+InstrumentVoicesTest instrumentVoicesTest;
+KeyboardRoutingTest keyboardRoutingTest;
+InstrumentTrackTest instrumentTrackTest;
+MidiDeviceGroupsTest midiDeviceGroupsTest;
+InstrumentCpuTest instrumentCpuTest;
+} // namespace
