@@ -302,6 +302,44 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
+        beginTest ("The app's output headroom trims every output by 1.5 dB, so 3 unity loops stay out of the limiter's knee");
+        {
+            expectWithinAbsoluteError (EngineConfig {}.outputHeadroomDb, -1.5f, 1.0e-6f);
+            Rig r (48000, 0.1, 0, 4, true, true, EngineConfig {}.outputHeadroomDb);
+            silenceMonitors (r);
+            r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
+            std::array<float, 512> loop;
+            loop.fill (0.3f);
+            const float* samples[] { loop.data() };
+            for (int t = 0; t < 3; ++t)
+                expect (r.engine->installClip (t, 0, samples, 1, (int64_t) loop.size()));
+            r.post (CommandType::Launch, 0, 0);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.3f * 0.841395f, 1.0e-4f);   // -1.5 dB, linear
+            r.post (CommandType::Launch, 1, 0);
+            r.post (CommandType::Launch, 2, 0);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.9f * 0.841395f, 1.0e-4f);   // 0.757: under the -1 dBFS knee
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("The live monitor sits 1 dB over the loops: +1 dB lift less the 1.5 dB output headroom");
+        {
+            const auto liveOut = [] (float headroomDb, float liftDb)
+            {
+                Rig r (48000, 0.1, 0, 4, true, true, headroomDb, liftDb);
+                r.source = [] (int64_t, int c) { return c == 0 ? 0.2f : 0.0f; };
+                r.run (16000);
+                return std::abs (r.out[0][0]);
+            };
+            const auto exact = liveOut (0.0f, 0.0f);
+            expect (exact > 0.01f, juce::String (exact));
+            const EngineConfig app;
+            expectWithinAbsoluteError (app.liveMonitorLiftDb, 1.0f, 1.0e-6f);
+            const auto lifted = liveOut (app.outputHeadroomDb, app.liveMonitorLiftDb);
+            expectWithinAbsoluteError (lifted / exact, 0.944061f, 1.0e-3f);   // -0.5 dB net; loops get -1.5 dB
+        }
+
         beginTest ("Click bypasses output inserts and follows the physical output fader");
         {
             Rig r (48000, 0.1);
