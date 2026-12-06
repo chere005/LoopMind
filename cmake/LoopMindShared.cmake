@@ -7,8 +7,11 @@
 # definitions, the bundled cabinet IRs and this code:
 #   engine/SoftLimit.h              the soft limiter (header only)
 #   engine/MixerFx.cpp + AmpCab, CabIrLibrary, NamModel   the effect chain DSP (amp, cab, NAM, ...)
-#   midi/MidiMapping.cpp (+ the Fbv*.h headers)           FBV Shortboard mapping
-# FxPresets / BoardController are NOT here: see the note at the end of this file.
+#   midi/MidiMapping.cpp (+ the Fbv*.h headers, BoardStomps.h)   FBV Shortboard mapping, board switch table
+#   model/FxStackJson.cpp                                 an effect stack as JSON (projects and presets)
+#   model/FxPresetData.cpp                                presets: data, JSON, files, factory sounds
+# FxPresets.cpp (applying a preset to an Engine track) and BoardController are NOT here: see the
+# note at the end of this file.
 #
 # JUCE modules are compiled into the final target (app, plugin, tests), never into this library,
 # so the library only borrows their include paths and definitions; each consumer links the modules
@@ -48,7 +51,9 @@ set(LOOPMIND_SHARED_SOURCES
     ${LOOPMIND_ROOT}/src/engine/AmpCab.cpp
     ${LOOPMIND_ROOT}/src/engine/CabIrLibrary.cpp
     ${LOOPMIND_ROOT}/src/engine/NamModel.cpp
-    ${LOOPMIND_ROOT}/src/midi/MidiMapping.cpp)
+    ${LOOPMIND_ROOT}/src/midi/MidiMapping.cpp
+    ${LOOPMIND_ROOT}/src/model/FxStackJson.cpp
+    ${LOOPMIND_ROOT}/src/model/FxPresetData.cpp)
 
 add_library(LoopMindShared STATIC ${LOOPMIND_SHARED_SOURCES})
 target_include_directories(LoopMindShared PUBLIC ${LOOPMIND_ROOT}/src)
@@ -69,6 +74,7 @@ target_link_libraries(LoopMindShared PRIVATE
 target_compile_features(LoopMindShared PUBLIC cxx_std_20)
 
 # Not in the library (they need the app's Engine / ProjectInfo): model/FxPresets.cpp
-# (applyToTrack/applyPreset take Engine&, ProjectInfo&; the header includes model/Project.h ->
-# engine/Engine.h) and model/BoardController.cpp (Engine::UiRequest, InstrumentTracks). A plugin
-# that wants presets needs the preset JSON/file half of FxPresets split from the Engine half.
+# (applyToTrack / applyPreset take Engine&, ProjectInfo&; its header includes model/Project.h ->
+# engine/Engine.h; the preset data and files it works on are model/FxPresetData.h, which IS here)
+# and model/BoardController.cpp (Engine::UiRequest, InstrumentTracks). The plugins drive the same
+# effect chain without an engine (plugins/pedalboard/src/PedalboardCore).
