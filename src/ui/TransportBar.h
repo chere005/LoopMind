@@ -49,7 +49,7 @@ private:
     Engine& engine;
     std::unique_ptr<juce::Drawable> mark;
     juce::TextButton brand;
-    juce::TextButton play, record { "Record Loop" }, tap { "Tap" }, metronome { "Start Click" }, timeSig;
+    juce::TextButton play, record { "Record Loop" }, metronome { "Start Click" }, timeSig;
     MenuButton modeButton { "Free", MenuButton::Glyph::Chevron };
     juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" }, keysView { "KEYS" }, songView { "SONG" }, editView { "EDIT" };
     MenuButton layoutButton { {}, MenuButton::Glyph::Chevron };

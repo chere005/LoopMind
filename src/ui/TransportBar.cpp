@@ -74,7 +74,6 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     tempo.setTooltip ("Tempo in BPM");
     tempo.onValueChange = [this] { post (Command::Type::SetTempo, 0, tempo.getValue()); };
 
-    tap.onClick = [this] { engine.postAction (Action::TapTempo); };
     timeSig.setTooltip ("Metronome settings, accents and routing");
     timeSig.onClick = [this] { if (onMetronome) onMetronome(); };
     metronome.setTooltip ("Start or mute the click (C)");
@@ -147,7 +146,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     layoutButton.onClick = [this] { if (onLayoutMenu) onLayoutMenu (layoutButton); };
 
     for (juce::Component* child : std::initializer_list<juce::Component*> {
-             &brand, &play, &record, &tempo, &tap, &timeSig, &metronome, &modeButton, &sceneLoop, &position,
+             &brand, &play, &record, &tempo, &timeSig, &metronome, &modeButton, &sceneLoop, &position,
              &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel,
              &looperView, &songView, &keysView, &pedalboardView, &editView, &layoutButton })
     {
@@ -510,7 +509,6 @@ void TransportBar::resized()
     record.setBounds (row.removeFromLeft (112).reduced (2, 0));
     position.setBounds (row.removeFromLeft (90).withTrimmedBottom (9));
     tempo.setBounds (row.removeFromLeft (88).reduced (2, 3));
-    tap.setBounds (row.removeFromLeft (54).reduced (1, 0));
     timeSig.setBounds (row.removeFromLeft (50).reduced (2, 0));
     row.removeFromLeft (6);
     modeButton.setBounds (row.removeFromLeft (92).reduced (1, 0));
