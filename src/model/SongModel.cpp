@@ -123,6 +123,20 @@ std::vector<int> SongModel::addScene (int scene, int64_t start)
     return ids;
 }
 
+int SongModel::insert (SongItem item)
+{
+    if (item.take == nullptr || item.take->length() <= 0)
+        return 0;
+    item.track = juce::jlimit (0, kMaxTracks - 1, item.track);
+    item.start = std::max<int64_t> (0, item.start);
+    item.length = std::max<int64_t> (1, item.length);
+    remember();
+    item.id = nextId();
+    info.songItems.push_back (item);
+    changed();
+    return item.id;
+}
+
 bool SongModel::update (const SongItem& changedItem)
 {
     for (auto& item : info.songItems)
@@ -212,6 +226,30 @@ int SongModel::split (int id, int64_t at)
     return right.id;
 }
 
+bool SongModel::replaceTake (int id, std::shared_ptr<const SongTake> take, bool bake)
+{
+    if (take == nullptr || take->length() <= 0)
+        return false;
+    for (auto& item : info.songItems)
+        if (item.id == id)
+        {
+            remember();
+            item.take = std::move (take);
+            if (bake)
+            {
+                item.offset = 0;
+                item.fadeIn = item.fadeOut = 0;
+                item.gain = 1.0f;
+                item.reverse = false;
+            }
+            else
+                item.offset %= item.take->length();
+            changed();
+            return true;
+        }
+    return false;
+}
+
 void SongModel::clear()
 {
     if (info.songItems.empty())
@@ -288,7 +326,7 @@ void SongModel::projectLoaded()
     redoStack.clear();
     gestureDepth = 0;
     publish();
-    if (onChanged) onChanged();
+    notify();
 }
 
 void SongModel::rescale (double ratio)
@@ -345,8 +383,48 @@ void SongModel::publish()
 void SongModel::changed()
 {
     publish();
-    if (onChanged) onChanged();
+    notify();
 }
+
+void SongModel::notify()
+{
+    if (onChanged) onChanged();
+    for (auto copy = listeners; auto& l : copy)   // a listener may add or remove listeners
+        if (l.second) l.second();
+}
+
+int SongModel::addListener (std::function<void()> f)
+{
+    listeners.emplace_back (nextListener, std::move (f));
+    return nextListener++;
+}
+
+void SongModel::removeListener (int id)
+{
+    std::erase_if (listeners, [id] (const auto& l) { return l.first == id; });
+}
+
+//==============================================================================
+namespace SongNames
+{
+juce::String track (const ProjectInfo& info, int t)
+{
+    const auto& n = info.trackNames[(size_t) std::clamp (t, 0, kMaxTracks - 1)];
+    return n.isEmpty() ? "Track " + juce::String (t + 1) : n;
+}
+
+juce::String item (const ProjectInfo& info, const SongItem& i)
+{
+    if (i.sourceScene >= 0 && i.sourceScene < kMaxScenes)
+    {
+        const auto& clip = info.clipNames[(size_t) i.track][(size_t) i.sourceScene];
+        if (clip.isNotEmpty())
+            return clip;
+        return track (info, i.track) + juce::String::fromUTF8 (" \xc2\xb7 ") + info.sceneNames[(size_t) i.sourceScene];
+    }
+    return track (info, i.track);
+}
+} // namespace SongNames
 
 //==============================================================================
 namespace SongIO

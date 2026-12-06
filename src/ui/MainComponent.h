@@ -99,7 +99,7 @@ private:
     bool selectDeviceMetronomeRoutes();   // settings follow the open device; false: none open
     void layoutGrid();
     void prepareSnapshotDemo();
-    void fillSnapshotSong();   // --panel song-demo / panes-song: a few items on the timeline
+    int fillSnapshotSong();   // --panel song-demo / panes-song: a few items on the timeline
     void newProject();
     void openProject();
     void saveProject (bool saveAs, std::function<void (bool saved)> done = {});

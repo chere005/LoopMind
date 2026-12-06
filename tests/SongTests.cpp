@@ -271,6 +271,138 @@ public:
             expect (SongLayout::repeatPoints (900, 0, 1000).empty());
         }
 
+        beginTest ("a bounce renders the item exactly as it plays: reversed, faded, repeating");
+        {
+            SongItem item;
+            auto source = std::make_shared<SongTake>();
+            source->channels.resize (2);
+            for (int i = 0; i < 300; ++i)
+            {
+                source->channels[0].push_back ((float) i / 300.0f);
+                source->channels[1].push_back (-(float) i / 300.0f);
+            }
+            item.take = source;
+            item.start = 500;
+            item.length = 800;   // loops the 300-sample take 2.67 times
+            item.offset = 70;
+            item.fadeIn = 120;
+            item.fadeOut = 200;
+            item.gain = 0.6f;
+            item.reverse = true;
+            const auto out = SongLayout::renderItem (item);
+            expect (out != nullptr);
+            expectEquals (out->length(), (int64_t) 800);
+            expectEquals (out->numChannels(), 2);
+            bool same = true;
+            for (int64_t i = 0; i < item.length && same; ++i)
+                for (int c = 0; c < 2; ++c)
+                    same = same && std::abs (out->channels[(size_t) c][(size_t) i]
+                                             - item.take->channels[(size_t) c][(size_t) item.sourceIndex (i)] * item.envelope (i)) < 1e-7f;
+            expect (same, "every sample matches sourceIndex and envelope");
+
+            // played as an item with nothing left to apply, it sounds the same
+            SongItem flat = item;
+            flat.take = out;
+            flat.offset = 0;
+            flat.fadeIn = flat.fadeOut = 0;
+            flat.gain = 1.0f;
+            flat.reverse = false;
+            same = true;
+            for (int64_t i = 0; i < item.length && same; ++i)
+                same = std::abs (out->channels[0][(size_t) flat.sourceIndex (i)] * flat.envelope (i)
+                                 - item.take->channels[0][(size_t) item.sourceIndex (i)] * item.envelope (i)) < 1e-7f;
+            expect (same);
+
+            SongItem none;
+            expect (SongLayout::renderItem (none) == nullptr);
+        }
+
+        beginTest ("replaceTake swaps the audio and bakes the item in as one undo step; undo brings the old take back");
+        {
+            Rig r;
+            putClip (r, 0, 0, 2000, 0.5f);
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            const auto id = song.addClip (0, 0, 0, 1000, 0);
+            auto item = *song.find (id);
+            item.fadeIn = 300;
+            item.gain = 0.5f;
+            item.reverse = true;
+            item.offset = 100;
+            song.update (item);
+            const auto before = song.find (id)->take;
+            const auto rendered = SongLayout::renderItem (*song.find (id));
+            int notified = 0;
+            const auto listener = song.addListener ([&notified] { ++notified; });
+            expect (song.replaceTake (id, rendered));
+            expectEquals (notified, 1);
+            const auto& now = *song.find (id);
+            expect (now.take == rendered);
+            expectEquals (now.offset, (int64_t) 0);
+            expectEquals (now.fadeIn, (int64_t) 0);
+            expect (now.gain == 1.0f);
+            expect (! now.reverse);
+            expectEquals (now.length, (int64_t) 2000);
+            expectEquals (now.start, (int64_t) 1000);
+            expect (song.undo());
+            expect (song.find (id)->take == before);
+            expect (song.find (id)->reverse);
+            expectEquals (song.find (id)->fadeIn, (int64_t) 300);
+            expect (song.redo());
+            expect (song.find (id)->take == rendered);
+            expect (! song.replaceTake (id, nullptr));
+            expect (! song.replaceTake (999, rendered));
+            song.removeListener (listener);
+            song.remove (id);
+            expectEquals (notified, 3);   // replace, undo, redo; none after removeListener
+        }
+
+        beginTest ("insert adds a copy under a fresh id as one undo step, sharing the take");
+        {
+            Rig r;
+            putClip (r, 0, 0, 2000, 0.5f);
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            const auto id = song.addClip (0, 0, 0, 0, 0);
+            auto copy = *song.find (id);
+            song.remove (id);   // the original is gone; the copy still has its audio
+            copy.start = 5000;
+            copy.track = 2;
+            const auto made = song.insert (copy);
+            expect (made != 0 && made != id);
+            expectEquals (song.find (made)->start, (int64_t) 5000);
+            expectEquals (song.find (made)->track, 2);
+            expect (song.find (made)->take == copy.take);
+            expect (song.undo());
+            expect (song.find (made) == nullptr);
+            SongItem empty;
+            expectEquals (song.insert (empty), 0);
+        }
+
+        beginTest ("normalize puts the played peak at -1 dBFS, looking only at the part the item plays");
+        {
+            SongItem item;
+            auto source = std::make_shared<SongTake>();
+            source->channels.assign (2, std::vector<float> (1000, 0.1f));
+            source->channels[1][900] = -0.5f;   // the loudest sample, on the right channel
+            item.take = source;
+            item.length = 1000;
+            expectWithinAbsoluteError (SongLayout::playedPeak (item), 0.5f, 1e-6f);
+            const auto g = SongLayout::normalizeGain (SongLayout::playedPeak (item));
+            expectWithinAbsoluteError (g * 0.5f, std::pow (10.0f, -1.0f / 20.0f), 1e-5f);
+            item.length = 400;   // plays 0..399: the peak is 0.1
+            expectWithinAbsoluteError (SongLayout::playedPeak (item), 0.1f, 1e-6f);
+            item.offset = 700;   // 700..999 then wraps to 0..99 for a 400-long item: reaches the sample at 900 only up to 1000
+            expectWithinAbsoluteError (SongLayout::playedPeak (item), 0.5f, 1e-6f);
+            item.offset = 500;   // 500..899: stops just short of it
+            expectWithinAbsoluteError (SongLayout::playedPeak (item), 0.1f, 1e-6f);
+            expectEquals (SongLayout::normalizeGain (0.0f, -1.0f, 1.25f), 1.25f);   // silence: unchanged
+            expectWithinAbsoluteError (SongLayout::dbToGain (0.0f), 1.0f, 1e-6f);
+            expectEquals (SongLayout::dbToGain (SongLayout::kMinDb), 0.0f);
+            expectWithinAbsoluteError (SongLayout::gainToDb (SongLayout::dbToGain (-6.0f)), -6.0f, 1e-4f);
+            expectEquals (SongLayout::gainToDb (0.0f), SongLayout::kMinDb);
+        }
+
         beginTest ("the model reports loop and scene lengths and its beat for the view");
         {
             Rig r;

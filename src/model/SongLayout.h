@@ -42,7 +42,7 @@ inline Drop placeDrop (int lane, int ownTrack, int numTracks, int64_t mouseSampl
     return d;
 }
 
-/** Min / max of a take per `binSize` samples (channels mixed by extremes). */
+/** Min / max of a take per `binSize` samples (channels mixed by extremes; `channel` >= 0: that one). */
 struct Peaks
 {
     int binSize = 256;
@@ -50,7 +50,7 @@ struct Peaks
     bool empty() const noexcept { return lo.empty(); }
 };
 
-inline Peaks computePeaks (const SongTake& take, int binSize = 256)
+inline Peaks computePeaks (const SongTake& take, int binSize = 256, int channel = -1)
 {
     Peaks p;
     p.binSize = std::max (1, binSize);
@@ -64,13 +64,18 @@ inline Peaks computePeaks (const SongTake& take, int binSize = 256)
     {
         const auto from = (int64_t) b * p.binSize;
         const auto to = std::min<int64_t> (n, from + p.binSize);
-        float lo = take.channels[0][(size_t) from], hi = lo;
-        for (const auto& ch : take.channels)
+        const auto first = (size_t) std::clamp (channel, 0, take.numChannels() - 1);
+        float lo = take.channels[first][(size_t) from], hi = lo;
+        for (size_t c = 0; c < take.channels.size(); ++c)
+        {
+            if (channel >= 0 && c != first)
+                continue;
             for (auto i = from; i < to; ++i)
             {
-                lo = std::min (lo, ch[(size_t) i]);
-                hi = std::max (hi, ch[(size_t) i]);
+                lo = std::min (lo, take.channels[c][(size_t) i]);
+                hi = std::max (hi, take.channels[c][(size_t) i]);
             }
+        }
         p.lo[b] = lo;
         p.hi[b] = hi;
     }
@@ -139,6 +144,67 @@ inline std::vector<int64_t> repeatPoints (int64_t length, int64_t offset, int64_
     const auto first = takeLength - (((offset % takeLength) + takeLength) % takeLength);   // a full take when aligned
     for (auto at = first; at < length && out.size() < 4096; at += takeLength)
         out.push_back (at);
+    return out;
+}
+
+//==============================================================================
+// Gain, normalize and bounce (the EDIT view)
+
+constexpr float kMinDb = -60.0f;   // the bottom of the gain scale: -inf
+constexpr float kMaxDb = 12.0f;
+
+inline float dbToGain (float db) noexcept { return db <= kMinDb ? 0.0f : std::pow (10.0f, db / 20.0f); }
+inline float gainToDb (float gain) noexcept { return gain <= 1e-3f ? kMinDb : std::max (kMinDb, 20.0f * std::log10 (gain)); }
+
+/** The loudest sample (any channel, absolute) the item actually plays: its offset, repeats
+    and length decide which part of the take that is; fades and gain do not count. */
+inline float playedPeak (const SongItem& item) noexcept
+{
+    const auto n = item.take != nullptr ? item.take->length() : 0;
+    if (n <= 0 || item.length <= 0)
+        return 0.0f;
+    float peak = 0.0f;
+    const auto scan = [&] (int64_t from, int64_t to)
+    {
+        for (const auto& ch : item.take->channels)
+            for (auto i = from; i < to; ++i)
+                peak = std::max (peak, std::abs (ch[(size_t) i]));
+    };
+    if (item.length >= n)
+    {
+        scan (0, n);
+        return peak;
+    }
+    const auto a = ((item.offset % n) + n) % n;
+    const auto b = a + item.length;
+    scan (a, std::min (b, n));
+    if (b > n)
+        scan (0, b - n);
+    return peak;
+}
+
+/** The gain that puts `peak` at `targetDb` (`fallback` for silence). The model caps gain at +12 dB. */
+inline float normalizeGain (float peak, float targetDb = -1.0f, float fallback = 1.0f) noexcept
+{
+    return peak > 1e-9f ? dbToGain (targetDb) / peak : fallback;
+}
+
+/** The item as one flat recording: offset, repeats, reverse, fades and gain baked in, as long
+    as the item. Null when there is nothing to play. */
+inline std::shared_ptr<SongTake> renderItem (const SongItem& item)
+{
+    if (item.take == nullptr || item.take->length() <= 0 || item.length <= 0)
+        return nullptr;
+    auto out = std::make_shared<SongTake>();
+    out->channels.resize ((size_t) item.take->numChannels());
+    for (size_t c = 0; c < out->channels.size(); ++c)
+    {
+        auto& dst = out->channels[c];
+        const auto& src = item.take->channels[c];
+        dst.resize ((size_t) item.length);
+        for (int64_t i = 0; i < item.length; ++i)
+            dst[(size_t) i] = src[(size_t) item.sourceIndex (i)] * item.envelope (i);
+    }
     return out;
 }
 

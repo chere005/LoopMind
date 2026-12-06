@@ -179,7 +179,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     panes.setContent (Pane::Pedalboard, pedalboard, { 600, 280 }, { 600, 240 });
     panes.setContent (Pane::Keys, keys, { 600, 400 }, { 600, 240 });
     panes.setContent (Pane::Song, songView, {}, { 480, 240 });
-    panes.setContent (Pane::Edit, stemEditor, { 600, 260 }, { 480, 200 });
+    panes.setContent (Pane::Edit, stemEditor, { 600, 330 }, { 480, 300 });
     song.onChanged = [this]
     {
         mixerEdited = true;
@@ -191,6 +191,13 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         if (! panes.getLayout().isVisible (Pane::Edit))
             togglePane (Pane::Edit);   // the same path as F11
         stemEditor.showItem (id);
+    };
+    stemEditor.snapMode = [this] { return songView.snapSetting(); };
+    stemEditor.stopAtEndWanted = [this] { return songView.stopsAtEnd(); };
+    stemEditor.onClose = [this]
+    {
+        if (panes.getLayout().isVisible (Pane::Edit))
+            togglePane (Pane::Edit);   // the same path as F11
     };
     panes.onLayoutChanged = [this]
     {
@@ -1120,7 +1127,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         resized();
         return createComponentSnapshot (getLocalBounds());
     }
-    if (which.startsWith ("panes") || which == "song-demo")
+    if (which.startsWith ("panes") || which == "song-demo" || which == "stem-demo" || which == "stem-edit")
     {
         // --panel panes-looper-pedalboard-keys[-row|-stack][-fullfooter|-compactfooter][-message]: the views on
         // screen together (the footer board as chosen, a status message up); track 4
@@ -1128,6 +1135,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         PaneLayout layout;
         layout.visible.fill (false);
         for (const auto& token : juce::StringArray::fromTokens (which == "song-demo" ? juce::String ("-looper-song-row")
+                                                                                          : which == "stem-demo" ? juce::String ("-song-edit-stack")
+                                                                                          : which == "stem-edit" ? juce::String ("-edit")
                                                                                           : which.fromFirstOccurrenceOf ("panes", false, false), "-", ""))
         {
             for (int p = 0; p < kPaneCount; ++p)
@@ -1154,8 +1163,27 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         for (int i = 0; i < 4; ++i)
             engine.process (nullptr, 0, nullptr, 0, 128);
         setPanes (layout);
-        if (layout.isVisible (Pane::Song))
-            fillSnapshotSong();
+        if (layout.isVisible (Pane::Song) || layout.isVisible (Pane::Edit))
+        {
+            const auto faded = fillSnapshotSong();
+            if (layout.isVisible (Pane::Edit))
+            {
+                // the faded Keys item, with a gain below 0 dB, in the editor
+                if (const auto* it = song.find (faded))
+                {
+                    auto copy = *it;
+                    copy.gain = 0.72f;
+                    const auto n = it->length;   // trimmed both ends: the take beyond shows greyed
+                    copy.start += n / 8;
+                    copy.offset = n / 8;
+                    copy.length = n * 3 / 4;
+                    song.update (copy);
+                    songView.setSelection ({ faded });
+                    stemEditor.showItem (faded);
+                    stemEditor.locate (it->start + it->length * 2 / 5);
+                }
+            }
+        }
         timerCallback();
         keys.refreshNow();
         resized();
@@ -1214,7 +1242,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
     return panel->createComponentSnapshot (panel->getLocalBounds());
 }
 
-void MainComponent::fillSnapshotSong()
+int MainComponent::fillSnapshotSong()
 {
     // a scene at bar 1, a loop stretched to repeat, one reversed and muted, one with fades, one selected
     const auto bar = song.barSamples();
@@ -1230,16 +1258,17 @@ void MainComponent::fillSnapshotSong()
             copy.muted = true;
             song.update (copy);
         }
-    if (const auto id = song.addClip (3, 1, 3, 3 * bar, 0); id != 0)
-        if (const auto* item = song.find (id))
-        {
-            auto copy = *item;
-            copy.fadeIn = item->length / 3;
-            copy.fadeOut = item->length / 2;
-            song.update (copy);
-        }
+    const auto faded = song.addClip (3, 1, 3, 3 * bar, 0);
+    if (const auto* item = song.find (faded))
+    {
+        auto copy = *item;
+        copy.fadeIn = item->length / 3;
+        copy.fadeOut = item->length / 2;
+        song.update (copy);
+    }
     songView.setSelection ({ stretched });
     songView.locate (bar * 3 / 2);
+    return faded;
 }
 
 void MainComponent::prepareSnapshotDemo()

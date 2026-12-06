@@ -31,7 +31,7 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     setTitle ("Song");
     setWantsKeyboardFocus (true);
 
-    for (auto* b : { &play, &start, &snapBar, &snapBeat, &snapOff, &zoomOut, &zoomIn, &loopToEnd })
+    for (auto* b : { &play, &start, &snapBar, &snapBeat, &snapOff, &zoomOut, &zoomIn, &stopAtEnd })
     {
         b->setWantsKeyboardFocus (false);   // the space bar and Delete stay with the timeline
         addAndMakeVisible (*b);
@@ -45,7 +45,8 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     snapBar.setConnectedEdges (juce::Button::ConnectedOnRight);
     snapOff.setConnectedEdges (juce::Button::ConnectedOnLeft);
     snapBar.setToggleState (true, juce::dontSendNotification);
-    styleToggle (loopToEnd);
+    styleToggle (stopAtEnd);
+    stopAtEnd.setToggleState (true, juce::dontSendNotification);
 
     play.setTooltip ("Play / stop the song (Space)");
     start.setTooltip ("Back to the start (Home)");
@@ -54,7 +55,7 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     snapOff.setTooltip ("No snapping");
     zoomOut.setTooltip ("Zoom out (Cmd + scroll, or pinch)");
     zoomIn.setTooltip ("Zoom in (Cmd + scroll, or pinch)");
-    loopToEnd.setTooltip ("Off: the song stops at the end of its last item. On: it keeps running past it.");
+    stopAtEnd.setTooltip ("On: the song stops at the end of its last item. Off: it keeps running past it.");
 
     play.onClick = [this] { togglePlay(); };
     start.onClick = [this] { locate (0); scrollTo (0); };
@@ -63,7 +64,7 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     snapOff.onClick = [this] { snap = SongLayout::Snap::Off; };
     zoomOut.onClick = [this] { setZoom (pps / 1.5, 0.5 * (timeLeft + timeRight)); };
     zoomIn.onClick = [this] { setZoom (pps * 1.5, 0.5 * (timeLeft + timeRight)); };
-    loopToEnd.onClick = [this] { engine.song().setStopAtEnd (! loopToEnd.getToggleState()); };
+    stopAtEnd.onClick = [this] { engine.song().setStopAtEnd (stopAtEnd.getToggleState()); };
     engine.song().setStopAtEnd (true);
 
     hbar.setAutoHide (false);
@@ -224,7 +225,7 @@ void SongView::layoutHeader (juce::Rectangle<int> inner)
     snapBeat.setBounds (row2.removeFromLeft (48));
     snapOff.setBounds (row2.removeFromLeft (44));
     row2.removeFromLeft (14);
-    loopToEnd.setBounds (row2.removeFromLeft (104));
+    stopAtEnd.setBounds (row2.removeFromLeft (104));
 }
 
 void SongView::resized()
@@ -266,20 +267,12 @@ void SongView::resized()
 //==============================================================================
 juce::String SongView::trackName (int track) const
 {
-    const auto& n = project.trackNames[(size_t) std::clamp (track, 0, kMaxTracks - 1)];
-    return n.isEmpty() ? "Track " + juce::String (track + 1) : n;
+    return SongNames::track (project, track);
 }
 
 juce::String SongView::itemName (const SongItem& i) const
 {
-    if (i.sourceScene >= 0 && i.sourceScene < kMaxScenes)
-    {
-        const auto& clip = project.clipNames[(size_t) i.track][(size_t) i.sourceScene];
-        if (clip.isNotEmpty())
-            return clip;
-        return trackName (i.track) + juce::String::fromUTF8 (" \xc2\xb7 ") + project.sceneNames[(size_t) i.sourceScene];
-    }
-    return trackName (i.track);
+    return SongNames::item (project, i);
 }
 
 juce::String SongView::positionText() const
@@ -613,9 +606,43 @@ void SongView::paintPlayhead (juce::Graphics& g)
 }
 
 //==============================================================================
+int SongView::edgeScroll (int x) const noexcept
+{
+    constexpr int zone = 30, fastest = 22;
+    if (x < timeLeft + zone)
+        return -std::clamp ((timeLeft + zone - x) * fastest / zone + 2, 2, fastest * 2);
+    if (x > timeRight - zone)
+        return std::clamp ((x - (timeRight - zone)) * fastest / zone + 2, 2, fastest * 2);
+    return 0;
+}
+
 void SongView::timerCallback()
 {
     engine.song().collectGarbage();
+    // autoscroll while an item or a dropped loop is held near the left / right edge
+    if (drag.moved && drag.part != Part::None && ! drag.scrub)
+    {
+        if (const auto step = edgeScroll (drag.last.x); step != 0 && pps > 0.0)
+        {
+            const auto before = viewStart;
+            scrollTo (viewStart + (int64_t) ((double) step / pps));
+            if (viewStart != before)
+                applyDrag (drag.last.x, drag.last.y);
+        }
+    }
+    else if (dropActive && ! ghosts.empty() && pps > 0.0)
+    {
+        if (const auto step = edgeScroll (dropPosition.x); step != 0)
+        {
+            const auto before = viewStart;
+            scrollTo (viewStart + (int64_t) ((double) step / pps));
+            if (viewStart != before)
+            {
+                computeGhosts (dropPosition, dropDescription);
+                repaint();
+            }
+        }
+    }
     const auto playing = engine.song().isPlaying();
     auto pos = engine.song().position();
     if (pendingLocate >= 0)
@@ -661,7 +688,7 @@ void SongView::togglePlay()
         sp.stop();
     else
     {
-        if (! loopToEnd.getToggleState() && song.end() > 0 && shownPosition >= song.end())
+        if (stopAtEnd.getToggleState() && song.end() > 0 && shownPosition >= song.end())
             locate (0);   // at the end: play again from the top
         sp.play();
     }
@@ -710,7 +737,8 @@ void SongView::mouseDown (const juce::MouseEvent& e)
     grabKeyboardFocus();
     drag = {};
     hoverId = hitTest (e.getPosition()).id;
-    drag.start = e.getPosition();
+    drag.start = drag.last = e.getPosition();
+    drag.viewStart = viewStart;
 
     if (rulerArea.contains (e.getPosition()))
     {
@@ -720,6 +748,11 @@ void SongView::mouseDown (const juce::MouseEvent& e)
     }
 
     const auto hit = hitTest (e.getPosition());
+    if (laneArea.contains (e.getPosition()))
+    {
+        clickLane = laneAtY (e.y, false);
+        clickSample = snapped (sampleAt ((double) e.x), e.mods.isShiftDown());
+    }
     if (e.mods.isPopupMenu())
     {
         if (hit.id != 0)
@@ -728,6 +761,8 @@ void SongView::mouseDown (const juce::MouseEvent& e)
                 select (hit.id, false);
             showItemMenu (hit.id);
         }
+        else if (clickLane >= 0)
+            showLaneMenu (clickLane, clickSample);
         return;
     }
     if (hit.id == 0)
@@ -763,13 +798,13 @@ void SongView::mouseDown (const juce::MouseEvent& e)
         drag.orig.push_back (*item);
 }
 
-void SongView::applyDrag (const juce::MouseEvent& e)
+void SongView::applyDrag (int mx, int my)
 {
     const auto it = std::find_if (drag.orig.begin(), drag.orig.end(), [this] (const SongItem& i) { return i.id == drag.anchor; });
     if (it == drag.orig.end())
         return;
     const auto& anchor = *it;
-    const auto dx = (int64_t) std::llround ((double) (e.x - drag.start.x) / pps);
+    const auto dx = (int64_t) std::llround ((double) (mx - drag.start.x) / pps) + (viewStart - drag.viewStart);   // scrolling during the drag counts
     const auto minLen = std::max<int64_t> (1, (int64_t) (4.0 / pps));
 
     switch (drag.part)
@@ -786,7 +821,7 @@ void SongView::applyDrag (const juce::MouseEvent& e)
                 maxTrack = std::max (maxTrack, o.track);
             }
             delta = std::max (delta, -earliest);
-            const auto laneDelta = std::clamp (laneAtY (e.y, true) - drag.pressLane, -minTrack, numTracks() - 1 - maxTrack);
+            const auto laneDelta = std::clamp (laneAtY (my, true) - drag.pressLane, -minTrack, numTracks() - 1 - maxTrack);
             for (const auto& o : drag.orig)
             {
                 auto moved = o;
@@ -841,6 +876,7 @@ void SongView::mouseDrag (const juce::MouseEvent& e)
     }
     if (drag.part == Part::None)
         return;
+    drag.last = e.getPosition();
     if (! drag.moved)
     {
         if (e.getDistanceFromDragStart() < 3)
@@ -868,7 +904,7 @@ void SongView::mouseDrag (const juce::MouseEvent& e)
             }
         }
     }
-    applyDrag (e);
+    applyDrag (e.x, e.y);
 }
 
 void SongView::mouseUp (const juce::MouseEvent& e)
@@ -981,6 +1017,67 @@ void SongView::duplicateSelection()
         setSelection (ids);
 }
 
+void SongView::copySelection()
+{
+    std::vector<SongItem> copies;
+    for (const auto& item : song.items())   // song order, not click order
+        if (isSelected (item.id))
+            copies.push_back (item);
+    if (copies.empty())
+        return;
+    clipboard = std::move (copies);
+    clickLane = -1;   // a later click picks the paste lane
+}
+
+void SongView::cutSelection()
+{
+    if (selected.empty())
+        return;
+    copySelection();
+    deleteSelection();
+}
+
+void SongView::paste (int lane, int64_t at)
+{
+    if (clipboard.empty())
+        return;
+    const auto earliest = *std::min_element (clipboard.begin(), clipboard.end(),
+                                             [] (const SongItem& a, const SongItem& b) { return a.start < b.start; });
+    int minTrack = earliest.track, maxTrack = earliest.track;
+    for (const auto& c : clipboard)
+    {
+        minTrack = std::min (minTrack, c.track);
+        maxTrack = std::max (maxTrack, c.track);
+    }
+    const auto target = lane >= 0 ? lane : clickLane >= 0 ? clickLane : earliest.track;
+    const auto laneDelta = std::clamp (target - earliest.track, -minTrack, numTracks() - 1 - maxTrack);
+    const auto delta = std::max<int64_t> (0, at) - earliest.start;
+    std::vector<int> ids;
+    song.beginGesture();
+    for (auto c : clipboard)
+    {
+        c.start = std::max<int64_t> (0, c.start + delta);
+        c.track += laneDelta;
+        if (const auto id = song.insert (c); id != 0)
+            ids.push_back (id);
+    }
+    song.endGesture();
+    if (! ids.empty())
+        setSelection (ids);
+}
+
+void SongView::showLaneMenu (int lane, int64_t at)
+{
+    juce::PopupMenu m;
+    m.addItem (1, "Paste item", ! clipboard.empty());
+    juce::Component::SafePointer<SongView> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safe, lane, at] (int result)
+    {
+        if (auto* self = safe.getComponent(); self != nullptr && result == 1)
+            self->paste (lane, at);
+    });
+}
+
 void SongView::deleteSelection()
 {
     song.beginGesture();
@@ -1026,6 +1123,10 @@ void SongView::showItemMenu (int id)
     m.addItem (4, "Reverse", true, item->reverse);
     m.addItem (5, "Edit...", ! many);
     m.addSeparator();
+    m.addItem (7, "Copy");
+    m.addItem (8, "Cut");
+    m.addItem (9, "Paste", ! clipboard.empty());
+    m.addSeparator();
     m.addItem (6, many ? "Delete " + juce::String (selected.size()) + " items" : juce::String ("Delete"));
     juce::Component::SafePointer<SongView> safe (this);
     m.showMenuAsync (juce::PopupMenu::Options(), [safe, id] (int result)
@@ -1041,6 +1142,9 @@ void SongView::showItemMenu (int id)
             case 4: self->toggleSelected (true); break;
             case 5: if (self->onEditItem) self->onEditItem (id); break;
             case 6: self->deleteSelection(); break;
+            case 7: self->copySelection(); break;
+            case 8: self->cutSelection(); break;
+            case 9: self->paste (-1, self->snapped (self->shownPosition)); break;
             default: break;
         }
     });
@@ -1056,6 +1160,9 @@ bool SongView::keyPressed (const juce::KeyPress& key)
         if (code == 'Z') { song.undo(); return true; }
         if (code == 'Y') { song.redo(); return true; }
         if (code == 'D') { duplicateSelection(); return true; }
+        if (code == 'C') { copySelection(); return true; }
+        if (code == 'X') { cutSelection(); return true; }
+        if (code == 'V') { paste (-1, snapped (shownPosition)); return true; }
         return false;
     }
     if (mods.isAnyModifierKeyDown() && ! mods.isShiftDown())
@@ -1112,24 +1219,30 @@ bool SongView::isInterestedInDragSource (const SourceDetails& d)
 
 void SongView::itemDragEnter (const SourceDetails& d)
 {
+    dropActive = true;
+    dropDescription = d.description;
+    dropPosition = d.localPosition;
     computeGhosts (d.localPosition, d.description);
     repaint();
 }
 
 void SongView::itemDragMove (const SourceDetails& d)
 {
+    dropPosition = d.localPosition;
     computeGhosts (d.localPosition, d.description);
     repaint();
 }
 
 void SongView::itemDragExit (const SourceDetails&)
 {
+    dropActive = false;
     ghosts.clear();
     repaint();
 }
 
 void SongView::itemDropped (const SourceDetails& d)
 {
+    dropActive = false;
     const bool ok = computeGhosts (d.localPosition, d.description);
     const auto drop = ghosts;
     ghosts.clear();

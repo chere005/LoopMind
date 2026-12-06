@@ -37,6 +37,9 @@ public:
     const std::vector<int>& selection() const noexcept { return selected; }
     /** Does `c` (the focused component) belong to this view? */
     bool owns (const juce::Component* c) const noexcept { return c == this || isParentOf (c); }
+    /** The snap setting (the EDIT view follows it). */
+    SongLayout::Snap snapSetting() const noexcept { return snap; }
+    bool stopsAtEnd() const noexcept { return stopAtEnd.getToggleState(); }
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -64,7 +67,8 @@ private:
         Part part = Part::None;
         bool scrub = false, moved = false, gesture = false, copy = false, addedToSelection = false;
         int anchor = 0, pressLane = 0;
-        juce::Point<int> start;
+        juce::Point<int> start, last;   // the press and the latest mouse position
+        int64_t viewStart = 0;          // the view's left edge at the press (autoscroll moves it)
         std::vector<SongItem> orig;   // the items at the press (the selection for a body drag)
     };
     struct GhostItem { int track = 0; int64_t start = 0, length = 0; juce::String label; };
@@ -105,11 +109,18 @@ private:
     // editing
     SongLayout::Snap snapMode() const noexcept { return snap; }
     int64_t snapped (int64_t sample, bool force = false) const;
-    void applyDrag (const juce::MouseEvent&);
+    void applyDrag (int x, int y);
+    /** Scroll toward an edge the mouse is near (px/tick, 0 = none). */
+    int edgeScroll (int x) const noexcept;
     void showItemMenu (int id);
     void togglePlay();
     void splitAtPlayhead();
     void duplicateSelection();
+    void copySelection();
+    void cutSelection();
+    /** Paste the clipboard with its earliest item at `at` (snapped) on `lane` (-1: the click's, else its own). */
+    void paste (int lane, int64_t at);
+    void showLaneMenu (int lane, int64_t at);
     void deleteSelection();
     /** Mute (or Reverse) every selected item, all following the first one's new state. */
     void toggleSelected (bool toggleReverse);
@@ -124,7 +135,7 @@ private:
     SongModel& song;
 
     juce::TextButton play { "Play" }, start { "Start" }, snapBar { "Bar" }, snapBeat { "Beat" }, snapOff { "Off" },
-        zoomOut { "-" }, zoomIn { "+" }, loopToEnd { "Loop to end" };
+        zoomOut { "-" }, zoomIn { "+" }, stopAtEnd { "Stop at end" };
     juce::ScrollBar hbar { false }, vbar { true };
 
     // layout (set by resized)
@@ -139,9 +150,16 @@ private:
     SongLayout::Snap snap = SongLayout::Snap::Bar;
 
     std::vector<int> selected;
+    std::vector<SongItem> clipboard;   // copies: the originals may be deleted after copying
+    int clickLane = -1;                // the lane last clicked since the copy (-1: none)
+    int64_t clickSample = 0;
     Drag drag;
     std::vector<GhostItem> ghosts;
     std::map<const SongTake*, PeakEntry> peakCache;
+
+    juce::var dropDescription;   // the loop being dragged over the lanes (autoscroll keeps its ghost current)
+    juce::Point<int> dropPosition;
+    bool dropActive = false;
 
     int hoverId = 0;
     int64_t shownPosition = 0, pendingLocate = -1;

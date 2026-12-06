@@ -37,6 +37,9 @@ public:
     int addClip (int track, int scene, int toTrack, int64_t start, int64_t length = 0);
     /** Every loop of `scene` onto its own track at `start`, as long as the scene's longest loop. */
     std::vector<int> addScene (int scene, int64_t start);
+    /** Add a copy of `item` (any track / start; its take is shared) under a fresh id: one undo
+        step. Returns the id, 0 when the item has no audio. */
+    int insert (SongItem item);
     /** Replace the item with the same id (move, trim, fades, gain, reverse...). */
     bool update (const SongItem&);
     bool remove (int id);
@@ -44,6 +47,10 @@ public:
     int duplicate (int id, int64_t start, int track = -1);
     /** Cut item `id` in two at timeline sample `at`. Returns the right half's id. */
     int split (int id, int64_t at);
+    /** Swap item `id`'s audio for `take` (a bounce): one undo step, the old take comes back with
+        undo. `bake`: the item's offset, fades, gain and reverse were rendered into `take`, so
+        they reset; the item keeps its place and length. */
+    bool replaceTake (int id, std::shared_ptr<const SongTake> take, bool bake = true);
     void clear();
 
     /** A drag: every update until endGesture is one undo step. */
@@ -64,18 +71,32 @@ public:
     void publish();
 
     std::function<void()> onChanged;   // any change (the views repaint, the project is unsaved)
+    /** More watchers of any change (the EDIT view). Returns an id for removeListener. */
+    int addListener (std::function<void()>);
+    void removeListener (int id);
 
 private:
     void remember();
     void changed();
+    void notify();
     int nextId() { return info.songNextId++; }
 
     Engine& engine;
     ProjectInfo& info;
+    std::vector<std::pair<int, std::function<void()>>> listeners;
+    int nextListener = 1;
     std::vector<std::vector<SongItem>> undoStack, redoStack;
     int gestureDepth = 0;
     static constexpr size_t kMaxUndo = 200;
 };
+
+namespace SongNames
+{
+    /** The track's name ("Track 3" when unnamed), and an item's: its clip name, else track and
+        scene, else the track's name. One rule for the SONG and EDIT views. */
+    juce::String track (const ProjectInfo&, int track);
+    juce::String item (const ProjectInfo&, const SongItem&);
+}
 
 namespace SongIO
 {
