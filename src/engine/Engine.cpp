@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "MixerFx.h"
+#include "SoftLimit.h"
 #include "VolumeLaw.h"
 
 #include <algorithm>
@@ -54,19 +55,6 @@ namespace
     int busDestination (uint32_t routes, int bus) noexcept
     {
         return (int) ((routes >> (4u * (unsigned) bus)) & 0x0fu) - 1;
-    }
-
-    /** Output safety: transparent up to -1 dBFS, then a tanh knee that approaches 0 dBFS,
-        continuous in level and slope. Per sample, so no latency and no state. */
-    float outputSoftLimit (float x) noexcept
-    {
-        constexpr float knee = 0.891251f;   // -1 dBFS
-        const auto magnitude = std::abs (x);
-        if (! (magnitude > knee))
-            return std::isnan (x) ? 0.0f : x;
-        const auto room = 1.0f - knee;
-        const auto limited = knee + room * std::tanh ((magnitude - knee) / room);
-        return x < 0.0f ? -limited : limited;
     }
 
     bool isMixerBus (int bus) noexcept
@@ -4279,8 +4267,8 @@ void Engine::renderOutputFaders (int off, int n) noexcept
             const auto l = left != nullptr ? left[off + i] * effectiveGain : 0.0f;
             const auto r = right != nullptr ? right[off + i] * effectiveGain : 0.0f;
             peak.observe (l, r);   // the meter shows the level before the limiter: overs stay visible
-            if (left != nullptr) left[off + i] = config.outputLimiter ? outputSoftLimit (l) : l;
-            if (right != nullptr) right[off + i] = config.outputLimiter ? outputSoftLimit (r) : r;
+            if (left != nullptr) left[off + i] = config.outputLimiter ? softLimit (l) : l;
+            if (right != nullptr) right[off + i] = config.outputLimiter ? softLimit (r) : r;
         }
     }
 }

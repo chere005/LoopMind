@@ -85,7 +85,42 @@ ditto -c -k --keepParent "$STAGE/LoopMind.app" "$ZIP"
 (cd "$OUT" && shasum -a 256 "$(basename "$ZIP")" > SHA256SUMS-macos.txt)
 say "built $ZIP"
 
+# 3b. LoopMind Stack (AU + VST3): signed, notarized and stapled together, one separate download
+STACK_ZIP=
+STACK_DIR="$ROOT/build/LoopMindStack_artefacts/Release"
+if [ -d "$STACK_DIR/AU/LoopMind Stack.component" ] && [ -d "$STACK_DIR/VST3/LoopMind Stack.vst3" ]; then
+  PS="$STAGE/LoopMind Stack"
+  mkdir -p "$PS"
+  ditto "$STACK_DIR/AU/LoopMind Stack.component" "$PS/LoopMind Stack.component"
+  ditto "$STACK_DIR/VST3/LoopMind Stack.vst3" "$PS/LoopMind Stack.vst3"
+  for b in "$PS/LoopMind Stack.component" "$PS/LoopMind Stack.vst3"; do
+    codesign --force --deep --options runtime --timestamp --sign "$IDENTITY" "$b"
+    codesign --verify --deep --strict "$b"
+  done
+  ditto -c -k --keepParent "$PS" "$OUT/notarize-stack.zip"
+  xcrun notarytool submit "$OUT/notarize-stack.zip" --keychain-profile "$PROFILE" --wait
+  xcrun stapler staple "$PS/LoopMind Stack.component"
+  xcrun stapler staple "$PS/LoopMind Stack.vst3"
+  cat > "$PS/Install.txt" <<TXT
+LoopMind Stack $VERSION (AU + VST3, Apple Silicon)
+
+Copy "LoopMind Stack.component" to ~/Library/Audio/Plug-Ins/Components
+and "LoopMind Stack.vst3" to ~/Library/Audio/Plug-Ins/VST3, then restart your DAW.
+
+Setup: Live on the guitar track, Loop on each loop track (or one on a summing stack),
+Bus on the stereo out. Instances in the same group share one setting.
+TXT
+  STACK_ZIP="$OUT/LoopMind-Stack_${VERSION}_macOS_$ARCH.zip"
+  rm -f "$OUT/notarize-stack.zip" "$STACK_ZIP"
+  ditto -c -k --keepParent "$PS" "$STACK_ZIP"
+  (cd "$OUT" && shasum -a 256 "$(basename "$STACK_ZIP")" >> SHA256SUMS-macos.txt)
+  say "built $STACK_ZIP"
+else
+  say "no LoopMind Stack bundles in build/LoopMindStack_artefacts: skipped"
+fi
+
 UPLOAD="\"$ZIP\" \"$OUT/SHA256SUMS-macos.txt\""
+[ -n "$STACK_ZIP" ] && UPLOAD="$UPLOAD \"$STACK_ZIP\""
 echo
 echo "Nothing was uploaded. To publish (versioned release first, the feed LAST):"
 echo

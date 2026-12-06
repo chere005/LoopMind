@@ -536,6 +536,32 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | Delete | clear selected slot |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+O / Ctrl+N | save / save as / open / new project |
 
+## LoopMind Stack (AU / VST3)
+
+Stack is a small effect plugin for your DAW. It does what LoopMind does inside its own mixer:
+headroom on the loops, a lift on the live guitar, and a soft limiter on the output, with one
+setting shared by every Stack in the project instead of a Gain and a Limiter on each track.
+
+- **Setup:** put Stack with role **Live** on the guitar track, role **Loop** on each loop track
+  (or on a summing stack), and role **Bus** on the stereo out.
+- **Groups:** Stack instances with the same group number (1 to 8) are linked. Changing the Loops
+  trim, Live trim, Bus trim, limiter or ceiling in any one moves all of them. The first instance
+  loaded from a saved project sets the group; later ones follow it. Defaults: Loops -1.5 dB,
+  Live +1 dB, Bus 0 dB, limiter on at a -1 dB ceiling (Bus role only).
+- **Meters:** the loudest Loop and Live instance, the Bus output, and how much the limiter is
+  working.
+- **No latency.** Mono and stereo.
+- **Caveat:** linking works only when the host loads every instance in one process. If the host
+  runs plugins in separate processes (for example Logic with out-of-process Audio Units), the
+  instances cannot see each other; Stack says so after a few seconds alone, and you set each
+  instance by hand.
+- **Build:** `cmake --build build --target LoopMindStack_AU LoopMindStack_VST3` (AU on macOS
+  only); turn it off with `-DLOOPMIND_BUILD_STACK=OFF`. The bundles land in
+  `build/LoopMindStack_artefacts/`.
+- **Install by copying:** macOS `~/Library/Audio/Plug-Ins/Components` (AU) and
+  `~/Library/Audio/Plug-Ins/VST3`; Windows `%COMMONPROGRAMFILES%\VST3` or
+  `%LOCALAPPDATA%\Programs\Common\VST3`.
+
 ## Files
 
 - Project = folder: `project.loopmind` (JSON) + `audio/*.wav` (32-bit float).
@@ -589,6 +615,7 @@ src/model    Project (JSON + WAV save/load, import/export), AppSettings, FxPrese
 src/ui       MainComponent, GridComponent, TrackHeader, TransportBar, SettingsPanel,
              MidiLearnPanel (board view + optional learn + action list), FbvBoard
              (board strip footer and overlay), look and feel
+src/stack    LoopMind Stack plugin: StackGroup (shared groups), StackDsp, processor, editor
 src/update   updater: UpdateCore (feed, versions, URL allowlist, minisign/Ed25519, eligibility
              and gating rules - pure, tested everywhere), Updater (download, verify, controller),
              MacUpdate (codesign/spctl/ditto, swap helper), AppUpdates (dialogs + badge),
