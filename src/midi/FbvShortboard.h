@@ -39,7 +39,8 @@ constexpr int kNumBoardSlots = (int) BoardSlot::Count;
 /** The board's two modes, switched by a tap on FUNCTION 2 (or the screen's LOOPER |
     PEDALBOARD switch, Tab):
       - Loop (LOOPER): A-D record / play / mute tracks (or launch scenes), BANK pages A-D,
-        STOMP / MODULATION / DELAY / REVERB are four quick effect switches on the live track.
+        STOMP / MODULATION / DELAY / REVERB recall presets 1-4 of the preset page on the live
+        track (BoardStomps preset codes; each can be set to an effect instead).
       - Pedalboard (PEDALBOARD): the player's Logic Pro pedalboard. Every footswitch but
         FUNCTION 2 is a stompbox on the live track or aims the pedal (BoardStomps.h): BANK UP
         GAIN, FUNCTION 1 WHAMMY, BANK DOWN DLY TIME, STOMP Tremolo, MODULATION Chorus, DELAY,

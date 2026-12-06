@@ -2618,6 +2618,19 @@ void Engine::toggleStomp (BoardMode boardMode, BoardSlot boardSlot) noexcept
         }
         return;
     }
+    if (BoardStomps::isPreset (code))
+    {
+        // building a stack allocates: the message thread recalls the preset on the live track
+        UiRequest request;
+        request.action = Action::StompSwitch;
+        request.track = selTrack;
+        request.scene = selScene;
+        request.bank = boardBank;
+        request.effect = kPresetSwitchEffect;
+        request.instance = BoardStomps::presetSlot (code);
+        uiRequests.push (request);
+        return;
+    }
     if (! BoardStomps::isChain (code))
         return;
     const auto type = BoardStomps::chainType (code);
