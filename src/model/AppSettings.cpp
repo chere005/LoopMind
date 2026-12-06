@@ -106,6 +106,8 @@ bool AppSettings::load (const juce::File& file)
     boardSwitchScenes = (bool) v.getProperty ("boardSwitchScenes", false);
     boardTrackPage = juce::jlimit (0, kMaxTracks / 4 - 1, (int) v.getProperty ("boardTrackPage", 0));
     boardScenePage = juce::jlimit (0, kMaxScenes / 4 - 1, (int) v.getProperty ("boardScenePage", 0));
+    boardMode = v.getProperty ("boardMode", "looper").toString() == "pedalboard" ? BoardMode::Pedalboard : BoardMode::Loop;
+    boardStomps = BoardStomps::fromVar (v.getProperty ("boardStomps", {}));
     updateAutoCheck = (bool) v.getProperty ("updateAutoCheck", true);
     updateSkippedVersion = v.getProperty ("updateSkippedVersion", "").toString();
     wantedMidiInputs.clear();
@@ -204,6 +206,8 @@ bool AppSettings::save (const juce::File& file) const
     o->setProperty ("boardSwitchScenes", boardSwitchScenes);
     o->setProperty ("boardTrackPage", boardTrackPage);
     o->setProperty ("boardScenePage", boardScenePage);
+    o->setProperty ("boardMode", boardMode == BoardMode::Pedalboard ? "pedalboard" : "looper");
+    o->setProperty ("boardStomps", BoardStomps::toVar (boardStomps));
     o->setProperty ("updateAutoCheck", updateAutoCheck);
     if (updateSkippedVersion.isNotEmpty())
         o->setProperty ("updateSkippedVersion", updateSkippedVersion);

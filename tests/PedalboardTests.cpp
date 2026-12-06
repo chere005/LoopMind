@@ -27,6 +27,14 @@ void press (Rig& rig, int cc)
     ccAt (rig, cc, 0);
 }
 
+/** A board action through the engine, as a user-mapped switch sends it: the FX banks (BANK
+    and presets 1-4 of a bank) are reached only through user mappings since the two-mode board. */
+void post (Rig& rig, Action action)
+{
+    rig.engine->postAction (action);
+    rig.block (1);
+}
+
 /** The live track's stack as the board sees it (live bypass and parameter moves included). */
 std::optional<FxSlotConfig> liveSlot (const Engine& engine, const ProjectInfo& project, FxType type, int instance = 0)
 {
@@ -308,7 +316,7 @@ public:
 
     void runTest() override
     {
-        beginTest ("BANK pages the middle row: presets 1-4 and three effects banks, wrapping 1-4 without user presets");
+        beginTest ("the internal FX banks: presets 1-4 and three effects banks, wrapping 1-4 without user presets");
         {
             Rig rig (1000, 4);
             ProjectInfo project;
@@ -324,12 +332,12 @@ public:
             expect (BoardController::effectName (2, 2) == "Chorus" && BoardController::effectName (2, 3) == "Auto-Funk");
             expect (BoardController::effectName (3, 0) == "Whammy" && BoardController::effectName (3, 1) == "Compressor");
             expect (BoardController::effectName (3, 2) == "Wah latch" && BoardController::effectName (3, 3) == "Room");
-            press (rig, 22);
+            post (rig, Action::NextPresetBank);
             expectEquals (controller.bank(), 1);
-            press (rig, 23);
-            press (rig, 23);   // wraps to bank 4
+            post (rig, Action::PrevPresetBank);
+            post (rig, Action::PrevPresetBank);   // wraps to bank 4
             expectEquals (controller.bank(), 3);
-            press (rig, 22);   // and up again to bank 1
+            post (rig, Action::NextPresetBank);   // and up again to bank 1
             expectEquals (controller.bank(), 0);
             expectEquals (rig.callbackAllocations, 0LL);
         }
@@ -361,10 +369,10 @@ public:
             controller.loadStartupSound();   // Clean: compressor, amp, cab...
             rig.block (1);
             const auto* chain = engine.getTrackChain (0);
-            press (rig, 22);                 // bank 2: Drive 1 / Drive 2 / Delay / Reverb
+            post (rig, Action::NextPresetBank);                 // bank 2: Drive 1 / Drive 2 / Delay / Reverb
             expectEquals (controller.effectState (1, 0), 0);   // there, switched off
 
-            press (rig, 24);                 // STOMP: Drive 1 on (audio thread, no rebuild)
+            post (rig, Action::RecallPreset1);                 // switch 1: Drive 1 on (audio thread, no rebuild)
             controller.update();
             rig.block (1);
             const auto& stack = project.trackFx[0];
@@ -374,11 +382,11 @@ public:
             expectEquals (controller.effectState (1, 0), 1);
             expect (engine.getTrackChain (0) == chain, "the live stack was switched, not rebuilt");
 
-            press (rig, 24);                 // again: off, settings kept
+            post (rig, Action::RecallPreset1);                 // again: off, settings kept
             controller.update();
             expectEquals (controller.effectState (1, 0), 0);
             expect (project.trackFx[0][TrackSlot::Drive1].bypassed);
-            press (rig, 24);
+            post (rig, Action::RecallPreset1);
             controller.update();
             expectEquals (controller.effectState (1, 0), 1);
             expect (isTrackChain (project.trackFx[0]));
@@ -393,8 +401,8 @@ public:
             BoardController controller (*rig.engine, project, juce::File());
             controller.loadStartupSound();
             rig.block (1);
-            press (rig, 22);
-            press (rig, 25);                 // MOD: Drive 2
+            post (rig, Action::NextPresetBank);
+            post (rig, Action::RecallPreset2);                 // switch 2: Drive 2
             controller.update();
             rig.block (1);
             const auto& stack = project.trackFx[0];
@@ -430,8 +438,8 @@ public:
             }
             expectEquals (engine.transport().bpm.load(), tempo);   // never the transport tempo
 
-            press (rig, 22);
-            press (rig, 26);                 // bank 2 DELAY: on
+            post (rig, Action::NextPresetBank);
+            post (rig, Action::RecallPreset3);                 // bank 2 switch 3: on
             controller.update();
             rig.run (100);
             press (rig, 32);
@@ -454,10 +462,10 @@ public:
             controller.loadStartupSound();
             rig.block (1);
             for (int i = 0; i < 3; ++i)
-                press (rig, 22);             // bank 4
+                post (rig, Action::NextPresetBank);             // bank 4
             expectEquals (controller.bank(), 3);
             ccAt (rig, 35, 127);
-            press (rig, 24);                 // STOMP: Whammy, first in the chain
+            post (rig, Action::RecallPreset1);                 // switch 1: Whammy, first in the chain
             controller.update();
             rig.block (1);
             expectEquals (indexOf (project.trackFx[0], FxType::Whammy), 0);
@@ -470,7 +478,7 @@ public:
                 expectWithinAbsoluteError (whammy->values[WhammyParam::Pedal], 32.0f / 127.0f, 1.0e-4f);
             expectWithinAbsoluteError (engine.getInputPedalGain(), 1.0f, 1.0e-6f);
 
-            press (rig, 24);                 // Whammy off: VOL again
+            post (rig, Action::RecallPreset1);                 // Whammy off: VOL again
             controller.update();
             ccAt (rig, 35, 64);
             expectWithinAbsoluteError (engine.getInputPedalGain(), (64.0f / 127.0f) * (64.0f / 127.0f), 1.0e-6f);
@@ -488,8 +496,8 @@ public:
             controller.loadStartupSound();
             rig.block (1);
             for (int i = 0; i < 3; ++i)
-                press (rig, 22);
-            press (rig, 26);                 // DELAY: wah latch
+                post (rig, Action::NextPresetBank);
+            post (rig, Action::RecallPreset3);                 // switch 3: wah latch
             controller.update();
             rig.block (1);
             expect (engine.transport().wahLatched.load());
@@ -501,7 +509,7 @@ public:
             if (wah)
                 expectWithinAbsoluteError (wah->values[0], 100.0f / 127.0f, 1.0e-4f);
 
-            press (rig, 26);                 // release the latch: wah bypassed, the pedal is VOL again
+            post (rig, Action::RecallPreset3);                 // release the latch: wah bypassed, the pedal is VOL again
             controller.update();
             expect (! engine.transport().wahLatched.load());
             wah = liveSlot (engine, project, FxType::Wah);

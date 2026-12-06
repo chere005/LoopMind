@@ -1090,7 +1090,7 @@ public:
             m.bind (Target::action (Action::Cycle), { MidiBinding::Type::CC, 1, 41, TriggerMode::Press }, BoardSlot::BankUp);
             m.applyShortboardDefaults();
             expect (m.getEntry (m.findBoardEntry (BoardSlot::A)).target == Target::action (Action::CycleTrack1));
-            expect (m.getEntry (m.findBoardEntry (BoardSlot::BankUp)).target == Target::action (Action::NextPresetBank));
+            expect (m.getEntry (m.findBoardEntry (BoardSlot::BankUp)).target == Target::action (Action::PageSwitchesUp));
             expectEquals (m.findBoardEntry (BoardSlot::B), -1);
         }
     }

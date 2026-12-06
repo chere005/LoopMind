@@ -36,15 +36,22 @@ enum class BoardSlot : int8_t
 
 constexpr int kNumBoardSlots = (int) BoardSlot::Count;
 
-/** The board has one layout (BoardMode::Loop). BoardMode::Fx is the former second layout:
-    nothing on the default board switches to it any more, but a user mapping of
-    Action::ToggleBoardMode still can, and saved FX-mode targets keep loading. */
-enum class BoardMode : uint8_t { Loop, Fx };
+/** The board's two modes, switched by a tap on FUNCTION 2 (or the screen's LOOPER |
+    PEDALBOARD switch, Tab):
+      - Loop (LOOPER): A-D record / play / overdub tracks (or launch scenes), BANK pages A-D,
+        STOMP / MODULATION / DELAY / REVERB are four quick effect switches on the live track.
+      - Pedalboard (PEDALBOARD): every footswitch but FUNCTION 1 / 2 and TAP is a stompbox on
+        the live track (BoardStomps.h); FUNCTION 1 records / overdubs / closes the live track's
+        loop in the selected scene.
+    A mapping entry keeps one target and hold per mode (MappingEntry::target / fxTarget). */
+enum class BoardMode : uint8_t { Loop, Pedalboard };
 
 inline BoardMode otherBoardMode (BoardMode mode) noexcept
 {
-    return mode == BoardMode::Loop ? BoardMode::Fx : BoardMode::Loop;
+    return mode == BoardMode::Loop ? BoardMode::Pedalboard : BoardMode::Loop;
 }
+
+inline const char* boardModeName (BoardMode mode) noexcept { return mode == BoardMode::Loop ? "LOOPER" : "PEDALBOARD"; }
 
 struct BoardSlotInfo
 {
@@ -53,7 +60,7 @@ struct BoardSlotInfo
     const char* note;       // small second line on the drawing (may be empty)
     const char* prompt;     // wizard instruction
     bool continuous;        // expression pedal
-    Target defaultTarget;   // default (one-mode) layout
+    Target defaultTarget;   // default LOOPER layout
     float x, y, w, h;       // position on the drawing (0..1 units), seen from where the player stands
 };
 
@@ -74,14 +81,14 @@ inline const BoardSlotInfo& boardSlotInfo (BoardSlot s)
     constexpr float back = 0.03f, mid = 0.35f, front = 0.67f, h = 0.29f;
     constexpr float px = 0.85f, pw = 0.15f;
     static const BoardSlotInfo infos[kNumBoardSlots] = {
-        { "bankUp",      "BANK \xe2\x96\xb2", "", "Press BANK \xe2\x96\xb2 (bank up)",   false, Target::action (Action::NextPresetBank),  c0, back,  w, h },
-        { "bankDown",    "BANK \xe2\x96\xbc", "", "Press BANK \xe2\x96\xbc (bank down)", false, Target::action (Action::PrevPresetBank),  c0, mid,   w, h },
+        { "bankUp",      "BANK \xe2\x96\xb2", "", "Press BANK \xe2\x96\xb2 (bank up)",   false, Target::action (Action::PageSwitchesUp),   c0, back,  w, h },
+        { "bankDown",    "BANK \xe2\x96\xbc", "", "Press BANK \xe2\x96\xbc (bank down)", false, Target::action (Action::PageSwitchesDown), c0, mid,   w, h },
         { "function1",   "FUNCTION 1",        "", "Press FUNCTION 1",                    false, Target::action (Action::AddTrack),        c1, back,  w, h },
-        { "function2",   "FUNCTION 2",        "", "Press FUNCTION 2",                    false, Target::action (Action::PlayStopAll),     c2, back,  w, h },
-        { "stomp",       "STOMP",             "", "Press STOMP",                         false, Target::action (Action::RecallPreset1),   c1, mid,   w, h },
-        { "modulation",  "MODULATION",        "", "Press MODULATION",                    false, Target::action (Action::RecallPreset2),   c2, mid,   w, h },
-        { "delay",       "DELAY",             "", "Press DELAY",                         false, Target::action (Action::RecallPreset3),   c3, mid,   w, h },
-        { "reverb",      "REVERB",            "", "Press REVERB",                        false, Target::action (Action::RecallPreset4),   c4, mid,   w, h },
+        { "function2",   "FUNCTION 2",        "", "Press FUNCTION 2",                    false, Target::action (Action::ToggleBoardMode), c2, back,  w, h },
+        { "stomp",       "STOMP",             "", "Press STOMP",                         false, Target::action (Action::StompSwitch),     c1, mid,   w, h },
+        { "modulation",  "MODULATION",        "", "Press MODULATION",                    false, Target::action (Action::StompSwitch),     c2, mid,   w, h },
+        { "delay",       "DELAY",             "", "Press DELAY",                         false, Target::action (Action::StompSwitch),     c3, mid,   w, h },
+        { "reverb",      "REVERB",            "", "Press REVERB",                        false, Target::action (Action::StompSwitch),     c4, mid,   w, h },
         { "a",           "A",                 "", "Press A",                             false, Target::action (Action::CycleTrack1),     c0, front, w, h },
         { "b",           "B",                 "", "Press B",                             false, Target::action (Action::CycleTrack2),     c1, front, w, h },
         { "c",           "C",                 "", "Press C",                             false, Target::action (Action::CycleTrack3),     c2, front, w, h },
@@ -102,26 +109,26 @@ inline Target defaultBoardTarget (BoardSlot slot, BoardMode mode) noexcept
     if (mode == BoardMode::Loop)
         return boardSlotInfo (slot).defaultTarget;
 
-    // the former FX layout (only reachable through a user mapping of ToggleBoardMode)
+    // PEDALBOARD: ten stompboxes; FUNCTION 1 loops on the live track, FUNCTION 2 back to LOOPER
     switch (slot)
     {
-        case BoardSlot::A:          return Target::action (Action::RecallPreset1);
-        case BoardSlot::B:          return Target::action (Action::RecallPreset2);
-        case BoardSlot::C:          return Target::action (Action::RecallPreset3);
-        case BoardSlot::D:          return Target::action (Action::RecallPreset4);
-        case BoardSlot::BankUp:     return Target::action (Action::NextPresetBank);
-        case BoardSlot::BankDown:   return Target::action (Action::PrevPresetBank);
+        case BoardSlot::A:
+        case BoardSlot::B:
+        case BoardSlot::C:
+        case BoardSlot::D:
+        case BoardSlot::Stomp:
+        case BoardSlot::Modulation:
+        case BoardSlot::Delay:
+        case BoardSlot::Reverb:
+        case BoardSlot::BankUp:
+        case BoardSlot::BankDown:   return Target::action (Action::StompSwitch);
         case BoardSlot::Function1:  return Target::action (Action::Cycle);
-        case BoardSlot::Function2:  return Target::action (Action::ToggleBoardMode);
-        case BoardSlot::Stomp:      return Target::action (Action::ToggleDrive);
-        case BoardSlot::Modulation: return Target::action (Action::ToggleChorus);
-        case BoardSlot::Delay:      return Target::action (Action::ToggleDelay);
-        case BoardSlot::Reverb:     return Target::action (Action::ToggleReverb);
-        case BoardSlot::Tap:        return Target::action (Action::TapDelay);
-        case BoardSlot::ToeSwitch:  return Target::action (Action::ToggleFxExpression);
+        case BoardSlot::Function2:
+        case BoardSlot::Tap:
+        case BoardSlot::ToeSwitch:
         case BoardSlot::ExpressionPedal:
-        case BoardSlot::ExpressionPedal2: return Target::continuous (Continuous::FxExpression);
-        case BoardSlot::ExpressionJack: return Target::continuous (Continuous::SelectedTrackVolume);
+        case BoardSlot::ExpressionPedal2:
+        case BoardSlot::ExpressionJack: return boardSlotInfo (slot).defaultTarget;
         case BoardSlot::None:
         case BoardSlot::Count: break;
     }
@@ -132,22 +139,30 @@ inline Target defaultBoardTarget (BoardSlot slot, BoardMode mode) noexcept
 inline Action defaultBoardHold (BoardSlot slot, BoardMode mode) noexcept
 {
     if (slot == BoardSlot::Tap) return Action::ShowTuner;
-    if (slot == BoardSlot::Function2) return mode == BoardMode::Loop ? Action::ToggleSwitchMode : Action::ToggleBoardOverlay;
-    if (slot == BoardSlot::Function1) return Action::Undo;
-    if (mode == BoardMode::Loop && slot == BoardSlot::BankUp) return Action::PageSwitchesUp;
-    if (mode == BoardMode::Loop && slot == BoardSlot::BankDown) return Action::PageSwitchesDown;
-    if (mode == BoardMode::Loop && slot >= BoardSlot::A && slot <= BoardSlot::D)
-        return (Action) ((int) Action::UndoTrack1 + (int) slot - (int) BoardSlot::A);
+    if (slot == BoardSlot::Function2) return Action::PlayStopAll;
+    if (mode == BoardMode::Loop)
+    {
+        if (slot == BoardSlot::Function1) return Action::Undo;
+        if (slot == BoardSlot::BankUp) return Action::ToggleSwitchMode;
+        if (slot >= BoardSlot::A && slot <= BoardSlot::D)
+            return (Action) ((int) Action::UndoTrack1 + (int) slot - (int) BoardSlot::A);
+        return Action::Count;
+    }
+    if (slot == BoardSlot::Function1) return Action::UndoLive;
+    if (slot == BoardSlot::BankUp) return Action::NextPreset;
+    if (slot == BoardSlot::BankDown) return Action::PrevPreset;
     return Action::Count;
 }
 
-/** A switch whose hold is something other than taking its own press back (A-D undo) or the
-    tuner (TAP) fires its tap on release, and only if the hold did not fire: holding
-    FUNCTION 1 undoes without adding a track first, holding FUNCTION 2 switches A-D without
-    stopping everything, holding BANK pages A-D without stepping the FX bank. */
+/** A switch whose hold is something other than taking its own press back (A-D in LOOPER,
+    FUNCTION 1 in PEDALBOARD: undo) or the tuner (TAP) fires its tap on release, and only if
+    the hold did not fire: holding FUNCTION 1 (LOOPER) undoes without adding a track first,
+    holding FUNCTION 2 stops / plays all without switching the mode, holding BANK UP switches
+    A-D without paging, holding a PEDALBOARD BANK switch steps the preset without switching
+    its effect. */
 inline bool tapWaitsForRelease (Action hold) noexcept
 {
-    return hold != Action::Count && hold != Action::ShowTuner
+    return hold != Action::Count && hold != Action::ShowTuner && hold != Action::UndoLive
         && ! (hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4);
 }
 } // namespace lm

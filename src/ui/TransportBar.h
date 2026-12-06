@@ -21,6 +21,8 @@ public:
 
     std::function<void()> onNew, onOpen, onSave, onSettings, onMidi, onMixer, onMetronome, onAbout, onPlugins;
     std::function<void (float)> onInputMonitorLevelChanged;
+    /** The LOOPER | PEDALBOARD switch was clicked (the board mode follows at once). */
+    std::function<void (BoardMode)> onBoardMode;
 
 private:
     void post (Command::Type type, int64_t i64 = 0, double value = 0.0);
@@ -32,6 +34,7 @@ private:
     juce::TextButton brand { "LoopMind" };
     juce::TextButton play, record { "Record Loop" }, tap { "Tap" }, metronome { "Start Click" }, timeSig, presets;
     juce::TextButton modeButton { "Tempo" };
+    juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" };
     juce::Slider tempo { juce::Slider::IncDecButtons, juce::Slider::TextBoxLeft };
     juce::Slider inputMonitor { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Label inputMonitorLabel { {}, "Live In" };

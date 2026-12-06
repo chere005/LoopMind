@@ -29,5 +29,13 @@ struct FxInserts : InputProcessor, FxInsertTap
     virtual int boardSwitchState (int /*bank*/, int /*bankSlot*/) const noexcept { return -1; }
     /** Name of the plugin on that switch (message thread), or empty. */
     virtual juce::String boardSwitchName (int /*bank*/, int /*bankSlot*/) const { return {}; }
+
+    /** Audio or message thread: the plugin in strip slot `slot` (a board switch assigned
+        "Plugin n", BoardStomps.h) flips its bypass. Returns `slot`, or -1 if there is none. */
+    virtual int toggleSlot (int /*slot*/) noexcept { return -1; }
+    /** -1 = no plugin in that strip slot, 0 = off, 1 = on. Any thread. */
+    virtual int slotState (int /*slot*/) const noexcept { return -1; }
+    /** Name of the plugin in that strip slot (message thread), or empty. */
+    virtual juce::String slotName (int /*slot*/) const { return {}; }
 };
 } // namespace lm

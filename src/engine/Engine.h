@@ -12,6 +12,7 @@
 #include "../midi/MidiAction.h"
 #include "../midi/MidiMapping.h"
 #include "../midi/FbvPerformance.h"
+#include "../midi/BoardStomps.h"
 #include "MixerFx.h"
 #include "FxInserts.h"
 #include "../instruments/Instrument.h"
@@ -350,6 +351,35 @@ public:
     MidiMapping& mapping() noexcept                          { return midiMapping; }
     const MidiMapping& mapping() const noexcept              { return midiMapping; }
     const FbvPerformance& fbv() const noexcept              { return fbvPerformance; }
+    /** Message thread: LOOPER or PEDALBOARD at once (the screen switch, Tab, a restart). The
+        board itself switches with a FUNCTION 2 tap (Action::ToggleBoardMode). */
+    void setBoardMode (BoardMode boardMode) noexcept      { fbvPerformance.setMode (boardMode); }
+    /** The stomp code (BoardStomps.h) a switch toggles in a mode (Action::StompSwitch). Any thread. */
+    int stompAssignment (BoardMode boardMode, BoardSlot slot) const noexcept
+    {
+        return slot == BoardSlot::None || (int) slot >= kNumBoardSlots ? BoardStomps::kNone
+                                                                    : stomps[(size_t) boardMode][(size_t) slot].load (std::memory_order_relaxed);
+    }
+    /** Message thread (the pedalboard view, settings). */
+    void setStompAssignment (BoardMode boardMode, BoardSlot slot, int code) noexcept
+    {
+        if (slot != BoardSlot::None && (int) slot < kNumBoardSlots)
+            stomps[(size_t) boardMode][(size_t) slot].store (code >= 0 && code < BoardStomps::kCount ? code : BoardStomps::kNone);
+    }
+    BoardStomps::Table stompAssignments() const noexcept
+    {
+        BoardStomps::Table table {};
+        for (size_t m = 0; m < 2; ++m)
+            for (size_t s = 0; s < (size_t) kNumBoardSlots; ++s)
+                table[m][s] = stomps[m][s].load();
+        return table;
+    }
+    void setStompAssignments (const BoardStomps::Table& table) noexcept
+    {
+        for (int m = 0; m < 2; ++m)
+            for (int s = 0; s < kNumBoardSlots; ++s)
+                setStompAssignment ((BoardMode) m, (BoardSlot) s, table[(size_t) m][(size_t) s]);
+    }
     PitchTap& tunerTap() noexcept                           { return pitchTap; }
 
     /** Learn into a mapping entry (see MidiMapping::prepareEntry). CC switches are watched
@@ -673,6 +703,9 @@ private:
         return { (v & 1u) != 0, (int) ((v >> 8) & 0xffu), (int) ((v >> 16) & 0xffu) };
     }
     void toggleBankEffect (FxType type, int instance, Action source) noexcept;
+    /** A board switch with Action::StompSwitch: its assigned chain slot or plugin on the live track. */
+    void toggleStomp (BoardMode mode, BoardSlot slot) noexcept;
+    bool togglePluginSlot (int pluginSlot, Action source) noexcept;
     void tapDelay() noexcept;
     void setPedalWah (bool wah) noexcept;
     void engageWah (bool on) noexcept;
@@ -758,7 +791,8 @@ private:
     int boardBank = 0;
     std::atomic<int> boardBankCount { 5 };
     std::atomic<uint32_t> boardSwitchState { 0 };
-    std::array<int, 4> switchTrack { -1, -1, -1, -1 };   // the track each A-D press acted on
+    std::array<int, kNumBoardSlots> switchTrack = [] { std::array<int, kNumBoardSlots> a {}; a.fill (-1); return a; }();   // the track a press whose hold undoes acted on
+    std::array<std::array<std::atomic<int>, kNumBoardSlots>, 2> stomps {};   // [BoardMode][BoardSlot]: stomp codes (BoardStomps.h)
     bool wahLatch = false;
     std::atomic<float> inputPedalTarget { 1.0f };
     Smoothed inputPedalSm;

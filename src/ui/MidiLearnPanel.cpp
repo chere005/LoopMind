@@ -180,10 +180,9 @@ public:
     {
         addAndMakeVisible (diagram);
         loop.onClick = [this] { mode = BoardMode::Loop; refresh(); };
-        fx.onClick = [this] { mode = BoardMode::Fx; refresh(); };
-        // one layout: the former LOOP / FX switch stays hidden
-        addChildComponent (loop);
-        addChildComponent (fx);
+        fx.onClick = [this] { mode = BoardMode::Pedalboard; refresh(); };
+        addAndMakeVisible (loop);   // edit the LOOPER or the PEDALBOARD layout
+        addAndMakeVisible (fx);
         for (int i = 0; i < kNumBoardSlots; ++i)
         {
             slots[(size_t) i] = std::make_unique<SlotEditor> (engine, (BoardSlot) i, onChanged);
@@ -242,7 +241,7 @@ public:
         fx.setEnabled (! wizard);
         const auto shownMode = wizard ? BoardMode::Loop : mode;
         loop.setToggleState (shownMode == BoardMode::Loop, juce::dontSendNotification);
-        fx.setToggleState (shownMode == BoardMode::Fx, juce::dontSendNotification);
+        fx.setToggleState (shownMode == BoardMode::Pedalboard, juce::dontSendNotification);
         diagram.setMode (shownMode);
         diagram.setHighlighted (wizard ? (BoardSlot) step : BoardSlot::None);
 
@@ -375,10 +374,6 @@ private:
                     noHolds.add (juce::String (juce::CharPointer_UTF8 (boardSlotInfo (slot).label)));
             }
             doneMessage = noHolds.isEmpty() ? "Setup complete" : "Holds disabled: " + noHolds.joinIntoString (", ");
-            // the new layout is the LOOP layout: a board left in FX mode (FUNCTION 2 pressed
-            // earlier) would make A-D recall presets instead of recording
-            if (engine.fbv().mode() == BoardMode::Fx)
-                engine.postAction (Action::ToggleBoardMode);
             onChanged();
             refresh();
             return;
@@ -391,7 +386,7 @@ private:
     FbvBoardDiagram diagram;
     BoardMode mode = BoardMode::Loop;
     std::array<std::unique_ptr<SlotEditor>, kNumBoardSlots> slots;
-    juce::TextButton loop { "LOOP" }, fx { "FX" };
+    juce::TextButton loop { "LOOPER" }, fx { "PEDALBOARD" };
     juce::TextButton wizardButton { "Learn every switch..." }, clearButton { "Use the LoopMind preset" };
     juce::TextButton back { "Back" }, skip { "Skip" }, cancel { "Cancel wizard" };
     juce::Label prompt, info;
@@ -476,9 +471,9 @@ public:
             }
 
             const auto label = juce::String (juce::CharPointer_UTF8 (boardSlotInfo (e.boardSlot).label));
-            for (const auto boardMode : { BoardMode::Loop, BoardMode::Fx })
+            for (const auto boardMode : { BoardMode::Loop, BoardMode::Pedalboard })
             {
-                const auto modeName = boardMode == BoardMode::Loop ? " LOOP]" : " FX]";
+                const auto modeName = boardMode == BoardMode::Loop ? " LOOPER]" : " PEDALBOARD]";
                 if (e.targetFor (boardMode) == target)
                     parts.add (e.binding.describe() + " [" + label + modeName);
                 if (! target.isContinuous() && e.supportsHold() && e.holdFor (boardMode) == target.getAction())

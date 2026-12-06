@@ -74,12 +74,12 @@ struct MappingEntry
 
     Target targetFor (BoardMode mode) const noexcept
     {
-        return boardSlot != BoardSlot::None && mode == BoardMode::Fx ? fxTarget : target;
+        return boardSlot != BoardSlot::None && mode == BoardMode::Pedalboard ? fxTarget : target;
     }
 
     Action holdFor (BoardMode mode) const noexcept
     {
-        return mode == BoardMode::Fx ? fxHold : loopHold;
+        return mode == BoardMode::Pedalboard ? fxHold : loopHold;
     }
 
     bool supportsHold() const noexcept
@@ -225,10 +225,11 @@ public:
     // ---- audio thread
     int match (const uint8_t* data, int size, MidiMatch* out, int maxOut, BoardMode mode) const noexcept;
 
-    /** Settings form: { "profile": "loopmind-2", "entries": [ ... ] }. fromVar also reads the
-        older plain array; its board-slot entries (learned for the former two-mode layout and
-        the FBV-Default preset) are dropped so the built-in LoopMind profile takes over, and
-        its generic mappings are kept. */
+    /** Settings form: { "profile": "loopmind-4", "entries": [ ... ] }. fromVar also reads the
+        older plain array; its board-slot entries (learned for an early layout and the
+        FBV-Default preset) are dropped so the built-in LoopMind profile takes over, and its
+        generic mappings are kept. Board entries of loopmind-3 and older still on the one-mode
+        layout's built-in actions move to the LOOPER / PEDALBOARD layout per mode. */
     juce::var toVar() const;
     void fromVar (const juce::var& v);
 

@@ -38,14 +38,6 @@ struct TextListModel final : juce::ListBoxModel
     }
 };
 
-juce::String switchLabel (int code)
-{
-    const auto bank = Engine::kFirstEffectsBank + code / 4;
-    const auto slot = code % 4;
-    return "FX bank " + juce::String (code / 4 + 1) + " switch " + juce::String::charToString ((juce::juce_wchar) ('A' + slot))
-         + " (instead of " + BoardController::effectName (bank, slot) + ")";
-}
-
 //==============================================================================
 /** The "Plugins..." window: formats, scan status and Rescan, the found plugins, the user's
     folders and the blacklist with Retry. */
@@ -305,17 +297,8 @@ private:
                 panel.changed();
             };
             point.setTooltip ("Where the plugin sits in the track's fixed chain");
-            boardSwitch.addItem ("No FBV switch", 1);
-            for (int code = 0; code < Engine::kNumEffectsBanks * 4; ++code)
-                boardSwitch.addItem (switchLabel (code), 10 + code);
-            boardSwitch.onChange = [this]
-            {
-                const auto id = boardSwitch.getSelectedId();
-                rack().setBoardSwitch (panel.index, slot, id >= 10 ? id - 10 : -1);
-                panel.changed();
-            };
-            boardSwitch.setTooltip ("An FBV effects-bank switch that turns this plugin on and off on the live track");
-            for (juce::Component* c : std::initializer_list<juce::Component*> { &name, &on, &edit, &remove, &point, &boardSwitch, &info })
+            // FBV: assign the plugin to a footswitch in the pedalboard view ("Plugin n")
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &name, &on, &edit, &remove, &point, &info })
                 addAndMakeVisible (c);
         }
 
@@ -329,9 +312,7 @@ private:
             on.setButtonText (on.getToggleState() ? "On" : "Off");
             edit.setEnabled (! view.missing);
             point.setVisible (track);
-            boardSwitch.setVisible (track);
             point.setSelectedId ((int) view.point + 1, quiet);
-            boardSwitch.setSelectedId (view.boardSwitch >= 0 ? 10 + view.boardSwitch : 1, quiet);
             juce::String text = view.format;
             if (view.latency > 0)
             {
@@ -358,8 +339,7 @@ private:
             if (point.isVisible())
             {
                 auto mid = area.removeFromTop (26);
-                point.setBounds (mid.removeFromLeft (mid.getWidth() / 2).reduced (1, 1));
-                boardSwitch.setBounds (mid.reduced (1, 1));
+                point.setBounds (mid.reduced (1, 1));
             }
             info.setBounds (area);
         }
@@ -378,7 +358,7 @@ private:
         const int slot;
         juce::Label name, info;
         juce::TextButton on { "On" }, edit { "Edit" }, remove { "Remove" };
-        juce::ComboBox point, boardSwitch;
+        juce::ComboBox point;
     };
 
     double sampleRate() const { return rateSource ? rateSource() : 48000.0; }

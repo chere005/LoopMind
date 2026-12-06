@@ -204,12 +204,116 @@ void BoardController::switchEffect (int track, int scene, FxType type, int insta
     status (juce::String (fxTypeInfo (type).name) + " is not in the track chain");
 }
 
+int BoardController::presetPosition (int track, int scene) const
+{
+    const auto name = soundName (track, scene);
+    for (size_t i = 0; i < presets.size(); ++i)
+        if (presets[i].name == name && presets[i].stack == project.trackFxForScene (track, scene))
+            return (int) i;
+    for (size_t i = 0; i < presets.size(); ++i)
+        if (presets[i].name == name)
+            return (int) i;
+    return -1;
+}
+
+void BoardController::stepPreset (int step, int track, int scene)
+{
+    reloadPresets();
+    if (presets.empty() || track < 0 || track >= kMaxTracks)
+        return;
+    const auto count = (int) presets.size();
+    const auto current = presetPosition (track, scene);
+    // from a sound that is no preset: up starts at the first, down at the last
+    const auto next = current < 0 ? (step > 0 ? 0 : count - 1) : ((current + step) % count + count) % count;
+    const auto preset = presets[(size_t) next];
+    FxPresets::applyPreset (engine, project, track, scene, preset);
+    remember (track, preset.name, scene);
+    if (onFxChanged) onFxChanged();
+    status ("Preset " + juce::String (next + 1) + "/" + juce::String (count) + ": " + preset.name + " on " + trackLabel (track));
+}
+
+juce::String BoardController::stompName (int code) const
+{
+    if (BoardStomps::isPlugin (code))
+        if (const auto* plugins = engine.getTrackInserts (liveTrack()))
+            if (const auto name = plugins->slotName (code - BoardStomps::kPluginBase); name.isNotEmpty())
+                return name;
+    return BoardStomps::name (code);
+}
+
+int BoardController::stompState (int code) const
+{
+    if (BoardStomps::isPlugin (code))
+    {
+        const auto* plugins = engine.getTrackInserts (liveTrack());
+        return plugins != nullptr ? plugins->slotState (code - BoardStomps::kPluginBase) : -1;
+    }
+    if (! BoardStomps::isChain (code))
+        return -1;
+    const auto type = BoardStomps::chainType (code);
+    const auto state = liveEffectState (type, BoardStomps::chainInstance (code));
+    if (type == FxType::Wah && engine.transport().wahLatched.load())
+        return 1;
+    return state;
+}
+
+void BoardController::toggleStomp (int code)
+{
+    const auto track = liveTrack();
+    const auto scene = liveScene();
+    if (BoardStomps::isPlugin (code))
+    {
+        auto* plugins = engine.getTrackInserts (track);
+        const auto slot = code - BoardStomps::kPluginBase;
+        if (plugins == nullptr || plugins->toggleSlot (slot) < 0)
+        {
+            status ("No plugin in insert " + juce::String (slot + 1) + " of " + trackLabel (track));
+            return;
+        }
+        Engine::UiRequest request;
+        request.action = Action::StompSwitch;
+        request.track = track;
+        request.scene = scene;
+        request.effect = Engine::kPluginEffect;
+        request.instance = slot;
+        request.done = true;
+        request.bypassed = plugins->slotState (slot) == 0;
+        handle (request);
+        return;
+    }
+    if (! BoardStomps::isChain (code))
+        return;
+    const auto on = stompState (code) == 1;
+    switchEffect (track, scene, BoardStomps::chainType (code), BoardStomps::chainInstance (code), on, -1.0f);
+    status (stompName (code) + (on ? " OFF" : " ON") + " on " + trackLabel (track));
+}
+
+void BoardController::setStompParameter (int code, int parameter, float value)
+{
+    if (! BoardStomps::isChain (code) || parameter < 0 || parameter >= kMaxFxParameters)
+        return;
+    const auto track = liveTrack();
+    const auto scene = liveScene();
+    auto stack = toTrackChain (ProjectIO::liveTrackFx (engine, project, track, scene)).chain;
+    if (code >= (int) stack.size())
+        return;
+    stack[(size_t) code].values[(size_t) parameter] = value;
+    FxPresets::applyToTrack (engine, project, track, scene, stack);
+    if (onFxChanged) onFxChanged();
+}
+
 bool BoardController::handle (const Engine::UiRequest& request)
 {
     const auto onOff = [] (bool on) { return juce::String (on ? " ON" : " OFF"); };
     if (request.effect == Engine::kPluginEffect)
     {
-        // a user plugin on an effects-bank switch: the engine already flipped it
+        if (! request.done)
+        {
+            status ("No plugin in insert " + juce::String (request.instance + 1) + " of " + trackLabel (request.track)
+                    + ": add one in the mixer, or assign this switch another effect");
+            return true;
+        }
+        // a user plugin on a board switch: the engine already flipped it
         if (onPluginSwitched)
             onPluginSwitched (request);
         else
@@ -295,6 +399,10 @@ bool BoardController::handle (const Engine::UiRequest& request)
         case Action::PrevPresetBank:
         case Action::NextPresetBank:
             status ("Bank " + juce::String (request.bank + 1) + "/" + juce::String (bankCount()) + ":  " + bankName (request.bank));
+            return true;
+        case Action::NextPreset:
+        case Action::PrevPreset:
+            stepPreset (request.action == Action::NextPreset ? 1 : -1, request.track, request.scene);
             return true;
         default: return false;
     }

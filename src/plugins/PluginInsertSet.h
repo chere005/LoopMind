@@ -31,6 +31,9 @@ public:
     int toggleBoardSwitch (int bank, int bankSlot) noexcept override;
     int boardSwitchState (int bank, int bankSlot) const noexcept override;
     juce::String boardSwitchName (int bank, int bankSlot) const override;
+    int toggleSlot (int slot) noexcept override;
+    int slotState (int slot) const noexcept override;
+    juce::String slotName (int slot) const override;
 
     const std::vector<Entry>& getEntries() const noexcept { return entries; }
 
@@ -39,6 +42,8 @@ public:
 
 private:
     const Entry* entryOnSwitch (int bank, int bankSlot) const noexcept;
+    const Entry* entryInSlot (int slot) const noexcept;
+    static int flip (const Entry&) noexcept;
 
     std::vector<Entry> entries;
     int latency = 0;

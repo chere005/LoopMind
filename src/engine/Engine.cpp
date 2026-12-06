@@ -199,6 +199,7 @@ Engine::Engine (EngineConfig cfg) : config (cfg)
     for (int i = 0; i < kMaxDeviceChannels; ++i)
         inMap[(size_t) i] = outMap[(size_t) i] = i;
     sceneMaster.fill (-1);
+    setStompAssignments (BoardStomps::defaults());
     retiredChains.reserve (64);
     pendingFree.reserve (2048);
     pendingUndo.reserve (256);
@@ -2450,6 +2451,51 @@ bool Engine::togglePluginSwitch (int bankSlot, Action source) noexcept
     return true;
 }
 
+bool Engine::togglePluginSlot (int pluginSlot, Action source) noexcept
+{
+    // the live track's user plugin in strip slot `pluginSlot` flips its bypass (live and
+    // replay instances share it); the message thread only reports
+    auto* live = selTrack >= 0 && selTrack < kMaxTracks ? activeInserts (trackInserts[(size_t) selTrack]) : nullptr;
+    if (live == nullptr || live->toggleSlot (pluginSlot) < 0)
+        return false;
+    UiRequest request;
+    request.action = source;
+    request.track = selTrack;
+    request.scene = selScene;
+    request.bank = boardBank;
+    request.effect = kPluginEffect;
+    request.instance = pluginSlot;
+    request.done = true;
+    request.bypassed = live->slotState (pluginSlot) == 0;
+    uiRequests.push (request);
+    return true;
+}
+
+void Engine::toggleStomp (BoardMode boardMode, BoardSlot boardSlot) noexcept
+{
+    const auto code = stompAssignment (boardMode, boardSlot);
+    if (BoardStomps::isPlugin (code))
+    {
+        if (! togglePluginSlot (code - BoardStomps::kPluginBase, Action::StompSwitch))
+        {
+            UiRequest request;   // no such plugin on the live track: the message thread says so
+            request.action = Action::StompSwitch;
+            request.track = selTrack;
+            request.scene = selScene;
+            request.effect = kPluginEffect;
+            request.instance = code - BoardStomps::kPluginBase;
+            request.done = false;
+            uiRequests.push (request);
+        }
+        return;
+    }
+    if (! BoardStomps::isChain (code))
+        return;
+    const auto type = BoardStomps::chainType (code);
+    // the wah on a switch is the latched wah: the pedal drives it without the toe switch
+    toggleBankEffect (type, type == FxType::Wah ? kWahLatch : BoardStomps::chainInstance (code), Action::StompSwitch);
+}
+
 void Engine::toggleBankEffect (FxType type, int instance, Action source) noexcept
 {
     // Every track carries the whole chain: the switch flips the slot's bypass at once
@@ -2606,7 +2652,7 @@ void Engine::doAction (Action a) noexcept
             break;
         }
         case Action::ToggleFxExpression:
-            fbvPerformance.setToeActive (BoardMode::Fx, ! fbvPerformance.toeActive (BoardMode::Fx));
+            fbvPerformance.setToeActive (BoardMode::Pedalboard, ! fbvPerformance.toeActive (BoardMode::Pedalboard));
             break;
         case Action::RecallPreset1:
         case Action::RecallPreset2:
@@ -2681,6 +2727,20 @@ void Engine::doAction (Action a) noexcept
         }
         case Action::PageSwitchesUp:   pageSwitches (1); break;
         case Action::PageSwitchesDown: pageSwitches (-1); break;
+        case Action::StompSwitch: break;   // needs the board switch it came from (handleMidi)
+        case Action::UndoLive: undoOrClear (selTrack, selScene); break;
+        case Action::NextPreset:
+        case Action::PrevPreset:
+        {
+            // building a stack allocates: the message thread steps the live track's preset
+            UiRequest request;
+            request.action = a;
+            request.track = selTrack;
+            request.scene = selScene;
+            request.bank = boardBank;
+            uiRequests.push (request);
+            break;
+        }
         case Action::Count: break;
     }
 }
@@ -2703,7 +2763,7 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
             break;
         case Continuous::FxExpression:
         {
-            if (fbvPerformance.toeActive (BoardMode::Fx))
+            if (fbvPerformance.toeActive (BoardMode::Pedalboard))
                 inputMonitorTarget.store (vol);
             else
             {
@@ -2857,10 +2917,11 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         {
             const auto tap = fbvPerformance.release (slot, hit.mapping.binding);
             // released before the hold: an overdub this press started is kept
-            if (slot >= BoardSlot::A && slot <= BoardSlot::D && tentative.track >= 0
-                 && tentative.track == switchTrack[(size_t) ((int) slot - (int) BoardSlot::A)])
+            if (slot != BoardSlot::None && tentative.track >= 0 && tentative.track == switchTrack[(size_t) slot])
                 tentative.slot = nullptr;
-            if (tap != Action::Count)
+            if (tap == Action::StompSwitch)
+                toggleStomp (fbvPerformance.mode(), slot);   // a stompbox whose hold steps the preset
+            else if (tap != Action::Count)
                 doAction (tap);   // a tap that waited for the release: the hold did not fire
             continue;
         }
@@ -2879,6 +2940,8 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             else
                 holdTrack += abBase;
         }
+        if (hold == Action::UndoLive)
+            holdTrack = selTrack;   // PEDALBOARD FUNCTION 1: the hold takes back what the press did on the live track
         bool tapOnRelease = false;
         if (slot != BoardSlot::None && ! hit.target.isContinuous())
         {
@@ -2919,9 +2982,9 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
                 else if (hit.target.getContinuous() == Continuous::FxExpression)
                 {
                     if (slot == BoardSlot::ExpressionPedal2)
-                        fbvPerformance.setToeActive (BoardMode::Fx, true);
+                        fbvPerformance.setToeActive (BoardMode::Pedalboard, true);
                     else if (learnedPedal2())
-                        fbvPerformance.setToeActive (BoardMode::Fx, false);
+                        fbvPerformance.setToeActive (BoardMode::Pedalboard, false);
                 }
             }
             applyContinuous (hit.target.getContinuous(), hit.value);
@@ -2940,16 +3003,18 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         }
         else
         {
-            // A-D whose hold undoes: remember the loop as it was, in case this press starts an
-            // overdub that the hold must take back
+            // A-D (or PEDALBOARD FUNCTION 1) whose hold undoes: remember the loop as it was, in case
+            // this press starts an overdub that the hold must take back
             const bool watch = holdTrack >= 0 && holdTrack < numTracks && hit.mapping.supportsHold();
-            if (slot >= BoardSlot::A && slot <= BoardSlot::D)
-                switchTrack[(size_t) ((int) slot - (int) BoardSlot::A)] = holdTrack;
+            if (slot != BoardSlot::None)
+                switchTrack[(size_t) slot] = holdTrack;
             Slot before;
             if (watch)
                 before = this->slot (holdTrack, selScene);
             if (abIndex >= 0)
                 cycleTrack (abBase + abIndex);
+            else if (hit.target.getAction() == Action::StompSwitch)
+                toggleStomp (modeAtPress, slot);
             else
                 doAction (hit.target.getAction());
             if (watch)
@@ -2969,6 +3034,11 @@ void Engine::fireFbvHolds() noexcept
         {
             // the track the press acted on (A-D paged), else the action's own track
             undoOrClear (pressTrack >= 0 ? pressTrack : (int) action - (int) Action::UndoTrack1, scene);
+            return;
+        }
+        if (action == Action::UndoLive)
+        {
+            undoOrClear (pressTrack >= 0 ? pressTrack : selTrack, scene);
             return;
         }
         if (action >= Action::ClearTrack1 && action <= Action::ClearTrack4)

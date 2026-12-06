@@ -4,6 +4,7 @@
 #include "LoopMindLookAndFeel.h"
 #include "TransportBar.h"
 #include "PerformancePanels.h"
+#include "PedalboardView.h"
 #include "TunerOverlay.h"
 #include "FbvBoard.h"
 #include "KeysBoard.h"
@@ -73,6 +74,9 @@ private:
     void showMetronome();
     void showAbout();
     void toggleBoard();
+    /** LOOPER (grid) or PEDALBOARD (the live chain as stompboxes): the board mode and its view. */
+    void setBoardMode (BoardMode);
+    void showModeView();
     void toggleKeys();
     void installInstrumentHooks();
     void attachKeyboards();   // a profile (layout + learned map) for every connected keyboard
@@ -106,6 +110,8 @@ private:
     TrackInspector inspector { engine, project };
     BoardController boardController { engine, project };
     BoardStrip boardStrip { engine, boardController };
+    PedalboardView pedalboard { engine, boardController };
+    BoardMode shownMode = BoardMode::Loop;   // the view on screen (follows the board mode)
     FbvBoardOverlay board { engine, boardController };
     TunerOverlay tuner { engine };
     KeysOverlay keys { engine, project };

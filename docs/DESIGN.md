@@ -159,12 +159,12 @@ expression pedal in the board's jack).
   with an edited action but no captured binding keeps the built-in CC with the new action.
   Nothing opens by itself: if an FBV port sends something no mapping (nor the profile)
   understands, the status bar says "FBV is not on the LoopMind preset — load LoopMind.fbv
-  in FBV Control". Settings are saved as `{ "profile": "loopmind-2", "entries": [...] }`;
+  in FBV Control". Settings are saved as `{ "profile": "loopmind-4", "entries": [...] }`;
   loading "loopmind-1" settings drops learned overrides of the pedal, its toe switch and
   any entry on ch 1 CC33–35 (learned while the volume pedal did nothing); later learned
   pedal mappings are kept, so only an explicit learn changes what the pedal does;
   the former plain-array format drops its board entries (learned for the old two-mode
-  layout and the FBV-Default preset) and keeps its generic mappings.
+  layout of that time and the FBV-Default preset) and keeps its generic mappings.
 - **Trigger mode** per discrete CC mapping: **press** (value > 63 is a press, ≤ 63 a
   release) or **any change** (every message on that CC is one press). Learn detects it
   automatically: if a release (≤ 63) follows within 1.5 s it is a momentary switch
@@ -180,58 +180,100 @@ expression pedal in the board's jack).
   selected track, Stop all, Undo/Redo layer, Select prev/next track, Select prev/next
   scene, Launch selected scene, Toggle metronome, Tap tempo, Clear selected slot,
   Toggle expression target, FX preset 1–4 / bank up / down, undo-or-clear track 1–4,
+  stomp switch, undo-or-clear the live track, next / previous preset, switch LOOPER / PEDALBOARD,
   stop all / play all, pedal wah ↔ volume, tap delay time. Action and continuous ids are
   persisted strings and the enums are append-only. Continuous "Pedal" (`LivePedal`) is
   described under the pedal below.
-- **One board layout** (no modes; `BoardMode::Fx` is only reachable through a user
-  mapping of "Switch LOOP / FX"). The **live track** is the selected track: the one whose
-  FX you hear on the input and record through.
-  - A, B, C, D: tracks 1–4 of the scene (pressing one past the last track adds tracks).
-    Empty → record; recording → close loop and play; playing → overdub; overdubbing →
-    play (keep the layer). Every press makes that track live. Hold (600 ms): undo that
-    track's last layer; with one layer left, clear it.
+- **Two board modes, LOOPER and PEDALBOARD** (`BoardMode::Loop` / `BoardMode::Pedalboard`,
+  `FbvPerformance::mode`). Tap FUNCTION 2 (`ToggleBoardMode`) to switch; hold FUNCTION 2
+  (600 ms, `PlayStopAll`) to stop all or play all in either mode. The screen's **LOOPER |
+  PEDALBOARD** switch in the top bar and the Tab key set the same engine mode; the
+  message thread follows the engine each timer tick, so the board and the screen stay in
+  sync. The mode is saved in the settings (`"boardMode": "looper" | "pedalboard"`). The
+  **live track** is the selected track: the one whose FX you hear on the input and
+  record through. Every mapping entry keeps one press and one hold action per mode
+  (`target` / `loopHold`, `fxTarget` / `fxHold`).
+
+  LOOPER:
+
+  | Switch | Tap | Hold |
+  |---|---|---|
+  | A–D | track (or scene) 4·page+1..4: rec / close / overdub / play | undo that track's last layer, then clear (TRACKS) |
+  | STOMP / MOD / DELAY / REVERB | quick effect on the live track (`StompSwitch`; default Drive 1, Drive 2, Delay, Reverb) | - |
+  | BANK ▲ / ▼ | page A–D by four (`PageSwitchesUp/Down`) | BANK ▲: TRACKS ↔ SCENES (`ToggleSwitchMode`) |
+  | FUNCTION 1 | add a track (`AddTrack`) | undo the live track's last layer |
+  | FUNCTION 2 | switch to PEDALBOARD | stop all / play all |
+  | TAP | delay time | tuner |
+
+  PEDALBOARD (every switch a stompbox on the live track):
+
+  | Switch | Tap (`StompSwitch`, default) | Hold |
+  |---|---|---|
+  | A / B / C / D | Drive 1 / Drive 2 / Phaser / Tremolo | - |
+  | STOMP / MOD / DELAY / REVERB | Compressor / Chorus / Delay / Reverb | - |
+  | BANK ▲ / ▼ | Auto-Funk / Whammy | next / previous preset (`NextPreset` / `PrevPreset`) |
+  | FUNCTION 1 | `Cycle`: rec / close / overdub / play on the live track's slot | undo the live track's last layer, then clear (`UndoLive`) |
+  | FUNCTION 2 | switch to LOOPER | stop all / play all |
+  | TAP / pedal / toe | delay time / input volume or wah / VOL ↔ WAH | tuner |
+
+  - **Stomp assignments** (`src/midi/BoardStomps.h`). A `StompSwitch` switch toggles the
+    effect its mode assigns it in `Engine::stomps[mode][slot]` (lock-free atomics, read
+    on the audio thread): codes 0–15 are the track-chain slots in chain order
+    (`TrackSlot`), 16–19 the live track's user plugin inserts 1–4, −1 nothing. A chain
+    code flips that slot's bypass in the live chain (`toggleBankEffect`); the Wah means
+    the wah latch (on without the toe switch, the pedal moves it). A plugin code flips
+    the insert through `FxInserts::toggleSlot` (live and replay instances share it); with
+    no plugin there the message thread says so. Assignments are edited in the
+    PEDALBOARD view and saved as `"boardStomps": { "looper": { "stomp": "drive1", ... },
+    "pedalboard": { "a": "drive1", ... } }` (ids, so the enum order is free to grow).
+  - **Preset ▲ / ▼** (`BoardController::stepPreset`): the factory presets, then the
+    user's, wrapping; from a sound that is no preset, up starts at the first and down at
+    the last. A preset is built and swapped on the message thread (a `UiRequest`); other
+    tracks keep playing.
+  - **Screen PEDALBOARD view** (`src/ui/PedalboardView`): replaces the grid and inspector
+    while the mode is PEDALBOARD. It shows the live track's 16 chain slots in chain order
+    and then its plugin inserts, each as a stompbox with an LED, up to four knobs (the
+    MixerPanel parameter specs; choice parameters as menus) and the switch it sits on.
+    A click toggles it (`BoardController::toggleStomp`); knob moves go through
+    `BoardController::setStompParameter`. The header names the live track, preset and mode.
+    The switch buttons under the board and each stompbox's badge reassign switches for
+    both modes. It refreshes at 15 Hz, so board presses light it at once.
+  - The FX banks of earlier versions (`RecallPreset1-4`, `Prev/NextPresetBank`, the
+    engine's `boardBank`) stay inside the engine for user mappings only; no built-in
+    switch reaches them.
+  - **Mapping migration**: the settings profile is "loopmind-4". Entries from
+    "loopmind-3" and older that still hold the former built-in action of a mode (press
+    and hold) take the two-mode default; edited ones are kept.
+  - A, B, C, D in TRACKS: tracks 4·page+1..4 of the scene (pressing one past the last
+    track adds tracks). Empty → record; recording → close loop and play; playing →
+    overdub; overdubbing → play (keep the layer). Every press makes that track live.
   - When a track becomes live with no FX stack of its own and no finished loop, it gets a
     copy of the previous live track's stack (`BoardController`, message thread, using
     `ProjectIO::liveTrackFx`): a second track keeps the same sound.
-  - STOMP / MODULATION / DELAY / REVERB: what the current bank holds, on the live track
-    only. The board bank lives in the engine (`boardBank`, published in
-    `TransportStatus`), wraps, and has 1 + 3 + ceil((presets − 4) / 4) pages:
-
-    | Bank | STOMP | MODULATION | DELAY | REVERB |
-    |---|---|---|---|---|
-    | 1 | preset 1 (Clean) | preset 2 (Crunch) | preset 3 (Lead) | preset 4 (Ambient) |
-    | 2 | Drive 1 | Drive 2 | Delay | Reverb |
-    | 3 | Phaser | Tremolo | Chorus | Auto-Funk |
-    | 4 | Whammy | Compressor | Wah latch | Room |
-    | 5+ | saved user presets, four per bank (none: BANK wraps over 1–4) | | | |
-
-    A preset is built and swapped on the message thread (a `UiRequest`); other tracks keep
-    playing. An effect switch (`Engine::bankEffect`) toggles the bypass of that effect
-    instance in the live chain on the audio thread (settings kept; `MixerFxStack::
-    toggleEffect (type, instance)`). Every track carries the whole fixed track chain
-    (FX_DESIGN.md "Track chain"), so nothing is ever inserted; a track with no live chain
-    yet is switched by the message thread (`BoardController::switchEffect`). Drive 1 / Drive 2 are `driveInstance (0/1)`: Drive 14 dB / 18 dB,
+  - An effect switch toggles the bypass of that effect instance in the live chain on the
+    audio thread (settings kept; `MixerFxStack::toggleEffect (type, instance)`). Every
+    track carries the whole fixed track chain (FX_DESIGN.md "Track chain"), so nothing is
+    ever inserted; a track with no live chain yet is switched by the message thread
+    (`BoardController::switchEffect`). Drive 1 / Drive 2 are `driveInstance (0/1)`: Drive 14 dB / 18 dB,
     tone 4.2 / 4.8 kHz, levels −12.9 / −13.7 dB, measured on a DI guitar (DriveLevels):
     each alone ≈ unity (0 dB) against bypass and matched, both on ≈ +1.5 dB over one
     (the Tube Screamer model passes the lows clean, so the second stage adds level). The mixer labels them "Drive 1" / "Drive 2". The footer
-    strip shows each switch's state (ON / OFF).
-  - BANK ▲ / ▼: next / previous FX bank; hold = page A–D up / down by four
-    (`PageSwitchesUp/Down`).
-  - FUNCTION 1: add a track (`AddTrack`): a new empty track, live, monitoring, the
-    remembered input, the previous live track's chain (copied by `BoardController`);
+    strip shows each switch's meaning in the current mode (stompboxes: name and ON / OFF).
+  - FUNCTION 1 in LOOPER: add a track (`AddTrack`): a new empty track, live, monitoring,
+    the remembered input, the previous live track's chain (copied by `BoardController`);
     nothing records, the transport is untouched; at 16 tracks a status message. Hold =
     undo the live track's last layer (redo stays on Ctrl+Y / Ctrl+Shift+Z).
-  - FUNCTION 2: stop all (as Stop All) / play all (the selected scene); hold = A–D
-    TRACKS ↔ SCENES (`ToggleSwitchMode`). The board overlay is on the screen (Board, B).
   - A–D modes (`Engine::BoardSwitches`, one lock-free word; restored from and saved to
     the settings): TRACKS = the track cycle on tracks 4·page+1..4; SCENES = launch scene
     4·page+1..4 at the playing scene's loop end (`launchScene`), an empty scene becomes
     the selected scene; holds do nothing in SCENES. `Engine::switchPage` clamps each
     mode's page to what exists (tracks: the page holding the next new track; scenes:
-    the last scene). The strip headline shows "A–D: TRACKS 5–8" / "A–D: SCENES 1–4".
-  - A switch whose hold is neither an undo of its own press (A–D) nor the tuner (TAP)
-    taps on release, only if its hold did not fire (`tapWaitsForRelease`): FUNCTION 1,
-    FUNCTION 2 and BANK. A–D and TAP still act on the press edge.
+    the last scene). The strip headline shows "LOOPER · A–D: TRACKS 5–8" /
+    "LOOPER · A–D: SCENES 1–4" or "PEDALBOARD".
+  - A switch whose hold is neither an undo of its own press (A–D, PEDALBOARD's FUNCTION 1,
+    which take back the overdub their press started) nor the tuner (TAP) taps on release,
+    only if its hold did not fire (`tapWaitsForRelease`): LOOPER's FUNCTION 1, FUNCTION 2,
+    BANK ▲ and PEDALBOARD's BANK ▼. The rest act on the press edge.
   - TAP: always the live track's delay time (two taps up to 2 s apart, in ms, clamped to
     the Delay's range). It never switches the delay on or off and never sets the
     transport tempo; a stack with no delay gets one inserted bypassed holding the tapped
@@ -248,7 +290,7 @@ expression pedal in the board's jack).
     - The toe switch (CC33, `TogglePedalMode`) is only a hint: ignored within 300 ms of
       a pedal-CC mode change, so it never double-toggles; alone it flips the mode.
     - A Whammy that is on takes the pedal in either mode (its Pedal parameter); off, the
-      pedal is VOL / WAH again. The wah latch (bank 4 DELAY) keeps a wah engaged in VOL
+      pedal is VOL / WAH again. A switch assigned the Wah (the wah latch) keeps a wah engaged in VOL
       mode and the pedal drives it.
     - Root cause of "the volume pedal doesn't work": it used to write the selected
       track's `volume`, which in `renderTrack` scales only loop playback; live

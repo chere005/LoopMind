@@ -589,6 +589,32 @@ public:
             expectEquals (r.engine->getReplayInserts (1)->boardSwitchState (Engine::kFirstEffectsBank + 1, 1), 1);
             expectEquals (set->toggleBoardSwitch (Engine::kFirstEffectsBank, 0), -1);
 
+            beginTest ("a board switch assigned Plugin 1 flips that insert on the live track, both instances");
+            expectEquals (set->slotState (0), 1);
+            expectEquals (set->slotName (0), juce::String ("Crunch"));
+            expectEquals (set->slotState (3), -1);
+            expectEquals (set->toggleSlot (3), -1);
+            r.post (Command::Type::Select, 1, 0);   // track 2 (the plugin's) is live
+            r.block (1);
+            r.engine->setBoardMode (BoardMode::Pedalboard);
+            r.engine->setStompAssignment (BoardMode::Pedalboard, BoardSlot::A, BoardStomps::kPluginBase);
+            {
+                juce::MidiBuffer pressA;
+                pressA.addEvent (juce::MidiMessage::controllerEvent (1, 28, 127), 0);
+                r.block (1, &pressA);
+                juce::MidiBuffer releaseA;
+                releaseA.addEvent (juce::MidiMessage::controllerEvent (1, 28, 0), 0);
+                r.block (1, &releaseA);
+            }
+            expectEquals (set->slotState (0), 0);
+            expectEquals (r.engine->getReplayInserts (1)->slotState (0), 0);
+            Engine::UiRequest switched;
+            bool reported = false;
+            while (r.engine->popUiRequest (switched))
+                reported = reported || (switched.effect == Engine::kPluginEffect && switched.instance == 0 && switched.done && switched.bypassed);
+            expect (reported, "the message thread hears which plugin went off");
+            r.engine->setBoardMode (BoardMode::Loop);
+
             beginTest ("edits in the editor follow to loop playback");
             rack.editorPlugin (MixerStripKind::Track, 1, 0)->instance()->getParameters()[1]->setValue (0.6f);
             rack.poll();

@@ -12,6 +12,7 @@ class FbvPerformance
 public:
     BoardMode mode() const noexcept { return activeMode.load(); }
     void toggleMode() noexcept { activeMode.store (otherBoardMode (mode())); }
+    void setMode (BoardMode m) noexcept { activeMode.store (m); }
 
     uint32_t overlayRequests() const noexcept { return overlayCount.load(); }
     void requestOverlay() noexcept { overlayCount.fetch_add (1); }

@@ -27,17 +27,18 @@ void BoardStrip::paint (juce::Graphics& g)
     g.setColour (Palette::line);
     g.drawHorizontalLine (0, 0.0f, (float) getWidth());
 
-    // what A-D act on, boxed at the right of the headline: HOLD FUNCTION 2 switches it,
-    // HOLD BANK pages it
+    // the board mode (tap FUNCTION 2) and, in LOOPER, what A-D act on (hold BANK UP switches
+    // tracks / scenes, tap BANK pages), boxed at the right of the headline
     auto line = headline;
     const auto font = uiFont ((float) headline.getHeight() * 0.8f, true);
-    const auto modeText = switchModeText (engine);
-    const bool scenes = engine.boardSwitches().scenes;
+    const auto modeText = boardModeText (engine);
+    const bool pedalboard = engine.fbv().mode() == BoardMode::Pedalboard;
+    const auto modeColour = pedalboard ? Palette::accent : engine.boardSwitches().scenes ? Palette::overdubbing : Palette::playing;
     auto modeArea = line.removeFromRight (juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, modeText)) + 24);
     line.removeFromRight (8);
-    g.setColour ((scenes ? Palette::overdubbing : Palette::playing).withAlpha (0.18f));
+    g.setColour (modeColour.withAlpha (0.18f));
     g.fillRoundedRectangle (modeArea.toFloat().reduced (0.0f, 2.0f), 6.0f);
-    g.setColour (scenes ? Palette::overdubbing : Palette::playing);
+    g.setColour (modeColour);
     g.setFont (font);
     g.drawFittedText (modeText, modeArea, juce::Justification::centred, 1);
 

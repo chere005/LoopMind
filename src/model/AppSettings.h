@@ -2,6 +2,7 @@
 
 #include "../engine/Metronome.h"
 #include "../engine/Types.h"
+#include "../midi/BoardStomps.h"
 #include <juce_core/juce_core.h>
 #include <functional>
 #include <map>
@@ -40,6 +41,10 @@ struct AppSettings
     /** Board A-D: SCENES (else TRACKS) and each mode's page of four (Engine::BoardSwitches). */
     bool boardSwitchScenes = false;
     int boardTrackPage = 0, boardScenePage = 0;
+    /** The board mode (LOOPER / PEDALBOARD: FUNCTION 2, the screen switch, Tab) and which
+        effect each stomp switch toggles in each mode. */
+    BoardMode boardMode = BoardMode::Loop;
+    BoardStomps::Table boardStomps = BoardStomps::defaults();
     /** Updates (src/update): look for one ~20 s after launch and every 12 h; a skipped version is not offered again. */
     bool updateAutoCheck = true;
     juce::String updateSkippedVersion;

@@ -167,6 +167,7 @@ target_sources(LoopMind PRIVATE
     src/ui/InstrumentPanel.cpp
     src/ui/KeysBoard.cpp
     src/ui/PerformancePanels.cpp
+    src/ui/PedalboardView.cpp
     src/ui/TunerOverlay.cpp
     src/ui/LoopMindLookAndFeel.cpp)
 

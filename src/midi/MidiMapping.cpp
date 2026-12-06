@@ -127,9 +127,9 @@ int MidiMapping::prepareEntry (Target t, BoardSlot s) noexcept
         e.boardSlot = s;
         if (s != BoardSlot::None)
         {
-            e.fxTarget = defaultBoardTarget (s, BoardMode::Fx);
+            e.fxTarget = defaultBoardTarget (s, BoardMode::Pedalboard);
             e.loopHold = defaultBoardHold (s, BoardMode::Loop);
-            e.fxHold = defaultBoardHold (s, BoardMode::Fx);
+            e.fxHold = defaultBoardHold (s, BoardMode::Pedalboard);
         }
         uint64_t expected = 0;
         if (entries[(size_t) idx].compare_exchange_strong (expected, e.pack()))
@@ -187,9 +187,9 @@ void MidiMapping::applyShortboardDefault (BoardSlot slot) noexcept
         if (! e.valid)
             return;
         e.target = defaultBoardTarget (slot, BoardMode::Loop);
-        e.fxTarget = defaultBoardTarget (slot, BoardMode::Fx);
+        e.fxTarget = defaultBoardTarget (slot, BoardMode::Pedalboard);
         e.loopHold = defaultBoardHold (slot, BoardMode::Loop);
-        e.fxHold = defaultBoardHold (slot, BoardMode::Fx);
+        e.fxHold = defaultBoardHold (slot, BoardMode::Pedalboard);
     });
 }
 
@@ -333,9 +333,9 @@ MappingEntry MidiMapping::factoryEntry (BoardSlot slot) const noexcept
     e.boardSlot = slot;
     e.binding = { MidiBinding::Type::CC, FbvLoopMindProfile::kChannel, FbvLoopMindProfile::ccFor (slot), TriggerMode::Press };
     e.target = defaultBoardTarget (slot, BoardMode::Loop);
-    e.fxTarget = defaultBoardTarget (slot, BoardMode::Fx);
+    e.fxTarget = defaultBoardTarget (slot, BoardMode::Pedalboard);
     e.loopHold = defaultBoardHold (slot, BoardMode::Loop);
-    e.fxHold = defaultBoardHold (slot, BoardMode::Fx);
+    e.fxHold = defaultBoardHold (slot, BoardMode::Pedalboard);
 
     if (const auto own = findBoardEntry (slot); own >= 0)
     {
@@ -373,7 +373,69 @@ bool MidiMapping::isMapped (const uint8_t* data, int size) const noexcept
     return slot != BoardSlot::None && factoryEntry (slot).valid;
 }
 
-static constexpr const char* kProfileId = "loopmind-3";
+static constexpr const char* kProfileId = "loopmind-4";
+// loopmind-3 and older: the one-mode layout (BANK = FX banks, hold BANK pages A-D, FUNCTION 2
+// = stop / play all, hold = A-D tracks / scenes, STOMP-REVERB = presets 1-4 of the bank) and
+// an unreachable FX layout. Entries still on that layout's built-in actions move to the
+// LOOPER / PEDALBOARD layout; an edited action stays.
+static constexpr const char* kBeforeTwoModesProfileId = "loopmind-3";
+
+namespace
+{
+Target oneModeTarget (BoardSlot slot, BoardMode mode) noexcept
+{
+    if (mode == BoardMode::Loop)
+    {
+        switch (slot)
+        {
+            case BoardSlot::BankUp:     return Target::action (Action::NextPresetBank);
+            case BoardSlot::BankDown:   return Target::action (Action::PrevPresetBank);
+            case BoardSlot::Function2:  return Target::action (Action::PlayStopAll);
+            case BoardSlot::Stomp:      return Target::action (Action::RecallPreset1);
+            case BoardSlot::Modulation: return Target::action (Action::RecallPreset2);
+            case BoardSlot::Delay:      return Target::action (Action::RecallPreset3);
+            case BoardSlot::Reverb:     return Target::action (Action::RecallPreset4);
+            default:                    return defaultBoardTarget (slot, BoardMode::Loop);
+        }
+    }
+    switch (slot)
+    {
+        case BoardSlot::A:          return Target::action (Action::RecallPreset1);
+        case BoardSlot::B:          return Target::action (Action::RecallPreset2);
+        case BoardSlot::C:          return Target::action (Action::RecallPreset3);
+        case BoardSlot::D:          return Target::action (Action::RecallPreset4);
+        case BoardSlot::BankUp:     return Target::action (Action::NextPresetBank);
+        case BoardSlot::BankDown:   return Target::action (Action::PrevPresetBank);
+        case BoardSlot::Function1:  return Target::action (Action::Cycle);
+        case BoardSlot::Function2:  return Target::action (Action::ToggleBoardMode);
+        case BoardSlot::Stomp:      return Target::action (Action::ToggleDrive);
+        case BoardSlot::Modulation: return Target::action (Action::ToggleChorus);
+        case BoardSlot::Delay:      return Target::action (Action::ToggleDelay);
+        case BoardSlot::Reverb:     return Target::action (Action::ToggleReverb);
+        case BoardSlot::Tap:        return Target::action (Action::TapDelay);
+        case BoardSlot::ToeSwitch:  return Target::action (Action::ToggleFxExpression);
+        case BoardSlot::ExpressionPedal:
+        case BoardSlot::ExpressionPedal2: return Target::continuous (Continuous::FxExpression);
+        case BoardSlot::ExpressionJack: return Target::continuous (Continuous::SelectedTrackVolume);
+        case BoardSlot::None:
+        case BoardSlot::Count: break;
+    }
+    return {};
+}
+
+Action oneModeHold (BoardSlot slot, BoardMode mode) noexcept
+{
+    if (slot == BoardSlot::Tap) return Action::ShowTuner;
+    if (slot == BoardSlot::Function2) return mode == BoardMode::Loop ? Action::ToggleSwitchMode : Action::ToggleBoardOverlay;
+    if (slot == BoardSlot::Function1) return Action::Undo;
+    if (mode == BoardMode::Loop && slot == BoardSlot::BankUp) return Action::PageSwitchesUp;
+    if (mode == BoardMode::Loop && slot == BoardSlot::BankDown) return Action::PageSwitchesDown;
+    if (mode == BoardMode::Loop && slot >= BoardSlot::A && slot <= BoardSlot::D)
+        return (Action) ((int) Action::UndoTrack1 + (int) slot - (int) BoardSlot::A);
+    return Action::Count;
+}
+} // namespace
+
 // loopmind-2 and older: FUNCTION 1 was undo (hold redo), FUNCTION 2's hold the board view and
 // BANK had no hold. Entries still on those built-in actions move to the current layout.
 static constexpr const char* kBeforeSwitchModesProfileId = "loopmind-2";
@@ -440,6 +502,15 @@ void MidiMapping::fromVar (const juce::var& v)
     const auto profile = v.getProperty ("profile", "").toString();
     const bool beforePedalFix = ! legacy && profile == kPedalFixProfileId;
     const bool beforeSwitchModes = ! legacy && (beforePedalFix || profile == kBeforeSwitchModesProfileId);
+    const bool beforeTwoModes = ! legacy && (beforeSwitchModes || profile == kBeforeTwoModesProfileId);
+    const auto savedTarget = [beforeTwoModes] (BoardSlot slot, BoardMode mode)
+    {
+        return beforeTwoModes ? oneModeTarget (slot, mode) : defaultBoardTarget (slot, mode);
+    };
+    const auto savedHold = [beforeTwoModes] (BoardSlot slot, BoardMode mode)
+    {
+        return beforeTwoModes ? oneModeHold (slot, mode) : defaultBoardHold (slot, mode);
+    };
     const auto* list = legacy ? v.getArray() : v.getProperty ("entries", {}).getArray();
     if (list == nullptr)
         return;
@@ -472,19 +543,19 @@ void MidiMapping::fromVar (const juce::var& v)
             const auto fxId = item.getProperty ("fxTarget", "").toString();
             e.fxTarget = targetFromId (fxId, ok);
             if (! ok || e.fxTarget.isContinuous() != boardSlotInfo (e.boardSlot).continuous)
-                e.fxTarget = defaultBoardTarget (e.boardSlot, BoardMode::Fx);
+                e.fxTarget = savedTarget (e.boardSlot, BoardMode::Pedalboard);
 
             const auto* object = item.getDynamicObject();
             const auto readHold = [&] (const juce::Identifier& key, BoardMode mode)
             {
                 if (object == nullptr || ! object->hasProperty (key))
-                    return defaultBoardHold (e.boardSlot, mode);
+                    return savedHold (e.boardSlot, mode);
                 bool validHold = false;
                 const auto hold = targetFromId (item.getProperty (key, "").toString(), validHold);
                 return validHold && ! hold.isContinuous() ? hold.getAction() : Action::Count;
             };
             e.loopHold = readHold ("loopHold", BoardMode::Loop);
-            e.fxHold = readHold ("fxHold", BoardMode::Fx);
+            e.fxHold = readHold ("fxHold", BoardMode::Pedalboard);
         }
 
         e.binding.type = (MidiBinding::Type) juce::jlimit (0, (int) MidiBinding::Type::Mmc, (int) item.getProperty ("type", 0));
@@ -509,14 +580,28 @@ void MidiMapping::fromVar (const juce::var& v)
         {
             if (e.boardSlot == BoardSlot::Function1 && e.target == Target::action (Action::Undo) && e.loopHold == Action::Redo)
             {
-                e.target = defaultBoardTarget (BoardSlot::Function1, BoardMode::Loop);
-                e.loopHold = defaultBoardHold (BoardSlot::Function1, BoardMode::Loop);
+                e.target = oneModeTarget (BoardSlot::Function1, BoardMode::Loop);
+                e.loopHold = oneModeHold (BoardSlot::Function1, BoardMode::Loop);
             }
             if (e.boardSlot == BoardSlot::Function2 && e.loopHold == Action::ToggleBoardOverlay)
-                e.loopHold = defaultBoardHold (BoardSlot::Function2, BoardMode::Loop);
+                e.loopHold = oneModeHold (BoardSlot::Function2, BoardMode::Loop);
             if ((e.boardSlot == BoardSlot::BankUp || e.boardSlot == BoardSlot::BankDown) && e.loopHold == Action::Count
-                 && e.target == defaultBoardTarget (e.boardSlot, BoardMode::Loop))
-                e.loopHold = defaultBoardHold (e.boardSlot, BoardMode::Loop);
+                 && e.target == oneModeTarget (e.boardSlot, BoardMode::Loop))
+                e.loopHold = oneModeHold (e.boardSlot, BoardMode::Loop);
+        }
+
+        if (beforeTwoModes && e.boardSlot != BoardSlot::None)
+        {
+            // each mode on its former built-in action (press and hold) takes the new one
+            for (const auto mode : { BoardMode::Loop, BoardMode::Pedalboard })
+            {
+                const bool loop = mode == BoardMode::Loop;
+                if ((loop ? e.target : e.fxTarget) != oneModeTarget (e.boardSlot, mode)
+                     || (loop ? e.loopHold : e.fxHold) != oneModeHold (e.boardSlot, mode))
+                    continue;
+                (loop ? e.target : e.fxTarget) = defaultBoardTarget (e.boardSlot, mode);
+                (loop ? e.loopHold : e.fxHold) = defaultBoardHold (e.boardSlot, mode);
+            }
         }
 
         setEntry (idx++, e);

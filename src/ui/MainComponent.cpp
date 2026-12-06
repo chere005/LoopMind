@@ -84,6 +84,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     engine.setInputMonitorLevel ((float) settings.inputMonitorLevel);
     engine.mapping().fromVar (settings.midiMappings);
     engine.setBoardSwitches ({ settings.boardSwitchScenes, settings.boardTrackPage, settings.boardScenePage });
+    engine.setBoardMode (settings.boardMode);
+    engine.setStompAssignments (settings.boardStomps);
     {
         Command c;
         c.type = Command::Type::SetCalibration;
@@ -108,6 +110,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     transportBar.onMetronome = [this] { showMetronome(); };
     transportBar.onAbout = [this] { showAbout(); };
     transportBar.onInputMonitorLevelChanged = [this] (float v) { settings.inputMonitorLevel = v; };
+    transportBar.onBoardMode = [this] (BoardMode m) { setBoardMode (m); };
     addAndMakeVisible (transportBar);
 
     grid.onError = [this] (const juce::String& m) { showError (m); };
@@ -119,6 +122,12 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     gridViewport.setScrollBarsShown (true, true);
     addAndMakeVisible (gridViewport);
     addAndMakeVisible (inspector);
+    addChildComponent (pedalboard);
+    pedalboard.onAssignmentsChanged = [this]
+    {
+        settings.boardStomps = engine.stompAssignments();
+        saveSettings();
+    };
     inspector.onEdit = [this] { showMixer (engine.transport().selectedTrack.load()); };
 
     boardStrip.onBoard = [this] { toggleBoard(); };
@@ -154,6 +163,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     addChildComponent (board);
     addChildComponent (keys);
     addChildComponent (tuner);
+    showModeView();   // the board mode saved last time
 
     if (snapshotMode)
         prepareSnapshotDemo();
@@ -450,7 +460,14 @@ void MainComponent::timerCallback()
         latencyText = statusMessage;
     }
 
-    // A-D mode and page (HOLD FUNCTION 2 / HOLD BANK) survive a restart
+    // the board mode (tap FUNCTION 2) shows its view; it and the A-D mode and page survive a restart
+    if (engine.fbv().mode() != shownMode)
+        showModeView();
+    if (! snapshotMode && engine.fbv().mode() != settings.boardMode)
+    {
+        settings.boardMode = engine.fbv().mode();
+        saveSettings();
+    }
     if (const auto switches = engine.boardSwitches();
         ! snapshotMode && (switches.scenes != settings.boardSwitchScenes || switches.trackPage != settings.boardTrackPage
                            || switches.scenePage != settings.boardScenePage))
@@ -540,6 +557,13 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         if (dynamic_cast<juce::TextInputTarget*> (getCurrentlyFocusedComponent()) != nullptr)
             return false;
         showMixer();
+        return true;
+    }
+    if (code == juce::KeyPress::tabKey && ! mods.isAnyModifierKeyDown())
+    {
+        if (dynamic_cast<juce::TextInputTarget*> (getCurrentlyFocusedComponent()) != nullptr)
+            return false;
+        setBoardMode (otherBoardMode (engine.fbv().mode()));
         return true;
     }
     if (boardKeyPressed (key)) return true;
@@ -829,6 +853,27 @@ void MainComponent::toggleBoard()
         if (tuner.isVisible())
             tuner.toFront (false);
     }
+}
+
+void MainComponent::setBoardMode (BoardMode mode)
+{
+    engine.setBoardMode (mode);
+    showModeView();
+    if (! snapshotMode && settings.boardMode != mode)
+    {
+        settings.boardMode = mode;
+        saveSettings();
+    }
+}
+
+void MainComponent::showModeView()
+{
+    shownMode = engine.fbv().mode();
+    const bool pedal = shownMode == BoardMode::Pedalboard;
+    pedalboard.setVisible (pedal);
+    gridViewport.setVisible (! pedal);
+    inspector.setVisible (! pedal && getWidth() >= 1250);
+    boardStrip.refresh();   // the transport bar's switch follows on the next tick
 }
 
 void MainComponent::toggleKeys()
@@ -1250,8 +1295,10 @@ void MainComponent::resized()
     transportBar.setBounds (r.removeFromTop (96));
     // the board strip is the instructions: big enough to read from the floor
     boardStrip.setBounds (r.removeFromBottom (juce::jlimit (210, 330, r.getHeight() * 36 / 100)));
-    inspector.setVisible (r.getWidth() >= 1250);
-    inspector.setBounds (r.removeFromRight (inspector.isVisible() ? 254 : 0));
+    pedalboard.setBounds (r);   // PEDALBOARD: the live chain takes the grid's place
+    const bool looper = shownMode == BoardMode::Loop;
+    inspector.setVisible (looper && r.getWidth() >= 1250);
+    inspector.setBounds (r.removeFromRight (r.getWidth() >= 1250 ? 254 : 0));
     gridViewport.setBounds (r.reduced (9, 5));
     layoutGrid();
     board.setBounds (getLocalBounds());

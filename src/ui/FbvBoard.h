@@ -22,6 +22,8 @@ MappingEntry effectiveBoardEntry (const MidiMapping&, BoardSlot);
 BoardSwitchText describeBoardSwitch (const Engine&, const BoardController*, BoardSlot);
 /** "A–D: TRACKS 5–8" / "A–D: SCENES 1–4": what A-D act on (HOLD FUNCTION 2, HOLD BANK). */
 juce::String switchModeText (const Engine&);
+/** "LOOPER - A-D: TRACKS 1-4" or "PEDALBOARD": the board mode (tap FUNCTION 2, Tab). */
+juce::String boardModeText (const Engine&);
 /** "LIVE: Track 2 · Crunch". */
 juce::String liveHeadline (const Engine&, const BoardController&);
 

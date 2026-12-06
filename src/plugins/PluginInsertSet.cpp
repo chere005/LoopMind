@@ -52,17 +52,46 @@ const PluginInsertSet::Entry* PluginInsertSet::entryOnSwitch (int bank, int bank
     return nullptr;
 }
 
-int PluginInsertSet::toggleBoardSwitch (int bank, int bankSlot) noexcept
+int PluginInsertSet::flip (const Entry& entry) noexcept
 {
-    const auto* entry = entryOnSwitch (bank, bankSlot);
-    if (entry == nullptr)
-        return -1;
-    auto& control = entry->plugin->control();
+    auto& control = entry.plugin->control();
     // a press on a slot the guard switched off switches it back on (the user's call)
     const bool on = control.isOn();
     control.faulted.store (false, std::memory_order_relaxed);
     control.bypassed.store (on, std::memory_order_relaxed);
-    return entry->slot;
+    return entry.slot;
+}
+
+int PluginInsertSet::toggleBoardSwitch (int bank, int bankSlot) noexcept
+{
+    const auto* entry = entryOnSwitch (bank, bankSlot);
+    return entry == nullptr ? -1 : flip (*entry);
+}
+
+const PluginInsertSet::Entry* PluginInsertSet::entryInSlot (int slot) const noexcept
+{
+    for (const auto& entry : entries)
+        if (entry.slot == slot)
+            return &entry;
+    return nullptr;
+}
+
+int PluginInsertSet::toggleSlot (int slot) noexcept
+{
+    const auto* entry = entryInSlot (slot);
+    return entry == nullptr ? -1 : flip (*entry);
+}
+
+int PluginInsertSet::slotState (int slot) const noexcept
+{
+    const auto* entry = entryInSlot (slot);
+    return entry == nullptr ? -1 : (entry->plugin->control().isOn() ? 1 : 0);
+}
+
+juce::String PluginInsertSet::slotName (int slot) const
+{
+    const auto* entry = entryInSlot (slot);
+    return entry == nullptr ? juce::String() : entry->plugin->control().name;
 }
 
 int PluginInsertSet::boardSwitchState (int bank, int bankSlot) const noexcept

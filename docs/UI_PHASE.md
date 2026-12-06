@@ -8,33 +8,48 @@ Approved on 2026-12-04.
 - Dark stage palette. Ground `#0B0C0F`, surfaces `#121419` / `#15171C` / `#171A20`, hairlines `#1E2129` / `#23262F`, text `#E8EAF0`, secondary text `#A3A9B8` / `#8A90A0`.
 - State colours: recording `#FF4D5E` (text `#FF6B78`), overdub `#FFB547` (text `#FFC876`), playing `#3DDC97` (text `#5EE6A8`), stopped grey. Each track has an accent colour: `#5B8CFF`, `#A78BFA`, `#34D3C9`, `#F59E6B`, then repeating.
 - Fonts: Inter for UI text, JetBrains Mono for numbers. Bundle both as BinaryData; both use the OFL licence.
-- Top bar: round play button, a large mono bar.beat.tick counter with beat lights, tempo pill with TAP and time signature, Free/Tempo segmented control, quantize and count-in pills, click pill (opens the metronome panel), guitar input meter, round-trip latency readout, device name and FBV status.
+- Top bar: round play button, a large mono bar.beat.tick counter with beat lights, tempo pill with TAP and time signature, Free/Tempo segmented control, quantize and count-in pills, click pill (opens the metronome panel), guitar input meter, round-trip latency readout, device name, FBV status and the LOOPER | PEDALBOARD switch.
 - Grid:
   - Scene buttons in a header row. The active scene is filled green.
   - Track headers have an accent strip, name, FX summary, MON/M/S/FX chips and a volume bar.
   - Cells have rounded corners and a state tint and border. Each shows a state label, layer count, mini waveform in the track colour, length (bars), and a progress ring. While recording, the ring is a live position counter.
   - The footswitch target cell has a white outline plus glow.
 - Right inspector: the selected track's FX chain, one card per block. Each card shows a tag, name, detail, arc knobs and a latency readout, with the total at the top. This panel is a placeholder until the FX phase.
-- Footer **board strip** (permanent, large type: it is the instructions). A headline "LIVE: Track 2 · Crunch" names the live track and its sound; below it the board is drawn as the player sees it (same component as the overlay), each switch with its label and current meaning: A–D "A · Track 1" over "press to RECORD / CLOSE LOOP / OVERDUB / PLAY" in the state colour, the live track's switch outlined; STOMP–REVERB the preset names of the current bank with ✓ on the live track's preset; BANK ▲/▼ the bank they go to; FUNCTION 2 "Stop all" or "Play all"; TAP the tempo; holds as a small third line. Presses flash. Board and Tuner buttons sit at the right of the headline.
+- Footer **board strip** (permanent, large type: it is the instructions). A headline "LIVE: Track 2 · Crunch" names the live track and its sound; below it the board is drawn as the player sees it (same component as the overlay), each switch with its label and current meaning: A–D "A · Track 1" over "press to RECORD / CLOSE LOOP / OVERDUB / PLAY" in the state colour, the live track's switch outlined; STOMP–REVERB (and in PEDALBOARD every switch) the effect it switches with ON / OFF; BANK ▲/▼ the A–D page they go to (LOOPER); FUNCTION 2 the mode it switches to; TAP the delay time; holds as a small third line. Presses flash. Board and Tuner buttons sit at the right of the headline.
 - **LM logo** (todo): design a LoopMind "LM" logo mark. Use it as the app icon (Windows `.ico` and macOS `.icns` through `juce_add_gui_app` `ICON_BIG`/`ICON_SMALL`), next to the top-bar wordmark, and on an About screen. The mockup's loop-ring glyph is a placeholder.
 - Everything stays readable from about 2 m: large cells and high contrast. Repaint at 30–60 Hz from the engine snapshot only; the UI never touches the audio thread.
 
-## 2. FBV board: one layout, no setup
+## 2. FBV board: two modes, LOOPER and PEDALBOARD, no setup
 
-The board is driven by the built-in LoopMind profile (CC20–36 on channel 1, see `tools/fbv/LoopMind-profile.md`). There is no setup wizard and no mode switching: the earlier LOOP / FX modes were confusing on stage, and the wizard left lights on the board. The **live track** is the selected track; its FX are what you hear and record through.
+The board is driven by the built-in LoopMind profile (CC20–36 on channel 1, see `tools/fbv/LoopMind-profile.md`). There is no setup wizard. A tap on FUNCTION 2 switches the board between **LOOPER** (building loops) and **PEDALBOARD** (playing over them). The board has two modes because paging through FX banks to reach one effect was too slow on stage. The **live track** is the selected track; its FX are what you hear and record through.
+
+LOOPER:
 
 | Switch | Press | Hold (600 ms) |
 |---|---|---|
 | A–D (TRACKS) | tracks 1–4 (or the page's four) in the current scene: empty → record, recording → close loop and play, playing → overdub, overdubbing → play; the track becomes live | undo that track's last layer; one layer left → clear |
 | A–D (SCENES) | launch scene 1–4 (or the page's four) at the playing scene's loop end; an empty scene becomes selected | – |
-| STOMP / MODULATION / DELAY / REVERB | FX preset 1–4 of the current bank on the live track (bank 1: Clean / Crunch / Lead / Ambient) | – |
-| BANK ▲ / ▼ | next / previous FX bank | A–D page up / down by four |
+| STOMP / MODULATION / DELAY / REVERB | quick effects on the live track: Drive 1 / Drive 2 / Delay / Reverb (reassignable) | – |
+| BANK ▲ / ▼ | A–D page up / down by four | BANK ▲: A–D TRACKS ↔ SCENES |
 | FUNCTION 1 | add a live empty track (records nothing) | undo the live track's last layer |
-| FUNCTION 2 | stop all / play all | A–D: TRACKS ↔ SCENES |
-| TAP | tap tempo | tuner |
-| Pedal | wah on the live track if its stack has one, else live track volume | – |
+| FUNCTION 2 | switch to PEDALBOARD | stop all / play all |
+| TAP | delay time | tuner |
+| Pedal | input volume (VOL) or the live track's wah (WAH) | – |
 | Toe switch | pedal wah ↔ volume | – |
 | PEDAL 2 | live track volume | – |
+
+PEDALBOARD (every switch a stompbox on the live track; every assignment editable):
+
+| Switch | Press | Hold (600 ms) |
+|---|---|---|
+| A / B / C / D | Drive 1 / Drive 2 / Phaser / Tremolo | – |
+| STOMP / MODULATION / DELAY / REVERB | Compressor / Chorus / Delay / Reverb | – |
+| BANK ▲ / ▼ | Auto-Funk / Whammy | next / previous preset |
+| FUNCTION 1 | record / close / overdub / play the live track's slot | undo the live track's last layer; one layer left → clear |
+| FUNCTION 2 | switch to LOOPER | stop all / play all |
+| TAP, pedal, toe switch, PEDAL 2 | as in LOOPER | TAP: tuner |
+
+- **Screen.** A **LOOPER | PEDALBOARD** segmented switch at the right of the top bar (and the Tab key) switches the mode together with the board. In PEDALBOARD the grid and inspector give way to the pedalboard view: the live track's 16 chain slots and its plugin inserts as stompboxes with an LED, knobs and the switch they sit on. Click one to switch it. A footswitch badge or the switch buttons under the board reassign any switch of either mode. The header names the live track, its preset and the mode. The footer strip shows each switch's meaning in the current mode. The mode and assignments persist.
 
 - A press fires on the press edge. A hold fires at 600 ms (the LoopMind preset sets every switch to momentary). A hold on A–D that follows a press which started an overdub first takes that overdub back, so the hold undoes the layer before it.
 - A track that becomes live with no FX of its own copies the previous live track's FX, so a second track keeps the same sound. Applying a preset never interrupts other tracks.

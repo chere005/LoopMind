@@ -61,6 +61,11 @@ enum class Action : uint8_t
     ToggleSwitchMode,   // board A-D: TRACKS <-> SCENES
     PageSwitchesUp,     // board A-D: the next four tracks / scenes
     PageSwitchesDown,   // board A-D: the previous four
+    // ---- two-mode board (LOOPER / PEDALBOARD), append only
+    StompSwitch,        // the effect this board switch is assigned in the current mode (BoardStomps.h)
+    UndoLive,           // undo the live track's last layer in the selected scene (one layer left: clear it)
+    NextPreset,         // the next FX preset (factory, then user) on the live track
+    PrevPreset,         // the previous one
     Count
 };
 
@@ -134,7 +139,7 @@ inline const char* actionName (Action a)
         case Action::CycleTrack7:     return "Cycle track 7";
         case Action::CycleTrack8:     return "Cycle track 8";
         case Action::ToggleExpressionTarget: return "Expression: volume / feedback";
-        case Action::ToggleBoardMode: return "Switch LOOP / FX";
+        case Action::ToggleBoardMode: return "Switch LOOPER / PEDALBOARD";
         case Action::ToggleBoardOverlay: return "Show / hide board";
         case Action::ShowTuner: return "Open tuner";
         case Action::DismissTuner: return "Close tuner";
@@ -165,6 +170,10 @@ inline const char* actionName (Action a)
         case Action::ToggleSwitchMode: return "A-D: tracks / scenes";
         case Action::PageSwitchesUp: return "A-D: next four";
         case Action::PageSwitchesDown: return "A-D: previous four";
+        case Action::StompSwitch: return "Effect on this switch (live track)";
+        case Action::UndoLive: return "Undo layer on the live track (clear if one)";
+        case Action::NextPreset: return "Next FX preset (live track)";
+        case Action::PrevPreset: return "Previous FX preset (live track)";
         case Action::Count:           break;
     }
     return "?";
@@ -227,6 +236,10 @@ inline const char* actionId (Action a)
         case Action::ToggleSwitchMode: return "toggleSwitchMode";
         case Action::PageSwitchesUp: return "pageSwitchesUp";
         case Action::PageSwitchesDown: return "pageSwitchesDown";
+        case Action::StompSwitch: return "stompSwitch";
+        case Action::UndoLive: return "undoLive";
+        case Action::NextPreset: return "nextPreset";
+        case Action::PrevPreset: return "prevPreset";
         case Action::Count:           break;
     }
     return "";

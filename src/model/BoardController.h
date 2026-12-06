@@ -8,12 +8,14 @@
 
 namespace lm
 {
-/** Message-thread side of the one-mode FBV layout.
+/** Message-thread side of the FBV board (LOOPER / PEDALBOARD modes).
 
     The LIVE track is the engine's selected track: its FX stack is the one you hear on the
     input and record through, and every A-D press makes that track live. This class
-      - recalls FX presets on the live track (STOMP / MODULATION / DELAY / REVERB = presets
-        1-4 of the current bank; BANK up / down moves between banks of four),
+      - steps FX presets on the live track (PEDALBOARD: hold BANK UP / DOWN) and reports the
+        effect switches (StompSwitch) the engine flips on the audio thread; the former FX
+        banks (RecallPreset1-4, Prev/NextPresetBank) stay available to user mappings only,
+      - switches stomps and sets their knobs for the screen's pedalboard view,
       - gives a track that becomes live with no FX stack of its own (and no finished loop)
         a copy of the previous live track's stack: a second track keeps the same sound,
       - loads the factory "Clean" preset on track 1 of a new, empty project,
@@ -70,6 +72,22 @@ public:
     /** Bank slot 0..3 whose preset the live track plays, or -1. */
     int activeBankSlot() const;
     juce::String trackLabel (int track) const;
+
+    // ---- the two-mode board (LOOPER / PEDALBOARD): stomp codes, BoardStomps.h
+    /** The effect a stomp code names on the live track: its plugin's name for a plugin
+        insert that holds one, else BoardStomps::name ("Drive 1", "Plugin 2"). */
+    juce::String stompName (int code) const;
+    /** -1 missing (no plugin in that insert), 0 off, 1 on (the latched wah counts as on). */
+    int stompState (int code) const;
+    /** The screen: switch a stomp of the live track on or off (message thread). */
+    void toggleStomp (int code);
+    /** The screen's knobs: one parameter of a chain slot of the live track. */
+    void setStompParameter (int code, int parameter, float value);
+    /** Preset UP / DOWN (PEDALBOARD: hold BANK UP / BANK DOWN): the next / previous preset of
+        the list (factory, then user) on the track, from the one it plays (wraps). */
+    void stepPreset (int step, int track, int scene);
+    /** Index in presetList() of the preset the track plays, or -1 (a custom sound). */
+    int presetPosition (int track, int scene) const;
     /** The live track's wah is on (live): the pedal (wah position) moves it. */
     bool liveHasWah() const;
 
