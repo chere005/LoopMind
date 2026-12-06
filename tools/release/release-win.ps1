@@ -16,9 +16,10 @@
 
   Output (dist\ is git-ignored):
     dist\<v>\LoopMind_<v>_x64-setup.exe(.minisig)   -> release v<v>
-    dist\<v>\LoopMind-Stack_<v>_Windows_x64.zip(.minisig) -> release v<v> (when the Stack VST3 was built)
     dist\<v>\SHA256SUMS-windows.txt                  -> release v<v>
     dist\<v>\latest.json                             -> release LoopMind-updates (LAST)
+
+  Plugins (Stack, ...) release on their own: plugins\<name>\tools\release-win.ps1.
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -97,45 +98,7 @@ $url = "https://github.com/$script:Repo/releases/download/v$Version/$name"
 Invoke-UpdateTool feed --feed $feed --platform windows-x86_64 --version $Version --url $url --file $installer --sig $signature --notes-file $NotesFile
 Invoke-UpdateTool check-feed --feed $feed
 
-# ---- LoopMind Stack VST3: one separate download (the Mac ships the AU + VST3 zip) -----------
 $assets = @($installer, $signature)
-$stackBundle = Join-Path $script:RepoRoot 'build\LoopMindStack_artefacts\Release\VST3\LoopMind Stack.vst3'
-if (Test-Path $stackBundle) {
-    $stackStage = Join-Path $OutDir 'LoopMind Stack'
-    if (Test-Path $stackStage) { Remove-Item $stackStage -Recurse -Force }
-    New-Item -ItemType Directory -Force $stackStage | Out-Null
-    Copy-Item $stackBundle -Destination $stackStage -Recurse
-    $readme = @"
-LoopMind Stack $Version (VST3, Windows x64)
-
-Copy "LoopMind Stack.vst3" to %LOCALAPPDATA%\Programs\Common\VST3 (per user, no admin)
-or C:\Program Files\Common Files\VST3 (all users), then rescan plugins in your DAW.
-
-Setup: Live on the guitar track, Loop on each loop track (or one on a summing bus),
-Bus on the master. Instances in one project link: change a trim on one, the group follows.
-"@
-    [IO.File]::WriteAllText((Join-Path $stackStage 'Install.txt'), $readme.Replace("`r`n", "`n").Replace("`n", "`r`n"))
-    $stackZip = Join-Path $OutDir "LoopMind-Stack_${Version}_Windows_x64.zip"
-    if (Test-Path $stackZip) { Remove-Item $stackZip -Force }
-    # entries named with '/' (the zip standard): PowerShell 5.1's Compress-Archive and .NET
-    # Framework's ZipFile write backslashes, which other unzippers turn into one flat file name
-    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-    $zip = [IO.Compression.ZipFile]::Open($stackZip, [IO.Compression.ZipArchiveMode]::Create)
-    try {
-        $base = Split-Path $stackStage -Parent
-        foreach ($f in Get-ChildItem $stackStage -Recurse -File) {
-            $entry = $f.FullName.Substring($base.Length + 1).Replace([char]92, [char]47)
-            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $f.FullName, $entry, [IO.Compression.CompressionLevel]::Optimal) | Out-Null
-        }
-    } finally { $zip.Dispose() }
-    Invoke-UpdateTool sign --key $Key --file $stackZip --version $Version | Out-Null
-    Invoke-UpdateTool verify --file $stackZip --sig "$stackZip.minisig" --version $Version
-    $assets += @($stackZip, "$stackZip.minisig")
-    Say "built $stackZip"
-} else {
-    Say "no LoopMind Stack VST3 in build\LoopMindStack_artefacts: skipped (LOOPMIND_BUILD_STACK off?)"
-}
-
 Write-Sha256Sums $OutDir $assets 'SHA256SUMS-windows.txt'
 Say "built $installer ($([math]::Round((Get-Item $installer).Length / 1MB, 1)) MB)"
 Show-PublishCommands $Version $NotesFile ($assets + @(Join-Path $OutDir 'SHA256SUMS-windows.txt')) $feed

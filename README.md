@@ -573,9 +573,11 @@ setting shared by every Stack in the project instead of a Gain and a Limiter on 
   runs plugins in separate processes (for example Logic with out-of-process Audio Units), the
   instances cannot see each other; Stack says so after a few seconds alone, and you set each
   instance by hand.
-- **Build:** `cmake --build build --target LoopMindStack_AU LoopMindStack_VST3` (AU on macOS
-  only); turn it off with `-DLOOPMIND_BUILD_STACK=OFF`. The bundles land in
-  `build/LoopMindStack_artefacts/`.
+- **Download:** Stack is its own project with its own version and releases (tag `stack-v<version>`),
+  not part of a LoopMind release. See `plugins/stack/README.md`.
+- **Build:** `cmake -S plugins/stack -B plugins/stack/build && cmake --build plugins/stack/build`
+  (AU on macOS only), or with the app: `cmake --build build --target LoopMindStack_AU LoopMindStack_VST3`
+  (turn it off with `-DLOOPMIND_BUILD_STACK=OFF`).
 - **Install by copying:** macOS `~/Library/Audio/Plug-Ins/Components` (AU) and
   `~/Library/Audio/Plug-Ins/VST3`; Windows `%COMMONPROGRAMFILES%\VST3` or
   `%LOCALAPPDATA%\Programs\Common\VST3`.
@@ -634,7 +636,8 @@ src/ui       MainComponent, GridComponent, TrackHeader, TransportBar, SettingsPa
              MidiLearnPanel (board view + optional learn + action list), FbvBoard
              (board strip footer and overlay), look and feel
 src/stems    Split stems: model file + download, the stem job, the Demucs separator
-src/stack    LoopMind Stack plugin: StackGroup (shared groups), StackDsp, processor, editor
+plugins/stack  LoopMind Stack plugin, its own CMake project: StackGroup (shared groups), StackDsp, processor, editor
+cmake/       LoopMindJuce (JUCE fetch), LoopMindShared (library the app and plugins link)
 src/update   updater: UpdateCore (feed, versions, URL allowlist, minisign/Ed25519, eligibility
              and gating rules - pure, tested everywhere), Updater (download, verify, controller),
              MacUpdate (codesign/spctl/ditto, swap helper), AppUpdates (dialogs + badge),

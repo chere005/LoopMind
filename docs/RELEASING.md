@@ -158,6 +158,26 @@ The copy must also be running from a writable, non-translocated location (for ex
 /Applications, not the disk image). After LoopMind quits, a small helper swaps in the new app,
 rolls back on failure, and reopens LoopMind.
 
+## Plugins
+
+LoopMind Stack (and later Pedalboard) are independent plugins, not parts of the app. Each lives in
+`plugins/<name>/` with its own CMake project and **own version** (`project(... VERSION x.y.z)` in
+its `CMakeLists.txt`), release notes (`plugins/<name>/docs/releases/<v>.md`), tag
+`<name>-v<x.y.z>` (`stack-v1.0.0`) and GitHub release with its own assets. A plugin is built and
+released without building or bumping the app, and an app release carries no plugin assets.
+
+```
+sh plugins/stack/tools/release-mac.sh <v> --identity "Developer ID Application: ..." --notary-profile <profile>   # Mac: sign, notarize, zip
+.\plugins\stack\tools\release-win.ps1 -Version <v>                                                            # Windows: VST3 zip + signature
+```
+
+Both print the `gh release create <name>-v<v>` / `gh release upload` commands (the plugin release
+is not marked Latest) and upload nothing; the Mac and Windows zips go to the same release. Add
+`--dry-run` to the Mac script to package unsigned. The plugins' tests stay in `LoopMindTests`; the
+scripts run just those. Common logic: `tools/release/plugin-release-common.{sh,ps1}`; a new plugin
+copies `plugins/stack/tools/` and edits the few variables at the top. Plugins are not in the update
+feed (they have no updater).
+
 ## How the app behaves (both platforms)
 
 - Checks for an update about 20 s after launch, then every 12 h. The **About LoopMind > Check
