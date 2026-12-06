@@ -81,16 +81,25 @@ class KeyboardHub
 public:
     static_assert (kMaxTracks <= 16, "track masks are 16 bits");
     static constexpr int kMaxKeyDevices = 4;
+    /** A (CC, value) button sends its message twice per press (press and release): the
+        second copy within this time is the release, not another press. */
+    static constexpr uint32_t kButtonPairMs = 400;
 
     KeyboardHub();
 
     // ---- MIDI device threads
-    void push (uint32_t device, const uint8_t* data, int size) noexcept;
+    /** `port` = the OS port number of the device's port (KeyboardLayouts::portNumber):
+        1 = main port. System messages (clock, start / stop, system reset, sysex) are
+        dropped here: they never reach the audio thread. */
+    void push (uint32_t device, const uint8_t* data, int size, int port = 1) noexcept;
 
     // ---- audio thread
     /** Start of a block: update the focus track and apply the queued messages. */
     void process (KeyboardHost&) noexcept;
-    void handle (KeyboardHost&, uint32_t device, const uint8_t* data, int size) noexcept;
+    /** One message. `timeMs` (a millisecond counter) pairs the doubled (CC, value) button
+        messages. A message from the layout's DAW port only drives controls bound to that
+        port, never an instrument; the layout's other extra ports are ignored. */
+    void handle (KeyboardHost&, uint32_t device, const uint8_t* data, int size, int port = 1, uint32_t timeMs = 0) noexcept;
     void discardQueued() noexcept;
 
     // ---- devices (message thread)
@@ -115,6 +124,10 @@ public:
     void setPads (int channel, const int* notes, int count, int profile = 0) noexcept;
     /** Pad index for a note-on/off on `channel` (1..16), or -1. */
     int padForNote (int channel, int note, int profile = 0) const noexcept;
+    /** Pad mode: the pad notes play the pads track. Off (a layout whose pads share the keys'
+        notes, until turned on) they are plain keys. Learning the pads turns it on. */
+    bool arePadsActive (int profile = 0) const noexcept;
+    void setPadsActive (bool active, int profile = 0) noexcept;
 
     void beginPadLearn (int pads = 8, int profile = 0) noexcept;
     bool isPadLearning (int profile = 0) const noexcept;
@@ -147,7 +160,7 @@ public:
     static void stepPadBank (KeyboardHost&, int step) noexcept;
 
 private:
-    struct Item { uint32_t device = 0; uint8_t data[3] {}; uint8_t size = 0; };
+    struct Item { uint32_t device = 0; uint32_t timeMs = 0; uint8_t data[3] {}; uint8_t size = 0; uint8_t port = 1; };
 
     struct Profile
     {
@@ -159,6 +172,7 @@ private:
         std::array<std::atomic<int8_t>, 128> padOfNote {};
         std::array<std::atomic<int>, kMaxPads> padNotes {};
         std::atomic<int> padChannel { 10 }, padCount { 8 };
+        std::atomic<bool> padsActive { true };
 
         std::atomic<int> learnControl { -1 };
         std::atomic<int> padLearnWanted { 0 }, padLearnGot { 0 };
@@ -167,6 +181,9 @@ private:
 
         std::array<SoftTakeover, kMaxKeyControls> takeover {};   // audio thread
         std::atomic<bool> takeoverReset { false };
+        // (CC, value) buttons: the press waiting for its doubled release message (audio thread)
+        std::array<bool, kMaxKeyControls> awaitingRelease {};
+        std::array<uint32_t, kMaxKeyControls> pressMs {};
 
         std::array<std::atomic<uint32_t>, kMaxPads> padHits {};
         std::array<std::atomic<uint32_t>, kMaxKeyControls> controlHits {};
@@ -180,7 +197,8 @@ private:
     Profile* get (int profile) noexcept;
     void applyLayout (Profile&, int layout) noexcept;
     void updateFocus (const KeyboardHost&) noexcept;
-    bool applyControls (KeyboardHost&, Profile&, int status, int channel, int number, int value) noexcept;
+    bool applyControls (KeyboardHost&, Profile&, int status, int channel, int number, int value,
+                        uint8_t port, uint32_t timeMs) noexcept;
     void sendToMask (KeyboardHost&, uint16_t mask, const uint8_t* data, int size) noexcept;
     uint16_t deviceTracks (const KeyboardHost&, uint32_t device) const noexcept;
 
