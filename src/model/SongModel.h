@@ -49,8 +49,17 @@ public:
     /** Replace the item with the same id (move, trim, fades, gain, reverse...). */
     bool update (const SongItem&);
     bool remove (int id);
-    /** A copy of item `id` at `start` on `track` (-1: the same track). Returns the new id. */
-    int duplicate (int id, int64_t start, int track = -1);
+    /** A copy of item `id` at `start` on `track` (-1: the same track). `stack` -1 keeps the item's
+        stack id, otherwise the copy joins that stack. Returns the new id. */
+    int duplicate (int id, int64_t start, int track = -1, int stack = -1);
+    /** A fresh stack id (for copies of a stack). */
+    int newStackId() { return nextId(); }
+    /** The ids of stack `stack`'s members, in song order (empty for 0 / unknown). */
+    std::vector<int> stackMembers (int stack) const;
+    /** Copy a whole stack: its earliest member lands at `start` (members keep their offsets
+        from each other), on `track` (-1: the same lane), as a new stack. One undo step.
+        Returns the new ids. */
+    std::vector<int> duplicateStack (int stack, int64_t start, int track = -1);
     /** Cut item `id` in two at timeline sample `at`. Returns the right half's id. */
     int split (int id, int64_t at);
     /** Swap item `id`'s audio for `take` (a bounce): one undo step, the old take comes back with

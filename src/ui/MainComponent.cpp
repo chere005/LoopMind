@@ -205,6 +205,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         songView.songChanged();
         stemEditor.repaint();
     };
+    songView.onMessage = [this] (const juce::String& message) { showError (message); };
     songView.onEditItem = [this] (int id)
     {
         if (! panes.getLayout().isVisible (Pane::Edit))
@@ -1393,6 +1394,19 @@ int MainComponent::fillSnapshotSong()
         copy.fadeOut = item->length / 2;
         song.update (copy);
     }
+    // a scene dropped on a lane: expanded (one sub-row per loop) on lane 0, collapsed on lane 1
+    const auto collapsed = song.addSceneStack (1, 1, 4 * bar);
+    const auto opened = song.addSceneStack (2, 0, 3 * bar);
+    if (! opened.empty())
+        if (const auto* item = song.find (opened.front()))
+        {
+            auto copy = *item;
+            copy.gain = 0.6f;
+            copy.pan = -0.5f;
+            song.update (copy);
+            songView.setStackExpanded (item->stack, true);
+        }
+    (void) collapsed;
     songView.setSelection ({ stretched });
     songView.locate (bar * 3 / 2);
     return faded;

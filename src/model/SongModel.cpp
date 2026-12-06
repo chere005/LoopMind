@@ -246,7 +246,7 @@ bool SongModel::remove (int id)
     return true;
 }
 
-int SongModel::duplicate (int id, int64_t start, int track)
+int SongModel::duplicate (int id, int64_t start, int track, int stack)
 {
     const auto* source = find (id);
     if (source == nullptr)
@@ -257,9 +257,39 @@ int SongModel::duplicate (int id, int64_t start, int track)
     copy.start = std::max<int64_t> (0, start);
     if (track >= 0 && track < kMaxTracks)
         copy.track = track;
+    if (stack >= 0)
+        copy.stack = stack;
     info.songItems.push_back (copy);
     changed();
     return copy.id;
+}
+
+std::vector<int> SongModel::stackMembers (int stack) const
+{
+    std::vector<int> ids;
+    if (stack != 0)
+        for (const auto& item : info.songItems)
+            if (item.stack == stack)
+                ids.push_back (item.id);
+    return ids;
+}
+
+std::vector<int> SongModel::duplicateStack (int stack, int64_t start, int track)
+{
+    std::vector<int> ids;
+    const auto members = stackMembers (stack);
+    if (members.empty())
+        return ids;
+    int64_t earliest = find (members.front())->start;
+    for (const auto id : members)
+        earliest = std::min (earliest, find (id)->start);
+    const auto fresh = newStackId();
+    beginGesture();
+    for (const auto id : members)
+        if (const auto made = duplicate (id, std::max<int64_t> (0, start) + (find (id)->start - earliest), track, fresh); made != 0)
+            ids.push_back (made);
+    endGesture();
+    return ids;
 }
 
 int SongModel::split (int id, int64_t at)
@@ -490,10 +520,12 @@ juce::String item (const ProjectInfo& info, const SongItem& i)
 {
     if (i.sourceScene >= 0 && i.sourceScene < kMaxScenes)
     {
-        const auto& clip = info.clipNames[(size_t) i.track][(size_t) i.sourceScene];
+        // a stack member sits on the lane's track but belongs to the track it was copied from
+        const auto own = i.stack != 0 && i.sourceTrack >= 0 && i.sourceTrack < kMaxTracks ? i.sourceTrack : i.track;
+        const auto& clip = info.clipNames[(size_t) own][(size_t) i.sourceScene];
         if (clip.isNotEmpty())
             return clip;
-        return track (info, i.track) + juce::String::fromUTF8 (" \xc2\xb7 ") + info.sceneNames[(size_t) i.sourceScene];
+        return track (info, own) + juce::String::fromUTF8 (" \xc2\xb7 ") + info.sceneNames[(size_t) i.sourceScene];
     }
     return track (info, i.track);
 }

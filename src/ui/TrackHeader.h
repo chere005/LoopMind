@@ -8,6 +8,9 @@
 
 namespace lm
 {
+/** The pan knob look (ring, arc from the centre, pointer) shared by the SONG view's stack rows. */
+juce::LookAndFeel& sharedPanKnobLookAndFeel();
+
 /** Track header column: name, what it plays (input or instrument, effects on), MON, M, S, a
     "more" button, the volume and the pan. The more button and a right-click hold the rest: Edit FX,
     Replay FX, the input and output, duplicate, instruments, remove. Writes straight to the

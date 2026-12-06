@@ -10,6 +10,7 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <vector>
 
@@ -29,6 +30,8 @@ public:
 
     /** Double-click / "Edit..." on an item. */
     std::function<void (int itemId)> onEditItem;
+    /** A short status message (a toast, never a dialog). */
+    std::function<void (const juce::String&)> onMessage;
 
     /** The track headers' hooks (same as the LOOPER grid's). */
     std::function<void()> onProjectEdited;
@@ -50,6 +53,9 @@ public:
     /** The snap setting (the EDIT view follows it). */
     SongLayout::Snap snapSetting() const noexcept { return snap; }
     bool stopsAtEnd() const noexcept { return stopAtEnd.getToggleState(); }
+    /** Show a scene stack's loops as one sub-row each under its lane (view state, not saved). */
+    void setStackExpanded (int stack, bool expand);
+    bool isStackExpanded (int stack) const noexcept { return expanded.count (stack) != 0; }
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -72,18 +78,24 @@ public:
     bool loopDrop (const juce::var& what, juce::Point<int> screenPos);
 
 private:
-    enum class Part { None, Body, EdgeLeft, EdgeRight, FadeIn, FadeOut };
-    struct Hit { int id = 0; Part part = Part::None; };
+    struct MemberStrip;
+    enum class Part { None, Body, EdgeLeft, EdgeRight, FadeIn, FadeOut, Toggle };
+    /** `block`: the whole-stack block on its lane's main row (id = the stack's first member);
+        `member`: a stack member on its own sub-row. */
+    struct Hit { int id = 0; Part part = Part::None; bool block = false, member = false; };
+    /** A scene stack: its members' extent and ids (song order), on the lane `track`. */
+    struct StackInfo { int stack = 0, track = 0; int64_t start = 0, end = 0; std::vector<int> ids; };
     struct Drag
     {
         Part part = Part::None;
         bool scrub = false, moved = false, gesture = false, copy = false, addedToSelection = false;
+        bool block = false, member = false;   // the press was on a stack block / on a member's sub-row
         int anchor = 0, pressLane = 0;
         juce::Point<int> start, last;   // the press and the latest mouse position
         int64_t viewStart = 0;          // the view's left edge at the press (autoscroll moves it)
         std::vector<SongItem> orig;   // the items at the press (the selection for a body drag)
     };
-    struct GhostItem { int track = 0; int64_t start = 0, length = 0; juce::String label; };
+    struct GhostItem { int track = 0; int64_t start = 0, length = 0; juce::String label; bool stack = false; };
     struct PeakEntry { std::weak_ptr<const SongTake> take; SongLayout::Peaks peaks; };
 
     void timerCallback() override;
@@ -93,9 +105,19 @@ private:
     int numTracks() const noexcept;
     double xOf (int64_t sample) const noexcept { return (double) timeLeft + (double) (sample - viewStart) * pps; }
     int64_t sampleAt (double x) const noexcept;
-    int laneTopOf (int lane) const noexcept { return laneArea.getY() + lane * laneHeight - scrollY; }
+    /** The top of lane `lane` (n: the bottom of the last): a lane is its main row plus one
+        sub-row per member of each expanded stack on it. */
+    int laneTopOf (int lane) const noexcept;
+    int contentHeight() const noexcept;
     int laneAtY (int y, bool clampIt) const noexcept;
+    void rebuildRows();
+    void syncStrips();
+    const StackInfo* stackOf (int stack) const noexcept;
     juce::Rectangle<float> itemRect (const SongItem&) const noexcept;
+    juce::Rectangle<float> stackRect (const StackInfo&) const noexcept;
+    juce::Rectangle<float> memberRect (const SongItem&, int lane, int row) const noexcept;
+    static juce::Rectangle<float> toggleRect (juce::Rectangle<float> block) noexcept;
+    juce::String stackLabel (const StackInfo&) const;
     Hit hitTest (juce::Point<int>) const;
     juce::Rectangle<float> fadeHandle (const SongItem&, bool fadeIn) const noexcept;
     int64_t viewSamples() const noexcept { return (int64_t) ((double) std::max (1, timeRight - timeLeft) / pps); }
@@ -111,7 +133,10 @@ private:
     void paintRuler (juce::Graphics&);
     void paintLanes (juce::Graphics&);
     void paintTrackColumn (juce::Graphics&);
-    void paintItem (juce::Graphics&, const SongItem&, bool isSelected);
+    /** `where` (a stack member's sub-row): the compact look, no title band or fade handles. */
+    void paintItem (juce::Graphics&, const SongItem&, bool isSelected, const juce::Rectangle<float>* where = nullptr);
+    void paintStack (juce::Graphics&, const StackInfo&, bool isSelected);
+    void drawWave (juce::Graphics&, const SongItem&, juce::Rectangle<float> wave, juce::Colour);
     void paintGhosts (juce::Graphics&);
     void paintPlayhead (juce::Graphics&);
     const SongLayout::Peaks& peaksFor (const std::shared_ptr<const SongTake>&);
@@ -125,7 +150,9 @@ private:
     void applyDrag (int x, int y);
     /** Scroll toward an edge the mouse is near (px/tick, 0 = none). */
     int edgeScroll (int x) const noexcept;
-    void showItemMenu (int id);
+    void showItemMenu (int id, bool block);
+    void selectGroup (const std::vector<int>& ids, bool add);
+    void toggleStack (int stack);
     void togglePlay();
     void splitAtPlayhead();
     void duplicateSelection();
@@ -157,7 +184,16 @@ private:
     // layout (set by resized)
     juce::Rectangle<int> panel, laneArea, rulerArea, nameArea, readoutArea, snapLabelArea;
     int timeLeft = 0, timeRight = 0, laneHeight = 64, scrollY = 0, headerHeight = 38;
-    static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 78, kBar = 12;
+    static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 78, kBar = 12, kSubRow = 34;
+
+    // rows (rebuilt by rebuildRows: the stacks, which are expanded, where every lane starts)
+    std::vector<int> laneTops;                            // numTracks + 1 entries, from the lane area's top
+    std::vector<StackInfo> stacks;
+    std::map<int, size_t> stackIndex;                     // stack id -> stacks[]
+    std::vector<std::vector<int>> laneMembers;            // per lane: the members shown on sub-rows, in order
+    std::map<int, std::pair<int, int>> memberSlot;        // member id -> (lane, row)
+    std::set<int> expanded;                               // stack ids shown expanded
+    std::map<int, std::unique_ptr<MemberStrip>> strips;   // the sub-rows' controls, by member id
 
     // view
     double pps = 0.0;           // pixels per sample

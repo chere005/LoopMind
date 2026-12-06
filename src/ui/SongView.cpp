@@ -1,5 +1,6 @@
 #include "SongView.h"
 #include "LoopMindLookAndFeel.h"
+#include "VolumeSlider.h"
 
 #include <cmath>
 
@@ -25,6 +26,108 @@ void styleToggle (juce::TextButton& b)
     b.setColour (juce::TextButton::textColourOnId, Palette::text);
 }
 } // namespace
+
+/** One sub-row's controls in the name column: the member's source track, its volume, pan and mute. */
+struct SongView::MemberStrip : juce::Component
+{
+    MemberStrip (SongModel& m, ProjectInfo& p, int itemId) : song (m), project (p), id (itemId)
+    {
+        configureTrackVolumeSlider (volume);
+        volume.setPopupDisplayEnabled (true, false, nullptr);
+        volume.setTooltip ("This loop's volume in the stack (double-click for 0 dB)");
+        volume.onDragStart = [this] { song.beginGesture(); };
+        volume.onDragEnd = [this] { song.endGesture(); };
+        volume.onValueChange = [this] { edit ([this] (SongItem& i) { i.gain = VolumeLaw::faderToGain (volume.getValue()); }); };
+        addAndMakeVisible (volume);
+
+        pan.setLookAndFeel (&sharedPanKnobLookAndFeel());
+        pan.setRange (-100.0, 100.0, 1.0);
+        pan.setDoubleClickReturnValue (true, 0.0);
+        pan.setPopupDisplayEnabled (true, false, nullptr);
+        pan.textFromValueFunction = [] (double v)
+        {
+            const auto n = (int) std::lround (v);
+            return n == 0 ? juce::String ("C") : (n < 0 ? "L " : "R ") + juce::String (std::abs (n));
+        };
+        pan.setTitle ("Pan");
+        pan.setTooltip ("This loop's pan in the stack. Double-click to centre.");
+        pan.onDragStart = [this] { song.beginGesture(); };
+        pan.onDragEnd = [this] { song.endGesture(); };
+        pan.onValueChange = [this] { edit ([this] (SongItem& i) { i.pan = (float) (pan.getValue() / 100.0); }); };
+        addAndMakeVisible (pan);
+
+        mute.setClickingTogglesState (true);
+        mute.setColour (juce::TextButton::buttonOnColourId, Palette::muted);
+        mute.setColour (juce::TextButton::textColourOnId, Palette::background);
+        mute.setTooltip ("Mute this loop of the stack");
+        mute.onClick = [this] { edit ([this] (SongItem& i) { i.muted = mute.getToggleState(); }); };
+        addAndMakeVisible (mute);
+
+        for (auto* c : getChildren())
+            c->setWantsKeyboardFocus (false);
+    }
+
+    ~MemberStrip() override { pan.setLookAndFeel (nullptr); }
+
+    template <typename Fn>
+    void edit (Fn&& fn)
+    {
+        if (const auto* it = song.find (id))
+        {
+            auto copy = *it;
+            fn (copy);
+            song.update (copy);
+        }
+    }
+
+    void refresh()
+    {
+        const auto* it = song.find (id);
+        if (it == nullptr)
+            return;
+        const auto source = it->sourceTrack >= 0 ? it->sourceTrack : it->track;
+        name = SongNames::track (project, source);
+        colour = Palette::track (source);
+        if (! volume.isMouseButtonDown())
+            volume.setValue (VolumeLaw::gainToFader (it->gain), juce::dontSendNotification);
+        if (! pan.isMouseButtonDown())
+            pan.setValue ((double) it->pan * 100.0, juce::dontSendNotification);
+        mute.setToggleState (it->muted, juce::dontSendNotification);
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (Palette::panel);
+        g.fillRect (getLocalBounds());
+        g.setColour (Palette::line);
+        g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+        g.setColour (colour);
+        g.fillRoundedRectangle (juce::Rectangle<float> (7.0f, 7.0f, 3.0f, (float) getHeight() - 15.0f), 1.5f);
+        g.setColour (Palette::text);
+        g.setFont (uiFont (Type::caption, true));
+        g.drawText (name, 14, 0, 56, getHeight(), juce::Justification::centredLeft, true);
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().withTrimmedLeft (72).withTrimmedRight (4);
+        mute.setBounds (r.removeFromRight (22).withSizeKeepingCentre (22, 20));
+        r.removeFromRight (2);
+        pan.setBounds (r.removeFromRight (24).withSizeKeepingCentre (24, 24));
+        r.removeFromRight (2);
+        volume.setBounds (r.withSizeKeepingCentre (r.getWidth(), 22));
+    }
+
+    SongModel& song;
+    ProjectInfo& project;
+    int id;
+    juce::String name;
+    juce::Colour colour { Palette::textDim };
+    juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
+    juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
+    juce::TextButton mute { "M" };
+};
 
 SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), project (p), song (s)
 {
@@ -108,13 +211,152 @@ int64_t SongView::sampleAt (double x) const noexcept
     return viewStart + (int64_t) std::llround ((x - (double) timeLeft) / std::max (1e-9, pps));
 }
 
+int SongView::laneTopOf (int lane) const noexcept
+{
+    const auto n = (int) laneTops.size() - 1;
+    const auto rel = n >= 0 && lane <= n ? (lane >= 0 ? laneTops[(size_t) lane] : lane * laneHeight)
+                                         : (n >= 0 ? laneTops[(size_t) n] + (lane - n) * laneHeight : lane * laneHeight);
+    return laneArea.getY() + rel - scrollY;
+}
+
+int SongView::contentHeight() const noexcept
+{
+    return laneTops.size() == (size_t) numTracks() + 1 ? laneTops.back() : numTracks() * laneHeight;
+}
+
 int SongView::laneAtY (int y, bool clampIt) const noexcept
 {
     const auto n = numTracks();
-    const auto lane = (int) std::floor ((double) (y - laneArea.getY() + scrollY) / (double) laneHeight);
+    const auto rel = y - laneArea.getY() + scrollY;
+    int lane = rel < 0 ? -1 : n;
+    if (laneTops.size() == (size_t) n + 1)
+    {
+        for (int i = 0; i < n && rel >= 0; ++i)
+            if (rel < laneTops[(size_t) i + 1])
+            {
+                lane = i;
+                break;
+            }
+    }
+    else if (rel >= 0)
+        lane = (int) std::floor ((double) rel / (double) laneHeight);
     if (clampIt)
         return std::clamp (lane, 0, n - 1);
     return y >= laneArea.getY() && y < laneArea.getBottom() && lane >= 0 && lane < n ? lane : -1;
+}
+
+void SongView::rebuildRows()
+{
+    const auto n = numTracks();
+    stacks.clear();
+    stackIndex.clear();
+    memberSlot.clear();
+    laneMembers.assign ((size_t) n, {});
+    for (const auto& item : song.items())
+        if (item.stack != 0 && item.track >= 0 && item.track < n)
+        {
+            const auto [it, fresh] = stackIndex.try_emplace (item.stack, stacks.size());
+            if (fresh)
+            {
+                StackInfo info;
+                info.stack = item.stack;
+                info.track = item.track;
+                info.start = item.start;
+                info.end = item.end();
+                stacks.push_back (info);
+            }
+            auto& st = stacks[it->second];
+            st.ids.push_back (item.id);
+            st.start = std::min (st.start, item.start);
+            st.end = std::max (st.end, item.end());
+        }
+    std::erase_if (expanded, [this] (int stack) { return stackIndex.count (stack) == 0; });
+    for (const auto& st : stacks)
+        if (expanded.count (st.stack) != 0)
+            for (const auto id : st.ids)
+            {
+                auto& list = laneMembers[(size_t) st.track];
+                memberSlot[id] = { st.track, (int) list.size() };
+                list.push_back (id);
+            }
+    laneTops.assign ((size_t) n + 1, 0);
+    int y = 0;
+    for (int lane = 0; lane < n; ++lane)
+    {
+        laneTops[(size_t) lane] = y;
+        y += laneHeight + (int) laneMembers[(size_t) lane].size() * kSubRow;
+    }
+    laneTops[(size_t) n] = y;
+}
+
+const SongView::StackInfo* SongView::stackOf (int stack) const noexcept
+{
+    const auto it = stackIndex.find (stack);
+    return it != stackIndex.end() && it->second < stacks.size() ? &stacks[it->second] : nullptr;
+}
+
+void SongView::setStackExpanded (int stack, bool expand)
+{
+    if (expand == (expanded.count (stack) != 0))
+        return;
+    if (expand)
+        expanded.insert (stack);
+    else
+        expanded.erase (stack);
+    rebuildRows();
+    resized();
+    repaint();
+}
+
+void SongView::toggleStack (int stack)
+{
+    setStackExpanded (stack, expanded.count (stack) == 0);
+}
+
+void SongView::syncStrips()
+{
+    std::erase_if (strips, [this] (const auto& entry) { return memberSlot.count (entry.first) == 0; });
+    for (const auto& [id, slot] : memberSlot)
+    {
+        auto& strip = strips[id];
+        if (strip == nullptr)
+        {
+            strip = std::make_unique<MemberStrip> (song, project, id);
+            headerHost.addAndMakeVisible (*strip);
+        }
+        strip->setBounds (0, laneTopOf (slot.first) - nameArea.getY() + laneHeight + slot.second * kSubRow, kNameWidth - 1, kSubRow);
+        strip->refresh();
+    }
+}
+
+juce::Rectangle<float> SongView::stackRect (const StackInfo& st) const noexcept
+{
+    const auto x0 = xOf (st.start), x1 = xOf (st.end);
+    return { (float) x0, (float) laneTopOf (st.track) + 4.0f, (float) std::max (2.0, x1 - x0), (float) laneHeight - 8.0f };
+}
+
+juce::Rectangle<float> SongView::memberRect (const SongItem& i, int lane, int row) const noexcept
+{
+    const auto x0 = xOf (i.start), x1 = xOf (i.end());
+    return { (float) x0, (float) (laneTopOf (lane) + laneHeight + row * kSubRow) + 2.0f, (float) std::max (2.0, x1 - x0), (float) kSubRow - 4.0f };
+}
+
+juce::Rectangle<float> SongView::toggleRect (juce::Rectangle<float> block) noexcept
+{
+    return { block.getX() + 2.0f, block.getY() + 1.0f, 16.0f, (float) kBandHeight - 2.0f };
+}
+
+juce::String SongView::stackLabel (const StackInfo& st) const
+{
+    juce::String scene = "Stack";
+    if (const auto* first = song.find (st.ids.front()); first != nullptr && first->sourceScene >= 0 && first->sourceScene < kMaxScenes)
+    {
+        scene = project.sceneNames[(size_t) first->sourceScene];
+        if (scene.isEmpty())
+            scene = "Scene " + juce::String (first->sourceScene + 1);
+    }
+    const auto count = (int) st.ids.size();
+    return scene + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (count) + (count == 1 ? " loop" : " loops");
 }
 
 juce::Rectangle<float> SongView::itemRect (const SongItem& i) const noexcept
@@ -138,9 +380,43 @@ SongView::Hit SongView::hitTest (juce::Point<int> p) const
     if (! laneArea.contains (p))
         return {};
     const auto lane = laneAtY (p.y, false);
+    if (lane < 0)
+        return {};
     const auto& items = song.items();
+    const auto trim = [&p] (int id, juce::Rectangle<float> r, bool block) -> Hit
+    {
+        const auto grab = r.getWidth() > 24.0f ? (float) kEdgeGrab : 3.0f;
+        Hit h { id, Part::Body, block, ! block };
+        if ((float) p.x < r.getX() + grab)
+            h.part = Part::EdgeLeft;
+        else if ((float) p.x > r.getRight() - grab)
+            h.part = Part::EdgeRight;
+        return h;
+    };
+    if (const auto subY = p.y - (laneTopOf (lane) + laneHeight); subY >= 0)
+    {
+        // a sub-row of an expanded stack: that member alone
+        const auto row = subY / kSubRow;
+        if ((size_t) lane < laneMembers.size() && (size_t) row < laneMembers[(size_t) lane].size())
+            if (const auto* member = song.find (laneMembers[(size_t) lane][(size_t) row]))
+                if (const auto r = memberRect (*member, lane, row); r.expanded (2.0f, 0.0f).contains (p.toFloat()))
+                    return trim (member->id, r, false);
+        return {};
+    }
     for (auto it = items.rbegin(); it != items.rend(); ++it)
     {
+        if (it->stack != 0)
+        {
+            const auto* st = stackOf (it->stack);
+            if (st == nullptr || st->ids.front() != it->id || st->track != lane)
+                continue;
+            const auto r = stackRect (*st);
+            if (! r.expanded (2.0f, 0.0f).contains (p.toFloat()))
+                continue;
+            if (r.getWidth() >= 34.0f && toggleRect (r).expanded (2.0f).contains (p.toFloat()))
+                return { it->id, Part::Toggle, true, false };
+            return trim (it->id, r, true);
+        }
         if (it->track != lane)
             continue;
         const auto r = itemRect (*it);
@@ -170,7 +446,8 @@ void SongView::updateScrollBars()
     const auto total = (double) std::max (totalSamples(), viewStart + viewSamples());
     hbar.setRangeLimits (0.0, total);
     hbar.setCurrentRange ((double) viewStart, (double) viewSamples(), juce::dontSendNotification);
-    const auto content = numTracks() * laneHeight;
+    const auto content = contentHeight();
+    scrollY = std::clamp (scrollY, 0, std::max (0, content - laneArea.getHeight()));
     vbar.setRangeLimits (0.0, (double) std::max (content, laneArea.getHeight()));
     vbar.setCurrentRange ((double) scrollY, (double) laneArea.getHeight(), juce::dontSendNotification);
     layoutTrackHeaders();
@@ -191,9 +468,10 @@ void SongView::layoutTrackHeaders()
     {
         headers[(size_t) t]->setVisible (t < n);
         if (t < n)
-            headers[(size_t) t]->setBounds (0, t * laneHeight - scrollY, kNameWidth - 1, laneHeight);
+            headers[(size_t) t]->setBounds (0, laneTopOf (t) - laneArea.getY(), kNameWidth - 1, laneHeight);
     }
     shownTracks = n;
+    syncStrips();
 }
 
 void SongView::scrollBarMoved (juce::ScrollBar* bar, double start)
@@ -279,15 +557,17 @@ void SongView::resized()
     const auto n = numTracks();
 
     laneHeight = std::clamp (h / n, kMinLane, 96);
-    const bool needV = n * laneHeight > h;
+    bool needV = n * laneHeight > h;
     if (needV)
         laneHeight = kMinLane + 8;
+    rebuildRows();
+    needV = needV || contentHeight() > h;
     timeLeft = panel.getX() + kNameWidth;
     timeRight = panel.getRight() - 8 - (needV ? 10 : 0);
     laneArea = { timeLeft, lanesTop, std::max (0, timeRight - timeLeft), h };
     nameArea = { panel.getX(), lanesTop, kNameWidth, h };
     rulerArea.setWidth (laneArea.getWidth());
-    scrollY = std::clamp (scrollY, 0, std::max (0, n * laneHeight - h));
+    scrollY = std::clamp (scrollY, 0, std::max (0, contentHeight() - h));
 
     hbar.setBounds (timeLeft, lanesBottom + 2, laneArea.getWidth(), 10);
     vbar.setBounds (timeRight, lanesTop, 10, h);
@@ -403,10 +683,20 @@ void SongView::paintLanes (juce::Graphics& g)
     for (int t = 0; t < n; ++t)
     {
         const auto y = laneTopOf (t);
+        const auto total = laneTopOf (t + 1) - y;
         g.setColour (t % 2 == 0 ? Palette::cellEmpty : Palette::panel);
-        g.fillRect (laneArea.getX(), y, laneArea.getWidth(), laneHeight);
+        g.fillRect (laneArea.getX(), y, laneArea.getWidth(), total);
         g.setColour (Palette::line);
         g.drawHorizontalLine (y + laneHeight - 1, (float) laneArea.getX(), (float) laneArea.getRight());
+        if (total > laneHeight)
+        {
+            g.setColour (Palette::background.withAlpha (0.35f));
+            g.fillRect (laneArea.getX(), y + laneHeight, laneArea.getWidth(), total - laneHeight);
+            g.setColour (Palette::line);
+            for (int row = 1; row * kSubRow < total - laneHeight; ++row)
+                g.drawHorizontalLine (y + laneHeight + row * kSubRow - 1, (float) laneArea.getX(), (float) laneArea.getRight());
+            g.drawHorizontalLine (y + total - 1, (float) laneArea.getX(), (float) laneArea.getRight());
+        }
     }
 
     // bar lines (beat lines when zoomed in) under the items
@@ -432,7 +722,18 @@ void SongView::paintLanes (juce::Graphics& g)
 
     for (const auto& item : song.items())
         if (item.track < n)
-            paintItem (g, item, isSelected (item.id));
+        {
+            if (item.stack == 0)
+                paintItem (g, item, isSelected (item.id));
+            else if (const auto* st = stackOf (item.stack); st != nullptr && st->ids.front() == item.id)
+                paintStack (g, *st, isSelected (item.id));
+        }
+    for (const auto& [id, slot] : memberSlot)
+        if (const auto* member = song.find (id))
+        {
+            const auto r = memberRect (*member, slot.first, slot.second);
+            paintItem (g, *member, isSelected (id), &r);
+        }
 
     paintGhosts (g);
 
@@ -456,18 +757,125 @@ void SongView::paintTrackColumn (juce::Graphics& g)
         const auto y = laneTopOf (t);
         g.setColour (Palette::line);
         g.drawHorizontalLine (y + laneHeight - 1, (float) nameArea.getX(), (float) nameArea.getRight());
+        g.drawHorizontalLine (laneTopOf (t + 1) - 1, (float) nameArea.getX(), (float) nameArea.getRight());
     }
     g.setColour (Palette::line);
     g.drawVerticalLine (nameArea.getRight() - 1, (float) nameArea.getY(), (float) nameArea.getBottom());
     g.restoreState();
 }
 
-void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel)
+void SongView::drawWave (juce::Graphics& g, const SongItem& item, juce::Rectangle<float> wave, juce::Colour colour)
 {
-    auto r = itemRect (item);
+    const auto n = item.take != nullptr ? item.take->length() : 0;
+    if (n <= 0 || wave.getHeight() <= 1.5f)
+        return;
+    const auto& peaks = peaksFor (item.take);
+    const auto origin = xOf (item.start);
+    const auto mid = wave.getCentreY(), half = wave.getHeight() * 0.5f;
+    const auto x0 = (int) std::max (origin, (double) timeLeft);
+    const auto x1 = (int) std::min (xOf (item.end()), (double) timeRight) + 1;
+    g.setColour (colour);
+    const auto perPixel = 1.0 / pps;
+    for (int x = x0; x < x1; ++x)
+    {
+        const auto l0 = (int64_t) std::floor (((double) x - origin) * perPixel);
+        const auto l1 = std::max<int64_t> (l0 + 1, (int64_t) std::floor (((double) x + 1.0 - origin) * perPixel));
+        if (l1 <= 0 || l0 >= item.length)
+            continue;
+        float lo = 0.0f, hi = 0.0f;
+        SongLayout::itemPeaks (peaks, n, item.offset, item.reverse, std::max<int64_t> (0, l0), std::min (l1, item.length), lo, hi);
+        lo = std::clamp (lo * item.gain, -1.0f, 1.0f);
+        hi = std::clamp (hi * item.gain, -1.0f, 1.0f);
+        const auto top = mid - hi * half, bottom = mid - lo * half;
+        g.fillRect ((float) x, top, 1.0f, std::max (1.0f, bottom - top));
+    }
+    g.setColour (colour.withMultipliedAlpha (0.37f));
+    g.fillRect ((float) x0, mid, (float) std::max (0, x1 - x0), 1.0f);
+}
+
+void SongView::paintStack (juce::Graphics& g, const StackInfo& st, bool isSel)
+{
+    const auto r = stackRect (st);
     if (r.getRight() < (float) timeLeft || r.getX() > (float) timeRight)
         return;
-    const auto base = Palette::track (item.track);
+    const auto base = Palette::track (st.track);
+    const bool open = expanded.count (st.stack) != 0;
+
+    g.saveState();
+    juce::Path shape;
+    shape.addRoundedRectangle (r, 5.0f);
+    g.reduceClipRegion (laneArea);
+    g.setColour (base.darker (0.62));
+    g.fillPath (shape);
+    g.reduceClipRegion (shape);
+
+    const auto band = r.withHeight ((float) kBandHeight);
+    g.setColour (base.darker (0.15));
+    g.fillRect (band);
+
+    // the members' waveforms as thin strips, each in its source track's colour
+    const auto wave = r.withTrimmedTop ((float) kBandHeight + 2.0f).reduced (0.0f, 3.0f);
+    const auto count = (int) st.ids.size();
+    const auto rowH = wave.getHeight() / (float) std::max (1, count);
+    for (int i = 0; i < count; ++i)
+        if (const auto* member = song.find (st.ids[(size_t) i]))
+        {
+            const auto strip = juce::Rectangle<float> (wave.getX(), wave.getY() + (float) i * rowH, wave.getWidth(), rowH);
+            const auto source = member->sourceTrack >= 0 ? member->sourceTrack : member->track;
+            drawWave (g, *member, strip.reduced (0.0f, 0.5f), Palette::track (source).brighter (0.6f).withAlpha (member->muted ? 0.4f : 0.95f));
+            if (i > 0)
+            {
+                g.setColour (juce::Colours::black.withAlpha (0.25f));
+                g.fillRect (strip.getX(), strip.getY(), strip.getWidth(), 1.0f);
+            }
+        }
+
+    auto text = band.withTrimmedLeft (6.0f).withTrimmedRight (6.0f);
+    if (r.getWidth() >= 34.0f)
+    {
+        const auto t = toggleRect (r);
+        juce::Path tri;
+        const auto c = t.getCentre();
+        if (open)
+            tri.addTriangle (c.x - 4.5f, c.y - 2.5f, c.x + 4.5f, c.y - 2.5f, c.x, c.y + 3.5f);
+        else
+            tri.addTriangle (c.x - 2.5f, c.y - 4.5f, c.x - 2.5f, c.y + 4.5f, c.x + 3.5f, c.y);
+        g.setColour (Palette::text);
+        g.fillPath (tri);
+        text.removeFromLeft (14.0f);
+    }
+    if (text.getWidth() > 12.0f)
+    {
+        g.setColour (Palette::text.withAlpha (1.0f));
+        g.setFont (uiFont (Type::caption, true));
+        g.drawText (stackLabel (st), text, juce::Justification::centredLeft, true);
+    }
+    g.restoreState();
+
+    g.saveState();
+    g.reduceClipRegion (laneArea);
+    if (isSel)
+    {
+        g.setColour (Palette::selected.withAlpha (0.2f));
+        g.drawRoundedRectangle (r.expanded (1.5f), 6.0f, 3.0f);
+        g.setColour (Palette::selected);
+        g.drawRoundedRectangle (r, 5.0f, 1.8f);
+    }
+    else
+    {
+        g.setColour (base.brighter (0.2f).withAlpha (0.75f));
+        g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+    }
+    g.restoreState();
+}
+
+void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel, const juce::Rectangle<float>* where)
+{
+    const bool compact = where != nullptr;
+    auto r = compact ? *where : itemRect (item);
+    if (r.getRight() < (float) timeLeft || r.getX() > (float) timeRight)
+        return;
+    const auto base = Palette::track (compact && item.sourceTrack >= 0 ? item.sourceTrack : item.track);
     const auto alpha = item.muted ? 0.42f : 1.0f;
     const auto n = item.take != nullptr ? item.take->length() : 0;
 
@@ -479,36 +887,16 @@ void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel)
     g.fillPath (shape);
     g.reduceClipRegion (shape);   // the rounded item shape
 
-    const auto band = r.withHeight ((float) kBandHeight);
-    g.setColour (base.darker (0.15f).withAlpha (alpha));
-    g.fillRect (band);
+    const auto band = r.withHeight (compact ? 0.0f : (float) kBandHeight);
+    if (! compact)
+    {
+        g.setColour (base.darker (0.15f).withAlpha (alpha));
+        g.fillRect (band);
+    }
 
     // waveform
-    const auto wave = r.withTrimmedTop ((float) kBandHeight + 2.0f).reduced (0.0f, 3.0f);
-    const auto mid = wave.getCentreY(), half = wave.getHeight() * 0.5f;
-    if (n > 0 && wave.getHeight() > 4.0f)
-    {
-        const auto& peaks = peaksFor (item.take);
-        const auto x0 = (int) std::max ((double) r.getX(), (double) timeLeft);
-        const auto x1 = (int) std::min ((double) r.getRight(), (double) timeRight) + 1;
-        g.setColour (base.brighter (0.6f).withAlpha (alpha * 0.95f));
-        const auto perPixel = 1.0 / pps;
-        for (int x = x0; x < x1; ++x)
-        {
-            const auto l0 = (int64_t) std::floor (((double) x - (double) r.getX()) * perPixel);
-            const auto l1 = std::max<int64_t> (l0 + 1, (int64_t) std::floor (((double) x + 1.0 - (double) r.getX()) * perPixel));
-            if (l1 <= 0 || l0 >= item.length)
-                continue;
-            float lo = 0.0f, hi = 0.0f;
-            SongLayout::itemPeaks (peaks, n, item.offset, item.reverse, std::max<int64_t> (0, l0), std::min (l1, item.length), lo, hi);
-            lo = std::clamp (lo * item.gain, -1.0f, 1.0f);
-            hi = std::clamp (hi * item.gain, -1.0f, 1.0f);
-            const auto top = mid - hi * half, bottom = mid - lo * half;
-            g.fillRect ((float) x, top, 1.0f, std::max (1.0f, bottom - top));
-        }
-        g.setColour (base.brighter (0.3f).withAlpha (alpha * 0.35f));
-        g.fillRect (wave.getX(), mid, wave.getWidth(), 1.0f);
-    }
+    const auto wave = compact ? r.reduced (0.0f, 2.0f) : r.withTrimmedTop ((float) kBandHeight + 2.0f).reduced (0.0f, 3.0f);
+    drawWave (g, item, wave, base.brighter (0.6f).withAlpha (alpha * 0.95f));
 
     // the take starting again (a stretched loop): dashed markers
     if (n > 0 && (double) n * pps >= 6.0)
@@ -554,9 +942,9 @@ void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel)
     fade (item.fadeOut, false);
 
     // title
-    const bool showHandles = (isSel || item.id == hoverId) && r.getWidth() >= 46.0f;   // fade handles: the item under the mouse
+    const bool showHandles = ! compact && (isSel || item.id == hoverId) && r.getWidth() >= 46.0f;   // fade handles: the item under the mouse
     auto text = band.withTrimmedLeft (6.0f).withTrimmedRight (6.0f);
-    if (item.reverse)
+    if (item.reverse && ! compact)
     {
         const auto badge = juce::Rectangle<float> (text.getRight() - 14.0f, band.getY() + 2.0f, 14.0f, 12.0f);
         if (badge.getWidth() > 0.0f && text.getWidth() > 40.0f)
@@ -569,7 +957,7 @@ void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel)
             text.removeFromRight (18.0f);
         }
     }
-    if (text.getWidth() > 12.0f)
+    if (! compact && text.getWidth() > 12.0f)
     {
         g.setColour (Palette::text.withAlpha (alpha + 0.1f));
         g.setFont (uiFont (Type::caption, true));
@@ -743,8 +1131,14 @@ void SongView::songChanged()
     std::erase_if (selected, [this] (int id) { return song.find (id) == nullptr; });
     for (auto it = peakCache.begin(); it != peakCache.end();)
         it = it->second.take.expired() ? peakCache.erase (it) : std::next (it);
+    rebuildRows();
     if (zoomSet)
-        updateScrollBars();
+    {
+        if ((contentHeight() > laneArea.getHeight()) != vbar.isVisible())
+            resized();   // the scroll bar comes or goes
+        else
+            updateScrollBars();
+    }
     repaint();
 }
 
@@ -767,6 +1161,20 @@ void SongView::select (int id, bool add)
         selected.push_back (id);
     else if (add)
         selected.erase (it);
+    repaint();
+}
+
+void SongView::selectGroup (const std::vector<int>& ids, bool add)
+{
+    if (! add)
+        selected.clear();
+    const bool all = std::all_of (ids.begin(), ids.end(), [this] (int id) { return isSelected (id); });
+    if (add && all)
+        std::erase_if (selected, [&ids] (int id) { return std::find (ids.begin(), ids.end(), id) != ids.end(); });
+    else
+        for (const auto id : ids)
+            if (! isSelected (id))
+                selected.push_back (id);
     repaint();
 }
 
@@ -797,13 +1205,29 @@ void SongView::mouseDown (const juce::MouseEvent& e)
         clickLane = laneAtY (e.y, false);
         clickSample = snapped (sampleAt ((double) e.x), e.mods.isShiftDown());
     }
+    if (hit.part == Part::Toggle && ! e.mods.isPopupMenu())
+    {
+        if (e.getNumberOfClicks() == 1)
+            if (const auto* first = song.find (hit.id))
+                toggleStack (first->stack);
+        return;
+    }
+    // a stack block stands for all its members
+    const auto group = [&]
+    {
+        if (hit.block)
+            if (const auto* first = song.find (hit.id))
+                return song.stackMembers (first->stack);
+        return std::vector<int> { hit.id };
+    }();
+    const bool groupSelected = std::all_of (group.begin(), group.end(), [this] (int id) { return isSelected (id); });
     if (e.mods.isPopupMenu())
     {
         if (hit.id != 0)
         {
-            if (! isSelected (hit.id))
-                select (hit.id, false);
-            showItemMenu (hit.id);
+            if (! groupSelected)
+                selectGroup (group, false);
+            showItemMenu (hit.id, hit.block);
         }
         else if (clickLane >= 0)
             showLaneMenu (clickLane, clickSample);
@@ -821,20 +1245,28 @@ void SongView::mouseDown (const juce::MouseEvent& e)
 
     if (e.mods.isShiftDown() || e.mods.isCommandDown())
     {
-        select (hit.id, true);
+        selectGroup (group, true);
         if (! isSelected (hit.id))
             return;   // toggled off
         drag.addedToSelection = true;
     }
-    else if (! isSelected (hit.id))
-        select (hit.id, false);
+    else if (! groupSelected)
+        selectGroup (group, false);
 
     drag.part = hit.part;
+    drag.block = hit.block;
+    drag.member = hit.member;
     drag.anchor = hit.id;
     drag.pressLane = laneAtY (e.y, true);
     if (hit.part == Part::Body)
     {
         for (const auto id : selected)
+            if (const auto* item = song.find (id))
+                drag.orig.push_back (*item);
+    }
+    else if (hit.block)
+    {
+        for (const auto id : group)   // trimming a block trims every member
             if (const auto* item = song.find (id))
                 drag.orig.push_back (*item);
     }
@@ -865,7 +1297,8 @@ void SongView::applyDrag (int mx, int my)
                 maxTrack = std::max (maxTrack, o.track);
             }
             delta = std::max (delta, -earliest);
-            const auto laneDelta = std::clamp (laneAtY (my, true) - drag.pressLane, -minTrack, numTracks() - 1 - maxTrack);
+            const auto laneDelta = drag.member ? 0   // a member stays on its stack's lane
+                                               : std::clamp (laneAtY (my, true) - drag.pressLane, -minTrack, numTracks() - 1 - maxTrack);
             for (const auto& o : drag.orig)
             {
                 auto moved = o;
@@ -877,6 +1310,29 @@ void SongView::applyDrag (int mx, int my)
         }
         case Part::EdgeLeft:
         {
+            if (drag.block)
+            {
+                int64_t blockStart = anchor.start, blockEnd = anchor.end();
+                for (const auto& o : drag.orig)
+                {
+                    blockStart = std::min (blockStart, o.start);
+                    blockEnd = std::max (blockEnd, o.end());
+                }
+                const auto target = std::clamp<int64_t> (snapped (blockStart + dx), 0, blockEnd - minLen);
+                for (const auto& o : drag.orig)
+                {
+                    auto moved = o;
+                    const bool trims = target > o.start && target <= o.end() - minLen;
+                    if (trims || (target <= o.start && o.start == blockStart))
+                    {
+                        moved.offset = o.offset + (target - o.start);
+                        moved.length = o.length - (target - o.start);
+                        moved.start = target;
+                    }
+                    song.update (moved);
+                }
+                break;
+            }
             auto moved = anchor;
             const auto newStart = std::clamp<int64_t> (snapped (anchor.start + dx), 0, anchor.end() - minLen);
             const auto delta = newStart - anchor.start;
@@ -888,6 +1344,24 @@ void SongView::applyDrag (int mx, int my)
         }
         case Part::EdgeRight:
         {
+            if (drag.block)
+            {
+                int64_t blockStart = anchor.start, blockEnd = anchor.end();
+                for (const auto& o : drag.orig)
+                {
+                    blockStart = std::min (blockStart, o.start);
+                    blockEnd = std::max (blockEnd, o.end());
+                }
+                const auto target = std::max (blockStart + minLen, snapped (blockEnd + dx));
+                for (const auto& o : drag.orig)
+                {
+                    auto moved = o;
+                    if ((target < o.end() && target >= o.start + minLen) || (target >= o.end() && o.end() == blockEnd))
+                        moved.length = target - o.start;
+                    song.update (moved);
+                }
+                break;
+            }
             auto moved = anchor;
             moved.length = std::max (minLen, snapped (anchor.end() + dx) - anchor.start);
             song.update (moved);
@@ -907,6 +1381,7 @@ void SongView::applyDrag (int mx, int my)
             song.update (moved);
             break;
         }
+        case Part::Toggle:
         case Part::None: break;
     }
 }
@@ -932,8 +1407,12 @@ void SongView::mouseDrag (const juce::MouseEvent& e)
         {
             std::vector<SongItem> copies;
             std::vector<int> ids;
+            std::map<int, int> freshStack;   // a copied stack is a new stack
             for (const auto& o : drag.orig)
-                if (const auto id = song.duplicate (o.id, o.start, o.track); id != 0)
+                if (const auto id = song.duplicate (o.id, o.start, o.track,
+                                                     o.stack != 0 && ! drag.member
+                                                         ? (freshStack.try_emplace (o.stack, song.newStackId()).first->second) : -1);
+                    id != 0)
                 {
                     if (const auto* made = song.find (id))
                         copies.push_back (*made);
@@ -957,7 +1436,12 @@ void SongView::mouseUp (const juce::MouseEvent& e)
         song.endGesture();
     if (! drag.moved && drag.part == Part::Body && ! drag.addedToSelection && ! e.mods.isPopupMenu()
         && ! e.mods.isShiftDown() && ! e.mods.isCommandDown())
-        select (drag.anchor, false);   // a plain click inside a group picks just that item
+    {
+        if (const auto* first = song.find (drag.anchor); drag.block && first != nullptr)
+            selectGroup (song.stackMembers (first->stack), false);
+        else
+            select (drag.anchor, false);   // a plain click inside a group picks just that item
+    }
     drag = {};
     repaint();
 }
@@ -983,6 +1467,7 @@ void SongView::mouseMove (const juce::MouseEvent& e)
     {
         case Part::EdgeLeft:
         case Part::EdgeRight: setMouseCursor (juce::MouseCursor::LeftRightResizeCursor); break;
+        case Part::Toggle:
         case Part::FadeIn:
         case Part::FadeOut:   setMouseCursor (juce::MouseCursor::PointingHandCursor); break;
         default:              setMouseCursor (juce::MouseCursor::NormalCursor); break;
@@ -991,7 +1476,15 @@ void SongView::mouseMove (const juce::MouseEvent& e)
 
 void SongView::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (const auto hit = hitTest (e.getPosition()); hit.id != 0 && onEditItem)
+    const auto hit = hitTest (e.getPosition());
+    if (hit.id == 0 || hit.part == Part::Toggle)
+        return;
+    if (hit.block)
+    {
+        if (const auto* first = song.find (hit.id))
+            toggleStack (first->stack);   // a stack opens into its members; edit one of those
+    }
+    else if (onEditItem)
         onEditItem (hit.id);
 }
 
@@ -1002,7 +1495,7 @@ void SongView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheel
         setZoom (pps * std::exp ((double) (w.deltaY != 0.0f ? w.deltaY : w.deltaX) * 1.2), (double) e.x);
         return;
     }
-    const bool canScrollV = numTracks() * laneHeight > laneArea.getHeight();
+    const bool canScrollV = contentHeight() > laneArea.getHeight();
     auto dx = w.deltaX, dy = w.deltaY;
     if (e.mods.isShiftDown() && dx == 0.0f)
     {
@@ -1018,7 +1511,7 @@ void SongView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheel
         scrollTo (viewStart - (int64_t) ((double) dx * 600.0 / pps));
     if (dy != 0.0f && canScrollV)
     {
-        scrollY = std::clamp (scrollY - (int) (dy * 400.0f), 0, std::max (0, numTracks() * laneHeight - laneArea.getHeight()));
+        scrollY = std::clamp (scrollY - (int) (dy * 400.0f), 0, std::max (0, contentHeight() - laneArea.getHeight()));
         updateScrollBars();
         repaint();
     }
@@ -1035,13 +1528,25 @@ void SongView::splitAtPlayhead()
 {
     const auto at = shownPosition;
     std::vector<int> ids;
+    std::map<int, int> freshStack;   // the right halves of a whole stack are a new stack
     song.beginGesture();
-    for (const auto id : selected)
+    for (const auto id : std::vector<int> (selected))
         if (const auto* item = song.find (id); item != nullptr && at > item->start && at < item->end())
         {
+            const auto stack = item->stack;
+            const auto members = song.stackMembers (stack);
+            const bool whole = stack != 0 && std::all_of (members.begin(), members.end(), [this] (int m) { return isSelected (m); });
             ids.push_back (id);
             if (const auto right = song.split (id, at); right != 0)
+            {
                 ids.push_back (right);
+                if (whole)
+                {
+                    auto half = *song.find (right);
+                    half.stack = freshStack.try_emplace (stack, song.newStackId()).first->second;
+                    song.update (half);
+                }
+            }
         }
     song.endGesture();
     if (! ids.empty())
@@ -1051,11 +1556,26 @@ void SongView::splitAtPlayhead()
 void SongView::duplicateSelection()
 {
     std::vector<int> ids;
+    std::set<int> doneStacks;
     song.beginGesture();
     for (const auto id : std::vector<int> (selected))
         if (const auto* item = song.find (id))
-            if (const auto made = song.duplicate (id, item->end(), -1); made != 0)
+        {
+            const auto members = song.stackMembers (item->stack);
+            if (item->stack != 0 && std::all_of (members.begin(), members.end(), [this] (int m) { return isSelected (m); }))
+            {
+                // a whole stack: one copy of it, after its end
+                if (! doneStacks.insert (item->stack).second)
+                    continue;
+                int64_t blockEnd = item->end();
+                for (const auto m : members)
+                    blockEnd = std::max (blockEnd, song.find (m)->end());
+                const auto made = song.duplicateStack (item->stack, blockEnd);
+                ids.insert (ids.end(), made.begin(), made.end());
+            }
+            else if (const auto made = song.duplicate (id, item->end(), -1); made != 0)
                 ids.push_back (made);
+        }
     song.endGesture();
     if (! ids.empty())
         setSelection (ids);
@@ -1097,11 +1617,14 @@ void SongView::paste (int lane, int64_t at)
     const auto laneDelta = std::clamp (target - earliest.track, -minTrack, numTracks() - 1 - maxTrack);
     const auto delta = std::max<int64_t> (0, at) - earliest.start;
     std::vector<int> ids;
+    std::map<int, int> freshStack;   // pasted stacks are new stacks
     song.beginGesture();
     for (auto c : clipboard)
     {
         c.start = std::max<int64_t> (0, c.start + delta);
         c.track += laneDelta;
+        if (c.stack != 0)
+            c.stack = freshStack.try_emplace (c.stack, song.newStackId()).first->second;
         if (const auto id = song.insert (c); id != 0)
             ids.push_back (id);
     }
@@ -1153,7 +1676,7 @@ void SongView::toggleSelected (bool toggleReverse)
     song.endGesture();
 }
 
-void SongView::showItemMenu (int id)
+void SongView::showItemMenu (int id, bool block)
 {
     const auto* item = song.find (id);
     if (item == nullptr)
@@ -1165,7 +1688,10 @@ void SongView::showItemMenu (int id)
     m.addItem (2, "Duplicate");
     m.addItem (3, item->muted ? "Unmute" : "Mute");
     m.addItem (4, "Reverse", true, item->reverse);
-    m.addItem (5, "Edit...", ! many);
+    if (block)
+        m.addItem (5, isStackExpanded (item->stack) ? "Collapse stack" : "Expand stack");
+    else
+        m.addItem (5, "Edit...", ! many);
     m.addSeparator();
     m.addItem (7, "Copy");
     m.addItem (8, "Cut");
@@ -1173,7 +1699,8 @@ void SongView::showItemMenu (int id)
     m.addSeparator();
     m.addItem (6, many ? "Delete " + juce::String (selected.size()) + " items" : juce::String ("Delete"));
     juce::Component::SafePointer<SongView> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options(), [safe, id] (int result)
+    const auto stack = item->stack;
+    m.showMenuAsync (juce::PopupMenu::Options(), [safe, id, block, stack] (int result)
     {
         auto* self = safe.getComponent();
         if (self == nullptr || result == 0)
@@ -1184,7 +1711,12 @@ void SongView::showItemMenu (int id)
             case 2: self->duplicateSelection(); break;
             case 3: self->toggleSelected (false); break;
             case 4: self->toggleSelected (true); break;
-            case 5: if (self->onEditItem) self->onEditItem (id); break;
+            case 5:
+                if (block)
+                    self->toggleStack (stack);
+                else if (self->onEditItem)
+                    self->onEditItem (id);
+                break;
             case 6: self->deleteSelection(); break;
             case 7: self->copySelection(); break;
             case 8: self->cutSelection(); break;
@@ -1248,9 +1780,24 @@ bool SongView::computeGhosts (juce::Point<int> p, const juce::var& description)
             ghosts.push_back ({ at.track, at.start, len, label (at.track) });
     }
     else if (const auto longest = song.sceneLength (scene); longest > 0)
+    {
+        int loops = 0;
         for (int t = 0; t < numTracks(); ++t)
             if (song.clipLength (t, scene) > 0)
-                ghosts.push_back ({ t, at.start, longest, label (t) });
+                ++loops;
+        if (lane >= 0)
+        {
+            // a scene dropped on a lane: all its loops as one stack on that lane
+            auto name = project.sceneNames[(size_t) scene];
+            if (name.isEmpty())
+                name = "Scene " + juce::String (scene + 1);
+            ghosts.push_back ({ at.track, at.start, longest, name + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (loops) + (loops == 1 ? " loop" : " loops"), true });
+        }
+        else
+            for (int t = 0; t < numTracks(); ++t)
+                if (song.clipLength (t, scene) > 0)
+                    ghosts.push_back ({ t, at.start, longest, label (t) });
+    }
     return ! ghosts.empty();
 }
 
@@ -1302,6 +1849,13 @@ bool SongView::loopDrop (const juce::var& what, juce::Point<int> screenPos)
         {
             if (const auto id = song.addClip (track, scene, drop.front().track, drop.front().start); id != 0)
                 ids.push_back (id);
+        }
+        else if (drop.front().stack)
+        {
+            bool missed = false;
+            ids = song.addSceneStack (scene, drop.front().track, drop.front().start, &missed);
+            if (missed && onMessage)
+                onMessage ("Some replay plug-ins could not be printed: those loops came in dry");
         }
         else
             ids = song.addScene (scene, drop.front().start);

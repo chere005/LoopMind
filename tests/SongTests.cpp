@@ -523,6 +523,63 @@ public:
             folder.deleteRecursively();
         }
 
+        beginTest ("a whole stack moves, copies and deletes as one undo step; a copy is a new stack");
+        {
+            Rig r;
+            putClip (r, 0, 0, 12000, 0.5f);
+            putClip (r, 1, 0, 12000, 0.2f);
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            const auto ids = song.addSceneStack (0, 2, 4000);
+            expectEquals ((int) ids.size(), 2);
+            const auto stack = song.find (ids[0])->stack;
+            expectEquals ((int) song.stackMembers (stack).size(), 2);
+            expect (song.stackMembers (0).empty());
+
+            // a drag moving every member: one undo step
+            const auto before = (int) song.items().size();
+            song.beginGesture();
+            for (const auto id : ids)
+            {
+                auto moved = *song.find (id);
+                moved.start += 3000;
+                moved.track = 1;
+                song.update (moved);
+                moved.start += 500;
+                song.update (moved);
+            }
+            song.endGesture();
+            expectEquals (song.find (ids[1])->start, (int64_t) 7500);
+            expectEquals (song.find (ids[0])->track, 1);
+            expect (song.undo());
+            expectEquals (song.find (ids[1])->start, (int64_t) 4000);
+            expectEquals (song.find (ids[0])->track, 2);
+            expectEquals ((int) song.items().size(), before);
+
+            // copies: a fresh stack, same shape, one undo step
+            const auto copies = song.duplicateStack (stack, 20000);
+            expectEquals ((int) copies.size(), 2);
+            expectEquals ((int) song.items().size(), before + 2);
+            const auto fresh = song.find (copies[0])->stack;
+            expect (fresh != 0 && fresh != stack);
+            expectEquals (song.find (copies[1])->stack, fresh);
+            expectEquals (song.find (copies[0])->start, (int64_t) 20000);
+            expectEquals ((int) song.stackMembers (stack).size(), 2);
+            expectEquals ((int) song.stackMembers (fresh).size(), 2);
+            expect (song.undo());
+            expectEquals ((int) song.items().size(), before);
+            expect (song.stackMembers (fresh).empty());
+
+            // deleting every member in one gesture: one undo brings the stack back
+            song.beginGesture();
+            for (const auto id : ids)
+                song.remove (id);
+            song.endGesture();
+            expect (song.items().empty());
+            expect (song.undo());
+            expectEquals ((int) song.stackMembers (stack).size(), 2);
+        }
+
         beginTest ("the model reports loop and scene lengths and its beat for the view");
         {
             Rig r;

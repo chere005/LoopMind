@@ -61,6 +61,11 @@ PanKnobLookAndFeel& panKnobLookAndFeel()
 }
 }
 
+juce::LookAndFeel& sharedPanKnobLookAndFeel()
+{
+    return panKnobLookAndFeel();
+}
+
 TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     : engine (e), project (info), track (trackIndex)
 {
