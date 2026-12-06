@@ -68,8 +68,20 @@ SettingsPanel::SettingsPanel (juce::AudioDeviceManager& dm, Engine& e, MidiInput
         if (onMuteTimingChanged) onMuteTimingChanged (timing);
     };
 
+    sceneSwitch.addItem ("At the end of the loop", 1);
+    sceneSwitch.addItem ("Immediately", 2);
+    sceneSwitch.setSelectedId ((int) engine.sceneSwitch() + 1, juce::dontSendNotification);
+    sceneSwitch.setTooltip ("When launching another scene takes over: after the playing scene finishes its loop, or at once on the press");
+    sceneSwitch.onChange = [this]
+    {
+        const auto value = (SceneSwitch) juce::jlimit (0, 1, sceneSwitch.getSelectedId() - 1);
+        engine.setSceneSwitch (value);
+        if (onSceneSwitchChanged) onSceneSwitchChanged (value);
+    };
+
     for (juce::Component* c : std::initializer_list<juce::Component*> { &calibrationLabel, &calibration, &feedbackLabel, &feedback,
-                                                                       &maxClipLabel, &maxClip, &muteTimingLabel, &muteTiming })
+                                                                       &maxClipLabel, &maxClip, &muteTimingLabel, &muteTiming,
+                                                                       &sceneSwitchLabel, &sceneSwitch })
         addAndMakeVisible (c);
 
     timerCallback();
@@ -242,7 +254,7 @@ void SettingsPanel::resized()
     profileStatus.setBounds (actionRow);
     r.removeFromTop (6);
 
-    auto bottom = r.removeFromBottom (252);
+    auto bottom = r.removeFromBottom (282);
     selector.setBounds (r);
     auto row = [&bottom] (juce::Label& l, juce::Component& c)
     {
@@ -254,6 +266,7 @@ void SettingsPanel::resized()
     row (feedbackLabel, feedback);
     row (maxClipLabel, maxClip);
     row (muteTimingLabel, muteTiming);
+    row (sceneSwitchLabel, sceneSwitch);
     auto rest = bottom.reduced (0, 4);
     auto midi = rest.removeFromLeft (rest.getWidth() / 2);
     midiStatus.setBounds (midi.removeFromTop (24));

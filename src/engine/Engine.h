@@ -598,6 +598,8 @@ public:
     /** When a press's mute / unmute lands (settings). Any thread. */
     MuteTiming muteTiming() const noexcept { return (MuteTiming) muteTimingState.load (std::memory_order_relaxed); }
     void setMuteTiming (MuteTiming value) noexcept { muteTimingState.store ((uint8_t) value, std::memory_order_relaxed); }
+    SceneSwitch sceneSwitch() const noexcept { return (SceneSwitch) sceneSwitchState.load (std::memory_order_relaxed); }
+    void setSceneSwitch (SceneSwitch value) noexcept { sceneSwitchState.store ((uint8_t) value, std::memory_order_relaxed); }
     /** A track's mute (TrackParams::mute: the mixer's M, the track header, a press) fades the
         track's loops over this long; the loops keep running in phase. */
     static constexpr double kMuteFadeSeconds = 0.010;
@@ -1014,6 +1016,7 @@ private:
 
     std::atomic<uint8_t> pressModeState { (uint8_t) PressMode::Mute };
     std::atomic<uint8_t> muteTimingState { (uint8_t) MuteTiming::Instant };
+    std::atomic<uint8_t> sceneSwitchState { (uint8_t) SceneSwitch::LoopEnd };
     std::array<int64_t, kMaxTracks> muteAt = [] { std::array<int64_t, kMaxTracks> a {}; a.fill (-1); return a; }();   // transport position of a pending press mute, or -1
     std::array<bool, kMaxTracks> muteTo {};          // what it sets TrackParams::mute to
     std::array<Ramp, kMaxTracks> muteGain = [] { std::array<Ramp, kMaxTracks> a {}; for (auto& r : a) r.current = 1.0f; return a; }();   // 1 = audible, 0 = muted (linear, kMuteFadeSeconds)

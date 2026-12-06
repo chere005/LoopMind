@@ -3,6 +3,7 @@
 
 #include "TestRig.h"
 #include "midi/FbvShortboard.h"
+#include "model/AppSettings.h"
 
 #include <cmath>
 
@@ -632,6 +633,58 @@ public:
         expect (r.state (1, 0) == ClipState::Stopped);
         expect (! r.engine->transport().running.load());
         expectEquals (r.callbackAllocations, 0LL);
+
+        for (const auto immediate : { false, true })
+        {
+            beginTest (immediate ? "Free mode, scene switch Immediately: another scene takes over on the press"
+                                 : "Free mode, scene switch At the end of the loop: the playing scene finishes its loop first");
+            Rig f;
+            for (int t = 0; t < kMaxTracks; ++t)
+                f.engine->trackParams (t).monitor.store (false);
+            f.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Free);
+            f.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            f.engine->setSceneSwitch (immediate ? SceneSwitch::Immediate : SceneSwitch::LoopEnd);
+            const int64_t loop = 48000;
+            std::vector<float> ones ((size_t) loop, 1.0f), twos2 ((size_t) loop, 2.0f);
+            const float* p1[1] = { ones.data() };
+            const float* pt[1] = { twos2.data() };
+            expect (f.engine->installClip (0, 0, p1, 1, loop));
+            expect (f.engine->installClip (0, 1, pt, 1, loop));
+            f.run (1024);
+            f.post (Command::Type::LaunchScene, 0, 0);
+            f.run (20000);
+            expect (f.state (0, 0) == ClipState::Playing);
+            f.post (Command::Type::LaunchScene, 0, 1);
+            f.run (256);
+            if (immediate)
+            {
+                expect (f.state (0, 1) == ClipState::Playing);
+                expect (f.state (0, 0) == ClipState::Stopped);
+            }
+            else
+            {
+                expect (f.state (0, 0) == ClipState::Playing);
+                expect (f.slot (0, 1).getPending() == Pending::Play);
+                f.run ((int) loop);
+                expect (f.state (0, 1) == ClipState::Playing);
+                expect (f.state (0, 0) == ClipState::Stopped);
+            }
+            expectEquals (f.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the scene switch setting round-trips through the app settings (default: end of the loop)");
+        {
+            AppSettings defaults;
+            expect (defaults.sceneSwitch == SceneSwitch::LoopEnd);
+            AppSettings saved;
+            saved.sceneSwitch = SceneSwitch::Immediate;
+            const auto file = juce::File::createTempFile (".json");
+            expect (saved.save (file));
+            AppSettings loaded;
+            expect (loaded.load (file));
+            file.deleteFile();
+            expect (loaded.sceneSwitch == SceneSwitch::Immediate);
+        }
     }
 };
 
