@@ -289,6 +289,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/SongTests.cpp
         tests/SongTrackTests.cpp
         tests/SongTrackModelTests.cpp
+        tests/SongCaptureTests.cpp
         tests/StemTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests plugins/stack/src)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
@@ -362,6 +363,8 @@ if(LOOPMIND_BUILD_TESTS)
         Song
         SongTracks
         SongTrackModel
+        SongCaptureEngine
+        SongCaptureModel
         StemSplit
         UpdateVersion
         UpdateFeed

@@ -933,6 +933,7 @@ void SongView::paintLanes (juce::Graphics& g)
 
     paintGhosts (g);
     paintRecording (g);
+    paintCaptureSpans (g);
 
     if (song.items().empty() && ghosts.empty() && ! engine.songRecordStatus().active)
     {
@@ -941,6 +942,37 @@ void SongView::paintLanes (juce::Graphics& g)
         drawFitted (g, n == 0 ? "No SONG tracks yet: add one with + Track, then record on it or drag loops here from the LOOPER"
                               : "Drag loops or scenes here from the LOOPER, or record on the selected track (Song mode)",
                     laneArea.reduced (20, 0).withTrimmedTop (n == 0 ? 0 : n * laneHeight / 2), juce::Justification::centred, 2);
+    }
+    g.restoreState();
+}
+
+void SongView::paintCaptureSpans (juce::Graphics& g)
+{
+    const auto status = engine.songRecordStatus();
+    if (! status.active)
+        return;
+    const auto& spans = engine.songRecordLoops();
+    if (spans.empty())
+        return;
+    const auto& peaks = engine.songRecordPeaks();
+    const auto bin = std::max (1, engine.songRecordPeakBinSamples());
+    const auto now = status.start + std::max<int64_t> (status.length, (int64_t) peaks.size() * bin);
+    g.saveState();
+    g.reduceClipRegion (laneArea);
+    for (const auto& span : spans)
+    {
+        int lane = -1;   // a scene's lane exists once an earlier take captured it
+        for (int i = 0; i < numTracks(); ++i)
+            if (project.songTracks[(size_t) i].captureScene == span.scene)
+                lane = i;
+        if (lane < 0)
+            continue;
+        const auto x0 = xOf (span.start), x1 = xOf (span.end >= 0 ? span.end : now);
+        const juce::Rectangle<float> r ((float) x0, (float) laneTopOf (lane) + 4.0f, (float) std::max (3.0, x1 - x0), (float) laneHeight - 8.0f);
+        g.setColour (Palette::recording.withAlpha (0.12f));
+        g.fillRoundedRectangle (r, 5.0f);
+        g.setColour (Palette::recording.withAlpha (0.8f));
+        g.drawRoundedRectangle (r.reduced (0.7f), 5.0f, 1.2f);
     }
     g.restoreState();
 }

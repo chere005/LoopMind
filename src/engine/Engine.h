@@ -413,6 +413,9 @@ public:
     SongRecordStatus songRecordStatus() const noexcept;
     /** Peaks of the take so far, one per songRecordPeakBinSamples() samples, for drawing the growing
         take. Valid after serviceSongRecorder(). Message thread. */
+    /** The LOOPER loops heard so far in the running take (open spans end at -1). Valid after
+        serviceSongRecorder(). Message thread. */
+    const std::vector<SongLoopSpan>& songRecordLoops() const noexcept { return songRecMsg.loops; }
     const std::vector<float>& songRecordPeaks() const noexcept { return songRecMsg.peaks; }
     int songRecordPeakBinSamples() const noexcept             { return songRecMsg.binSamples; }
     int songRecordChunkSamples() const noexcept               { return songRecMsg.chunkSamples; }
@@ -865,6 +868,9 @@ private:
     void renderSongTrack (int st, int offset, int numSamples) noexcept;
     void songRecordChunk (int st, const float* x0, const float* x1, int n) noexcept;
     void endSongRecord (SongRecordEnd) noexcept;
+    void songCaptureScan (int64_t songSample) noexcept;
+    int64_t loopReadIndex (const Slot&, int64_t p) const noexcept;
+    void songDrainLoopEvents();
     void startSongRecordNow (int st) noexcept;
     void resetSongRecorder();
     void renderReplayFx (int track, int scene, const FxAutomation*, float* left, float* right, int numSamples) noexcept;
@@ -1259,6 +1265,15 @@ private:
         float binPeak = 0.0f;
     };
     SongRecAudio songRec;
+    // loops that play while a take runs (audio thread: the audible flags; message thread: the spans)
+    static constexpr int kSongLoopEvents = 1024;
+    SpscFifo<SongLoopEvent, kSongLoopEvents> songLoopEvents;   // audio -> message
+    struct SongCaptureAudio
+    {
+        bool active = false, dropped = false;
+        std::array<std::array<bool, kMaxScenes>, kMaxTracks> on {};
+    };
+    SongCaptureAudio songCap;
     // message thread
     struct SongRecMessageSide
     {
@@ -1273,6 +1288,7 @@ private:
         std::vector<float> peaks;
         int64_t liveHave = 0;
         std::vector<SongRecording> finished;                // oldest first
+        std::vector<SongLoopSpan> loops;                    // spans of the running take (open ones end at -1)
     };
     SongRecMessageSide songRecMsg;
     void songRecTopUp();

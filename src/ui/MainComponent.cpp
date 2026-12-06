@@ -1446,6 +1446,62 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         resized();
         return createComponentSnapshot (getLocalBounds());
     }
+    if (which == "song-capture")
+    {
+        // a take running with two LOOPER loops launched during it: their boxes grow on the scene's lane
+        ProjectIO::installTrackChains (engine, project);
+        while (song.numTracks() > 0)
+            song.removeTrack (0);
+        song.addTrack ("Guitar");
+        song.addTrack ("Verse");
+        project.songTracks[1].captureScene = 0;
+        song.selectTrack (0);
+        const int64_t loop = 96000;
+        std::vector<float> data ((size_t) loop, 0.1f);
+        const float* ptrs[] { data.data() };
+        engine.installClip (0, 0, ptrs, 1, loop);
+        engine.installClip (1, 0, ptrs, 1, loop / 2);
+        engine.service();
+        const auto post = [this] (Command::Type type, int track, int scene, int64_t i64 = 0, double value = 0.0)
+        {
+            Command c;
+            c.type = type;
+            c.track = track;
+            c.scene = scene;
+            c.i64 = i64;
+            c.value = value;
+            engine.post (c);
+        };
+        post (Command::Type::SetMode, 0, 0, (int) LoopMode::Free);
+        post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        engine.song().locate (song.barSamples());
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        engine.startSongRecord (0);
+        const auto run = [this] (int samples)
+        {
+            for (int done = 0; done < samples; done += 512)
+            {
+                engine.process (nullptr, 0, nullptr, 0, 512);
+                engine.service();
+            }
+        };
+        run (48000);
+        post (Command::Type::Launch, 0, 0);
+        run (48000);
+        post (Command::Type::Launch, 1, 0);
+        run (96000);
+        post (Command::Type::StopTrack, 1, 0);
+        run (24000);
+        PaneLayout layout;
+        layout.visible.fill (false);
+        layout.visible[(size_t) Pane::Song] = true;
+        setPanes (layout);
+        setAppMode (true, false);
+        timerCallback();
+        resized();
+        return createComponentSnapshot (getLocalBounds());
+    }
     if (which.startsWith ("panes") || which == "song-demo" || which == "stem-demo" || which == "stem-edit")
     {
         // --panel panes-looper-pedalboard-keys[-row|-stack][-fullfooter|-compactfooter][-message]: the views on

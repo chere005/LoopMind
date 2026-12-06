@@ -4256,6 +4256,10 @@ void Engine::resetSongRecorder()
     while (songRecFree.pop (chunk)) {}
     SongRecMsg msg;
     while (songRecMsgs.pop (msg)) {}
+    SongLoopEvent loopEvent;
+    while (songLoopEvents.pop (loopEvent)) {}
+    m.loops.clear();
+    songCap = {};
     if (m.active || songRecRequested.load())
     {
         SongRecording r;
@@ -4381,6 +4385,7 @@ void Engine::serviceSongRecorder()
                 m.data[1].clear();
                 m.peaks.clear();
                 m.liveHave = 0;
+                m.loops.clear();
                 break;
             case SongRecMsg::Type::Chunk:
                 if (msg.chunk != nullptr)
@@ -4398,11 +4403,28 @@ void Engine::serviceSongRecorder()
             case SongRecMsg::Type::Ended:
             {
                 if (m.active)
+                {
                     songRecDrainLiveBins();
+                    songDrainLoopEvents();
+                }
                 SongRecording r;
                 r.songTrack = m.active ? m.track : m.requestedTrack;
                 r.start = m.active ? m.start : 0;
                 r.end = msg.end;
+                if (m.active)
+                {
+                    r.endSample = msg.endSample;
+                    r.loopsDropped = msg.loopsDropped;
+                    for (auto span : m.loops)
+                    {
+                        if (span.end < 0 || span.end > r.endSample)
+                            span.end = r.endSample;   // still playing at the end: closed there
+                        span.start = std::max (span.start, r.start);
+                        if (span.end > span.start)
+                            r.loops.push_back (span);
+                    }
+                }
+                m.loops.clear();
                 if (m.active && ! m.data[0].empty())
                 {
                     auto take = std::make_shared<SongTake>();
@@ -4430,9 +4452,34 @@ void Engine::serviceSongRecorder()
         }
     }
     if (m.active)
+    {
         songRecDrainLiveBins();
+        songDrainLoopEvents();
+    }
     if (songRecRequested.load() || m.active)
         songRecTopUp();
+}
+
+void Engine::songDrainLoopEvents()
+{
+    // Only while a take is known to run: events of the next take wait until its Started message
+    // has been handled.
+    auto& loops = songRecMsg.loops;
+    SongLoopEvent e;
+    while (songLoopEvents.pop (e))
+    {
+        if (e.start)
+        {
+            loops.push_back ({ e.track, e.scene, e.at, -1, e.readPos });
+            continue;
+        }
+        for (auto it = loops.rbegin(); it != loops.rend(); ++it)
+            if (it->track == e.track && it->scene == e.scene && it->end < 0)
+            {
+                it->end = e.at;
+                break;
+            }
+    }
 }
 
 bool Engine::pollSongRecording (SongRecording& out)
@@ -4510,10 +4557,66 @@ void Engine::endSongRecord (SongRecordEnd reason) noexcept
     m.type = SongRecMsg::Type::Ended;
     m.end = reason;
     m.length = songRec.written;
+    m.endSample = started ? songRec.start + songRec.written : 0;
+    m.loopsDropped = songCap.dropped;
+    songCap.active = false;
     songRecMsgs.push (m);
     songRecLengthStatus.store (songRec.written);
     songRecActive.store (false);
     songRec = {};
+}
+
+int64_t Engine::loopReadIndex (const Slot& c, int64_t p) const noexcept
+{
+    if (c.length <= 0)
+        return 0;
+    if (c.exactLen > 0.0 && c.fractional())
+    {
+        LoopCursor cur;
+        initCursor (c, p, cur);
+        return cursorIndex (c, cur, p);
+    }
+    auto i = (p - c.anchor) % c.length;
+    return i < 0 ? i + c.length : i;
+}
+
+/** Called once per chunk, after the strips, with the song sample at the chunk start: while a take
+    runs, a LOOPER loop that becomes audible (or stops being) is queued as an event at that sample.
+    Launches, stops and scene switches take effect at chunk starts (process() splits blocks at every
+    scheduled action), so the sample is exact. No allocation: a fixed FIFO; overflow only sets a flag. */
+void Engine::songCaptureScan (int64_t songSample) noexcept
+{
+    auto& cap = songCap;
+    if (songRec.state != SongRecAudio::State::Recording)
+    {
+        cap.active = false;
+        return;
+    }
+    if (! cap.active)
+    {
+        cap.active = true;
+        cap.dropped = false;
+        cap.on = {};   // loops already playing count as starting at the punch-in
+    }
+    for (int t = 0; t < numTracks; ++t)
+        for (int s = 0; s < numScenes; ++s)
+        {
+            const auto& c = slots[(size_t) t][(size_t) s];
+            const bool audible = running && ! stopping && c.length > 0
+                                  && (c.state == ClipState::Playing || c.state == ClipState::Overdubbing);
+            auto& was = cap.on[(size_t) t][(size_t) s];
+            if (audible == was)
+                continue;
+            was = audible;
+            SongLoopEvent e;
+            e.at = songSample;
+            e.readPos = audible ? loopReadIndex (c, pos) : 0;
+            e.track = (int16_t) t;
+            e.scene = (int16_t) s;
+            e.start = audible;
+            if (! songLoopEvents.push (e))
+                cap.dropped = true;
+        }
 }
 
 void Engine::songRecordChunk (int st, const float* x0, const float* x1, int n) noexcept
@@ -5034,6 +5137,7 @@ void Engine::render (int offset, int numSamples) noexcept
             if (songRec.state != SongRecAudio::State::Idle && songRec.track >= songCount)
                 endSongRecord (SongRecordEnd::Cancelled);   // its strip went away
             songPlayer.setHoldOpen (songRec.state != SongRecAudio::State::Idle);
+            songCaptureScan (songPlayer.audioPosition());
         }
         songPlayer.advance (n);
         renderBuses (off, n);

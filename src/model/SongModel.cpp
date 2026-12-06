@@ -482,7 +482,8 @@ void SongModel::restore (Snapshot&& s)
 {
     bool structure = s.tracks.size() != info.songTracks.size();
     for (size_t i = 0; i < s.tracks.size() && ! structure; ++i)
-        structure = s.tracks[i].name != info.songTracks[i].name || s.tracks[i].colour != info.songTracks[i].colour;
+        structure = s.tracks[i].name != info.songTracks[i].name || s.tracks[i].colour != info.songTracks[i].colour
+                    || s.tracks[i].captureScene != info.songTracks[i].captureScene;
     info.songItems = std::move (s.items);
     if (structure)
     {
@@ -553,6 +554,17 @@ int SongModel::addTrack (const juce::String& name)
     if (numTracks() >= kMaxSongTracks)
         return -1;
     remember();
+    const auto index = appendTrack (name);
+    selected = index;
+    installTracks();
+    changed();
+    return index;
+}
+
+int SongModel::appendTrack (const juce::String& name)
+{
+    if (numTracks() >= kMaxSongTracks)
+        return -1;
     captureTracks();
     const auto index = numTracks();
     auto track = ProjectIO::makeSongTrack (index, name.isNotEmpty() ? name : "Song " + juce::String (index + 1));
@@ -563,9 +575,6 @@ int SongModel::addTrack (const juce::String& name)
     track.settings.pan = 0.0f;
     track.settings.monitor = true;
     info.songTracks.push_back (std::move (track));
-    selected = index;
-    installTracks();
-    changed();
     return index;
 }
 
@@ -617,16 +626,35 @@ void SongModel::serviceRecording()
         const bool discard = discardTrack >= 0 && discardTrack == rec.songTrack;
         if (discard)
             discardTrack = -1;
-        if (rec.take != nullptr && rec.take->length() > 0 && ! discard && rec.songTrack >= 0 && rec.songTrack < numTracks())
+        const bool haveTake = rec.take != nullptr && rec.take->length() > 0 && ! discard
+                              && rec.songTrack >= 0 && rec.songTrack < numTracks();
+        const bool haveLoops = ! rec.loops.empty() && ! discard;
+        if (haveTake || haveLoops)
         {
-            SongItem item;
-            item.track = rec.songTrack;
-            item.start = rec.start;
-            item.length = rec.take->length();
-            item.take = rec.take;
-            if (const auto id = insert (item); id != 0)
-                lastTake = { rec.songTrack, id, undoStack.size() };
+            // the audio take and every stack captured with it are one undo step
+            beginGesture();
+            int firstId = 0;
+            if (haveTake)
+            {
+                SongItem item;
+                item.track = rec.songTrack;
+                item.start = rec.start;
+                item.length = rec.take->length();
+                item.take = rec.take;
+                firstId = insert (item);
+            }
+            if (haveLoops)
+            {
+                const auto captured = captureLoops (rec);
+                if (firstId == 0)
+                    firstId = captured;
+            }
+            endGesture();
+            if (firstId != 0)
+                lastTake = { haveTake ? rec.songTrack : (find (firstId) != nullptr ? find (firstId)->track : -1), firstId, undoStack.size() };
         }
+        if (rec.loopsDropped && onMessage && ! discard)
+            onMessage ("Some loop starts and stops were missed while recording");
         if (! onMessage || discard)
             continue;
         switch (rec.end)
@@ -648,6 +676,117 @@ void SongModel::serviceRecording()
                 break;
         }
     }
+}
+
+int SongModel::captureLoops (const SongRecording& rec)
+{
+    std::map<int, std::vector<SongLoopSpan>> byScene;
+    for (const auto& span : rec.loops)
+        if (span.track >= 0 && span.track < kMaxTracks && span.scene >= 0 && span.scene < kMaxScenes)
+            byScene[span.scene].push_back (span);
+
+    struct Printed { Print print; int64_t length = 0; bool ok = false; };
+    std::map<std::pair<int, int>, Printed> prints;   // each loop is printed once per take, its spans share it
+    const auto printed = [this, &prints] (int track, int scene, bool& missed) -> const Printed&
+    {
+        auto [it, fresh] = prints.try_emplace ({ track, scene });
+        if (fresh)
+        {
+            ClipSnapshot snap;
+            if (engine.readClip (track, scene, snap) && snap.length > 0 && snap.audio != nullptr)
+            {
+                it->second.print = printLoop (track, scene, snap, missed);   // the clip as it is now (its final content)
+                it->second.length = snap.length;
+                it->second.ok = true;
+            }
+        }
+        return it->second;
+    };
+
+    int firstId = 0, scenesCaptured = 0;
+    bool missed = false, noRoom = false;
+    for (auto& [scene, spans] : byScene)
+    {
+        std::stable_sort (spans.begin(), spans.end(), [] (const SongLoopSpan& a, const SongLoopSpan& b)
+        {
+            return a.start != b.start ? a.start < b.start : a.track < b.track;
+        });
+
+        // the scene's own SONG track: the one that captured it before, else a new one named after it
+        int st = -1;
+        for (int i = 0; i < numTracks(); ++i)
+            if (info.songTracks[(size_t) i].captureScene == scene)
+            {
+                st = i;
+                break;
+            }
+        const bool freshTrack = st < 0;
+        if (freshTrack)
+        {
+            const auto& named = info.sceneNames[(size_t) scene];
+            st = appendTrack (named.isNotEmpty() ? named : "Scene " + juce::String (scene + 1));
+            if (st < 0)
+            {
+                noRoom = true;
+                continue;
+            }
+            info.songTracks[(size_t) st].captureScene = scene;
+        }
+
+        std::vector<SongItem> made;
+        int stack = 0;
+        int64_t activeEnd = -1;
+        for (const auto& span : spans)
+        {
+            if (stack == 0 || span.start > activeEnd)   // all its loops had stopped: a new activation
+            {
+                stack = nextId();
+                activeEnd = span.end;
+            }
+            activeEnd = std::max (activeEnd, span.end);
+            const auto& p = printed (span.track, scene, missed);
+            if (! p.ok)
+                continue;
+            const auto& params = engine.trackParams (span.track);
+            SongItem item;
+            item.track = st;
+            item.start = span.start;
+            item.length = span.end - span.start;
+            item.offset = span.readPos % p.length;
+            item.sourceScene = scene;
+            item.sourceTrack = span.track;
+            item.stack = stack;
+            item.printed = true;
+            item.gain = p.print.gain;
+            item.pan = juce::jlimit (-1.0f, 1.0f, params.pan.load());
+            item.muted = params.mute.load();
+            item.take = p.print.take;
+            made.push_back (std::move (item));
+        }
+        if (freshTrack)
+            installTracks();
+        if (made.empty())
+            continue;
+        ++scenesCaptured;
+        for (auto& item : made)
+        {
+            item.id = nextId();
+            if (firstId == 0)
+                firstId = item.id;
+            info.songItems.push_back (std::move (item));
+        }
+    }
+    changed();
+    if (onMessage)
+    {
+        if (missed)
+            onMessage ("Some replay plug-ins could not be printed: those loops came in dry");
+        if (noRoom)
+            onMessage ("No free SONG track for a scene: its loops were not captured");
+        if (scenesCaptured > 0)
+            onMessage ("Captured " + juce::String (scenesCaptured) + (scenesCaptured == 1 ? " scene" : " scenes") + " into SONG");
+    }
+    return firstId;
 }
 
 bool SongModel::undoLastTake (int track)

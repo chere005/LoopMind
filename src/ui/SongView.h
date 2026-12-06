@@ -157,6 +157,8 @@ private:
     void paintPlayhead (juce::Graphics&);
     /** The take being recorded, growing in red on its lane (Engine::songRecordPeaks). */
     void paintRecording (juce::Graphics&);
+    /** While a take runs: the LOOPER loops heard so far, as outlined boxes growing to the playhead on their scene's lane. */
+    void paintCaptureSpans (juce::Graphics&);
     void repaintHeaders();
     void deleteTrack (int lane);
     void renameTrack (int lane);

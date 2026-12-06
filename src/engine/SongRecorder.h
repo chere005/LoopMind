@@ -37,6 +37,24 @@ inline const char* toString (SongRecordEnd e)
     return "?";
 }
 
+/** A LOOPER loop (track, scene) audible from `start` to `end` (song samples; -1 while still playing).
+    `readPos` is the loop's read position (a clip sample index) at `start`. */
+struct SongLoopSpan
+{
+    int track = 0, scene = 0;
+    int64_t start = 0, end = -1, readPos = 0;
+};
+
+/** Audio thread -> message thread, while a take runs: a loop became audible / stopped being audible
+    at song sample `at`. */
+struct SongLoopEvent
+{
+    int64_t at = 0;
+    int64_t readPos = 0;       // start edges: the loop read position at `at`
+    int16_t track = 0, scene = 0;
+    bool start = true;
+};
+
 /** A finished take: it belongs on `songTrack` at song position `start` (the punch-in sample).
     `take` is null when nothing was recorded (`end` says why). The take holds dry input with
     the song track's input trim applied, aligned for input / output latency (recording and
@@ -47,6 +65,11 @@ struct SongRecording
     int64_t start = 0;
     std::shared_ptr<SongTake> take;
     SongRecordEnd end = SongRecordEnd::Punched;
+    /** Every LOOPER loop that played during the take (docs/SONG-TRACKS.md, "Loops captured while
+        SONG records"), clamped to [start, endSample). Empty for a take that never started. */
+    std::vector<SongLoopSpan> loops;
+    int64_t endSample = 0;        // song sample where the take ended (start + its length)
+    bool loopsDropped = false;    // the event queue overflowed: some loop edges are missing
 };
 
 /** Progress of the take being recorded, any thread. */
@@ -83,5 +106,7 @@ struct SongRecMsg
     bool stereo = false;                          // Started
     SongRecordEnd end = SongRecordEnd::Punched;   // Ended
     int64_t length = 0;                           // Ended: samples in the take
+    int64_t endSample = 0;                        // Ended: song sample the take ended at (start + length)
+    bool loopsDropped = false;                    // Ended: the loop event queue overflowed
 };
 } // namespace lm

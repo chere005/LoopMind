@@ -37,6 +37,8 @@ struct SongTrackInfo
     int colour = 0;
     FxStackConfig fx;
     SongTrackSettings settings;
+    /** The scene whose loops this track captures while SONG records (-1: none; saved with the project). */
+    int captureScene = -1;
 };
 
 /** Names and other non-audio project data owned by the message thread. */

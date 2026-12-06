@@ -928,6 +928,8 @@ juce::var songTracksToVar (const Engine& engine, const ProjectInfo& info)
         auto* o = new juce::DynamicObject();
         o->setProperty ("name", track.name);
         o->setProperty ("colour", track.colour);
+        if (track.captureScene >= 0)
+            o->setProperty ("captureScene", track.captureScene);
         o->setProperty ("volume", s.volume);
         o->setProperty ("pan", s.pan);
         o->setProperty ("mute", s.mute);
@@ -969,6 +971,8 @@ static void loadSongTracks (ProjectInfo& info, const juce::var& song)
             const auto index = (int) info.songTracks.size();
             auto t = makeSongTrack (index, v.getProperty ("name", "Song " + juce::String (index + 1)).toString());
             t.colour = std::max (0, (int) v.getProperty ("colour", index));
+            if (const auto scene = (int) v.getProperty ("captureScene", -1); scene >= 0 && scene < kMaxScenes)
+                t.captureScene = scene;
             if (v.hasProperty ("fx"))
                 t.fx = toTrackChain (fxStackFromVar (v.getProperty ("fx", {}))).chain;
             auto& s = t.settings;
