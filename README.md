@@ -115,6 +115,8 @@ In Free mode every scene keeps its own loop length L. The transport bar shows it
 - Overdubs work as before. Launching another scene waits for the playing scene's next boundary.
 - Projects saved before this give each scene with clips the length of its shortest clip.
 - Right-click a scene header and choose **Duplicate scene** to copy its loops, names and scene effects into the next empty scene (one is added when none is left).
+- **Clear scene...** (same menu) clears every loop in the scene after a confirmation.
+- **Scene switch** (same menu, or Settings): **At the end of the loop** (default) lets the playing scene finish its loop before the launched one takes over; **Immediately** switches on the press. The choice is saved.
 
 ### Audio setup
 
@@ -205,7 +207,7 @@ restarts.
 | Control | Press | Hold (600 ms) |
 |---|---|---|
 | A, B, C, D in **TRACKS** (power-up) | Tracks 1–4 (or the page's four) of the scene: empty → record; recording → close loop and play; playing → mute; muted → unmute (in phase; press mode OVERDUB: playing → overdub, overdubbing → play); stopped → play, in sync on the launch quantisation. The pressed track becomes live. A switch past the last track adds it and records. | Undo that track's last layer; with one layer left, clear it |
-| A, B, C, D in **SCENES** | Launch scene 1–4 (or the page's four): it starts at the end of the playing scene's loop. An empty scene becomes the selected one, ready for its own first loop (switch back to TRACKS and record). | Nothing |
+| A, B, C, D in **SCENES** | Launch scene 1–4 (or the page's four): it starts at the end of the playing scene's loop (or at once with Scene switch: Immediately). An empty scene becomes the selected one, ready for its own first loop (switch back to TRACKS and record). | Nothing |
 | STOMP / MODULATION / DELAY / REVERB | Presets 1–4 of the preset page on the live track (page 1: Clean, Crunch, Lead, Ambient; your saved presets follow on the next pages). The playing one is lit; an empty slot does nothing (the screen says to use **Save preset**). The page is the one holding the live track's preset; the arrows under **PRESETS** in the Pedalboard view page. Each switch can be set to an effect instead (**LOOPER switches**). Other tracks keep playing | |
 | BANK ▲ / BANK ▼ | A–D page up / down by four: tracks 1–4 → 5–8 → 9–12 → 13–16, scenes 1–4 → 5–8 | BANK ▲: A–D TRACKS ↔ SCENES. BANK ▼: press mode MUTE ↔ OVERDUB |
 | FUNCTION 1 | Add a track: a new empty track becomes live (input monitoring, the remembered input, the live track's sound). Records nothing, the transport keeps going. At 16 tracks the status bar says so | Undo the last layer on the live track |

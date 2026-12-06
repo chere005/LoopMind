@@ -50,6 +50,7 @@ public:
     void removeLastTrack() { removeTrack.triggerClick(); }
     std::function<void (int)> onEditTrackFx;
     std::function<void (int)> onDuplicateTrack;
+    std::function<void (SceneSwitch)> onSceneSwitchChanged;   // the scene menu changed it (saved in the settings)
     std::function<void (int channel, bool stereo)> onTrackInputChosen;
 
 private:
@@ -74,6 +75,8 @@ private:
     void setGridSize (int tracks, int scenes);
     bool rowIsEmpty (int t) const;
     bool columnIsEmpty (int s) const;
+    /** Clear every loop of `scene` after a confirmation. */
+    void clearScene (int scene);
     /** Copy every loop of `scene` (and its scene effects, its name + " 2") into the next empty scene. */
     void duplicateScene (int scene);
 

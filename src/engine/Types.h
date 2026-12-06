@@ -64,6 +64,14 @@ enum class PressMode : uint8_t
     Overdub
 };
 
+/** When launching another scene takes over (Free mode): at the end of the playing scene's
+    loop (the default), or at once on the press. */
+enum class SceneSwitch : uint8_t
+{
+    LoopEnd,
+    Immediate
+};
+
 /** When a press's mute / unmute lands: at once, or on the next beat / bar of the grid. */
 enum class MuteTiming : uint8_t
 {

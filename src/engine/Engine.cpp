@@ -1905,9 +1905,15 @@ void Engine::requestPlay (int t, int s) noexcept
     if (mode == LoopMode::Free && activeScene != s && sceneLen[(size_t) activeScene] > 0
          && sceneRunning (activeScene, false) && ! sceneRunning (s, false))
     {
-        // switching scenes: the playing scene finishes its loop first
-        const auto b = sceneBoundaryAtOrBefore (activeScene, earliest);
-        at = b == earliest ? b : b + sceneLen[(size_t) activeScene];
+        // switching scenes: the playing scene finishes its loop first, or (SceneSwitch::
+        // Immediate) the new scene takes over on the press
+        if (sceneSwitch() == SceneSwitch::Immediate)
+            at = earliest;
+        else
+        {
+            const auto b = sceneBoundaryAtOrBefore (activeScene, earliest);
+            at = b == earliest ? b : b + sceneLen[(size_t) activeScene];
+        }
     }
     if (at <= pos)
     {

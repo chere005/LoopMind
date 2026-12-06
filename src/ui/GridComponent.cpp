@@ -873,6 +873,15 @@ void GridComponent::showSceneMenu (int scene)
     m.addItem (1, "Launch scene");
     m.addItem (2, "Rename scene...");
     m.addItem (4, "Duplicate scene", ! columnIsEmpty (scene));
+    m.addItem (5, "Clear scene...", ! columnIsEmpty (scene));
+    m.addSeparator();
+    {
+        juce::PopupMenu timing;
+        const auto now = engine.sceneSwitch();
+        timing.addItem (6, "At the end of the loop", true, now == SceneSwitch::LoopEnd);
+        timing.addItem (7, "Immediately", true, now == SceneSwitch::Immediate);
+        m.addSubMenu ("Scene switch", timing);
+    }
     m.addSeparator();
     m.addItem (3, "Remove the last scene (when empty)", numScenes > 1);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (sceneBounds (scene).toNearestInt())),
@@ -884,12 +893,42 @@ void GridComponent::showSceneMenu (int scene)
             removeScene.triggerClick();
         else if (result == 4)
             duplicateScene (scene);
+        else if (result == 5)
+            clearScene (scene);
+        else if (result == 6 || result == 7)
+        {
+            const auto value = result == 7 ? SceneSwitch::Immediate : SceneSwitch::LoopEnd;
+            engine.setSceneSwitch (value);
+            if (onSceneSwitchChanged) onSceneSwitchChanged (value);
+        }
         else if (result == 2)
             renameDialog ("Rename scene", project.sceneNames[(size_t) scene], [this, scene] (juce::String n)
             {
                 if (n.isNotEmpty()) project.sceneNames[(size_t) scene] = n;
                 if (onProjectEdited) onProjectEdited();
             });
+    });
+}
+
+void GridComponent::clearScene (int scene)
+{
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                      .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                      .withTitle ("Clear scene?")
+                                      .withMessage ("Clear every loop in " + project.sceneNames[(size_t) scene] + "? Recordings in it are stopped and dropped.")
+                                      .withButton ("Clear")
+                                      .withButton ("Cancel")
+                                      .withAssociatedComponent (this),
+                                  [safe = juce::Component::SafePointer<GridComponent> (this), scene] (int result)
+    {
+        if (result != 1 || safe == nullptr)
+            return;
+        for (int t = 0; t < safe->numTracks; ++t)
+        {
+            safe->post (Command::Type::Clear, t, scene);
+            safe->project.clipNames[(size_t) t][(size_t) scene] = {};
+        }
+        if (safe->onProjectEdited) safe->onProjectEdited();
     });
 }
 

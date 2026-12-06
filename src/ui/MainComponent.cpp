@@ -92,6 +92,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     engine.setBoardMode (settings.boardMode);
     engine.setPressMode (settings.pressMode);
     engine.setMuteTiming (settings.muteTiming);
+    engine.setSceneSwitch (settings.sceneSwitch);
     engine.setStompAssignments (settings.boardStomps);
     {
         Command c;
@@ -125,6 +126,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onError = [this] (const juce::String& m) { showError (m); };
     grid.onEditTrackFx = [this] (int track) { showMixer (track); };
     grid.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
+    grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     grid.onProjectEdited = [this] { mixerEdited = true; };
     songView.onEditSongTrackFx = [this] (int songTrack) { showMixerSongTrack (songTrack); };
@@ -825,6 +827,11 @@ void MainComponent::showSettings()
     panel->onMuteTimingChanged = [this] (MuteTiming timing)
     {
         settings.muteTiming = timing;
+        saveSettings();
+    };
+    panel->onSceneSwitchChanged = [this] (SceneSwitch value)
+    {
+        settings.sceneSwitch = value;
         saveSettings();
     };
     panel->onMaxClipSecondsChanged = [this] (double s)
