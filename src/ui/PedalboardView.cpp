@@ -15,6 +15,47 @@ juce::String slotLabel (BoardSlot slot)
     return juce::String (juce::CharPointer_UTF8 (boardSlotInfo (slot).label));
 }
 
+/** The switch's name when its badge is narrow (a pane beside others). */
+juce::String shortSlotLabel (const juce::String& label)
+{
+    if (label == "FUNCTION 1") return "FN 1";
+    if (label == "FUNCTION 2") return "FN 2";
+    if (label == "MODULATION") return "MOD";
+    if (label == "STOMP")      return "STP";
+    if (label == "DELAY")      return "DLY";
+    if (label == "REVERB")     return "REV";
+    return label;
+}
+
+/** The largest font up to `height` that fits `text` on one line in `width`. */
+juce::Font fittedFont (const juce::String& text, float height, int width, bool strong, float minHeight = 10.0f)
+{
+    auto font = uiFont (height, strong);
+    const auto natural = juce::GlyphArrangement::getStringWidth (font, text);
+    if (natural > (float) width && natural > 0.0f)
+        font = uiFont (juce::jmax (minHeight, height * (float) width / natural), strong);
+    return font;
+}
+
+/** A big name: one line if it fits at a readable size, else two lines (AUTO FUNK). */
+void drawBigName (juce::Graphics& g, const juce::String& text, juce::Rectangle<int> area, float height,
+                  juce::Justification just)
+{
+    const auto one = fittedFont (text, height, area.getWidth(), true);
+    if (one.getHeight() >= height * 0.7f || ! text.containsChar (' '))
+    {
+        g.setFont (one);
+        g.drawFittedText (text, area, just, 1, 0.9f);
+        return;
+    }
+    const auto first = text.upToFirstOccurrenceOf (" ", false, false);
+    const auto rest = text.fromFirstOccurrenceOf (" ", false, false);
+    const auto longer = first.length() >= rest.length() ? first : rest;
+    const auto lineHeight = juce::jmin ((float) area.getHeight() * 0.5f, height);
+    g.setFont (fittedFont (longer, lineHeight, area.getWidth(), true));
+    g.drawFittedText (first + "\n" + rest, area, just, 2, 0.9f);
+}
+
 /** A stompbox colour per effect family (drives warm, modulation cool, ambience violet); a
     pedal target takes the colour of the effect it plays. */
 juce::Colour stompColour (int code)
@@ -158,13 +199,15 @@ public:
     }
 
     /** `fx`: the chain slot's live settings (nullptr: no knobs). */
-    void show (const FxSlotConfig* fx, int stompState, const juce::String& stickerText, const juce::String& badgeText,
+    void show (const FxSlotConfig* fx, int stompState, const juce::String& stickerText, const juce::String& badgeLabel,
                const juce::String& noteText)
     {
         state = stompState;
         sticker = stickerText;
         note = noteText;
-        badge.setButtonText (badgeText);
+        badgeText = badgeLabel;
+        badge.setButtonText (badgeLabel);
+        resized();
         badge.setColour (juce::TextButton::buttonColourId, compact ? Palette::panelLight : stompColour (code).withAlpha (0.30f));
         // GAIN / DLY TIME show only what the pedal moves
         const auto aim = BoardStomps::isPedal (code) ? BoardStomps::pedalAim (code) : PedalAim::Count;
@@ -250,8 +293,8 @@ public:
         }
 
         g.setColour (state < 0 ? Palette::textQuiet : (on ? Palette::text : Palette::textDim));
-        g.setFont (uiFont (juce::jlimit (12.0f, compact ? 15.0f : 30.0f, (float) stickerBounds.getHeight() * 0.8f), true));
-        g.drawFittedText (sticker, stickerBounds, compact ? juce::Justification::centredLeft : juce::Justification::centred, 1, 0.5f);
+        drawBigName (g, sticker, stickerBounds, juce::jlimit (12.0f, compact ? 15.0f : 30.0f, (float) stickerBounds.getHeight() * 0.8f),
+                     compact ? juce::Justification::centredLeft : juce::Justification::centred);
         if (note.isNotEmpty() && ! noteBounds.isEmpty())
         {
             g.setColour (Palette::textQuiet);
@@ -295,6 +338,9 @@ public:
             ledBounds = top.removeFromRight (top.getHeight()).reduced (2);
             top.removeFromRight (6);
             badge.setBounds (top.removeFromLeft (juce::jmin (top.getWidth(), 110)));
+            const auto badgeFont = getLookAndFeel().getTextButtonFont (badge, badge.getHeight());
+            badge.setButtonText (juce::GlyphArrangement::getStringWidth (badgeFont, badgeText) + 8.0f > (float) badge.getWidth()
+                                     ? shortSlotLabel (badgeText) : badgeText);
             area.removeFromTop (2);
             stickerBounds = area.removeFromTop (juce::jlimit (18, 34, getHeight() / 5));
             noteBounds = note.isNotEmpty() || area.getHeight() > 60 ? area.removeFromTop (14) : juce::Rectangle<int>();
@@ -338,7 +384,7 @@ private:
     const bool compact;
     int code = -2;   // set by the constructor's setCode
     int state = 0;
-    juce::String sticker, note;
+    juce::String sticker, note, badgeText;
     juce::TextButton badge;
     std::array<juce::Slider, kMaxKnobs> knobs;
     std::array<juce::ComboBox, kMaxKnobs> choices;
@@ -632,10 +678,12 @@ void PedalboardView::paintFunction2 (juce::Graphics& g) const
     g.fillRoundedRectangle (badge.toFloat(), 4.0f);
     g.setColour (Palette::textDim);
     g.setFont (monoFont (12.0f));
-    g.drawFittedText (slotLabel (BoardSlot::Function2), badge, juce::Justification::centred, 1);
+    const auto f2 = slotLabel (BoardSlot::Function2);
+    g.drawFittedText (juce::GlyphArrangement::getStringWidth (monoFont (12.0f), f2) + 6.0f > (float) badge.getWidth() ? shortSlotLabel (f2) : f2,
+                      badge, juce::Justification::centred, 1);
     area.removeFromTop (2);
     g.setColour (colour);
-    g.setFont (uiFont (juce::jlimit (12.0f, 30.0f, (float) function2Box.getHeight() / 5.0f * 0.8f), true));
+    g.setFont (fittedFont ("LOOPER", juce::jlimit (12.0f, 30.0f, (float) function2Box.getHeight() / 5.0f * 0.8f), area.getWidth(), true));
     g.drawFittedText ("LOOPER", area.removeFromTop (juce::jlimit (18, 34, function2Box.getHeight() / 5)), juce::Justification::centred, 1);
 
     const auto entry = effectiveBoardEntry (engine.mapping(), BoardSlot::Function2);
