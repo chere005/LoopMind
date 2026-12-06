@@ -73,6 +73,9 @@ enum class Action : uint8_t
     AimPedalDelayTime,  // the delay time, 100-800 ms; again: released
     // ---- press to mute, append only
     TogglePressMode,    // a track press on a playing loop: MUTE <-> OVERDUB
+    // ---- instrument slot, append only (learnable on a keyboard control or the board)
+    NextInstrument,     // the next built-in instrument preset on the keys' track
+    PrevInstrument,     // the previous one
     Count
 };
 
@@ -215,6 +218,8 @@ inline const char* actionName (Action a)
         case Action::AimPedalGain: return "Pedal: Drive 1 gain";
         case Action::AimPedalDelayTime: return "Pedal: delay time";
         case Action::TogglePressMode: return "Track press: mute / overdub";
+        case Action::NextInstrument: return "Next instrument preset (keys' track)";
+        case Action::PrevInstrument: return "Previous instrument preset (keys' track)";
         case Action::Count:           break;
     }
     return "?";
@@ -286,6 +291,8 @@ inline const char* actionId (Action a)
         case Action::AimPedalGain: return "aimPedalGain";
         case Action::AimPedalDelayTime: return "aimPedalDelayTime";
         case Action::TogglePressMode: return "togglePressMode";
+        case Action::NextInstrument: return "nextInstrument";
+        case Action::PrevInstrument: return "prevInstrument";
         case Action::Count:           break;
     }
     return "";

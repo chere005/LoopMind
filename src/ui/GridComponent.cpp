@@ -50,6 +50,7 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
         headers[(size_t) t]->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
         headers[(size_t) t]->onEditFx = [this, t] { if (onEditTrackFx) onEditTrackFx (t); };
         headers[(size_t) t]->onDuplicate = [this, t] { if (onDuplicateTrack) onDuplicateTrack (t); };
+        headers[(size_t) t]->onRemoveLast = [this] { removeTrack.triggerClick(); };
         headers[(size_t) t]->onInputChosen = [this] (int channel, bool stereo)
         {
             if (onTrackInputChosen) onTrackInputChosen (channel, stereo);
@@ -69,14 +70,17 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
         if (numScenes > 1 && columnIsEmpty (numScenes - 1)) setGridSize (numTracks, numScenes - 1);
         else if (onError) onError ("Clear the last scene's clips before removing it.");
     };
+    // + Track and + Scene on screen; removing the last one is in the track's and the scene's
+    // menus (right-click), which use these hidden buttons
     for (auto* b : { &addTrack, &addScene, &removeTrack, &removeScene })
     {
-        b->setComponentID ("compact-control");
         b->setWantsKeyboardFocus (false);
-        addAndMakeVisible (b);
+        addChildComponent (b);
     }
-    addTrack.setTooltip ("Add track");
-    addScene.setTooltip ("Add scene");
+    addTrack.setVisible (true);
+    addScene.setVisible (true);
+    addTrack.setTooltip ("Add a track (right-click a track: remove the last one)");
+    addScene.setTooltip ("Add a scene (right-click a scene: remove the last one)");
     removeTrack.setTooltip ("Remove last track");
     removeScene.setTooltip ("Remove last scene");
 }
@@ -337,12 +341,9 @@ void GridComponent::resized()
         h.setBounds (0, sceneRowHeight + (int) ((float) t * cellH), headerWidth, (int) cellH);
     }
 
-    auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (4, 9);
-    const auto w = corner.getWidth() / 4;
-    addTrack.setBounds (corner.removeFromLeft (w).reduced (1, 0));
-    removeTrack.setBounds (corner.removeFromLeft (w).reduced (1, 0));
-    addScene.setBounds (corner.removeFromLeft (w).reduced (1, 0));
-    removeScene.setBounds (corner.reduced (1, 0));
+    auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (4, 7);
+    addTrack.setBounds (corner.removeFromLeft (corner.getWidth() / 2).reduced (2, 0));
+    addScene.setBounds (corner.reduced (2, 0));
 }
 
 void GridComponent::paint (juce::Graphics& g)
@@ -775,11 +776,15 @@ void GridComponent::showSceneMenu (int scene)
     juce::PopupMenu m;
     m.addItem (1, "Launch scene");
     m.addItem (2, "Rename scene...");
+    m.addSeparator();
+    m.addItem (3, "Remove the last scene (when empty)", numScenes > 1);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (localAreaToGlobal (sceneBounds (scene).toNearestInt())),
                      [this, scene] (int result)
     {
         if (result == 1)
             post (Command::Type::LaunchScene, 0, scene);
+        else if (result == 3)
+            removeScene.triggerClick();
         else if (result == 2)
             renameDialog ("Rename scene", project.sceneNames[(size_t) scene], [this, scene] (juce::String n)
             {

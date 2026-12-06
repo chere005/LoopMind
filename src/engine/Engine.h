@@ -77,6 +77,9 @@ struct TrackParams
     std::atomic<int> outputBus { kMixerHardware };
     std::atomic<int> sendBus { kMixerHardware }; // off when no bus is selected
     std::atomic<float> sendLevel { 0.5f };
+    /** The instrument slot's On switch: off, the track's instrument still takes its notes
+        (no hung voices when it comes back) but renders silence. No effect on an audio track. */
+    std::atomic<bool> instrumentOn { true };
     MixerMeter inputMeter, outputMeter;
 };
 
@@ -352,7 +355,7 @@ public:
     void pushMidi (const uint8_t* data, int size) noexcept   { midiQueue.push (data, size); }
     /** MIDI from a keyboard controller (any device that is not the foot controller): pads,
         faders / knobs and notes for the instrument tracks (see KeyboardHub). */
-    void pushKeyboardMidi (uint32_t device, const uint8_t* data, int size) noexcept { keyboard.push (device, data, size); }
+    void pushKeyboardMidi (uint32_t device, const uint8_t* data, int size, int port = 1) noexcept { keyboard.push (device, data, size, port); }
     KeyboardHub& keyboardHub() noexcept                      { return keyboard; }
     const KeyboardHub& keyboardHub() const noexcept          { return keyboard; }
     MidiMapping& mapping() noexcept                          { return midiMapping; }

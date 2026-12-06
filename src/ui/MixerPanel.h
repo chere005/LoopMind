@@ -5,6 +5,8 @@
 
 namespace lm
 {
+class InstrumentSlotView;
+
 /** The user plugin slots of the selected strip, shown in the mixer's effects panel
     (src/ui/PluginWindows). The app installs MixerPluginUi::create; without it the mixer
     shows no plugin section. */
@@ -96,6 +98,7 @@ private:
     std::unique_ptr<StreamStrip> streamStrip;
     std::vector<std::unique_ptr<FxRow>> fxRows;
     std::unique_ptr<PluginStripView> pluginView;
+    std::unique_ptr<InstrumentSlotView> instrumentSlot;   // a track's instrument (None = its audio input)
 
     juce::StringArray inputNames, outputNames, knownBusNames;
     juce::String inputDeviceName;

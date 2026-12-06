@@ -1,6 +1,9 @@
 #include "InstrumentTracks.h"
 #include "../instruments/KeyboardHub.h"
 
+#include <algorithm>
+#include <cstring>
+
 namespace lm
 {
 namespace InstrumentTracks
@@ -52,9 +55,128 @@ void setInstrument (Engine& engine, ProjectInfo& info, int track, int presetInde
 
 void clearInstrument (Engine& engine, int track)
 {
+    if (track < 0 || track >= kMaxTracks)
+        return;
     if (engine.getTrackInstrument (track) != nullptr)
         engine.setTrackInstrument (track, nullptr);
     engine.setTrackMidiInput (track, 0);
+    engine.trackParams (track).instrumentOn.store (true);
+}
+
+const char* pickerCategoryName (PickerCategory category) noexcept
+{
+    switch (category)
+    {
+        case PickerCategory::Pianos:    return "Pianos";
+        case PickerCategory::Organs:    return "Organs";
+        case PickerCategory::Synths:    return "Synths";
+        case PickerCategory::MoogStyle: return "Moog-style";
+        case PickerCategory::PadsDrums: return "Pads / Drums";
+        case PickerCategory::Plugins:   return "Plugins";
+        case PickerCategory::Count:     break;
+    }
+    return "";
+}
+
+PickerCategory pickerCategory (int presetIndex) noexcept
+{
+    const auto& p = InstrumentPresets::get (presetIndex);
+    if (p.engine == InstrumentEngine::Pads)
+        return PickerCategory::PadsDrums;
+    if (p.engine == InstrumentEngine::Organ)
+        return PickerCategory::Organs;
+    if (std::strcmp (p.category, "Ladder synths") == 0)
+        return PickerCategory::MoogStyle;
+    if (std::strcmp (p.category, "Synths") == 0)
+        return PickerCategory::Synths;
+    return PickerCategory::Pianos;
+}
+
+std::vector<int> presetsIn (PickerCategory category)
+{
+    std::vector<int> list;
+    if (category == PickerCategory::Plugins || category == PickerCategory::Count)
+        return list;
+    for (int i = 0; i < InstrumentPresets::count(); ++i)
+        if (pickerCategory (i) == category)
+            list.push_back (i);
+    return list;
+}
+
+std::vector<int> pickerOrder()
+{
+    std::vector<int> order;
+    for (int c = 0; c < (int) PickerCategory::Plugins; ++c)
+        for (auto preset : presetsIn ((PickerCategory) c))
+            order.push_back (preset);
+    return order;
+}
+
+bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return false;
+    auto* current = engine.getTrackInstrument (track);
+    auto& params = engine.trackParams (track);
+    if (presetIndex < 0)
+    {
+        if (current == nullptr)
+            return false;
+        clearInstrument (engine, track);
+        info.trackMidiInputs[(size_t) track].clear();
+        // back to the audio input it had (an input lost along the way: the first one)
+        if (params.inputChannel.load() < 0 || params.inputChannel.load() >= kMaxDeviceChannels)
+            params.inputChannel.store (0);
+        return true;
+    }
+    presetIndex = juce::jlimit (0, InstrumentPresets::count() - 1, presetIndex);
+    const bool changed = current == nullptr || current->isPlugin() || current->getPresetIndex() != presetIndex
+                         || ! params.instrumentOn.load();
+    setInstrument (engine, info, track, presetIndex, nullptr, current == nullptr);
+    params.instrumentOn.store (true);
+    return changed;
+}
+
+void setSlotOn (Engine& engine, int track, bool on)
+{
+    if (track >= 0 && track < kMaxTracks)
+        engine.trackParams (track).instrumentOn.store (on);
+}
+
+bool isSlotOn (const Engine& engine, int track)
+{
+    return track >= 0 && track < kMaxTracks && engine.trackParams (track).instrumentOn.load();
+}
+
+int stepPreset (Engine& engine, ProjectInfo& info, int track, int step)
+{
+    auto* current = engine.getTrackInstrument (track);
+    if (current == nullptr || current->isPlugin() || step == 0)
+        return -1;
+    const auto order = pickerOrder();
+    const auto it = std::find (order.begin(), order.end(), current->getPresetIndex());
+    const auto at = it == order.end() ? 0 : (int) (it - order.begin());
+    const auto count = (int) order.size();
+    const auto next = order[(size_t) (((at + step) % count + count) % count)];
+    setInstrument (engine, info, track, next, nullptr, false);
+    return next;
+}
+
+int keysTrack (const Engine& engine)
+{
+    const auto n = juce::jlimit (1, kMaxTracks, engine.transport().numTracks.load());
+    const auto selected = juce::jlimit (0, n - 1, engine.transport().selectedTrack.load());
+    if (engine.getTrackInstrument (selected) != nullptr)
+        return selected;
+    const auto focus = engine.keyboardHub().getFocusTrack();
+    if (focus >= 0 && focus < n && engine.getTrackInstrument (focus) != nullptr)
+        return focus;
+    return selected;
+}
+
+bool isLegacyVar (const juce::var& v)
+{
+    return v.isObject() && ! v.hasProperty ("slot");
 }
 
 bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int& created, juce::String& error)
@@ -105,6 +227,8 @@ juce::var toVar (const Engine& engine, const ProjectInfo& info, int track)
     if (instrument == nullptr)
         return {};
     auto* o = new juce::DynamicObject();
+    o->setProperty ("slot", 1);   // the instrument slot (not the input selector of older files)
+    o->setProperty ("on", engine.trackParams (track).instrumentOn.load());
     if (instrument->isPlugin() && pluginHooks().save)
         o->setProperty ("plugin", pluginHooks().save (*instrument));
     o->setProperty ("preset", juce::String (instrument->preset().id));
@@ -144,6 +268,16 @@ void fromVar (Engine& engine, ProjectInfo& info, int track, const juce::var& v)
     info.trackMidiInputs[(size_t) track] = v.getProperty ("midiIn", "").toString();
     engine.setTrackMidiInput (track, info.trackMidiInputs[(size_t) track].isEmpty()
                                          ? 0u : midiDeviceId (info.trackMidiInputs[(size_t) track]));
+    auto& params = engine.trackParams (track);
+    params.instrumentOn.store ((bool) v.getProperty ("on", true));
+    if (isLegacyVar (v))
+    {
+        // Saved when the instrument was picked in the input selector: it moves into the
+        // slot, switched on, and the track keeps a real audio input for "None" (the old
+        // selector could leave it without one).
+        if (params.inputChannel.load() < 0 || params.inputChannel.load() >= kMaxDeviceChannels)
+            params.inputChannel.store (0);
+    }
 }
 
 void copy (Engine& engine, ProjectInfo& info, int source, int target)

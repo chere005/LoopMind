@@ -526,7 +526,9 @@ public:
             expectEquals ((int) Action::AimPedalWah, 57);
             expectEquals ((int) Action::AimPedalDelayTime, 60);
             expectEquals ((int) Action::TogglePressMode, 61);
-            expectEquals (kNumActions, 62);
+            expectEquals ((int) Action::NextInstrument, 62);
+            expectEquals ((int) Action::PrevInstrument, 63);
+            expectEquals (kNumActions, 64);
             expectEquals (juce::String (actionId (Action::AimPedalGain)), juce::String ("aimPedalGain"));
             expect (aimAction (PedalAim::Whammy) == Action::AimPedalWhammy && aimOf (Action::AimPedalDelayTime) == PedalAim::DelayTime);
             expectEquals (BoardStomps::kPedalBase, 20);

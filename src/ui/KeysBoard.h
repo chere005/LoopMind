@@ -2,6 +2,8 @@
 
 #include "../engine/Engine.h"
 #include "../model/Project.h"
+#include "InstrumentSlotView.h"
+#include "LoopMindLookAndFeel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
@@ -54,7 +56,9 @@ private:
     int padBankShown = 0;   // the hardware pad bank last played (pads 1-8 / 9-16)
 };
 
-/** Full-window keyboard view (K, or the Keys button). */
+/** The Keys view (a pane beside the Looper / Pedalboard; F8 or the KEYS toggle): the keyboard
+    diagram, the instrument picker of the keys' track (categories, sounds, prev / next, knobs,
+    New instrument track) and the pads / mapping tools. */
 class KeysOverlay : public juce::Component, private juce::Timer
 {
 public:
@@ -63,6 +67,8 @@ public:
     void resized() override;
     void visibilityChanged() override;
     bool keyPressed (const juce::KeyPress&) override;
+    /** Pull everything from the engine now (snapshots). */
+    void refreshNow();
 
     std::function<void()> onClose;
     std::function<void()> onEdited;
@@ -77,10 +83,15 @@ private:
     Engine& engine;
     ProjectInfo& project;
     KeysDiagram diagram;
+    InstrumentSlotView picker;
     juce::Label heading, status;
     juce::ComboBox deviceBox, layoutBox;
     std::vector<uint32_t> shownDevices;
-    juce::TextButton close { "Close" }, prevBank { "< Sounds" }, nextBank { "Sounds >" }, learnPads { "Learn pads" },
+    // pads and mapping tools: one menu in the header (the buttons hold the actions, off screen);
+    // the top bar's KEYS toggle (F8) hides the view
+    juce::TextButton close { "Hide" }, prevBank { "< Sounds" }, nextBank { "Sounds >" }, learnPads { "Learn pads" },
                      addPads { "New pads track" }, defaults { "Default mapping" };
+    MenuButton tools { "Pads & mapping", MenuButton::Glyph::Chevron };
+    void showToolsMenu();
 };
 } // namespace lm

@@ -166,12 +166,26 @@ void KeysDiagram::layout()
         faders = rel (body, 0.62f, 0.05f, 0.36f, 0.50f);
     }
 
+    // buttons under the faders (the Oxygen MKV's fader buttons) take a row of their own
+    int faderButtons = 0, faderButtonsSeen = 0;
+    for (int c = 0; c < l.numControls; ++c)
+        faderButtons += l.controls[(size_t) c].underFaders ? 1 : 0;
+    juce::Rectangle<float> faderButtonRow;
+    if (faderButtons > 0)
+        faderButtonRow = faders.removeFromBottom (faders.getHeight() * 0.22f);
+
     int counts[4] {}, seen[4] {};
     for (int c = 0; c < l.numControls; ++c)
-        ++counts[(int) l.controls[(size_t) c].kind];
+        if (! l.controls[(size_t) c].underFaders)
+            ++counts[(int) l.controls[(size_t) c].kind];
     controlRects = {};
     for (int c = 0; c < l.numControls; ++c)
     {
+        if (l.controls[(size_t) c].underFaders)
+        {
+            controlRects[(size_t) c] = cell (faderButtonRow, faderButtonsSeen++, faderButtons, 1).reduced (2.0f, 0.0f);
+            continue;
+        }
         const auto kind = (int) l.controls[(size_t) c].kind;
         const auto i = seen[kind]++;
         switch (l.controls[(size_t) c].kind)
@@ -193,8 +207,10 @@ void KeysDiagram::layout()
         else
         {
             const auto cols = (shownPads + 1) / 2;
-            const auto col = p % cols, row = p / cols;   // pads 1-4 bottom row, 5-8 top (as on the hardware)
-            padRects[(size_t) p] = rel (padGrid, (float) col / (float) cols, row == 0 ? 0.5f : 0.0f, 1.0f / (float) cols, 0.48f).reduced (4.0f);
+            // pads 1-4 on the bottom row and 5-8 on top, or the other way round, as on the hardware
+            const auto col = p % cols, row = p / cols;
+            const bool top = l.padsTopRowFirst ? row == 0 : row != 0;
+            padRects[(size_t) p] = rel (padGrid, (float) col / (float) cols, top ? 0.0f : 0.5f, 1.0f / (float) cols, 0.48f).reduced (4.0f);
         }
     }
     stripArea = rel (body, 0.025f, 0.64f, 0.06f, 0.33f);
@@ -385,7 +401,9 @@ void KeysDiagram::paint (juce::Graphics& g)
     juce::String padTitle = padsInstrument != nullptr ? "PADS: " + juce::String (padsInstrument->preset().name).toUpperCase()
                                                            + "  (" + trackLabel (project, padsTrack) + ")"
                                                      : juce::String ("PADS: no pads track (they play the keys' instrument)");
-    if (banks > 1)
+    if (! hub.arePadsActive (profile))
+        padTitle = "PADS: play as keys (click: pad mode)";
+    else if (banks > 1)
         padTitle << "   bank " << bankLetter;
     g.setColour (Palette::text);
     g.setFont (font (15.0f, true));
@@ -530,6 +548,15 @@ void KeysDiagram::showPadsMenu()
     const auto& l = engine.keyboardHub().layoutOf (profile);
     juce::PopupMenu menu;
     menu.addSectionHeader ("Pads");
+    // pads that send the keys' own channel and notes (Oxygen MKV: channel 1, 36-51) cannot be
+    // told from keys: pad mode makes those notes play the pads, from the pads or the keys
+    menu.addItem (4, l.padsShareKeys ? "Pad mode: the pads play the pads track (keys "
+                                           + noteName (*std::min_element (l.padNotes.begin(), l.padNotes.begin() + std::max (1, l.numPads)))
+                                           + "-" + noteName (*std::max_element (l.padNotes.begin(), l.padNotes.begin() + std::max (1, l.numPads)))
+                                           + " too)"
+                                     : juce::String ("Pad mode: the pads play the pads track"),
+                  true, engine.keyboardHub().arePadsActive (profile));
+    menu.addSeparator();
     menu.addItem (1, "Learn 8 pads: hit pads 1-8 in order");
     menu.addItem (2, "Learn 16 pads (both pad banks of the hardware)");
     menu.addItem (3, "Reset to the " + juce::String (l.name) + " pads (channel " + juce::String (l.padChannel) + ")");
@@ -549,6 +576,7 @@ void KeysDiagram::showPadsMenu()
         auto& h = safe->engine.keyboardHub();
         if (result == 1) h.beginPadLearn (8, p);
         if (result == 2) h.beginPadLearn (16, p);
+        if (result == 4) h.setPadsActive (! h.arePadsActive (p), p);
         if (result == 3)
         {
             const auto& layout = h.layoutOf (p);
@@ -565,15 +593,21 @@ void KeysDiagram::showPadsMenu()
 }
 
 //==============================================================================
-KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p) : engine (e), project (p), diagram (e, p)
+KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
+    : engine (e), project (p), diagram (e, p), picker (e, p, InstrumentSlotView::Style::Keys)
 {
-    for (auto* c : std::initializer_list<juce::Component*> { &heading, &status, &close, &diagram, &prevBank, &nextBank,
-                                                           &learnPads, &addPads, &defaults, &deviceBox, &layoutBox })
+    for (auto* c : std::initializer_list<juce::Component*> { &heading, &status, &diagram, &tools, &deviceBox, &layoutBox, &picker })
         addAndMakeVisible (c);
+    tools.setTooltip ("Pad sounds, learn the pads, a pads track, this keyboard's default mapping");
+    tools.onClick = [this] { showToolsMenu(); };
+    picker.onEdited = [this] { if (onEdited) onEdited(); };
+    picker.onHeightChanged = [this] { resized(); };
+    close.setTooltip ("Hide the Keys view (F8 or the KEYS toggle shows it again)");
     heading.setFont (uiFont (30.0f, true));
     heading.setText ("Keys", juce::dontSendNotification);
     status.setFont (uiFont (15.0f));
     status.setColour (juce::Label::textColourId, Palette::textDim);
+    status.setMinimumHorizontalScale (0.75f);
     close.onClick = [this] { if (onClose) onClose(); };
     prevBank.onClick = [this] { stepBank (-1); };
     nextBank.onClick = [this] { stepBank (1); };
@@ -617,11 +651,36 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p) : engine (e), project (p), 
         }
     };
     diagram.onEdited = [this] { if (onEdited) onEdited(); };
-    setWantsKeyboardFocus (true);
+    // a pane: the app keeps the keyboard focus (Space, Esc, the board keys work over it)
+    setWantsKeyboardFocus (false);
+    for (auto* c : getChildren())
+        c->setWantsKeyboardFocus (false);
     setOpaque (true);
 }
 
 int KeysOverlay::padsTrack() const { return findPadsTrack (engine); }
+
+void KeysOverlay::showToolsMenu()
+{
+    const bool hasPads = padsTrack() >= 0;
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Pads");
+    menu.addItem (1, "Previous pad sounds (kits, bass notes, chord stabs)", hasPads);
+    menu.addItem (2, "Next pad sounds", hasPads);
+    menu.addItem (3, "Learn pads (hit them in order)");
+    menu.addItem (4, "New pads track", ! hasPads);
+    menu.addSectionHeader ("Mapping");
+    menu.addItem (5, "Default mapping (this keyboard layout's own assignments)");
+    const juce::Component::SafePointer<KeysOverlay> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (tools), [safe] (int result)
+    {
+        if (safe == nullptr || result <= 0 || result > 5)
+            return;
+        juce::TextButton* actions[] { &safe->prevBank, &safe->nextBank, &safe->learnPads, &safe->addPads, &safe->defaults };
+        if (auto& action = actions[result - 1]->onClick)
+            action();
+    });
+}
 
 void KeysOverlay::stepBank (int step)
 {
@@ -648,19 +707,22 @@ void KeysOverlay::paint (juce::Graphics& g) { g.fillAll (Palette::background); }
 
 void KeysOverlay::resized()
 {
-    auto r = getLocalBounds().reduced (22, 15);
-    auto header = r.removeFromTop (50);
-    close.setBounds (header.removeFromRight (92).reduced (2, 6));
-    defaults.setBounds (header.removeFromRight (150).reduced (2, 6));
-    addPads.setBounds (header.removeFromRight (140).reduced (2, 6));
-    learnPads.setBounds (header.removeFromRight (110).reduced (2, 6));
-    nextBank.setBounds (header.removeFromRight (96).reduced (2, 6));
-    prevBank.setBounds (header.removeFromRight (96).reduced (2, 6));
-    layoutBox.setBounds (header.removeFromRight (170).reduced (2, 9));
-    deviceBox.setBounds (header.removeFromRight (220).reduced (2, 9));
+    auto r = getLocalBounds().reduced (16, 10);
+    auto header = r.removeFromTop (44);
+    tools.setBounds (header.removeFromRight (juce::jlimit (150, 190, header.getWidth() / 4)).reduced (2, 6));
+    layoutBox.setBounds (header.removeFromRight (juce::jlimit (120, 170, header.getWidth() / 5)).reduced (2, 9));
+    if (deviceBox.isVisible())
+        deviceBox.setBounds (header.removeFromRight (juce::jlimit (140, 220, header.getWidth() / 3)).reduced (2, 9));
     heading.setBounds (header);
-    status.setBounds (r.removeFromTop (26));
-    r.removeFromTop (6);
+
+    r.removeFromTop (4);
+
+    // the instrument picker of the keys' track
+    // (it comes first: the diagram takes what is left, down to a small keyboard)
+    picker.setBounds (r.removeFromTop (juce::jmin (picker.preferredHeight (r.getWidth()), juce::jmax (90, r.getHeight() - 120))));
+    r.removeFromTop (4);
+    status.setBounds (r.removeFromTop (22));
+    r.removeFromTop (4);
     diagram.setBounds (r);
 }
 
@@ -678,9 +740,16 @@ void KeysOverlay::visibilityChanged()
     }
 }
 
+void KeysOverlay::refreshNow()
+{
+    timerCallback();
+    picker.refresh();
+    resized();
+}
+
 bool KeysOverlay::keyPressed (const juce::KeyPress& key)
 {
-    if (key.getKeyCode() != juce::KeyPress::escapeKey && key.getKeyCode() != juce::KeyPress::F8Key)
+    if (key.getKeyCode() != juce::KeyPress::F8Key)
         return false;
     if (onClose) onClose();
     return true;
@@ -707,7 +776,11 @@ void KeysOverlay::timerCallback()
         for (int i = 0; i < names.size(); ++i)
             deviceBox.addItem (names[i], i + 1);
     }
-    deviceBox.setVisible (! devices.empty());
+    if (deviceBox.isVisible() == devices.empty())
+    {
+        deviceBox.setVisible (! devices.empty());
+        resized();
+    }
     int shownIndex = -1;
     for (size_t i = 0; i < devices.size(); ++i)
         if (hub.profileOf (devices[i]) == diagram.getProfile())
@@ -734,14 +807,11 @@ void KeysOverlay::timerCallback()
     else if (hub.isPadLearning (p))
         text = "Hit the pads in order: " + juce::String (hub.getPadLearnProgress (p)) + " learned";
     else if (devices.empty())
-        text = "Plug in a USB MIDI keyboard: it is enabled automatically. Click any control to change what it does.";
+        text = "Plug in a USB MIDI keyboard: it is enabled automatically. Click a control to change it.";
     else
         text = "Click a control to assign it or learn it. Faders pick up the current level before they move it. "
                + juce::String (layout.notes);
     status.setText (text, juce::dontSendNotification);
-    const bool hasPads = padsTrack() >= 0;
-    prevBank.setEnabled (hasPads);
-    nextBank.setEnabled (hasPads);
-    addPads.setVisible (! hasPads);
+    status.setTooltip (text);
 }
 } // namespace lm

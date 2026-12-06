@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace lm
 {
@@ -30,7 +31,8 @@ namespace InstrumentTracks
         when every track is in use. The new track is selected. */
     bool addInstrumentTrack (Engine&, ProjectInfo&, int presetIndex, int& created, juce::String& error);
 
-    /** { "preset": id, "macros": [...], "midiIn": device } or void for an audio track. */
+    /** { "slot": 1, "on": bool, "preset": id, "macros": [...], "midiIn": device } or void for
+        an audio track. */
     juce::var toVar (const Engine&, const ProjectInfo&, int track);
     void fromVar (Engine&, ProjectInfo&, int track, const juce::var&);
 
@@ -39,6 +41,43 @@ namespace InstrumentTracks
 
     /** "Concert Grand", or "" for an audio track. */
     juce::String describe (const Engine&, int track);
+
+    //==========================================================================
+    // The instrument slot: the first row of a track's FX panel and the Keys picker. A track
+    // with an instrument in its slot records and monitors the instrument; "None" returns it
+    // to its audio input (the input it had is kept, so it comes back as it was).
+
+    /** chooseSlot() value of "None": the track records its audio input. */
+    constexpr int kNoInstrument = -1;
+
+    /** The picker's groups (Keys display; the mixer's slot menu uses the same order). */
+    enum class PickerCategory : uint8_t { Pianos, Organs, Synths, MoogStyle, PadsDrums, Plugins, Count };
+    constexpr int kPickerCategories = (int) PickerCategory::Count;
+    const char* pickerCategoryName (PickerCategory) noexcept;
+    /** The group of a built-in preset (never Plugins). */
+    PickerCategory pickerCategory (int presetIndex) noexcept;
+    /** Built-in presets of a group, in picker order (Plugins: empty, the app lists those). */
+    std::vector<int> presetsIn (PickerCategory);
+    /** Every built-in preset in picker order (what next / previous step through). */
+    std::vector<int> pickerOrder();
+
+    /** Put `presetIndex` in the track's slot (kNoInstrument: empty it, back to the audio
+        input). An audio track becoming an instrument track gets defaultFx() (amp / cab off);
+        an instrument track keeps its FX. The slot is switched on. False if nothing changed. */
+    bool chooseSlot (Engine&, ProjectInfo&, int track, int presetIndex);
+    /** The slot's On switch (TrackParams::instrumentOn): off = the instrument is silent. */
+    void setSlotOn (Engine&, int track, bool on);
+    bool isSlotOn (const Engine&, int track);
+    /** Next (+1) / previous (-1) built-in preset on the track's instrument, wrapping in
+        pickerOrder(). Returns the new preset, or -1 (an audio track or a plugin instrument). */
+    int stepPreset (Engine&, ProjectInfo&, int track, int step);
+    /** The track the Keys picker edits: the selected track if it plays an instrument, else
+        the keyboard's focus track, else the selected track (picking makes it an instrument
+        track). */
+    int keysTrack (const Engine&);
+    /** True for an "instrument" object written before the slot (the instrument was chosen in
+        the input selector): fromVar() migrates it into the slot. */
+    bool isLegacyVar (const juce::var&);
 
     /** Plugin instruments (src/plugins) live in the same per-track instrument slot. The app
         installs these so projects and duplicate-track keep them: save() gives the plugin's

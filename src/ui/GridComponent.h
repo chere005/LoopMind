@@ -78,7 +78,7 @@ private:
     ProjectInfo& project;
     std::array<std::unique_ptr<TrackHeader>, kMaxTracks> headers;
     std::array<std::array<Wave, kMaxScenes>, kMaxTracks> waves {};
-    juce::TextButton addTrack { "+Track" }, addScene { "+Scene" }, removeTrack { "-Track" }, removeScene { "-Scene" };
+    juce::TextButton addTrack { "+ Track" }, addScene { "+ Scene" }, removeTrack { "-Track" }, removeScene { "-Scene" };
     std::unique_ptr<juce::FileChooser> chooser;
 
     int numTracks = 0, numScenes = 0;

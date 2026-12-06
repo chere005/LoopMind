@@ -42,6 +42,12 @@ void MidiInputRouter::start (const juce::StringArray& wantedNames, bool enableAl
 
 void MidiInputRouter::handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& m)
 {
+    const bool keyboard = source != nullptr && ! MidiDevices::isBoard (source->getName());
+    // keyboards: system messages do nothing (the Oxygen MKV sends clock, start / stop and
+    // system reset with its Play / Stop buttons; they must not sync or reset anything)
+    if (keyboard && (m.getRawDataSize() < 1 || m.getRawData()[0] >= 0xf0))
+        return;
+
     // MIDI device thread (never the audio thread): drop copies of one message delivered on
     // several ports of the same device, so a toggle or cycle fires once
     if (source != nullptr)
@@ -52,11 +58,13 @@ void MidiInputRouter::handleIncomingMidiMessage (juce::MidiInput* source, const 
             return;
     }
 
-    if (source != nullptr && ! MidiDevices::isBoard (source->getName()))
+    if (keyboard)
     {
-        // a keyboard controller: pads, faders / knobs and notes (never the board profile)
+        // a keyboard controller: pads, faders / knobs and notes (never the board profile).
+        // All its ports are one device (one profile); the port number tells the hub which
+        // port spoke (the Oxygen MKV's MIDIIN2 = its DAW / transport port)
         engine.pushKeyboardMidi (midiDeviceId (MidiDevices::groupKey (source->getName())),
-                                 m.getRawData(), m.getRawDataSize());
+                                 m.getRawData(), m.getRawDataSize(), KeyboardLayouts::portNumber (source->getName()));
         return;
     }
 
@@ -93,6 +101,25 @@ void MidiInputRouter::rescan()
             wanted.addIfNotAlreadyThere (d.name);
             knownChanged = true;
         }
+
+    // a keyboard's DAW port (the Oxygen MKV's transport buttons on MIDIIN2) is part of the
+    // keyboard: open it whenever another port of that keyboard is wanted
+    for (const auto& d : devices)
+    {
+        if (MidiDevices::isBoard (d.name) || wanted.contains (d.name))
+            continue;
+        const auto key = MidiDevices::groupKey (d.name);
+        const auto dawPort = KeyboardLayouts::get (KeyboardLayouts::forDeviceName (key)).dawPort;
+        if (dawPort <= 1 || KeyboardLayouts::portNumber (d.name) != dawPort)
+            continue;
+        for (const auto& name : wanted)
+            if (MidiDevices::groupKey (name).equalsIgnoreCase (key))
+            {
+                wanted.add (d.name);
+                knownChanged = true;   // persist
+                break;
+            }
+    }
 
     std::vector<MidiDeviceSeen> now;
     for (const auto& d : devices)

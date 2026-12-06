@@ -167,12 +167,22 @@ record through) with the factory **Clean** sound, input monitoring on. The strip
 the bottom of the window shows every switch with what it does right now
 ("A · Track 1 / press to RECORD", "STOMP / Drive 1 OFF") under **LIVE: Track 1 · Clean**.
 
-**Two board modes: LOOPER and PEDALBOARD.** Tap **FUNCTION 2** to switch between them.
-The screen follows: the **LOOPER | PEDALBOARD** switch at the right of the top bar
-lights the current mode, and LOOPER shows the grid while PEDALBOARD shows the live
-track's whole chain as stompboxes. Clicking that switch, or pressing **Tab**, changes
-the board's mode as well. LOOPER is for building loops and PEDALBOARD is for playing
-over them. The mode is kept across restarts.
+**Two board modes: LOOPER and PEDALBOARD.** Tap **FUNCTION 2** (or press **Tab**, or click
+the mode badge in the footer strip) to switch between them. LOOPER is for building loops
+and PEDALBOARD is for playing over them. The mode is kept across restarts, and a coloured
+bar under the matching view toggle in the top bar shows it.
+
+**Views: Looper, Keys and Pedalboard, side by side.** The **LOOPER | KEYS | PEDALBOARD**
+toggles at the right of the top bar (or **F6 / F8 / F7**) show or hide each view. Any
+combination works: drag the dividers between them to resize (double-click centres one).
+The default arrangement puts the Looper on the left with Pedalboard over Keys on the right;
+**Layout** (or **F5**) switches to all side by side, for a wide screen, or all stacked, for a
+narrow one, or picks one view at full size. One view always stays up. The views are
+independent of the board mode: what the footswitches do follows the mode even when its view
+is hidden. If exactly one of Looper / Pedalboard is up, it follows the mode as before (Tab
+swaps it); with both up, Tab only switches the board. A view given less than its usable size
+scrolls. The visible views, the arrangement and the divider positions are kept across
+restarts.
 
 **The five-step workflow (LOOPER)**
 
@@ -387,12 +397,27 @@ Overdub layers share their stack's playback level. Adding a playing track never 
 ### Instrument tracks and MIDI keyboards
 
 A track can play a built-in instrument from a USB MIDI keyboard instead of recording an audio
-input. Pick a sound in the track's input menu (**Instrument** section), or right-click a track
-header: **New instrument track**. Instrument tracks record, overdub, loop and take effects
-like audio tracks (they start with the track chain's EQ on and no amp or cab). Velocity,
-sustain pedal, pitch bend and mod wheel work. Click the track's **♪ ... ▸ sound** line for the
-instrument panel: preset, five knobs, and which keyboard plays it (**All keyboards** follows
-the selected instrument track; a named keyboard always plays this track).
+input. The instrument is chosen like an effect: every track's effects in the **Mixer** start
+with an **Instrument** slot (None, the built-in sounds by category, your plugin instruments),
+with **On / Off**, ◀ / ▶ for the previous / next sound, the instrument's five knobs and
+**Edit** (a plugin's own editor; for a built-in sound its panel, with which keyboard plays
+it). Choosing a sound makes the track an instrument track; **None** returns it to the audio
+input it had. The track's input selector lists audio inputs only and shows
+**Instrument: <name>** while the slot is in use. Instrument tracks record, overdub, loop and
+take effects like audio tracks (a new one starts with the track chain's EQ on and no amp or
+cab). Velocity, sustain pedal, pitch bend and mod wheel work. Click the track's
+**♪ ... ▸ sound** line for the instrument panel: preset, five knobs, and which keyboard plays
+it (**All keyboards** follows the selected instrument track; a named keyboard always plays
+this track). Projects from before the slot, which stored the instrument as the track's
+input, open with it in the slot.
+
+The quickest way is the **Keys** view: its instrument picker edits the keys' track (the
+selected track if it plays an instrument, else the track the keyboard plays): category tabs
+(**Pianos**, **Organs**, **Synths**, **Moog-style**, **Pads / Drums**, **Plugins**), one
+button per sound, **None**, ◀ / ▶, On / Off, the five knobs, and **New instrument track**
+(adds a track on the last sound chosen). To step sounds from the keyboard, click a button or
+encoder in the Keys view and choose **Action > Next instrument preset** (or Previous); the
+same actions are in the MIDI learn panel for the FBV.
 
 Sounds (all synthesised, no samples): **Pianos & keys** Concert / Bright / Mellow Grand
 (modal piano with hammer, stretch tuning, sympathetic resonance, pedal), Tine EP, Suitcase EP,
@@ -405,15 +430,19 @@ Analog / Acoustic / Electro Kit, Pad Bass Notes, Pad Chord Stabs.
 **Pads** of the keyboard play their own pads track (Keys view: **New pads track**), whatever
 track the keys play; switch the pad sounds from the keyboard or the Keys view.
 
-**Keys** (the footer button, or K) shows the connected keyboard drawn as it looks, with what
+**Keys** (the KEYS toggle, the footer button, or F8) shows the connected keyboard drawn as it looks, with what
 every fader, knob, encoder, button and pad does and their live values. Click any control to
-assign it or **Learn** it. Layouts: **Oxygen 49** (faders 1-8 track volumes, fader 9 master,
-knobs 1-5 the instrument's knobs, transport buttons, Loop = next pad sounds), **MiniLab 37**
+assign it or **Learn** it. Layouts: **Oxygen 49** (MKV in Preset mode: faders 1-8 track
+volumes, fader 9 master, knobs 1-5 the instrument's knobs, fader buttons 1-8 record / play
+track 1-8, button 9 play / stop all, transport Stop / Play / Record, Loop = next pad sounds;
+its pads send the keys' own channel 1 notes, so they play as keys until **Pad mode** is
+turned on in the Keys view's pads menu, which makes notes 36-51 play the pads), **MiniLab 37**
 (knobs 1-5 the instrument, faders 1-4 track volumes, main encoder selects the track,
 Shift + main encoder the pad sounds, click records / plays the slot, pads A and B) and
 **Generic**. The layout is chosen from the MIDI device name (pick another in the Keys view);
-each keyboard keeps its own learned map. Both can be connected at once. The factory MIDI
-numbers in these layouts are best guesses: learn any control that does not respond.
+each keyboard keeps its own learned map. Both can be connected at once. The Oxygen 49 MKV map
+is measured; the MiniLab's factory MIDI numbers are best guesses: learn any control that
+does not respond.
 
 The FBV never plays notes and keyboards never trigger the board's switches. The ports of one
 device are one entry in **Audio / Settings** (the FBV's four ports show as one
@@ -437,8 +466,9 @@ on macOS (no VST2, no CLAP). It never downloads anything.
   chain. Each row has **On/Off**, **Edit** (the plugin's own window), **Remove**, its latency
   and its status. In the PEDALBOARD view a track's plugin insert can be put on any
   PEDALBOARD switch or LOOPER quick switch (Plugin 1–4).
-- **Instruments.** Plugin instruments appear after the built-in sounds in a track's input
-  menu and the instrument panel (**Plugin editor** opens their window). They play from your
+- **Instruments.** Plugin instruments appear after the built-in sounds in a track's
+  Instrument slot (Mixer effects panel), the Keys picker's **Plugins** tab and the instrument
+  panel (**Edit** / **Plugin editor** opens their window). They play from your
   keyboards exactly like the built-in instruments; the FBV never plays notes.
 - **Timing.** A plugin's latency is compensated when you record, so loops played through it
   stay in time; switching it off keeps the same timing. A plugin that outputs invalid audio
@@ -477,9 +507,10 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | ↑ ↓ | previous / next track |
 | ← → | previous / next scene |
 | Enter | launch selected scene |
-| Tab | switch LOOPER / PEDALBOARD (the board follows) |
+| Tab | switch the board mode LOOPER / PEDALBOARD (a single Looper / Pedalboard view follows) |
 | B | show / hide the FBV board |
-| F8 | show / hide the MIDI keyboard (Keys view) |
+| F6 / F8 / F7 | show / hide the Looper / Keys / Pedalboard view (any combination) |
+| F5 | arrange the views: Looper beside Pedalboard / Keys, all side by side, all stacked |
 | C | start or mute the click |
 | T | tap tempo |
 | E | expression pedal target (volume / feedback) |

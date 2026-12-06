@@ -49,6 +49,7 @@ set(LOOPMIND_CORE_SOURCES
     src/model/BoardController.cpp
     src/model/AppSettings.cpp
     src/model/InstrumentTracks.cpp
+    src/model/PaneLayout.cpp
     src/instruments/Instrument.cpp
     src/instruments/PianoInstrument.cpp
     src/instruments/FmKeysInstrument.cpp
@@ -165,6 +166,8 @@ target_sources(LoopMind PRIVATE
     src/ui/MixerPanel.cpp
     src/ui/FbvBoard.cpp
     src/ui/InstrumentPanel.cpp
+    src/ui/InstrumentSlotView.cpp
+    src/ui/PaneArea.cpp
     src/ui/KeysBoard.cpp
     src/ui/PerformancePanels.cpp
     src/ui/PedalboardView.cpp
@@ -248,6 +251,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/PitchTests.cpp
         tests/PedalboardTests.cpp
         tests/InstrumentTests.cpp
+        tests/InstrumentSlotTests.cpp
         tests/SoakTests.cpp
         tests/SourceTextTests.cpp
         tests/FreezeTests.cpp)
@@ -307,6 +311,7 @@ if(LOOPMIND_BUILD_TESTS)
         InstrumentSounds
         InstrumentVoices
         KeyboardRouting
+        OxygenMkvMap
         InstrumentTrack
         MidiDeviceGroups
         InstrumentCpu
@@ -330,7 +335,10 @@ if(LOOPMIND_BUILD_TESTS)
         PluginLatency
         PluginGuards
         PluginNoAllocation
-        PluginInstrumentMidi)
+        PluginInstrumentMidi
+        InstrumentSlot
+        PaneLayout
+        FooterBoard)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()

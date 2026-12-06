@@ -1,5 +1,6 @@
 #include "MixerPanel.h"
 #include "InputSelector.h"
+#include "InstrumentSlotView.h"
 #include "LoopMindLookAndFeel.h"
 #include "VolumeSlider.h"
 #include "../engine/AmpCab.h"
@@ -457,7 +458,11 @@ private:
         const bool stereo = params.stereoInput.load();
         const bool present = channel >= 0 && channel < owner.inputNames.size()
                           && (! stereo || channel + 1 < owner.inputNames.size());
-        if (present)
+        const auto* instrument = owner.engine.getTrackInstrument (index);
+        input.setEnabled (instrument == nullptr);   // read-only: the FX panel's Instrument slot is the source
+        if (instrument != nullptr)
+            input.setText ("Instrument: " + juce::String::fromUTF8 (instrument->displayName()), quiet);
+        else if (present)
             input.setSelectedId (channel * 2 + (stereo ? 2 : 1), quiet);
         else
             input.setText (inputRouteLabel (owner.inputNames, owner.activeInputs, channel, stereo), quiet);
@@ -1249,6 +1254,15 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
             fxList.addAndMakeVisible (*pluginView);
             pluginView->onHeightChanged = [this] { layoutFx(); };
         }
+    // the instrument slot: the first row of a track's effects, before the fixed chain
+    instrumentSlot = std::make_unique<InstrumentSlotView> (engine, project, InstrumentSlotView::Style::Mixer);
+    instrumentSlot->onHeightChanged = [this] { layoutFx(); };
+    instrumentSlot->onEdited = [this]
+    {
+        if (onEdited) onEdited();
+        refreshFx();   // an audio track that became an instrument track has the instrument chain
+    };
+    fxList.addChildComponent (*instrumentSlot);
     fxViewport.setViewedComponent (&fxList, false);
     fxViewport.setScrollBarsShown (true, false);
     fxViewport.setScrollBarThickness (10);
@@ -1656,6 +1670,12 @@ void MixerPanel::refreshFx()
         if (stack != nullptr)
             pluginView->showStrip (selectedKind, selectedIndex);
     }
+    if (instrumentSlot != nullptr)
+    {
+        instrumentSlot->setVisible (trackSelected);
+        if (trackSelected)
+            instrumentSlot->setTrack (selectedIndex);
+    }
     layoutFx();
 }
 
@@ -1750,6 +1770,11 @@ void MixerPanel::layoutFx()
         y += height;
         return row;
     };
+    if (instrumentSlot != nullptr && instrumentSlot->isVisible())
+    {
+        instrumentSlot->setBounds (next (instrumentSlot->preferredHeight (width)));
+        y += fxRowGap;
+    }
     if (scenePicker.isVisible())
     {
         auto sceneRow = next (29);

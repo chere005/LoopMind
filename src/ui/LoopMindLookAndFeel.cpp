@@ -25,6 +25,47 @@ juce::Font monoFont (float height)
     return juce::Font (juce::FontOptions (mono).withHeight (height));
 }
 
+void drawChevron (juce::Graphics& g, juce::Rectangle<float> area, float thickness)
+{
+    const auto arrow = area.withSizeKeepingCentre (juce::jmin (area.getWidth(), 10.0f), juce::jmin (area.getHeight(), 5.0f));
+    juce::Path chevron;
+    chevron.startNewSubPath (arrow.getX(), arrow.getY());
+    chevron.lineTo (arrow.getCentreX(), arrow.getBottom());
+    chevron.lineTo (arrow.getRight(), arrow.getY());
+    g.strokePath (chevron, juce::PathStrokeType (thickness, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+}
+
+MenuButton::MenuButton (const juce::String& text, Glyph g) : juce::TextButton (text), glyph (g)
+{
+    if (text.isEmpty())
+        setTitle (glyph == Glyph::Dots ? "More" : "Menu");
+}
+
+void MenuButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    auto& lf = getLookAndFeel();
+    lf.drawButtonBackground (g, *this, findColour (getToggleState() ? buttonOnColourId : buttonColourId), over, down);
+    auto r = getLocalBounds().toFloat().reduced (8.0f, 0.0f);
+    g.setColour (findColour (getToggleState() ? textColourOnId : textColourOffId).withMultipliedAlpha (isEnabled() ? 1.0f : 0.4f));
+    const auto text = getButtonText();
+    if (text.isEmpty() && glyph == Glyph::Dots)
+    {
+        const auto d = juce::jlimit (3.0f, 5.0f, r.getHeight() * 0.13f);
+        for (int i = -1; i <= 1; ++i)
+            g.fillEllipse (r.getCentreX() + (float) i * d * 2.2f - d * 0.5f, r.getCentreY() - d * 0.5f, d, d);
+        return;
+    }
+    if (text.isEmpty())
+    {
+        drawChevron (g, r);
+        return;
+    }
+    drawChevron (g, r.removeFromRight (10.0f));
+    r.removeFromRight (4.0f);
+    g.setFont (lf.getTextButtonFont (*this, getHeight()));
+    g.drawFittedText (text, r.toNearestInt(), juce::Justification::centred, 1, 0.7f);
+}
+
 LoopMindLookAndFeel::LoopMindLookAndFeel()
 {
     setDefaultSansSerifTypeface (uiFont (14.0f).getTypefacePtr());

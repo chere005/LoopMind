@@ -1,11 +1,17 @@
 #pragma once
 
 #include "../engine/Engine.h"
+#include "../model/PaneLayout.h"
+#include "LoopMindLookAndFeel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace lm
 {
+/** The top bar, one row: the LoopMind menu (project files, Mixer, Audio settings, MIDI / FBV,
+    Plugins, Metronome, About), transport, tempo, the recording mode (its menu holds the first
+    loop length, quantize, count-in and the recording presets), the click, the live input, CPU
+    and status, and the LOOPER | KEYS | PEDALBOARD view toggles. */
 class TransportBar : public juce::Component
 {
 public:
@@ -18,31 +24,41 @@ public:
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
+    void mouseUp (const juce::MouseEvent&) override;
 
-    std::function<void()> onNew, onOpen, onSave, onSettings, onMidi, onMixer, onMetronome, onAbout, onPlugins;
+    std::function<void()> onNew, onOpen, onSave, onSaveAs, onSettings, onMidi, onMixer, onMetronome, onAbout, onPlugins;
     std::function<void (float)> onInputMonitorLevelChanged;
-    /** The LOOPER | PEDALBOARD switch was clicked (the board mode follows at once). */
-    std::function<void (BoardMode)> onBoardMode;
+    /** A view toggle (LOOPER | KEYS | PEDALBOARD) was clicked: show or hide that pane. */
+    std::function<void (Pane)> onPaneToggle;
+    /** The Layout button: the arrangement menu. */
+    std::function<void (juce::Component&)> onLayoutMenu;
+    /** The panes on screen (the toggles light up) and the board mode (marked under its view). */
+    void setPanes (const PaneLayout&);
+
+    /** The LoopMind menu and the recording menu (also for the snapshots). */
+    juce::PopupMenu appMenu() const;
+    juce::PopupMenu recordingMenu() const;
 
 private:
     void post (Command::Type type, int64_t i64 = 0, double value = 0.0);
-    void showPresets();
+    void showAppMenu();
+    void showRecordingMenu (juce::Component& target);
+    void recordingChosen (int item);
     void applyPreset (int index);
 
     Engine& engine;
     std::unique_ptr<juce::Drawable> mark;
-    juce::TextButton brand { "LoopMind" };
-    juce::TextButton play, record { "Record Loop" }, tap { "Tap" }, metronome { "Start Click" }, timeSig, presets;
-    juce::TextButton modeButton { "Tempo" };
-    juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" };
+    juce::TextButton brand;
+    juce::TextButton play, record { "Record Loop" }, tap { "Tap" }, metronome { "Start Click" }, timeSig;
+    MenuButton modeButton { "Free", MenuButton::Glyph::Chevron };
+    juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" }, keysView { "KEYS" };
+    MenuButton layoutButton { {}, MenuButton::Glyph::Chevron };
+    PaneLayout shownPanes;
+    BoardMode markedMode = BoardMode::Loop;
     juce::Slider tempo { juce::Slider::IncDecButtons, juce::Slider::TextBoxLeft };
     juce::Slider inputMonitor { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
-    juce::Label inputMonitorLabel { {}, "Live In" };
-    juce::ComboBox countIn, quantize, freeBars;
+    juce::Label inputMonitorLabel { {}, "IN" };
     juce::Label position, cpu, latency, midi, sceneLoop;
-    juce::TextButton newButton { "New" }, openButton { "Open" }, saveButton { "Save" },
-                     settingsButton { "Audio Settings" }, midiButton { "MIDI / FBV" }, mixerButton { "Mixer" },
-                     pluginsButton { juce::String::fromUTF8 ("Plugins\xe2\x80\xa6") };
     juce::Rectangle<int> meterBounds;
     float meterLevel = 0.0f;
     float loadShown = 0.0f;
@@ -51,5 +67,6 @@ private:
     int litBeat = -1;
     int beatCount = 4;
     bool playing = false;
+    bool freeShown = true;
 };
 } // namespace lm

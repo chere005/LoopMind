@@ -1,12 +1,33 @@
 #include "TrackHeader.h"
-#include "LoopMindLookAndFeel.h"
 #include "InputSelector.h"
 #include "VolumeSlider.h"
 #include "InstrumentPanel.h"
+#include "InstrumentSlotView.h"
 #include "../model/InstrumentTracks.h"
 
 namespace lm
 {
+namespace
+{
+/** A combo box's items as a submenu: ids offset by `base`, its choice ticked. */
+void addComboItems (juce::PopupMenu& menu, juce::ComboBox& combo, int base)
+{
+    auto* root = combo.getRootMenu();
+    if (root == nullptr)
+        return;
+    for (juce::PopupMenu::MenuItemIterator it (*root); it.next();)
+    {
+        const auto& item = it.getItem();
+        if (item.isSectionHeader)
+            menu.addSectionHeader (item.text);
+        else if (item.isSeparator)
+            menu.addSeparator();
+        else if (item.itemID != 0)
+            menu.addItem (base + item.itemID, item.text, item.isEnabled, item.itemID == combo.getSelectedId());
+    }
+}
+}
+
 TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     : engine (e), project (info), track (trackIndex)
 {
@@ -20,29 +41,21 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
         if (onEdited) onEdited();
     };
     addAndMakeVisible (name);
-    fxSummary.setFont (uiFont (11.0f));
+    fxSummary.setFont (uiFont (12.0f));
     fxSummary.setColour (juce::Label::textColourId, Palette::textDim);
-    fxSummary.setInterceptsMouseClicks (false, false);   // a click on an instrument line opens its panel
+    fxSummary.setMinimumHorizontalScale (0.8f);
+    fxSummary.setInterceptsMouseClicks (false, false);   // a click: the instrument's panel, or the track's FX
     addAndMakeVisible (fxSummary);
 
-    auto& tp = engine.trackParams (track);
-
-    input.setTooltip ("What this track records: an input channel (or pair), or a built-in instrument played from a MIDI keyboard");
     input.setTextWhenNoChoicesAvailable ("No input channels");
     input.onChange = [this]
     {
         const auto id = input.getSelectedId();
-        if (! input.isItemEnabled (id)) return;
-        if (id >= kInstrumentItemBase)
-        {
-            chooseInstrument (id - kInstrumentItemBase);
-            return;
-        }
+        if (id <= 0 || ! input.isItemEnabled (id)) return;
         if (engine.getTrackInstrument (track) != nullptr)
         {
-            InstrumentTracks::clearInstrument (engine, track);
-            project.trackMidiInputs[(size_t) track].clear();
-            engine.trackParams (track).inputChannel.store (-1);   // force the store below
+            refreshInputSelection();   // read-only while the instrument slot is in use
+            return;
         }
         const auto channel = (id - 1) / 2;
         const auto stereo = id % 2 == 0;
@@ -52,8 +65,8 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
         p.stereoInput.store (stereo);
         if (onInputChosen) onInputChosen (channel, stereo);
         if (onEdited) onEdited();
+        refresh();
     };
-    output.setTooltip ("Output pair");
     output.onChange = [this]
     {
         const auto id = output.getSelectedId();
@@ -70,44 +83,28 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
         }
         if (onEdited) onEdited();
     };
-    addAndMakeVisible (input);
-    addAndMakeVisible (output);
 
     styleToggle (monitor, Palette::accent);
-    styleToggle (replayFx, Palette::accent);
     styleToggle (mute, Palette::muted);
     styleToggle (solo, Palette::stopped.darker (0.45f));
     monitor.setTooltip ("Hear the live input through LoopMind. The mixer's Live FX switch controls its effects.");
-    fx.setComponentID ("compact-control");
-    fx.setTitle ("Edit track effects");
-    fx.setTooltip ("Open this track's FX stack in the mixer");
-    replayFx.setTooltip ("Apply this track's FX on loop playback. Turn off to hear the dry recording.");
+    mute.setTooltip ("Mute");
+    solo.setTooltip ("Solo");
+    more.setTooltip ("Edit FX, Replay FX, input and output, duplicate, instruments (or right-click the track)");
 
     monitor.onClick = [this] { engine.trackParams (track).monitor.store (monitor.getToggleState()); };
-    fx.onClick = [this] { if (onEditFx) onEditFx(); };
-    replayFx.onClick = [this]
-    {
-        engine.trackParams (track).replayFx.store (replayFx.getToggleState());
-        if (onEdited) onEdited();
-    };
     mute.onClick = [this] { engine.trackParams (track).mute.store (mute.getToggleState()); };
     solo.onClick = [this] { engine.trackParams (track).solo.store (solo.getToggleState()); };
-    for (auto* b : { &monitor, &fx, &replayFx, &mute, &solo })
+    more.onClick = [this] { showTrackMenu (&more); };
+    for (auto* b : std::initializer_list<juce::Button*> { &monitor, &mute, &solo, &more })
         addAndMakeVisible (b);
 
     configureTrackVolumeSlider (volume);
     volume.setPopupDisplayEnabled (true, false, nullptr);
-    volume.setValue (VolumeLaw::gainToFader (tp.volume.load()), juce::dontSendNotification);
-    volume.setTooltip ("Volume: 0 dB in the middle, up to +12 dB (double-click for 0 dB)");
+    volume.setValue (VolumeLaw::gainToFader (engine.trackParams (track).volume.load()), juce::dontSendNotification);
+    volume.setTooltip ("Volume: 0 dB in the middle, up to +12 dB (double-click for 0 dB). Pan: in the Mixer");
     volume.onValueChange = [this] { engine.trackParams (track).volume.store (VolumeLaw::faderToGain (volume.getValue())); };
     addAndMakeVisible (volume);
-
-    pan.setRange (-1.0, 1.0);
-    pan.setValue (tp.pan.load(), juce::dontSendNotification);
-    pan.setDoubleClickReturnValue (true, 0.0);
-    pan.setTooltip ("Pan (double-click to centre)");
-    pan.onValueChange = [this] { engine.trackParams (track).pan.store ((float) pan.getValue()); };
-    addAndMakeVisible (pan);
 
     for (auto* c : getChildren())
         c->setWantsKeyboardFocus (false);
@@ -117,7 +114,6 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
 
 void TrackHeader::styleToggle (juce::TextButton& b, juce::Colour onColour)
 {
-    b.setComponentID ("compact-control");
     b.setClickingTogglesState (true);
     b.setColour (juce::TextButton::buttonOnColourId, onColour);
 }
@@ -141,30 +137,22 @@ void TrackHeader::setChannelNames (const juce::StringArray& inputs, const juce::
 
 void TrackHeader::rebuildInputCombo()
 {
+    // audio inputs only: an instrument is chosen in the track's instrument slot (FX panel, Keys)
     populateInputSelector (input, inputNames, activeInputChannels);
-    InstrumentUi::addPresetItems (input, kInstrumentItemBase);
 }
 
 void TrackHeader::chooseInstrument (int preset)
 {
-    if (preset >= InstrumentUi::kPluginItemOffset)
+    const bool wasAudio = engine.getTrackInstrument (track) == nullptr;
+    if (! InstrumentSlotView::choose (engine, project, track, preset))
     {
-        // a plugin instrument (src/plugins) in the same instrument-track slot
-        if (InstrumentUi::choosePlugin && InstrumentUi::choosePlugin (engine, project, track, preset - InstrumentUi::kPluginItemOffset))
-        {
-            refresh();
-            if (onEdited) onEdited();
-        }
-        else
-            refreshInputSelection();
+        refreshInputSelection();
         return;
     }
-    const bool wasAudio = engine.getTrackInstrument (track) == nullptr;
-    InstrumentTracks::setInstrument (engine, project, track, preset, nullptr, wasAudio);
-    if (InstrumentUi::presetChosen) InstrumentUi::presetChosen (preset);
     refresh();
     if (onEdited) onEdited();
-    showInstrumentPanel();
+    if (wasAudio && preset >= 0 && preset < InstrumentUi::kPluginItemOffset)
+        showInstrumentPanel();
 }
 
 void TrackHeader::showInstrumentPanel()
@@ -172,23 +160,19 @@ void TrackHeader::showInstrumentPanel()
     if (engine.getTrackInstrument (track) == nullptr)
         return;
     const juce::Component::SafePointer<TrackHeader> safe (this);
-    InstrumentPanel::show (engine, project, track, input, [safe] { if (safe != nullptr && safe->onEdited) safe->onEdited(); });
+    InstrumentPanel::show (engine, project, track, fxSummary, [safe] { if (safe != nullptr && safe->onEdited) safe->onEdited(); });
 }
 
 void TrackHeader::refreshInputSelection()
 {
-    if (const auto* instrument = engine.getTrackInstrument (track))
+    const auto* instrument = engine.getTrackInstrument (track);
+    if (instrument != nullptr)
     {
-        if (instrument->isPlugin())
-        {
-            const auto label = juce::String::fromUTF8 (instrument->displayName());
-            if (input.getText() != label)
-                input.setText (label, juce::dontSendNotification);
-            return;
-        }
-        const auto id = kInstrumentItemBase + instrument->getPresetIndex();
-        if (input.getSelectedId() != id)
-            input.setSelectedId (id, juce::dontSendNotification);
+        // read-only: the instrument slot is the source (None there returns to the input)
+        const auto label = "Instrument: " + juce::String::fromUTF8 (instrument->displayName())
+                           + (InstrumentTracks::isSlotOn (engine, track) ? juce::String() : juce::String (" (off)"));
+        if (input.getText() != label || input.getSelectedId() != 0)
+            input.setText (label, juce::dontSendNotification);
         return;
     }
     const auto& params = engine.trackParams (track);
@@ -229,20 +213,25 @@ void TrackHeader::rebuildOutputCombo()
 void TrackHeader::refresh()
 {
     const auto& tp = engine.trackParams (track);
-    // the stored chain (the board's live switches show in the FX panel)
+    refreshInputSelection();
+
+    // what the track plays: its input (or instrument) and the effects on in the stored chain
+    // (the board's live switches show in the FX panel)
+    const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
     const auto effects = fxActiveCount (project.trackFxForScene (track, engine.transport().selectedScene.load()));
-    auto summary = effects == 0 ? juce::String ("Dry (all effects off)")
-                                : juce::String (effects) + (effects == 1 ? " effect on" : " effects on");
+    auto summary = effects == 0 ? juce::String ("dry")
+                                : juce::String (effects) + (effects == 1 ? " effect" : " effects");
     if (const auto instrument = InstrumentTracks::describe (engine, track); instrument.isNotEmpty())
-        summary = juce::String::fromUTF8 ("\xe2\x99\xaa ") + instrument + juce::String::fromUTF8 (" \xc2\xb7 ") + summary
+        summary = juce::String::fromUTF8 ("\xe2\x99\xaa ") + instrument + dot + summary
                   + juce::String::fromUTF8 ("  \xe2\x96\xb8 sound");
+    else if (input.getText().isNotEmpty())
+        summary = input.getText().replace ("  ", " ") + dot + summary;
     fxSummary.setText (summary, juce::dontSendNotification);
     fxSummary.setColour (juce::Label::textColourId, engine.getTrackInstrument (track) != nullptr ? Palette::text : Palette::textDim);
 
     if (name.getText() != project.trackNames[(size_t) track] && ! name.isBeingEdited())
         name.setText (project.trackNames[(size_t) track], juce::dontSendNotification);
 
-    refreshInputSelection();
     if (busNames != project.busNames)
         rebuildOutputCombo();
     const auto bus = tp.outputBus.load();
@@ -251,15 +240,12 @@ void TrackHeader::refresh()
         output.setSelectedId (outId, juce::dontSendNotification);
 
     monitor.setToggleState (tp.monitor.load(), juce::dontSendNotification);
-    replayFx.setToggleState (tp.replayFx.load(), juce::dontSendNotification);
     mute.setToggleState (tp.mute.load(), juce::dontSendNotification);
     solo.setToggleState (tp.solo.load(), juce::dontSendNotification);
 
     if (const auto position = VolumeLaw::gainToFader (tp.volume.load());
         ! volume.isMouseButtonDown() && std::abs (volume.getValue() - position) > 1.0e-4)
         volume.setValue (position, juce::dontSendNotification);
-    if (! pan.isMouseButtonDown() && std::abs (pan.getValue() - tp.pan.load()) > 1.0e-4)
-        pan.setValue (tp.pan.load(), juce::dontSendNotification);
 
     repaint();
 }
@@ -284,19 +270,38 @@ void TrackHeader::mouseDown (const juce::MouseEvent& e)
     c.scene = engine.transport().selectedScene.load();
     engine.post (c);
 
-    const auto* instrument = engine.getTrackInstrument (track);
     if (! e.mods.isPopupMenu())
     {
-        if (instrument != nullptr && fxSummary.getBounds().contains (e.getPosition()))
-            showInstrumentPanel();
+        // the summary line: the instrument's sound and knobs, or the track's FX in the Mixer
+        if (fxSummary.getBounds().contains (e.getPosition()))
+        {
+            if (engine.getTrackInstrument (track) != nullptr)
+                showInstrumentPanel();
+            else if (onEditFx)
+                onEditFx();
+        }
         return;
     }
+    showTrackMenu (nullptr);
+}
+
+juce::PopupMenu TrackHeader::trackMenu()
+{
+    const auto* instrument = engine.getTrackInstrument (track);
+    const auto& params = engine.trackParams (track);
     const bool canAdd = engine.transport().numTracks.load() < kMaxTracks;
     juce::PopupMenu menu;
     menu.addSectionHeader (project.trackNames[(size_t) track]);
-    menu.addItem (1, "Duplicate track (same FX and settings, no clips)", canAdd);
-    menu.addItem (2, "Edit FX");
+    menu.addItem (2, "Edit FX (Mixer)");
+    menu.addItem (6, "Replay FX on loop playback (off: hear the dry recording)", true, params.replayFx.load());
+    juce::PopupMenu inputs, outputs;
+    addComboItems (inputs, input, kInputBase);
+    addComboItems (outputs, output, kOutputBase);
+    menu.addSubMenu (instrument != nullptr ? juce::String ("Input (instrument track)") : "Input: " + input.getText().replace ("  ", " "),
+                     inputs, instrument == nullptr && inputs.getNumItems() > 0);
+    menu.addSubMenu ("Output: " + output.getText(), outputs, outputs.getNumItems() > 0);
     menu.addSeparator();
+    menu.addItem (1, "Duplicate track (same FX and settings, no clips)", canAdd);
     if (instrument != nullptr)
     {
         menu.addItem (3, "Instrument sound and knobs...");
@@ -309,76 +314,95 @@ void TrackHeader::mouseDown (const juce::MouseEvent& e)
     menu.addItem (5, "New instrument track (" + juce::String (InstrumentPresets::get (last).name) + ")", canAdd);
     InstrumentUi::addPresetItems (add, kAddBase);
     menu.addSubMenu ("New instrument track with...", add, canAdd);
+    menu.addSeparator();
+    menu.addItem (7, "Remove the last track (when empty)", engine.transport().numTracks.load() > 1);
+    return menu;
+}
+
+void TrackHeader::showTrackMenu (juce::Component* target)
+{
+    const auto last = InstrumentUi::lastPreset ? InstrumentUi::lastPreset() : InstrumentPresets::defaultIndex();
     const juce::Component::SafePointer<TrackHeader> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe, last] (int result)
+    auto options = juce::PopupMenu::Options();
+    if (target != nullptr)
+        options = options.withTargetComponent (target);
+    trackMenu().showMenuAsync (options, [safe, last] (int result)
     {
-        if (safe == nullptr)
-            return;
-        if (result == 1 && safe->onDuplicate)
-            safe->onDuplicate();
-        if (result == 2 && safe->onEditFx)
-            safe->onEditFx();
-        if (result == 3)
-            safe->showInstrumentPanel();
-        if (result == 4)
-        {
-            InstrumentTracks::clearInstrument (safe->engine, safe->track);
-            safe->project.trackMidiInputs[(size_t) safe->track].clear();
-            safe->refresh();
-            if (safe->onEdited) safe->onEdited();
-        }
-        if (result >= kChangeBase && result < kAddBase)
-            safe->chooseInstrument (result - kChangeBase);
-        if (result == 5 || result >= kAddBase)
-        {
-            const auto chosen = result == 5 ? last : result - kAddBase;
-            const bool plugin = chosen >= InstrumentUi::kPluginItemOffset;
-            const auto preset = plugin ? InstrumentPresets::defaultIndex() : chosen;
-            int created = -1;
-            juce::String error;
-            if (! InstrumentTracks::addInstrumentTrack (safe->engine, safe->project, preset, created, error))
-            {
-                if (InstrumentUi::showMessage) InstrumentUi::showMessage (error);
-                return;
-            }
-            if (plugin)
-            {
-                // the new track plays the plugin instead of the built-in sound
-                if (InstrumentUi::choosePlugin)
-                    InstrumentUi::choosePlugin (safe->engine, safe->project, created, chosen - InstrumentUi::kPluginItemOffset);
-                if (safe->onEdited) safe->onEdited();
-                return;
-            }
-            if (InstrumentUi::presetChosen) InstrumentUi::presetChosen (preset);
-            if (InstrumentUi::showMessage)
-                InstrumentUi::showMessage ("Track " + juce::String (created + 1) + " plays " + InstrumentPresets::get (preset).name
-                                           + " - arm it and play the keyboard");
-            if (safe->onEdited) safe->onEdited();
-        }
+        if (safe != nullptr && result != 0)
+            safe->trackMenuChosen (result, last);
     });
+}
+
+void TrackHeader::trackMenuChosen (int result, int last)
+{
+    if (result == 1 && onDuplicate)
+        onDuplicate();
+    if (result == 2 && onEditFx)
+        onEditFx();
+    if (result == 3)
+        showInstrumentPanel();
+    if (result == 4)
+        chooseInstrument (InstrumentTracks::kNoInstrument);
+    if (result == 6)
+    {
+        auto& replay = engine.trackParams (track).replayFx;
+        replay.store (! replay.load());
+        if (onEdited) onEdited();
+    }
+    if (result == 7 && onRemoveLast)
+        onRemoveLast();
+    if (result >= kInputBase && result < kOutputBase)
+        input.setSelectedId (result - kInputBase, juce::sendNotificationSync);
+    if (result >= kOutputBase && result < kChangeBase)
+        output.setSelectedId (result - kOutputBase, juce::sendNotificationSync);
+    if (result >= kChangeBase && result < kAddBase)
+        chooseInstrument (result - kChangeBase);
+    if (result == 5 || result >= kAddBase)
+    {
+        const auto chosen = result == 5 ? last : result - kAddBase;
+        const bool plugin = chosen >= InstrumentUi::kPluginItemOffset;
+        const auto preset = plugin ? InstrumentPresets::defaultIndex() : chosen;
+        int created = -1;
+        juce::String error;
+        if (! InstrumentTracks::addInstrumentTrack (engine, project, preset, created, error))
+        {
+            if (InstrumentUi::showMessage) InstrumentUi::showMessage (error);
+            return;
+        }
+        if (plugin)
+        {
+            // the new track plays the plugin instead of the built-in sound
+            if (InstrumentUi::choosePlugin)
+                InstrumentUi::choosePlugin (engine, project, created, chosen - InstrumentUi::kPluginItemOffset);
+            if (onEdited) onEdited();
+            return;
+        }
+        if (InstrumentUi::presetChosen) InstrumentUi::presetChosen (preset);
+        if (InstrumentUi::showMessage)
+            InstrumentUi::showMessage ("Track " + juce::String (created + 1) + " plays " + InstrumentPresets::get (preset).name
+                                       + " - arm it and play the keyboard");
+        if (onEdited) onEdited();
+    }
+    refresh();
 }
 
 void TrackHeader::resized()
 {
-    auto r = getLocalBounds().reduced (11, 6);
-    name.setBounds (r.removeFromTop (23));
-    fxSummary.setBounds (r.removeFromTop (14));
+    auto r = getLocalBounds().reduced (11, 5);
+    name.setBounds (r.removeFromTop (24));
+    fxSummary.setBounds (r.removeFromTop (16));
+    r.removeFromTop (3);
 
-    auto buttons = r.removeFromTop (22);
-    replayFx.setBounds (buttons.removeFromRight (juce::jmax (68, buttons.getWidth() / 3)).reduced (1, 0));
-    monitor.setBounds (buttons.removeFromLeft (buttons.getWidth() / 3).reduced (1, 0));
-    fx.setBounds (buttons.removeFromRight (buttons.getWidth() * 2 / 5).reduced (1, 0));
-    mute.setBounds (buttons.removeFromLeft (buttons.getWidth() / 2).reduced (1, 0));
-    solo.setBounds (buttons.reduced (1, 0));
+    // the essentials, big enough to hit: MON, M, S and the menu
+    auto buttons = r.removeFromTop (juce::jmin (28, r.getHeight() - 16));
+    const auto unit = buttons.getWidth() / 10;
+    monitor.setBounds (buttons.removeFromLeft (unit * 3).reduced (1, 0));
+    mute.setBounds (buttons.removeFromLeft (unit * 2).reduced (1, 0));
+    solo.setBounds (buttons.removeFromLeft (unit * 2).reduced (1, 0));
+    buttons.removeFromLeft (unit / 2);
+    more.setBounds (buttons.reduced (1, 0));
 
-    r.removeFromTop (2);
-    auto channels = r.removeFromTop (20);
-    input.setBounds (channels.removeFromLeft (channels.getWidth() * 3 / 5).reduced (1, 0));
-    output.setBounds (channels.reduced (1, 0));
-
-    r.removeFromTop (1);
-    auto levels = r.removeFromTop (juce::jmin (25, r.getHeight()));
-    pan.setBounds (levels.removeFromRight (27));
-    volume.setBounds (levels);
+    r.removeFromTop (3);
+    volume.setBounds (r.removeFromTop (juce::jmin (24, r.getHeight())));
 }
 } // namespace lm
