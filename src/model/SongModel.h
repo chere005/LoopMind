@@ -2,7 +2,9 @@
 
 #include "Project.h"
 
+#include <array>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace lm
@@ -46,6 +48,12 @@ public:
     /** Add a copy of `item` (any track / start; its take is shared) under a fresh id: one undo
         step. Returns the id, 0 when the item has no audio. */
     int insert (SongItem item);
+    /** Split item `sourceId` into stems: the source is muted (kept) and four items named Drums, Bass,
+        Vocals, Other (`takes` in that order) join it in one stack on its track, with its start,
+        length, offset, fades, reverse, gain, pan, scene, source track and printed flag. A source
+        without a stack gets a new one; one already in a stack: the stems join that stack. One undo
+        step. Returns the new ids (empty on bad input). */
+    std::vector<int> addStems (int sourceId, const std::array<std::shared_ptr<const SongTake>, 4>& takes);
     /** Replace the item with the same id (move, trim, fades, gain, reverse...). */
     bool update (const SongItem&);
     bool remove (int id);

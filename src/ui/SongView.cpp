@@ -1,8 +1,12 @@
 #include "SongView.h"
 #include "LoopMindLookAndFeel.h"
+#include "../engine/Resampler.h"
 #include "VolumeSlider.h"
 
+#include <juce_audio_formats/juce_audio_formats.h>
+
 #include <cmath>
+#include <thread>
 
 namespace lm
 {
@@ -86,7 +90,7 @@ struct SongView::MemberStrip : juce::Component
         if (it == nullptr)
             return;
         const auto source = it->sourceTrack >= 0 ? it->sourceTrack : it->track;
-        name = SongNames::track (project, source);
+        name = it->name.isNotEmpty() ? it->name : SongNames::track (project, source);
         colour = Palette::track (source);
         if (! volume.isMouseButtonDown())
             volume.setValue (VolumeLaw::gainToFader (it->gain), juce::dontSendNotification);
@@ -127,6 +131,137 @@ struct SongView::MemberStrip : juce::Component
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::TextButton mute { "M" };
+};
+
+/** The progress panel at the top right of the lanes: what the stem work is doing, a bar and Cancel. */
+struct SongView::StemPanel : juce::Component
+{
+    StemPanel()
+    {
+        cancel.setWantsKeyboardFocus (false);
+        cancel.onClick = [this] { if (onCancel) onCancel(); };
+        addAndMakeVisible (cancel);
+    }
+
+    void set (const juce::String& phaseText, float f)
+    {
+        phase = phaseText;
+        fraction = juce::jlimit (0.0f, 1.0f, f);
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto r = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (Palette::panel.brighter (0.1f));
+        g.fillRoundedRectangle (r, 8.0f);
+        g.setColour (Palette::line);
+        g.drawRoundedRectangle (r, 8.0f, 1.0f);
+        g.setColour (Palette::text);
+        g.setFont (uiFont (Type::small, true));
+        drawFitted (g, phase + "  " + juce::String ((int) std::lround (fraction * 100.0f)) + "%",
+                    juce::Rectangle<int> (12, 6, getWidth() - 100, 24), juce::Justification::centredLeft);
+        const auto bar = juce::Rectangle<float> (12.0f, (float) getHeight() - 18.0f, (float) getWidth() - 24.0f, 8.0f);
+        g.setColour (Palette::line);
+        g.fillRoundedRectangle (bar, 4.0f);
+        g.setColour (Palette::accent);
+        g.fillRoundedRectangle (bar.withWidth (std::max (8.0f, bar.getWidth() * fraction)), 4.0f);
+    }
+
+    void resized() override
+    {
+        cancel.setBounds (getWidth() - 82, 6, 70, 24);
+    }
+
+    std::function<void()> onCancel;
+    juce::TextButton cancel { "Cancel" };
+    juce::String phase;
+    float fraction = 0.0f;
+};
+
+/** Decodes dropped audio files on its own thread (any rate to the engine's, mono or stereo). */
+struct SongView::DropLoader : juce::Thread
+{
+    struct Loaded { juce::String name; std::shared_ptr<SongTake> take; };
+
+    static constexpr double kMaxSeconds = 20.0 * 60.0;
+
+    DropLoader (juce::StringArray f, double rate, int laneTrack, int64_t at, std::function<void()> whenDone)
+        : juce::Thread ("Load dropped audio"), files (std::move (f)), engineRate (rate), track (laneTrack), start (at),
+          done (std::move (whenDone)) {}
+
+    ~DropLoader() override { stopThread (-1); }
+
+    void run() override
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        for (const auto& path : files)
+        {
+            if (threadShouldExit())
+                return;
+            const juce::File file (path);
+            const auto name = file.getFileNameWithoutExtension();
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+            if (reader == nullptr || reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0)
+            {
+                problems.add (file.getFileName() + " is not an audio file LoopMind can read");
+                continue;
+            }
+            if ((double) reader->lengthInSamples > kMaxSeconds * reader->sampleRate)
+            {
+                problems.add (file.getFileName() + " is longer than 20 minutes");
+                continue;
+            }
+            const auto n = reader->lengthInSamples;
+            const auto channels = (int) std::clamp<unsigned int> (reader->numChannels, 1, 2);
+            std::vector<std::vector<float>> data ((size_t) channels, std::vector<float> ((size_t) n));
+            juce::AudioBuffer<float> chunk (channels, 65536);
+            bool failed = false;
+            for (int64_t pos = 0; pos < n && ! failed; pos += chunk.getNumSamples())
+            {
+                if (threadShouldExit())
+                    return;
+                const auto count = (int) std::min<int64_t> (chunk.getNumSamples(), n - pos);
+                if (! reader->read (&chunk, 0, count, pos, true, true))
+                {
+                    failed = true;
+                    break;
+                }
+                for (int c = 0; c < channels; ++c)
+                    std::copy (chunk.getReadPointer (c), chunk.getReadPointer (c) + count, data[(size_t) c].begin() + pos);
+            }
+            if (failed)
+            {
+                problems.add (file.getFileName() + " could not be read to the end");
+                continue;
+            }
+            if (std::abs (reader->sampleRate - engineRate) > 1.0e-6 && engineRate > 0.0)
+            {
+                const auto m = std::max<int64_t> (1, (int64_t) std::llround ((double) n * engineRate / reader->sampleRate));
+                for (auto& ch : data)
+                {
+                    if (threadShouldExit())
+                        return;
+                    std::vector<float> out ((size_t) m);
+                    Resampler::process (ch.data(), n, out.data(), m, reader->sampleRate / engineRate, false);
+                    ch = std::move (out);
+                }
+            }
+            auto take = std::make_shared<SongTake>();
+            take->channels = std::move (data);
+            loaded.push_back ({ name, std::move (take) });
+        }
+        if (! threadShouldExit())
+            juce::MessageManager::callAsync (done);
+    }
+
+    juce::StringArray files, problems;
+    double engineRate;
+    int track;
+    int64_t start;
+    std::function<void()> done;
+    std::vector<Loaded> loaded;
 };
 
 SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), project (p), song (s)
@@ -190,12 +325,18 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     vbar.addListener (this);
     addChildComponent (hbar);
     addChildComponent (vbar);
+    stemPanel = std::make_unique<StemPanel>();
+    stemPanel->onCancel = [this] { cancelStemWork(); };
+    addChildComponent (*stemPanel);
     startTimerHz (30);
 }
 
 SongView::~SongView()
 {
     stopTimer();
+    stemJob.reset();
+    modelDownload.reset();
+    dropLoader.reset();
     hbar.removeListener (this);
     vbar.removeListener (this);
 }
@@ -356,6 +497,9 @@ juce::String SongView::stackLabel (const StackInfo& st) const
             scene = "Scene " + juce::String (first->sourceScene + 1);
     }
     const auto count = (int) st.ids.size();
+    const bool stems = std::any_of (st.ids.begin(), st.ids.end(), [this] (int id) { const auto* m = song.find (id); return m != nullptr && m->name.isNotEmpty(); });
+    if (stems && scene == "Stack")
+        return "Stems" + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (count) + " items";
     return scene + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (count) + (count == 1 ? " loop" : " loops");
 }
 
@@ -582,6 +726,8 @@ void SongView::resized()
     updateScrollBars();
     for (int t = 0; t < shownTracks; ++t)
         headers[(size_t) t]->refresh();
+    if (stemPanel != nullptr)
+        stemPanel->setBounds (std::max (timeLeft, timeRight - 300), rulerArea.getY() + 4, std::min (292, std::max (0, timeRight - timeLeft)), 58);
 }
 
 //==============================================================================
@@ -1693,6 +1839,12 @@ void SongView::showItemMenu (int id, bool block)
     else
         m.addItem (5, "Edit...", ! many);
     m.addSeparator();
+   #if LOOPMIND_STEMS
+    m.addItem (10, "Split stems", ! many && ! block && item->take != nullptr && item->take->length() > 0 && ! stemWorkRunning());
+   #else
+    m.addItem (10, "Split stems (not in this build)", false);
+   #endif
+    m.addSeparator();
     m.addItem (7, "Copy");
     m.addItem (8, "Cut");
     m.addItem (9, "Paste", ! clipboard.empty());
@@ -1721,6 +1873,7 @@ void SongView::showItemMenu (int id, bool block)
             case 7: self->copySelection(); break;
             case 8: self->cutSelection(); break;
             case 9: self->paste (-1, self->snapped (self->shownPosition)); break;
+            case 10: self->splitStems (id); break;
             default: break;
         }
     });
@@ -1864,5 +2017,253 @@ bool SongView::loopDrop (const juce::var& what, juce::Point<int> screenPos)
     }
     repaint();
     return ok;
+}
+//==============================================================================
+// Split stems
+namespace
+{
+/** A job being cancelled finishes on its own thread: stopping it never holds the message thread. */
+void retire (std::unique_ptr<StemJob> job)
+{
+    if (job == nullptr)
+        return;
+    job->cancel();
+    std::thread ([j = std::move (job)] () mutable { j.reset(); }).detach();
+}
+
+void retire (std::unique_ptr<StemModelFile::Download> download)
+{
+    if (download == nullptr)
+        return;
+    download->cancel();
+    std::thread ([d = std::move (download)] () mutable { d.reset(); }).detach();
+}
+} // namespace
+
+void SongView::splitStems (int id)
+{
+    if (stemWorkRunning())
+        return;
+    const auto* item = song.find (id);
+    if (item == nullptr || item->take == nullptr || item->take->length() <= 0)
+        return;
+   #if LOOPMIND_STEMS
+    if (StemModelFile::isInstalled())
+    {
+        beginSplit (id);
+        return;
+    }
+    juce::Component::SafePointer<SongView> safe (this);
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                      .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                      .withTitle ("Split stems")
+                                      .withMessage ("Stem splitting needs a one-time 84 MB download (the Demucs model). Download now?")
+                                      .withButton ("Download")
+                                      .withButton ("Cancel")
+                                      .withAssociatedComponent (this),
+                                  [safe, id] (int result)
+                                  {
+                                      if (auto* self = safe.getComponent(); self != nullptr && result == 1 && ! self->stemWorkRunning())
+                                          self->beginModelDownload (id);
+                                  });
+   #else
+    if (onMessage)
+        onMessage ("Split stems is not in this build");
+   #endif
+}
+
+void SongView::beginModelDownload (int id)
+{
+    stemPanel->set ("Downloading the Demucs model", 0.0f);
+    stemPanel->setVisible (true);
+    stemPanel->toFront (false);
+    juce::Component::SafePointer<SongView> safe (this);
+    modelDownload = std::make_unique<StemModelFile::Download> (
+        StemModelFile::Download::Spec(),
+        [safe] (double fraction, juce::int64, juce::int64)
+        {
+            if (auto* self = safe.getComponent())
+                self->stemPanel->set ("Downloading the Demucs model", (float) fraction);
+        },
+        [safe, id] (bool ok, const juce::String& error)
+        {
+            auto* self = safe.getComponent();
+            if (self == nullptr)
+                return;
+            retire (std::move (self->modelDownload));
+            if (ok && self->song.find (id) != nullptr)
+                self->beginSplit (id);
+            else
+                self->stemFailed (ok ? juce::String ("The item is gone") : "Could not download the stem model: " + error);
+        });
+    modelDownload->start();
+}
+
+void SongView::beginSplit (int id)
+{
+   #if LOOPMIND_STEMS
+    const auto* item = song.find (id);
+    if (item == nullptr || item->take == nullptr)
+        return;
+    stemPanel->set ("Loading model", 0.0f);
+    stemPanel->setVisible (true);
+    stemPanel->toFront (false);
+    juce::Component::SafePointer<SongView> safe (this);
+    stemJob = std::make_unique<StemJob> (
+        item->take, engine.getSampleRate(), makeDemucsSeparator (StemModelFile::path()),
+        [safe] (float fraction, const juce::String& phase)
+        {
+            if (auto* self = safe.getComponent())
+                self->stemPanel->set (phase, fraction);
+        },
+        [safe, id] (StemResult result)
+        {
+            if (auto* self = safe.getComponent())
+                self->finishSplit (id, result);
+        },
+        [safe] (const juce::String& why)
+        {
+            if (auto* self = safe.getComponent())
+                self->stemFailed (why);
+        });
+    stemJob->start();
+   #else
+    juce::ignoreUnused (id);
+   #endif
+}
+
+void SongView::finishSplit (int id, const StemResult& result)
+{
+    retire (std::move (stemJob));
+    stemPanel->setVisible (false);
+    const auto ids = song.addStems (id, result.takes);
+    if (ids.empty())
+    {
+        if (onMessage)
+            onMessage ("The item changed while it was split: nothing was added");
+        return;
+    }
+    if (const auto* first = song.find (ids.front()))
+        setStackExpanded (first->stack, true);
+    setSelection (ids);
+    if (onMessage)
+        onMessage ("Split into Drums, Bass, Vocals, Other");
+}
+
+void SongView::stemFailed (const juce::String& why)
+{
+    retire (std::move (stemJob));
+    retire (std::move (modelDownload));
+    stemPanel->setVisible (false);
+    if (onMessage)
+        onMessage (why);
+}
+
+void SongView::cancelStemWork()
+{
+    retire (std::move (stemJob));
+    retire (std::move (modelDownload));
+    stemPanel->setVisible (false);
+}
+
+//==============================================================================
+// Audio files dropped from the desktop
+namespace
+{
+bool isAudioFile (const juce::String& path)
+{
+    static const char* const extensions[] { "wav", "aif", "aiff", "flac", "ogg", "mp3", "m4a" };
+    const auto ext = juce::File (path).getFileExtension().trimCharactersAtStart (".").toLowerCase();
+    return std::any_of (std::begin (extensions), std::end (extensions), [&ext] (const char* e) { return ext == e; });
+}
+} // namespace
+
+bool SongView::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    return std::any_of (files.begin(), files.end(), [] (const juce::String& f) { return isAudioFile (f); });
+}
+
+void SongView::fileDragEnter (const juce::StringArray&, int, int)
+{
+    filesOver = true;
+    repaint();
+}
+
+void SongView::fileDragExit (const juce::StringArray&)
+{
+    filesOver = false;
+    repaint();
+}
+
+void SongView::filesDropped (const juce::StringArray& dropped, int x, int y)
+{
+    filesOver = false;
+    repaint();
+    if (dropLoader != nullptr)
+    {
+        if (onMessage)
+            onMessage ("Still loading the last files you dropped");
+        return;
+    }
+    juce::StringArray files;
+    for (const auto& f : dropped)
+        if (isAudioFile (f))
+            files.add (f);
+    if (files.isEmpty())
+        return;
+    const auto lane = laneArea.contains (x, y) ? laneAtY (y, false) : -1;
+    const auto mouse = x < timeLeft ? viewStart : sampleAt ((double) x);
+    const auto at = SongLayout::placeDrop (lane, 0, numTracks(), mouse, song.barSamples(), song.beatSamples(), snap);
+    juce::Component::SafePointer<SongView> safe (this);
+    dropLoader = std::make_unique<DropLoader> (files, engine.getSampleRate(), at.track, at.start,
+                                               [safe] { if (auto* self = safe.getComponent()) self->finishDrop(); });
+    if (onMessage)
+        onMessage (files.size() == 1 ? "Loading " + juce::File (files[0]).getFileName() : "Loading " + juce::String (files.size()) + " files");
+    dropLoader->startThread();
+}
+
+void SongView::finishDrop()
+{
+    if (dropLoader == nullptr)
+        return;
+    auto loader = std::move (dropLoader);
+    loader->stopThread (-1);   // it has only its last line left to run
+    std::vector<int> ids;
+    if (! loader->loaded.empty())
+    {
+        song.beginGesture();
+        auto at = loader->start;
+        for (const auto& l : loader->loaded)
+        {
+            SongItem item;
+            item.take = l.take;
+            item.track = loader->track;
+            item.start = at;
+            item.length = l.take->length();
+            item.name = l.name;
+            item.gain = 1.0f;
+            if (const auto id = song.insert (item); id != 0)
+                ids.push_back (id);
+            at += l.take->length();
+        }
+        song.endGesture();
+    }
+    if (! ids.empty())
+        setSelection (ids);
+    if (onMessage)
+    {
+        if (loader->problems.isEmpty())
+            onMessage (ids.size() == 1 ? "Added " + loader->loaded.front().name : "Added " + juce::String ((int) ids.size()) + " files");
+        else
+            onMessage (loader->problems.joinIntoString ("; "));
+    }
+}
+
+void SongView::paintOverChildren (juce::Graphics& g)
+{
+    if (! filesOver)
+        return;
+    g.setColour (Palette::accent.withAlpha (0.7f));
+    g.drawRoundedRectangle (laneArea.toFloat().reduced (1.0f), 6.0f, 2.0f);
 }
 } // namespace lm

@@ -210,6 +210,40 @@ int SongModel::insert (SongItem item)
     return item.id;
 }
 
+std::vector<int> SongModel::addStems (int sourceId, const std::array<std::shared_ptr<const SongTake>, 4>& takes)
+{
+    std::vector<int> ids;
+    const auto* source = find (sourceId);
+    if (source == nullptr)
+        return ids;
+    for (const auto& t : takes)
+        if (t == nullptr || t->length() <= 0)
+            return ids;
+    static const char* const names[4] { "Drums", "Bass", "Vocals", "Other" };
+    const auto base = *source;   // copied: push_back below may move the vector
+    const auto stackId = base.stack != 0 ? base.stack : newStackId();
+    remember();
+    for (auto& item : info.songItems)
+        if (item.id == sourceId)
+        {
+            item.muted = true;
+            item.stack = stackId;
+        }
+    for (size_t i = 0; i < 4; ++i)
+    {
+        auto item = base;
+        item.id = nextId();
+        item.muted = false;
+        item.stack = stackId;
+        item.take = takes[i];
+        item.name = names[i];
+        ids.push_back (item.id);
+        info.songItems.push_back (std::move (item));
+    }
+    changed();
+    return ids;
+}
+
 bool SongModel::update (const SongItem& changedItem)
 {
     for (auto& item : info.songItems)
@@ -518,6 +552,8 @@ juce::String track (const ProjectInfo& info, int t)
 
 juce::String item (const ProjectInfo& info, const SongItem& i)
 {
+    if (i.name.isNotEmpty())
+        return i.name;
     if (i.sourceScene >= 0 && i.sourceScene < kMaxScenes)
     {
         // a stack member sits on the lane's track but belongs to the track it was copied from
@@ -586,6 +622,8 @@ juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce:
             o->setProperty ("sourceTrack", item.sourceTrack);
         if (item.printed)
             o->setProperty ("printed", true);
+        if (item.name.isNotEmpty())
+            o->setProperty ("name", item.name);
         items.add (juce::var (o));
     }
     root->setProperty ("takes", takes);
@@ -644,6 +682,7 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
             item.stack = std::max (0, (int) o.getProperty ("stack", 0));
             item.sourceTrack = juce::jlimit (-1, kMaxTracks - 1, (int) o.getProperty ("sourceTrack", -1));
             item.printed = (bool) o.getProperty ("printed", false);
+            item.name = o.getProperty ("name", {}).toString();
             maxId = std::max (maxId, item.id);
             info.songItems.push_back (item);
         }

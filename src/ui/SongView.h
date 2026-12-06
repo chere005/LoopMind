@@ -4,6 +4,8 @@
 #include "../model/Project.h"
 #include "../model/SongLayout.h"
 #include "../model/SongModel.h"
+#include "../stems/StemModelFile.h"
+#include "../stems/StemSplitter.h"
 #include "TrackHeader.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -21,6 +23,7 @@ namespace lm
     LOOPER (loopDragOver / loopDrop: {kind: "clip", track, scene} / {kind: "scene", scene}); every edit
     goes through SongModel, a mouse drag being one undo step. Message thread only. */
 class SongView : public juce::Component,
+                 public juce::FileDragAndDropTarget,
                  private juce::Timer,
                  private juce::ScrollBar::Listener
 {
@@ -58,6 +61,7 @@ public:
     bool isStackExpanded (int stack) const noexcept { return expanded.count (stack) != 0; }
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -77,8 +81,21 @@ public:
     /** Drop it at `screenPos`: true if it landed (the new items are then selected). */
     bool loopDrop (const juce::var& what, juce::Point<int> screenPos);
 
+    /** Audio files dropped from the desktop (wav, aif, aiff, flac, ogg, mp3, m4a): decoded on a
+        worker thread, then one item per file at the drop lane and snapped place, end to end. */
+    bool isInterestedInFileDrag (const juce::StringArray& files) override;
+    void fileDragEnter (const juce::StringArray& files, int x, int y) override;
+    void fileDragExit (const juce::StringArray& files) override;
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
+
+    /** "Split stems" for item `id`: a one-time model download if needed, then the split. */
+    void splitStems (int id);
+    bool stemWorkRunning() const noexcept { return stemJob != nullptr || modelDownload != nullptr; }
+
 private:
     struct MemberStrip;
+    struct StemPanel;
+    struct DropLoader;
     enum class Part { None, Body, EdgeLeft, EdgeRight, FadeIn, FadeOut, Toggle };
     /** `block`: the whole-stack block on its lane's main row (id = the stack's first member);
         `member`: a stack member on its own sub-row. */
@@ -151,6 +168,12 @@ private:
     /** Scroll toward an edge the mouse is near (px/tick, 0 = none). */
     int edgeScroll (int x) const noexcept;
     void showItemMenu (int id, bool block);
+    void beginModelDownload (int id);
+    void beginSplit (int id);
+    void finishSplit (int id, const StemResult&);
+    void stemFailed (const juce::String& why);
+    void cancelStemWork();
+    void finishDrop();
     void selectGroup (const std::vector<int>& ids, bool add);
     void toggleStack (int stack);
     void togglePlay();
@@ -212,6 +235,13 @@ private:
     juce::var dropDescription;   // the loop being dragged over the lanes (autoscroll keeps its ghost current)
     juce::Point<int> dropPosition;
     bool dropActive = false;
+
+    // Split stems / dropped files (all heavy work on their own threads)
+    std::unique_ptr<StemPanel> stemPanel;
+    std::unique_ptr<StemModelFile::Download> modelDownload;
+    std::unique_ptr<StemJob> stemJob;
+    std::unique_ptr<DropLoader> dropLoader;
+    bool filesOver = false;
 
     int hoverId = 0;
     int64_t shownPosition = 0, pendingLocate = -1;

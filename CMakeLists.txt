@@ -31,6 +31,40 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 # ---------------------------------------------------------------------------
+# Stem splitting (SONG: Split stems): demucs.cpp (third_party/demucs.cpp, MIT, with a faster
+# group_norm) on Eigen at the commit demucs.cpp pins (header-only, MPL-2.0). macOS uses
+# Accelerate for BLAS. Off elsewhere until the Windows build is proven.
+# ---------------------------------------------------------------------------
+if(APPLE)
+    set(_loopmind_stems_default ON)
+else()
+    set(_loopmind_stems_default OFF)
+endif()
+option(LOOPMIND_STEMS "Build stem splitting (demucs.cpp + Eigen)" ${_loopmind_stems_default})
+if(LOOPMIND_STEMS)
+    FetchContent_Declare(eigen_demucs
+        URL      https://gitlab.com/libeigen/eigen/-/archive/dd8c71e62852b2fe429edb6682ac91fd1c578a26/eigen-dd8c71e62852b2fe429edb6682ac91fd1c578a26.tar.gz
+        URL_HASH SHA256=e8cbc003b1fa5e0d0d142c58155aaf341f87783d213d31a605a19b2f13d27acc
+        SOURCE_SUBDIR do-not-configure)
+    FetchContent_MakeAvailable(eigen_demucs)
+    file(GLOB LOOPMIND_DEMUCS_SOURCES CONFIGURE_DEPENDS third_party/demucs.cpp/src/*.cpp)
+    add_library(LoopMindDemucs STATIC ${LOOPMIND_DEMUCS_SOURCES})
+    target_compile_features(LoopMindDemucs PUBLIC cxx_std_17)
+    target_include_directories(LoopMindDemucs SYSTEM PUBLIC
+        third_party/demucs.cpp/src ${eigen_demucs_SOURCE_DIR} ${eigen_demucs_SOURCE_DIR}/unsupported)
+    target_compile_definitions(LoopMindDemucs PUBLIC NDEBUG)
+    if(MSVC)
+        target_compile_options(LoopMindDemucs PRIVATE /O2 /fp:fast /bigobj /w)
+    else()
+        target_compile_options(LoopMindDemucs PRIVATE -O3 -fno-signed-zeros -freciprocal-math -w)
+    endif()
+    if(APPLE)
+        target_compile_definitions(LoopMindDemucs PUBLIC EIGEN_USE_BLAS)
+        target_link_libraries(LoopMindDemucs PUBLIC "-framework Accelerate")
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
 # Shared source lists. The engine/midi/model code has no JUCE GUI dependency
 # and is compiled into both the app and the offline test runner.
 # ---------------------------------------------------------------------------
@@ -97,9 +131,23 @@ set(LOOPMIND_PLUGIN_SOURCES
     src/plugins/PluginScanner.cpp
     src/plugins/PluginRack.cpp)
 
+# Stem splitting (src/stems): the model file + download, the job; the Demucs separator only when built.
+set(LOOPMIND_STEM_SOURCES
+    src/stems/StemModelFile.cpp
+    src/stems/StemSplitter.cpp)
+if(LOOPMIND_STEMS)
+    list(APPEND LOOPMIND_STEM_SOURCES src/stems/StemSeparatorDemucs.cpp)
+    set(LOOPMIND_STEM_DEFS LOOPMIND_STEMS=1)
+    set(LOOPMIND_STEM_LIBS LoopMindDemucs)
+else()
+    set(LOOPMIND_STEM_DEFS LOOPMIND_STEMS=0)
+    set(LOOPMIND_STEM_LIBS "")
+endif()
+
 set(LOOPMIND_CORE_MODULES
     LoopMindCabIrs
     juce::juce_core
+    juce::juce_cryptography
     juce::juce_events
     juce::juce_audio_basics
     juce::juce_audio_formats
@@ -151,6 +199,7 @@ target_sources(LoopMind PRIVATE
     ${LOOPMIND_CORE_SOURCES}
     ${LOOPMIND_UPDATE_SOURCES}
     ${LOOPMIND_PLUGIN_SOURCES}
+    ${LOOPMIND_STEM_SOURCES}
     src/ui/PluginWindows.cpp
     src/update/AppUpdates.cpp
     src/audio/AudioSetup.cpp
@@ -182,6 +231,7 @@ target_include_directories(LoopMind PRIVATE src)
 
 target_compile_definitions(LoopMind PRIVATE
     ${LOOPMIND_COMMON_DEFS}
+    ${LOOPMIND_STEM_DEFS}
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:LoopMind,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:LoopMind,JUCE_VERSION>")
 
@@ -208,6 +258,7 @@ target_link_libraries(LoopMind
     PRIVATE
         LoopMindAssets
         LoopMindMonocypher
+        ${LOOPMIND_STEM_LIBS}
         ${LOOPMIND_CORE_MODULES}
         juce::juce_data_structures
         juce::juce_graphics
@@ -277,6 +328,7 @@ if(LOOPMIND_BUILD_TESTS)
         ${LOOPMIND_CORE_SOURCES}
         ${LOOPMIND_UPDATE_SOURCES}
         ${LOOPMIND_PLUGIN_SOURCES}
+        ${LOOPMIND_STEM_SOURCES}
         src/audio/AudioSetup.cpp
         src/stack/StackGroup.cpp
         tests/StackTests.cpp
@@ -304,13 +356,15 @@ if(LOOPMIND_BUILD_TESTS)
         tests/SoakTests.cpp
         tests/SourceTextTests.cpp
         tests/FreezeTests.cpp
-        tests/SongTests.cpp)
+        tests/SongTests.cpp
+        tests/StemTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests)
-    target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS}
+    target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
         LOOPMIND_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(LoopMindTests
         PRIVATE
             LoopMindMonocypher
+            ${LOOPMIND_STEM_LIBS}
             ${LOOPMIND_CORE_MODULES}
             juce::juce_audio_devices
             juce::juce_audio_processors_headless
@@ -373,6 +427,7 @@ if(LOOPMIND_BUILD_TESTS)
         BoardKeys
         Freeze
         Song
+        StemSplit
         UpdateVersion
         UpdateFeed
         UpdateUrlAllowlist

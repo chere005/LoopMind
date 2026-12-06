@@ -387,6 +387,10 @@ rescans for the FBV every two seconds and reopens it after a replug or sleep.
   later takes are phase-locked whole loops (see [Loop lengths](#loop-lengths-per-scene)).
   Tempo mode records whole bars at the set tempo.
 
+### Song view: Split stems and dropping songs
+
+Drop audio files (wav, aif, aiff, flac, ogg, mp3, m4a; up to 20 minutes each) on the **Song** view to bring in a whole song: each file becomes an item named after it, at the lane and bar line you drop on, one after another. Right-click an item and choose **Split stems** to separate it into Drums, Bass, Vocals and Other. The first time, LoopMind asks to download the 84 MB Demucs model once; after that it runs on your computer, in about real time (a progress panel with Cancel sits at the top right). The four stems appear as four lanes in a stack under the source, which is muted, not deleted, and add back up to the source exactly. Undo removes the split. Stem splitting is built on macOS (CMake option `LOOPMIND_STEMS`).
+
 ### Mixer and effects
 
 Open **Mixer** (X; X again closes it) to choose each track's input, trim, output or group bus, and post-fader send. Track volume (header slider and mixer fader) is 0 dB in the middle, with up to +12 dB above it to lift a quiet track and silence at the bottom. Double-click a track volume for 0 dB. Projects saved before this keep their levels. The track and mixer input menus group mono, stereo, and S/PDIF choices by the interface's channel names. Group buses sum tracks and can feed another bus or a hardware output pair. Output strips and the master control the hardware mix. The click keeps its own destinations.
@@ -615,6 +619,7 @@ src/model    Project (JSON + WAV save/load, import/export), AppSettings, FxPrese
 src/ui       MainComponent, GridComponent, TrackHeader, TransportBar, SettingsPanel,
              MidiLearnPanel (board view + optional learn + action list), FbvBoard
              (board strip footer and overlay), look and feel
+src/stems    Split stems: model file + download, the stem job, the Demucs separator
 src/stack    LoopMind Stack plugin: StackGroup (shared groups), StackDsp, processor, editor
 src/update   updater: UpdateCore (feed, versions, URL allowlist, minisign/Ed25519, eligibility
              and gating rules - pure, tested everywhere), Updater (download, verify, controller),

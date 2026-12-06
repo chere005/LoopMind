@@ -11,6 +11,8 @@
 #include <memory>
 #include <vector>
 
+#include <juce_core/juce_core.h>
+
 namespace lm
 {
 /** The multitrack song (the SONG view): audio items laid out on a timeline per track, played
@@ -54,6 +56,9 @@ struct SongItem
     /** The take already carries its source track's replay effects (a stack member): it plays
         after the lane's replay rack instead of through it. */
     bool printed = false;
+    /** A name of its own (a stem, a dropped file); empty: named from its clip or track. Message
+        thread only: the audio thread never copies items, so this never allocates there. */
+    juce::String name;
     std::shared_ptr<const SongTake> take;
 
     int64_t end() const noexcept { return start + length; }

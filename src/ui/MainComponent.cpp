@@ -9,6 +9,10 @@
 #include "SettingsPanel.h"
 #include "InstrumentPanel.h"
 #include "../audio/AudioSetup.h"
+#include "../stems/StemModelFile.h"
+#include "../stems/StemSplitter.h"
+
+#include <mutex>
 
 namespace lm
 {
@@ -1225,6 +1229,65 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             layout.showOnly (Pane::Pedalboard);
             setPanes (layout);
         }
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        timerCallback();
+        resized();
+        return createComponentSnapshot (getLocalBounds());
+    }
+    if (which == "split-demo")
+    {
+        // a synthetic song item split into stems by the real model (LOOPMIND_STEM_MODEL or the
+        // installed copy), its stack expanded: the SONG view after Split stems
+        PaneLayout layout;
+        layout.showOnly (Pane::Song);
+        setPanes (layout);
+        ProjectIO::installTrackChains (engine, project);
+        const double rate = 48000.0;
+        auto take = std::make_shared<SongTake>();
+        const int n = (int) (rate * 12.0);
+        take->channels.assign (2, std::vector<float> ((size_t) n));
+        unsigned seed = 7;
+        for (int i = 0; i < n; ++i)
+        {
+            const auto t = (float) i / (float) rate;
+            const auto beat = std::fmod (t, 0.5f);
+            seed = seed * 1664525u + 1013904223u;
+            const auto hat = ((float) (seed >> 9) / 8388608.0f - 1.0f) * std::exp (-beat * 60.0f) * 0.2f;
+            const auto kick = std::sin (6.2831853f * 55.0f * beat) * std::exp (-beat * 12.0f) * 0.5f;
+            const auto bass = 0.25f * std::sin (6.2831853f * (t < 6.0f ? 41.2f : 49.0f) * t);
+            const auto lead = 0.12f * std::sin (6.2831853f * 440.0f * t + 3.0f * std::sin (6.2831853f * 5.0f * t));
+            take->channels[0][(size_t) i] = hat + kick + bass + lead;
+            take->channels[1][(size_t) i] = hat * 0.7f + kick + bass + lead * 0.6f;
+        }
+        SongItem item;
+        item.track = 0;
+        item.start = song.barSamples();
+        item.length = n;
+        item.name = "Demo song";
+        item.take = take;
+        const auto sourceId = song.insert (item);
+       #if LOOPMIND_STEMS
+        std::vector<std::function<void()>> posted;
+        std::mutex postLock;
+        StemResult result;
+        bool done = false;
+        StemJob job (take, rate, makeDemucsSeparator (StemModelFile::path()), [] (float, const juce::String&) {},
+                     [&] (StemResult r) { result = std::move (r); done = true; },
+                     [] (const juce::String& e) { DBG (e); });
+        job.setPoster ([&] (std::function<void()> f) { const std::lock_guard<std::mutex> g (postLock); posted.push_back (std::move (f)); });
+        job.start();
+        while (job.isRunning())
+            juce::Thread::sleep (50);
+        for (auto& f : posted)
+            f();
+        if (done)
+        {
+            const auto ids = song.addStems (sourceId, result.takes);
+            if (const auto* s = song.find (sourceId))
+                songView.setStackExpanded (s->stack, true);
+            songView.setSelection (ids);
+        }
+       #endif
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
         resized();

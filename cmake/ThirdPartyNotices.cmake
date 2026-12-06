@@ -48,6 +48,11 @@ function(loopmind_generate_third_party_notices juce_dir result)
         "${project_source}/assets/ir/ak-spkrs/NOTICE.txt")
     _loopmind_append_notice("Monocypher 4.0.2 (update signature checks; CC0-1.0 or BSD-2-Clause)"
         "${project_source}/third_party/monocypher/LICENCE.md")
+    if(LOOPMIND_STEMS)
+        _loopmind_append_notice("demucs.cpp (stem splitting; MIT)" "${project_source}/third_party/demucs.cpp/LICENSE")
+        _loopmind_append_notice("Demucs and its htdemucs model weights (downloaded on first use; MIT)" "${project_source}/licenses/Demucs-MIT.txt")
+        _loopmind_append_notice("Eigen (stem splitting; MPL-2.0, source at https://gitlab.com/libeigen/eigen)" "${eigen_demucs_SOURCE_DIR}/COPYING.MPL2")
+    endif()
     # Plugin hosting (src/plugins): JUCE bundles the Steinberg VST3 SDK, MIT licensed since
     # SDK 3.8 (two files carry small JUCE edits for clang-tidy; see the JUCE module).
     if(APPLE OR WIN32)
