@@ -43,9 +43,17 @@ struct SongItem
     int64_t fadeIn = 0;
     int64_t fadeOut = 0;
     float gain = 1.0f;
+    float pan = 0.0f;       // -1 left .. 1 right, before the track's own pan (a stack member's own)
     bool reverse = false;
     bool muted = false;
     int sourceScene = -1;   // the scene whose replay effects it plays through (-1: the track's)
+    /** A scene dropped on one lane: its loops share a stack id (0: not in a stack) and play
+        as one group on that track, each with its own gain and pan. */
+    int stack = 0;
+    int sourceTrack = -1;   // the LOOPER track it was copied from (-1: unknown)
+    /** The take already carries its source track's replay effects (a stack member): it plays
+        after the lane's replay rack instead of through it. */
+    bool printed = false;
     std::shared_ptr<const SongTake> take;
 
     int64_t end() const noexcept { return start + length; }
@@ -171,9 +179,11 @@ public:
         }
     }
 
-    /** Add track `t`'s items for the chunk [pos, pos + n) into left / right. Returns whether any
-        item sounded; `scene` = the replay scene of the last item heard (-1 when none). */
-    bool renderTrack (int t, float* left, float* right, int n, int& scene) const noexcept
+    /** Add track `t`'s items for the chunk [pos, pos + n) into left / right: the dry ones
+        (`printedPass` false: they go through the track's replay rack) or the printed ones (after
+        it). Returns whether any item sounded; `scene` = the replay scene of the last item heard
+        (-1 when none). Each item plays at its gain and pan (the pan law of the track's own pan). */
+    bool renderTrack (int t, float* left, float* right, int n, int& scene, bool printedPass = false) const noexcept
     {
         scene = -1;
         if (! playing || current == nullptr || t < 0 || t >= kMaxTracks)
@@ -183,8 +193,10 @@ public:
         {
             if (item.start >= pos + n)
                 break;
-            if (item.end() <= pos || item.muted)
+            if (item.end() <= pos || item.muted || item.printed != printedPass)
                 continue;
+            const auto panL = std::min (1.0f, 1.0f - item.pan);
+            const auto panR = std::min (1.0f, 1.0f + item.pan);
             const auto& take = *item.take;
             const auto* s0 = take.channels[0].data();
             const auto* s1 = take.numChannels() > 1 ? take.channels[1].data() : s0;
@@ -195,8 +207,8 @@ public:
                 const auto local = pos + i - item.start;
                 const auto idx = item.sourceIndex (local);
                 const auto g = item.envelope (local) * declick (i);
-                left[i] += s0[idx] * g;
-                right[i] += s1[idx] * g;
+                left[i] += s0[idx] * g * panL;
+                right[i] += s1[idx] * g * panR;
             }
             any = true;
             scene = item.sourceScene;

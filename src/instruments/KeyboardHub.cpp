@@ -186,6 +186,8 @@ void KeyboardHub::discardQueued() noexcept
 void KeyboardHub::process (KeyboardHost& host) noexcept
 {
     updateFocus (host);
+    if (padsRequestPending.load (std::memory_order_acquire) && (padsTrack (host) >= 0 || ++padsRequestBlocks > 400))
+        padsRequestPending.store (false, std::memory_order_release);
     for (;;)
     {
         const auto scope = fifo.read (1);
@@ -398,7 +400,32 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
                     pr.padHits[(size_t) pad].fetch_add (1, std::memory_order_relaxed);
                     auto target = padsTrack (host);
                     if (target < 0)
-                        target = focus;
+                    {
+                        // the pads are their own instrument: ask for a pads track (once) and
+                        // swallow this hit and the ones until it exists. Only when every track
+                        // is in use do the pads fall back to the keys' instrument.
+                        if (padsRequestPending.load (std::memory_order_acquire))
+                            target = -2;
+                        else if (host.requestPadsTrack())
+                        {
+                            padsRequestBlocks = 0;
+                            padsRequestPending.store (true, std::memory_order_release);
+                            target = -2;
+                        }
+                        else
+                            target = focus;
+                    }
+                    if (target == -2)
+                    {
+                        if (owners != 0 && sent >= 0)
+                        {
+                            const uint8_t off[3] { 0x80, (uint8_t) sent, 0 };
+                            sendToMask (host, owners, off, 3);
+                        }
+                        owners = 0;
+                        sent = -1;
+                        return;
+                    }
                     if (owners != 0 && sent >= 0)
                     {
                         const uint8_t off[3] { 0x80, (uint8_t) sent, 0 };

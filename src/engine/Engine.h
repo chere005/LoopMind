@@ -312,6 +312,9 @@ public:
         aimed, bypassed = the Whammy is off; done = false: no live stack, the message thread
         switches the chain's Whammy on). */
     static constexpr int kPedalAimEffect = -3;
+    /** UiRequest::effect of a pad hit with no pads track (the message thread creates one:
+        done = true) or with every track in use (done = false: it only says so). */
+    static constexpr int kPadsTrackEffect = -4;
 
     /** Copy `numChannels` x `length` samples into a new clip on (track, scene).
         `exactLength` is the loop period when it is not a whole number of samples (tempo
@@ -326,6 +329,12 @@ public:
     bool doubleClipLength (int track, int scene);
     /** Read the published clip fields of a slot without tearing (retries across a publish). */
     bool readClip (int track, int scene, ClipSnapshot& out) const noexcept;
+    /** Message thread: loop (track, scene) as its replay rack plays it through `stack` (its
+        layer gain, and its recorded effect changes when the track replays them), as a stereo
+        wet print in `outLeft` / `outRight`. False (nothing written) for an empty slot or when
+        the track's replay rack holds plugin inserts: those cannot run off the audio thread. */
+    bool renderReplayPrint (int track, int scene, const FxStackConfig& stack,
+                            std::vector<float>& outLeft, std::vector<float>& outRight);
 
     // ---- any thread -------------------------------------------------------------
     TrackParams& trackParams (int track) noexcept           { return tracks[(size_t) track]; }
@@ -1070,9 +1079,11 @@ private:
         float getValue (KeyTarget, int param) const noexcept override;
         void setValue (KeyTarget, int param, float value01) noexcept override;
         void action (Action) noexcept override;
+        bool requestPadsTrack() noexcept override;
         void boardMidi (const uint8_t* data, int size) noexcept override;
         Engine& e;
     };
+    bool padsFullNoticed = false;   // audio thread: "all tracks in use" was posted for the pads
     KeyboardHub keyboard;
     KeysHost keysHost { *this };
     struct RetiredChain { std::unique_ptr<InputProcessor> chain; uint32_t afterBlock; };

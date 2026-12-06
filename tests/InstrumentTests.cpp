@@ -1,6 +1,7 @@
 // Built-in instruments, keyboard routing (pads, faders, notes vs the FBV), instrument tracks.
 
 #include "TestRig.h"
+#include "AllocGuard.h"
 #include "instruments/Instrument.h"
 #include "instruments/KeyboardHub.h"
 #include "midi/MidiDevices.h"
@@ -212,6 +213,89 @@ public:
             expectEquals (pads.instrument->activeVoices(), 0, "both hats short: open choked, closed done");
             expect (juce::String (padSoundName (presetIndex ("pads-analog"), 0)) == "Kick");
         }
+
+        beginTest ("Drums + Heavy Bass: bank A drums, bank B a mono pentatonic bass from E1, no allocation");
+        {
+            const auto id = presetIndex ("pads-drums-bass");
+            expect (id >= 0);
+            expectEquals (InstrumentPresets::defaultPadsIndex(), id);
+            expect (InstrumentPresets::get (id).engine == InstrumentEngine::Pads);
+            expect (juce::String (InstrumentPresets::get (id).macroNames[1]) == "Bass cutoff");
+            expect (juce::String (padSoundName (id, 0)) == "Kick" && juce::String (padSoundName (id, 1)) == "Snare");
+            expect (juce::String (padBankName (id, 0)) == "Drums" && juce::String (padBankName (id, 1)) == "Bass");
+            expect (juce::String (padBankName (presetIndex ("pads-analog"), 1)).isEmpty());
+
+            static constexpr const char* names[8] { "E1", "G1", "A1", "B1", "D2", "E2", "G2", "A2" };
+            static constexpr double hz[8] { 41.203, 49.0, 55.0, 61.735, 73.416, 82.407, 98.0, 110.0 };
+            for (int pad = 0; pad < 16; ++pad)
+            {
+                Player p (id, 8192);
+                {
+                    allocguard::Scope guard;
+                    p.on (kPadNoteBase + pad, 110);
+                }
+                const auto rms = p.render (24000, pad < 8 ? 0 : 12000);   // drums: the whole hit, they are short
+                expectGreaterThan (rms, 1.0e-3f, "pad " + juce::String (pad + 1) + " is silent");
+                expect (p.finite && p.peak <= 1.0001f, "pad " + juce::String (pad + 1));
+                if (pad >= 8)
+                {
+                    expect (juce::String (padSoundName (id, pad)) == names[pad - 8]);
+                    // the played pitch: the shortest autocorrelation peak of the held bass
+                    const auto& x = p.left;
+                    const int from = 500, len = 3000;
+                    double best = 0.0;
+                    std::vector<double> ac (1300, 0.0);
+                    for (int lag = 300; lag < 1300; ++lag)
+                    {
+                        double sum = 0.0;
+                        for (int i = 0; i < len; ++i)
+                            sum += (double) x[(size_t) (from + i)] * x[(size_t) (from + i + lag)];
+                        ac[(size_t) lag] = sum;
+                        best = std::max (best, sum);
+                    }
+                    int found = 0;
+                    for (int lag = 301; lag < 1299 && found == 0; ++lag)
+                        if (ac[(size_t) lag] >= 0.9 * best && ac[(size_t) lag] >= ac[(size_t) lag - 1] && ac[(size_t) lag] >= ac[(size_t) lag + 1])
+                            found = lag;
+                    // (the player's last block is 8192 samples: render() keeps its final block in left)
+                    expectGreaterThan (found, 0);
+                    const auto estimated = found > 0 ? kRate / found : 0.0;
+                    expectWithinAbsoluteError (estimated, hz[pad - 8], hz[pad - 8] * 0.05, "bass pad " + juce::String (pad - 8));
+                }
+            }
+            // velocity sensitive, both banks
+            for (int pad : { 0, 9 })
+            {
+                Player soft (id), loud (id);
+                soft.on (kPadNoteBase + pad, 25);
+                loud.on (kPadNoteBase + pad, 127);
+                expectGreaterThan (loud.render (6000, 4000), soft.render (6000, 4000) * 1.3f, "velocity pad " + juce::String (pad + 1));
+            }
+            // mono: a second bass pad takes over the same voice (glide), a drum plays alongside
+            Player mono (id);
+            mono.on (kPadNoteBase + 8);
+            mono.render (2400);
+            mono.on (kPadNoteBase + 10);
+            mono.on (kPadNoteBase + 1);
+            mono.render (600);
+            expectEquals (mono.instrument->activeVoices(), 2, "one bass voice + one drum");
+            mono.off (kPadNoteBase + 8);   // the first bass pad's release: the bass keeps playing
+            expectGreaterThan (mono.render (4800, 2400), 1.0e-3f);
+            // the render path allocates nothing
+            Player rt (id);
+            const auto before = allocguard::count();
+            {
+                allocguard::Scope guard;
+                for (int pad = 0; pad < 16; ++pad)
+                    rt.on (kPadNoteBase + pad, 100);
+                for (int i = 0; i < 40; ++i)
+                {
+                    float* ch[] { rt.left.data(), rt.right.data() };
+                    rt.instrument->process (ch, 2, 512);
+                }
+            }
+            expectEquals (allocguard::count() - before, 0LL, "drums + bass render allocates");
+        }
     }
 };
 
@@ -225,6 +309,11 @@ struct FakeHost final : KeyboardHost
     float getValue (KeyTarget, int param) const noexcept override { return values[(size_t) param]; }
     void setValue (KeyTarget, int param, float v) noexcept override { values[(size_t) param] = v; ++writes; }
     void action (Action a) noexcept override { actions.push_back (a); }
+    bool requestPadsTrack() noexcept override
+    {
+        ++padsRequests;
+        return tracks < kMaxTracks;
+    }
     void boardMidi (const uint8_t*, int) noexcept override { ++boardMessages; }
 
     int tracks = 3, selected = 0;
@@ -232,7 +321,7 @@ struct FakeHost final : KeyboardHost
     std::array<uint32_t, kMaxTracks> midiIn {};
     std::array<float, kMaxTracks> values {};
     std::vector<Action> actions;
-    int writes = 0, boardMessages = 0;
+    int writes = 0, boardMessages = 0, padsRequests = 0;
 };
 
 class KeyboardRoutingTest : public juce::UnitTest
@@ -317,6 +406,64 @@ public:
             hub.handle (host, 5, pc, 2);
             expectEquals (host.instruments[1]->getPresetIndex(), presetIndex ("pads-bass"));
             expectEquals (host.boardMessages, 0);
+        }
+
+        beginTest ("a pad hit with no pads track asks for one and never plays the keys' instrument");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("grand"));
+            host.instruments[0]->prepare (kRate, 512);
+            hub.attachDevice (5, KeyboardLayouts::kMiniLab37);
+            hub.process (host);
+            send (hub, host, 5, 0x99, 36, 120);
+            send (hub, host, 5, 0x89, 36, 0);
+            expectEquals (host.padsRequests, 1);
+            expectEquals (host.instruments[0]->activeVoices(), 0, "the keys' instrument stays silent");
+            expectEquals ((int) hub.getPadHits (0), 1);
+            send (hub, host, 5, 0x99, 44, 120);   // before the track exists: swallowed, no second request
+            expectEquals (host.padsRequests, 1);
+            expectEquals (host.instruments[0]->activeVoices(), 0);
+            // the message thread made the track: the next hit plays it (the first hit is not replayed)
+            host.instruments[1] = createInstrument (InstrumentPresets::defaultPadsIndex());
+            host.instruments[1]->prepare (kRate, 512);
+            hub.process (host);
+            expect (! hub.isPadsTrackRequestPending());
+            send (hub, host, 5, 0x99, 44, 120);
+            expectEquals (host.instruments[1]->activeVoices(), 1);
+            expectEquals (host.instruments[0]->activeVoices(), 0);
+            expectEquals (host.padsRequests, 1);
+            expectEquals (hub.getFocusTrack(), 0, "the pads track is never the keys' focus");
+            // a refused request (the app could not make the track) allows asking again
+            host.instruments[1].reset();
+            hub.process (host);
+            send (hub, host, 5, 0x99, 37, 120);
+            expectEquals (host.padsRequests, 2);
+            hub.padsTrackRequestDone();
+            send (hub, host, 5, 0x99, 38, 120);
+            expectEquals (host.padsRequests, 3);
+        }
+
+        beginTest ("every track in use: the pads fall back to the keys' instrument");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.tracks = kMaxTracks;
+            host.instruments[0] = createInstrument (presetIndex ("grand"));
+            host.instruments[0]->prepare (kRate, 512);
+            hub.attachDevice (5, KeyboardLayouts::kMiniLab37);
+            hub.process (host);
+            send (hub, host, 5, 0x99, 36, 120);
+            expectEquals (host.padsRequests, 1);
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+        }
+
+        beginTest ("old projects: pads presets keep their ids and sounds; the new one is found by id");
+        {
+            for (const char* id : { "pads-analog", "pads-acoustic", "pads-electro", "pads-bass", "pads-stabs", "pads-drums-bass" })
+                expect (presetIndex (id) >= 0, id);
+            expectEquals (InstrumentPresets::get (presetIndex ("pads-bass")).variant, 3);
+            expect (juce::String (padSoundName (presetIndex ("pads-bass"), 0)) == "C");
         }
 
         beginTest ("pad learn takes the next distinct notes in order");

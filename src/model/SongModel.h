@@ -37,6 +37,12 @@ public:
     int addClip (int track, int scene, int toTrack, int64_t start, int64_t length = 0);
     /** Every loop of `scene` onto its own track at `start`, as long as the scene's longest loop. */
     std::vector<int> addScene (int scene, int64_t start);
+    /** Every loop of `scene` onto ONE track (`toTrack`) at `start` as a stack: each loop is a
+        member item printed through its own track's replay effects (so the lane's rack leaves
+        it alone), at its source track's level, pan and mute, as long as the scene's longest
+        loop. One undo step. `missedPlugins`: a source track's replay plugins could not be
+        printed (that loop came in dry). Returns the new ids. */
+    std::vector<int> addSceneStack (int scene, int toTrack, int64_t start, bool* missedPlugins = nullptr);
     /** Add a copy of `item` (any track / start; its take is shared) under a fresh id: one undo
         step. Returns the id, 0 when the item has no audio. */
     int insert (SongItem item);

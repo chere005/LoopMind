@@ -370,6 +370,8 @@ void BoardController::setStompParameter (int code, int parameter, float value)
 bool BoardController::handle (const Engine::UiRequest& request)
 {
     const auto onOff = [] (bool on) { return juce::String (on ? " ON" : " OFF"); };
+    if (request.effect == Engine::kPadsTrackEffect)
+        return false;   // the app creates the pads track (MainComponent)
     if (request.effect == Engine::kPluginEffect)
     {
         if (! request.done)

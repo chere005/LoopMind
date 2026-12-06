@@ -938,6 +938,8 @@ void MainComponent::handleUiRequests()
     {
         if (request.action == Action::DuplicateTrack)
             duplicateTrack (request.track);
+        else if (request.effect == Engine::kPadsTrackEffect)
+            createPadsTrack (request.done);
     });
 
     if (pendingMixerTrack >= 0 && pendingMixerTrack < engine.transport().numTracks.load())
@@ -945,6 +947,41 @@ void MainComponent::handleUiRequests()
         selectMixerTrack (pendingMixerTrack);
         pendingMixerTrack = -1;
     }
+}
+
+void MainComponent::createPadsTrack (bool canCreate)
+{
+    // a pad was hit with no pads track: the pads are their own instrument, so make one (it
+    // plays from the next hit on) and keep the selection where it was, so the Keys view and
+    // the keys' instrument stay as they are
+    if (! canCreate)
+    {
+        engine.keyboardHub().padsTrackRequestDone();
+        showError ("All " + juce::String (kMaxTracks) + " tracks are in use: the pads play the keys' instrument");
+        return;
+    }
+    if (engine.keyboardHub().isPadsTrackRequestPending() == false)
+        return;
+    const auto previous = engine.transport().selectedTrack.load();
+    int created = -1;
+    juce::String error;
+    if (! InstrumentTracks::addInstrumentTrack (engine, project, InstrumentPresets::defaultPadsIndex(), created, error))
+    {
+        engine.keyboardHub().padsTrackRequestDone();
+        showError (error);
+        return;
+    }
+    if (previous != created)
+    {
+        Command select;
+        select.type = Command::Type::Select;
+        select.track = previous;
+        select.scene = engine.transport().selectedScene.load();
+        engine.post (select);
+    }
+    mixerEdited = true;
+    pendingMixerTrack = -1;
+    showError ("New pads track: Drums + Heavy Bass (pad bank A drums, bank B bass). Hit a pad again.");
 }
 
 void MainComponent::showAbout()
@@ -1251,6 +1288,17 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                 const uint8_t m[3] { 0xb0, (uint8_t) faderCCs[i], (uint8_t) faderValues[i] };
                 engine.pushKeyboardMidi (id, m, 3, 1);
             }
+            // the pads are on, with a pads track, and a hardware bank B pad was hit
+            engine.keyboardHub().setPadsActive (true);
+            for (int t = 0; t < engine.transport().numTracks.load(); ++t)
+                if (engine.getTrackInstrument (t) == nullptr)
+                {
+                    InstrumentTracks::chooseSlot (engine, project, t, InstrumentPresets::defaultPadsIndex());
+                    break;
+                }
+            engine.process (nullptr, 0, nullptr, 0, 128);
+            const uint8_t padHit[3] { oxygen ? (uint8_t) 0x90 : (uint8_t) 0x99, 44, 100 };
+            engine.pushKeyboardMidi (id, padHit, 3, 1);
             for (int i = 0; i < 4; ++i)
                 engine.process (nullptr, 0, nullptr, 0, 128);
         }

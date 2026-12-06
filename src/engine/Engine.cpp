@@ -622,6 +622,26 @@ void Engine::KeysHost::action (Action a) noexcept
     if (a < Action::Count)
         e.doAction (a);
 }
+bool Engine::KeysHost::requestPadsTrack() noexcept
+{
+    UiRequest request;
+    request.action = Action::Count;
+    request.effect = kPadsTrackEffect;
+    request.scene = e.selScene;
+    request.track = e.selTrack;
+    if (e.numTracks >= kMaxTracks)
+    {
+        if (! e.padsFullNoticed)
+        {
+            e.padsFullNoticed = true;
+            e.uiRequests.push (request);   // done = false: the message thread says every track is in use
+        }
+        return false;
+    }
+    e.padsFullNoticed = false;
+    request.done = true;
+    return e.uiRequests.push (request);
+}
 void Engine::KeysHost::boardMidi (const uint8_t* data, int size) noexcept
 {
     // only what the player learned (or is learning) - never the built-in FBV profile
@@ -3977,6 +3997,12 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     {
         selectReplayScene (t, -1);
         dropFreeze (t);
+    }
+    // 3b. Song items that carry their own source's replay effects (a scene stack) join after
+    //     the rack, at the track's volume / pan like the rest.
+    {
+        int printedScene = -1;
+        songPlayer.renderTrack (t, b0, b1, n, printedScene, true);
     }
 
     // 4. Mix loops at the track's volume/pan/mute/solo and input at the monitor level.

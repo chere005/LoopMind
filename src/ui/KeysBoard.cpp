@@ -1,6 +1,7 @@
 #include "KeysBoard.h"
 #include "LoopMindLookAndFeel.h"
 #include "../model/InstrumentTracks.h"
+#include "../engine/VolumeLaw.h"
 
 namespace lm
 {
@@ -63,6 +64,102 @@ int wrappedLines (const juce::Font& font, const juce::String& text, float width)
             used += (used > 0.0f ? space : 0.0f) + w;
     }
     return lines;
+}
+
+/** The short on-control label of what a control does now: several spellings, longest first (the first that
+    fits the control is drawn, so it always fits), tinted with the track's colour when it names a track. */
+struct ShortLabel
+{
+    juce::StringArray options;
+    juce::Colour colour;
+    bool tinted = false;
+};
+
+ShortLabel shortLabelFor (const Engine& engine, const KeyControlConfig& cfg)
+{
+    ShortLabel s;
+    const auto track = [&s] (int t)
+    {
+        s.options.add ("T" + juce::String (t + 1));
+        s.options.add (juce::String (t + 1));   // a narrow control: the number alone, in the track's colour
+        s.colour = Palette::track (std::clamp (t, 0, kMaxTracks - 1));
+        s.tinted = true;
+    };
+    switch (cfg.target)
+    {
+        case KeyTarget::None:                s.options.add ("-"); break;
+        case KeyTarget::TrackVolume:         track (cfg.param); break;
+        case KeyTarget::MasterVolume:        s.options = { "Master", "Mst" }; break;
+        case KeyTarget::InputMonitor:        s.options = { "Mon" }; break;
+        case KeyTarget::SelectedTrackVolume: s.options = { "Sel vol", "Sel" }; break;
+        case KeyTarget::SelectedTrackPan:    s.options = { "Pan" }; break;
+        case KeyTarget::PadBankNext:
+        case KeyTarget::PadBankPrev:         s.options = { "Bank", "Bnk" }; break;
+        case KeyTarget::TrackSelect:         s.options = { "Track", "Trk" }; break;
+        case KeyTarget::Action:
+        {
+            const auto a = cfg.param;
+            const auto arrowUp = juce::String::fromUTF8 ("\xe2\x96\xb6");     // play triangle
+            const auto square = juce::String::fromUTF8 ("\xe2\x96\xa0");      // stop square
+            if (a >= (int) Action::CycleTrack1 && a < (int) Action::CycleTrack1 + kNumDirectCycleTracks)
+                track (a - (int) Action::CycleTrack1);
+            else if (a == (int) Action::PlayStopAll) s.options = { "Play/Stop", "Play", arrowUp };
+            else if (a == (int) Action::StopAll)     s.options = { "Stop", square };
+            else if (a == (int) Action::Cycle)       s.options = { "Rec", "R" };
+            else if (a >= 0 && a < (int) Action::Count)
+            {
+                const juce::String name (actionName ((Action) a));
+                s.options = { name.upToFirstOccurrenceOf (" ", false, false), name.substring (0, 3) };
+            }
+            else s.options.add ("-");
+            break;
+        }
+        case KeyTarget::Macro:
+        {
+            const auto* inst = engine.getTrackInstrument (engine.keyboardHub().getFocusTrack());
+            juce::String name = inst != nullptr && cfg.param >= 0 && cfg.param < kInstrumentMacros ? juce::String (inst->macroName (cfg.param)) : juce::String();
+            if (name.isEmpty() || name == "-")
+                s.options.add ("M" + juce::String (cfg.param + 1));
+            else
+            {
+                s.options.add (name);
+                s.options.add (name.upToFirstOccurrenceOf (" ", false, false));
+                s.options.add (name.substring (0, 4));
+            }
+            break;
+        }
+        case KeyTarget::Count: s.options.add ("-"); break;
+    }
+    return s;
+}
+
+/** The first spelling that fits `width` whole; else the last one cut by characters (never dots). */
+juce::String fitLabel (const juce::Font& font, const ShortLabel& label, float width)
+{
+    for (const auto& o : label.options)
+        if (o.isNotEmpty() && juce::GlyphArrangement::getStringWidth (font, o) <= width)
+            return o;
+    auto text = label.options.isEmpty() ? juce::String() : label.options[label.options.size() - 1];
+    while (text.length() > 1 && juce::GlyphArrangement::getStringWidth (font, text) > width)
+        text = text.dropLastCharacters (1);
+    return text;
+}
+
+/** "-6 dB" for a volume fader position, "50%" otherwise; empty when the target has no value. */
+juce::String valueText (const KeyControlConfig& cfg, float position, bool shortForm)
+{
+    if (position < 0.0f)
+        return {};
+    if (cfg.target == KeyTarget::TrackVolume || cfg.target == KeyTarget::MasterVolume || cfg.target == KeyTarget::SelectedTrackVolume)
+    {
+        const auto gain = VolumeLaw::faderToGain (position);
+        if (gain <= 1.0e-4f)
+            return juce::String::fromUTF8 ("\xe2\x88\x92\xe2\x88\x9e");
+        const auto db = juce::roundToInt (juce::Decibels::gainToDecibels (gain, -200.0f));
+        const auto num = (db > 0 ? "+" : "") + juce::String (db);
+        return shortForm ? num : num + " dB";
+    }
+    return juce::String (juce::roundToInt (position * 100.0f)) + "%";
 }
 
 /** The caption classes (0 knobs, 1 faders, 2 buttons under the faders, 3 buttons): each shows all together
@@ -323,7 +420,6 @@ void KeysDiagram::paintControl (juce::Graphics& g, int c, double now, float unit
     const auto label = describeKeyControl (engine, project, c, profile);
     const auto bound = hub.getControl (c, profile).binding.type != KeyBinding::None;
     auto font = [unit] (float size, bool strong = false) { return uiFont (std::max (Type::minimumUi, size * unit), strong); };
-    const juce::String name (lc.name);
     const auto caption = captionOf (c, unit);
     const bool showCaption = captionShown[(size_t) captionClass (lc)];
     const auto drawCaption = [&]
@@ -372,7 +468,17 @@ void KeysDiagram::paintControl (juce::Graphics& g, int c, double now, float unit
         }
         g.setColour (Palette::textDim);
         g.setFont (font (Type::caption));
-        drawNameIfFits (g, name, knob.reduced (1.0f));
+        drawNameIfFits (g, juce::String (lc.name), knob.reduced (1.0f));
+        if (! showCaption)
+        {
+            // the long caption does not fit: what the knob does, short, in its place (spellings that fit whole)
+            const auto labelFont = font (Type::caption, true);
+            const auto label = shortLabelFor (engine, cfg);
+            g.setColour (bound ? (label.tinted ? label.colour : Palette::text) : Palette::textDim);
+            g.setFont (labelFont);
+            g.drawText (fitLabel (labelFont, label, r.getWidth() + 2.0f), r.withTop (r.getY() + size + 2.0f).expanded (1.0f, 0.0f).toNearestInt(),
+                        juce::Justification::centredTop, false);
+        }
         drawCaption();
     }
     else if (lc.kind == KeyControlKind::Button)
@@ -382,35 +488,69 @@ void KeysDiagram::paintControl (juce::Graphics& g, int c, double now, float unit
         g.fillRoundedRectangle (button, 4.0f * unit);
         g.setColour (Palette::line);
         g.drawRoundedRectangle (button, 4.0f * unit, 1.0f);
-        g.setColour (lit ? Palette::background : Palette::textDim);
-        g.setFont (font (Type::caption));
-        drawNameIfFits (g, name, button);
+        {
+            const auto labelFont = font (Type::caption, true);
+            const auto label = shortLabelFor (engine, cfg);
+            g.setColour (lit ? Palette::background : (label.tinted ? label.colour : (bound ? Palette::text : Palette::textDim)));
+            g.setFont (labelFont);
+            g.drawText (fitLabel (labelFont, label, button.getWidth() - 3.0f), button.toNearestInt(), juce::Justification::centred, false);
+        }
         drawCaption();
     }
     else
     {
-        const auto font = uiFont (std::max (Type::minimumUi, Type::caption * unit));
-        const auto nameHeight = std::max (r.getHeight() * 0.08f, font.getHeight() + 1.0f);
-        const auto labelHeight = showCaption ? r.getHeight() * 0.22f : 0.0f;
-        const auto slot = r.withTrimmedTop (nameHeight + 2.0f).withTrimmedBottom (labelHeight + 2.0f);
+        const auto labelFont = uiFont (std::max (Type::minimumUi, Type::caption * unit), true);
+        const auto lineHeight = labelFont.getHeight() + 1.0f;
+        const auto label = shortLabelFor (engine, cfg);
+        const auto levelColour = label.tinted ? label.colour : Palette::accent;
+        const auto captionHeight = showCaption ? r.getHeight() * 0.22f : 0.0f;
+        const auto text = valueText (cfg, targetValue, false);
+        // the value as text under the slot when the slot stays tall enough and the text fits the cell
+        const auto slotRoom = r.getHeight() - lineHeight - captionHeight - 6.0f;
+        const auto valueShown = text.isNotEmpty() && slotRoom - lineHeight > 36.0f * unit;
+        const auto slot = r.withTrimmedTop (lineHeight + 2.0f).withTrimmedBottom (captionHeight + 2.0f + (valueShown ? lineHeight : 0.0f));
+        const auto slotWidth = std::clamp (r.getWidth() * 0.42f, 7.0f, 18.0f * unit);
+        const auto track = slot.withSizeKeepingCentre (slotWidth, slot.getHeight());
         g.setColour (Palette::background);
-        g.fillRoundedRectangle (slot.withSizeKeepingCentre (5.0f * unit, slot.getHeight()), 2.0f);
-        const auto v = shown >= 0.0f ? shown : 0.5f;
+        g.fillRoundedRectangle (track, 3.0f);
+        g.setColour (Palette::line);
+        g.drawRoundedRectangle (track, 3.0f, 1.0f);
+        const bool hasLevel = shown >= 0.0f;
+        const auto v = hasLevel ? shown : 0.5f;
         const auto capY = slot.getBottom() - v * slot.getHeight();
-        const auto cap = juce::Rectangle<float> (std::min (slot.getWidth() * 0.8f, 30.0f * unit), 12.0f * unit).withCentre ({ slot.getCentreX(), capY });
-        g.setColour (lit ? Palette::selected : (value >= 0 ? Palette::stopped : Palette::line));
-        g.fillRoundedRectangle (cap, 2.0f);
+        if (hasLevel && v > 0.0f)
+        {
+            g.setColour (levelColour.withAlpha (0.85f));
+            g.fillRoundedRectangle (track.withTop (std::min (capY, track.getBottom() - 2.0f)).reduced (1.5f, 0.0f).withBottom (track.getBottom() - 1.0f), 2.0f);
+        }
+        const auto capSize = juce::Rectangle<float> (std::min (r.getWidth() * 0.92f, 32.0f * unit), std::max (6.0f, 10.0f * unit));
+        const auto cap = capSize.withCentre ({ slot.getCentreX(), std::clamp (capY, slot.getY() + capSize.getHeight() * 0.5f, slot.getBottom() - capSize.getHeight() * 0.5f) });
+        g.setColour (hasLevel ? levelColour : Palette::line);
+        g.fillRoundedRectangle (cap, 2.5f);
+        g.setColour (lit ? Palette::selected : Palette::text.withAlpha (hasLevel ? 0.9f : 0.4f));
+        g.drawRoundedRectangle (cap, 2.5f, lit ? 2.0f : 1.0f);
         if (pickupPending)
         {
             // the hardware fader is elsewhere: a tick across the slot at its position
             const auto tickY = slot.getBottom() - hardware * slot.getHeight();
             g.setColour (Palette::overdubbing);
-            g.fillRect (juce::Rectangle<float> (std::min (slot.getWidth(), 34.0f * unit), 2.0f * unit)
+            g.fillRect (juce::Rectangle<float> (std::min (r.getWidth(), 36.0f * unit), 2.0f * unit)
                             .withCentre ({ slot.getCentreX(), tickY }));
         }
-        g.setColour (Palette::textDim);
-        g.setFont (font);
-        drawNameIfFits (g, name, r.withHeight (nameHeight));
+        g.setFont (labelFont);
+        g.setColour (label.tinted ? label.colour : (bound ? Palette::text : Palette::textDim));
+        g.drawText (fitLabel (labelFont, label, r.getWidth() + 2.0f), r.withHeight (lineHeight).expanded (1.0f, 0.0f).toNearestInt(),
+                    juce::Justification::centred, false);
+        if (valueShown)
+        {
+            const auto valueFont = uiFont (std::max (Type::minimumUi, Type::caption * unit));
+            g.setFont (valueFont);
+            g.setColour (Palette::textDim);
+            const auto fitted = juce::GlyphArrangement::getStringWidth (valueFont, text) <= r.getWidth() + 2.0f ? text : valueText (cfg, targetValue, true);
+            if (juce::GlyphArrangement::getStringWidth (valueFont, fitted) <= r.getWidth() + 2.0f)
+                g.drawText (fitted, juce::Rectangle<float> (r.getX() - 1.0f, slot.getBottom() + 1.0f, r.getWidth() + 2.0f, lineHeight).toNearestInt(),
+                            juce::Justification::centred, false);
+        }
         drawCaption();
     }
     if (c == hub.getControlLearn (profile))
@@ -523,13 +663,17 @@ void KeysDiagram::paint (juce::Graphics& g)
     const auto banks = std::max (1, (hub.getPadCount (profile) + perBank - 1) / perBank);
     const auto bank = std::clamp (padBankShown, 0, banks - 1);
     const auto bankLetter = juce::String::charToString ((juce::juce_wchar) ('A' + bank));
-    juce::String padTitle = padsInstrument != nullptr ? "PADS: " + juce::String (padsInstrument->preset().name).toUpperCase()
-                                                           + "  (" + trackLabel (project, padsTrack) + ")"
-                                                     : juce::String ("PADS: no pads track (they play the keys' instrument)");
+    // "PADS: bank B · Bass (Drums + Heavy Bass)": the bank the hardware plays comes first, so a cut tail loses the least
+    juce::String padTitle = padsInstrument != nullptr ? "PADS: " + juce::String (padsInstrument->preset().name)
+                                                     : juce::String ("PADS: none yet (a hit makes one)");
     if (! hub.arePadsActive (profile))
         padTitle = "PADS: play as keys (click: pad mode)";
-    else if (banks > 1)
-        padTitle << "   bank " << bankLetter;
+    else if (padsInstrument != nullptr && banks > 1)
+    {
+        const juce::String bankName = padBankName (bankPreset, bank);
+        padTitle = "PADS: bank " + bankLetter + (bankName.isNotEmpty() ? " " + juce::String::fromUTF8 ("\xc2\xb7") + " " + bankName : juce::String())
+                   + " (" + juce::String (padsInstrument->preset().name) + ")";
+    }
     g.setColour (Palette::text);
     g.setFont (font (Type::body, true));
     if (l.style == KeyboardStyle::MiniLab)
@@ -548,18 +692,22 @@ void KeysDiagram::paint (juce::Graphics& g)
         g.drawRoundedRectangle (r, 6.0f * unit, 1.2f);
         g.setColour (lit ? Palette::background : Palette::textDim);
         g.setFont (font (Type::caption));
-        g.drawText ((banks > 1 ? bankLetter : juce::String ("P")) + juce::String (i + 1),
-                    r.reduced (5.0f * unit).toNearestInt(), juce::Justification::topLeft);
+        // the pad number (top left); a small diagram has no room for it beside the sound name
+        if (unit >= 0.6f)
+            g.drawText ((banks > 1 ? bankLetter : juce::String ("P")) + juce::String (i + 1),
+                        r.reduced (5.0f * unit).toNearestInt(), juce::Justification::topLeft);
         const auto note = hub.getPadNote (p, profile);
         g.setColour (lit ? Palette::background : Palette::text);
         g.setFont (font (Type::small, true));
         const juce::String sound = bankPreset >= 0 ? padSoundName (bankPreset, p) : juce::String();
-        const auto padText = r.reduced (4.0f);
+        const auto padText = r.reduced (unit < 0.6f ? 1.0f : 4.0f);
+        if (sound.isNotEmpty() && wrappedLines (g.getCurrentFont(), sound, padText.getWidth()) == 0)
+            g.setFont (font (Type::caption, true));   // a tight pad: the smaller size, so the name still fits whole
         auto shown = sound.isNotEmpty() ? sound : (note >= 0 ? noteName (note) : juce::String ("-"));
         if (wrappedLines (g.getCurrentFont(), shown, padText.getWidth()) == 0)   // a word wider than the pad: its note, or nothing
             shown = note >= 0 && juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), noteName (note)) <= padText.getWidth()
                         ? noteName (note) : juce::String();
-        if (shown.isNotEmpty())
+        if (shown.isNotEmpty() && padText.getHeight() >= g.getCurrentFont().getHeight())   // (a pad shorter than its text shows none)
             drawFitted (g, shown, padText.toNearestInt(), juce::Justification::centredBottom, 2);
     }
     if (hub.isPadLearning (profile))
@@ -594,7 +742,8 @@ void KeysDiagram::paint (juce::Graphics& g)
 
     g.setColour (Palette::textQuiet);
     g.setFont (font (Type::caption));
-    g.drawText (deviceName, body.reduced (14.0f * unit, 4.0f * unit).toNearestInt(), juce::Justification::topRight);
+    if (unit >= 0.6f)   // (a small diagram has no room: the name would sit on the first button)
+        g.drawText (deviceName, body.reduced (14.0f * unit, 4.0f * unit).toNearestInt(), juce::Justification::topRight);
 }
 
 void KeysDiagram::mouseDown (const juce::MouseEvent& e)
@@ -752,7 +901,7 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
     {
         int created = -1;
         juce::String error;
-        const auto preset = InstrumentPresets::indexOf ("pads-analog");
+        const auto preset = InstrumentPresets::defaultPadsIndex();
         if (! InstrumentTracks::addInstrumentTrack (engine, project, preset, created, error))
             status.setText (error, juce::dontSendNotification);
         if (onEdited) onEdited();

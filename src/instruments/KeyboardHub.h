@@ -58,6 +58,10 @@ struct KeyboardHost
     virtual float getValue (KeyTarget, int param) const noexcept = 0;
     virtual void setValue (KeyTarget, int param, float value01) noexcept = 0;
     virtual void action (Action) noexcept = 0;
+    /** A pad was hit and no track plays pads: ask the message thread to create a pads track
+        ("Pads", the default pads preset). False when it cannot (every track in use: the
+        message thread says so). Audio thread; the hub asks at most once per pending request. */
+    virtual bool requestPadsTrack() noexcept = 0;
     /** CC / program change no keyboard control claimed: only learned board mappings (or a
         running MIDI learn) may use it. The built-in FBV profile never sees keyboard traffic. */
     virtual void boardMidi (const uint8_t* data, int size) noexcept = 0;
@@ -154,8 +158,13 @@ public:
     void fromVar (const juce::var&, int profile = 0);
 
     /** Track the pads play: the selected track if it holds a pads instrument, else the
-        first track that does, else -1. */
+        first track that does, else -1 (a pad hit then asks for a new pads track: the pads
+        never play the keys' instrument unless every track is in use). */
     static int padsTrack (const KeyboardHost&) noexcept;
+    /** Message thread: the pads-track request was handled (created or refused), so the next
+        pad hit may ask again if there is still no pads track. */
+    void padsTrackRequestDone() noexcept { padsRequestPending.store (false, std::memory_order_release); }
+    bool isPadsTrackRequestPending() const noexcept { return padsRequestPending.load (std::memory_order_acquire); }
     /** Step the pads track's bank (wraps). Audio thread. */
     static void stepPadBank (KeyboardHost&, int step) noexcept;
 
@@ -214,5 +223,7 @@ private:
     std::array<std::array<uint16_t, 128>, 16> noteOwners {};
     std::array<std::array<int8_t, 128>, 16> padNoteOf {};   // pad note sent for a held pad (ch, note)
     std::atomic<uint32_t> configVersion { 0 };
+    std::atomic<bool> padsRequestPending { false };
+    int padsRequestBlocks = 0;   // audio thread: blocks since the request (gives up after ~4 s)
 };
 } // namespace lm

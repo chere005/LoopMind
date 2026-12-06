@@ -450,6 +450,52 @@ void Engine::serviceFreeze()
     }
 }
 
+bool Engine::renderReplayPrint (int track, int scene, const FxStackConfig& stack,
+                                std::vector<float>& outLeft, std::vector<float>& outRight)
+{
+    if (track < 0 || track >= kMaxTracks || getReplayInserts (track) != nullptr)
+        return false;
+    ClipSnapshot snap;
+    if (! readClip (track, scene, snap) || snap.audio == nullptr || snap.length <= 0)
+        return false;
+    const auto rate = sampleRateAtomic.load() > 0.0 ? sampleRateAtomic.load() : 48000.0;
+
+    FreezeJob job;
+    auto& r = job.request;
+    r.track = track;
+    r.scene = scene;
+    r.audio = snap.audio;
+    r.gen = snap.gen;
+    r.length = snap.length;
+    r.gain = 1.0f / (float) std::max (1, snap.layerCount);
+    r.bpm = transport().bpm.load();
+    r.rate = rate;
+    r.state.count = std::min ((int) stack.size(), kMaxFxSlots);
+    for (int i = 0; i < r.state.count; ++i)
+        r.state.slots[(size_t) i] = stack[(size_t) i];
+    job.channels = snap.channels;
+    const auto length = (size_t) snap.length;
+    job.dryLeft.assign (snap.audio->channel (0), snap.audio->channel (0) + length);
+    if (snap.channels > 1)
+        job.dryRight.assign (snap.audio->channel (1), snap.audio->channel (1) + length);
+    if (trackParams (track).replayFxChanges.load())
+    {
+        const auto& automation = snap.audio->fxAutomation;
+        const auto count = std::clamp (automation.count, 0, kMaxFxAutomationPoints);
+        job.points.assign (automation.points.begin(), automation.points.begin() + count);
+        r.automated = count > 0;
+    }
+
+    MixerFxPlayback rack;
+    rack.prepare (rate, kChunk);
+    std::unique_ptr<FrozenLoop> wet (renderFreeze (rack, job, config.freezePreRollSeconds));
+    if (wet == nullptr)
+        return false;
+    outLeft = std::move (wet->left);
+    outRight = std::move (wet->right);
+    return true;
+}
+
 void Engine::freeAllFrozen()
 {
     freezeWorker.reset();   // waits for a render in progress

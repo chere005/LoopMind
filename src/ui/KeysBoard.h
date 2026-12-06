@@ -31,7 +31,7 @@ public:
     void setProfile (int profile);
     int getProfile() const noexcept { return profile; }
     /** Lay the controls out for the keyboard's current layout now (snapshots; the timer does it live). */
-    void relayout() { layout(); repaint(); }
+    void relayout() { layout(); timerCallback(); }
 
     juce::String deviceName = "Keyboard";
     std::function<void()> onEdited;

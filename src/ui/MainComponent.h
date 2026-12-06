@@ -78,6 +78,7 @@ private:
     void selectMixerTrack (int track);
     void duplicateTrack (int track);
     void handleUiRequests();
+    void createPadsTrack (bool canCreate);
     void showMetronome();
     void showAbout();
     void toggleBoard();

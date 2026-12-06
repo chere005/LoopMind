@@ -4,7 +4,11 @@
 //     snare, closed / open hat (the closed hat chokes the open one), clap, toms, rim, crash;
 //   - Bass Notes: the pads play a bass line scale (C minor pentatonic) on a mono-ish
 //     saw + sub voice through a ladder filter;
-//   - Chord Stabs: each pad a triad (C minor diatonic), short and punchy.
+//   - Chord Stabs: each pad a triad (C minor diatonic), short and punchy;
+//   - Drums + Heavy Bass (the default): pads 1-8 (notes 36-43, the hardware's pad bank A) are the
+//     analog kit, pads 9-16 (notes 44-51, bank B) a mono heavy synth bass - sub sine, three
+//     detuned saws, a drive stage and an enveloped ladder low-pass, with a short glide - on
+//     an E minor pentatonic from E1.
 // Pad k arrives as MIDI note 36 + k (KeyboardHub normalises the pads' own note numbers).
 // Keys played on a pads track: notes 36-45 are the pads, other notes chromatic (bass /
 // stabs) or wrapped onto the ten drum sounds.
@@ -21,7 +25,7 @@ namespace
 {
 constexpr int kPadBase = 36;
 constexpr int kDrumSounds = 10;
-enum class Bank : uint8_t { Analog, Acoustic, Electro, Bass, Stabs };
+enum class Bank : uint8_t { Analog, Acoustic, Electro, Bass, Stabs, DrumsBass };
 
 /** One synthesised drum: a pitched body (sine with a pitch drop), filtered noise, an
     optional metallic square cluster (hats, cymbals), a click, and clap bursts. */
@@ -81,6 +85,8 @@ constexpr DrumSpec kKits[3][kDrumSounds] {
 constexpr const char* kDrumNames[kDrumSounds] { "Kick", "Snare", "Closed hat", "Open hat", "Clap", "Low tom", "Rim", "Crash", "High tom", "Mid tom" };
 constexpr int kBassScale[8] { 36, 39, 41, 43, 46, 48, 51, 53 };   // C minor pentatonic
 constexpr int kStabRoots[8] { 48, 50, 51, 53, 55, 56, 58, 60 };   // C natural minor
+constexpr int kHeavyScale[8] { 28, 31, 33, 35, 38, 40, 43, 45 };  // E1 minor pentatonic: E G A B D E G A
+constexpr const char* kHeavyNames[8] { "E1", "G1", "A1", "B1", "D2", "E2", "G2", "A2" };
 
 struct PadVoice : VoiceBase
 {
@@ -103,6 +109,9 @@ struct PadVoice : VoiceBase
     dsp::Ladder ladder;
     float cutoff = 400, envOct = 3;
     int countdown = 0;
+    // heavy bass (mono: one voice, later notes glide)
+    bool heavy = false;
+    float hz = 40, targetHz = 40, glideK = 0.001f, drive = 4.0f;
     double sr = 48000.0;
 
     float loudness() const noexcept { return drum ? bodyEnv + noiseEnv + metalEnv : amp.level; }
@@ -144,8 +153,16 @@ public:
 protected:
     void noteOn (int note, float velocity) noexcept override
     {
-        const auto b = (Bank) std::clamp (bank.load (std::memory_order_relaxed), 0, 4);
+        const auto b = (Bank) std::clamp (bank.load (std::memory_order_relaxed), 0, 5);
         const auto padIndex = note - kPadBase;
+        if (b == Bank::DrumsBass)
+        {
+            if (padIndex >= 0 && padIndex < 8)
+                startDrum (note, padIndex, kKits[0][padIndex], velocity, true);
+            else   // pads 9-16 the scale; other keys a chromatic bass from E1 (note 52) on
+                startHeavy (note, padIndex >= 8 && padIndex < 16 ? kHeavyScale[padIndex - 8] : std::max (24, note - 24), velocity);
+            return;
+        }
         if (b == Bank::Bass || b == Bank::Stabs)
         {
             // pads 9-16 (the controller's second pad bank) play the same eight an octave up
@@ -172,13 +189,14 @@ protected:
             if (v.active)
             {
                 if (v.drum) renderDrum (v, left, right, n);
+                else if (v.heavy) renderHeavy (v, left, right, n);
                 else renderTone (v, left, right, n, tone);
             }
         reverb.process (left, right, n, macro (4) * 0.5f);
     }
 
 private:
-    void startDrum (int note, int index, const DrumSpec& s, float vel) noexcept
+    void startDrum (int note, int index, const DrumSpec& s, float vel, bool combo = false) noexcept
     {
         if (s.chokeGroup != 0)
             for (auto& other : pool.voices)
@@ -186,10 +204,12 @@ private:
                     other.beginFade (0.01f, sr);
         auto& v = pool.allocate (note);
         v.drum = true;
+        v.heavy = false;
         v.spec = s;
         v.sr = sr;
-        const auto pitch = std::exp2 ((macro (1) - 0.5f) * 1.0f);   // Tune macro: +-6 semitones
-        const auto decay = std::exp2 ((macro (2) - 0.5f) * 2.0f);   // Decay macro
+        // Tune macro (the combined preset's "Drum tone"): +-6 semitones
+        const auto pitch = std::exp2 (((combo ? macro (0) : macro (1)) - 0.5f) * 1.0f);
+        const auto decay = std::exp2 (((combo ? macro (3) : macro (2)) - 0.5f) * 2.0f);   // Decay macro
         v.level = (0.2f + 0.8f * vel * vel) * 0.55f;
         v.bodyPhase = 0.0f;
         v.bodyHz = s.endHz * pitch;
@@ -223,6 +243,7 @@ private:
     {
         auto& v = pool.allocate (note);
         v.drum = false;
+        v.heavy = false;
         v.sr = sr;
         const auto hz = dsp::midiToHz ((float) playNote);
         const int intervals[3] { 0, isMajorDegree (playNote) ? 4 : 3, 7 };
@@ -247,6 +268,87 @@ private:
         v.envOct = chord ? 3.5f : 3.0f + vel;
         v.countdown = 0;
         v.gainL = v.gainR = 1.0f;
+    }
+
+    /** The heavy bass: one mono voice. A note struck while it sounds (held or releasing) glides
+        the same voice to the new pitch and re-triggers its envelopes; a note-off only releases
+        the voice when it is for the note it plays now. */
+    void startHeavy (int note, int playNote, float vel) noexcept
+    {
+        const auto hz = dsp::midiToHz ((float) playNote);
+        const auto decay = std::exp2 ((macro (3) - 0.5f) * 2.0f);
+        PadVoice* v = nullptr;
+        for (auto& other : pool.voices)
+            if (other.active && other.heavy && ! other.dying)
+                v = &other;
+        const bool legato = v != nullptr;
+        if (! legato)
+        {
+            v = &pool.allocate (note);
+            v->drum = false;
+            v->heavy = true;
+            v->sr = sr;
+            v->hz = hz;
+            for (int k = 0; k < 3; ++k)
+                v->phase[(size_t) k] = (float) k * 0.31f;
+            v->subPhase = 0.0f;
+            v->ladder.reset();
+            v->amp.level = v->filt.level = 0.0f;
+            v->countdown = 0;
+            v->gainL = v->gainR = 1.0f;
+        }
+        else
+        {
+            v->note = note;
+            v->keyDown = true;
+            v->sustained = false;
+        }
+        v->targetHz = hz;
+        v->glideK = 1.0f - std::exp (-1.0f / (0.045f * (float) sr));   // ~45 ms glide
+        v->level = (0.3f + 0.7f * vel * vel) * 0.45f;
+        v->amp.set (sr, 0.003f, 1.4f * decay, 0.8f, 0.14f * decay);
+        v->filt.set (sr, 0.001f, 0.24f * decay, 0.12f, 0.16f);
+        v->amp.noteOn (legato);
+        v->filt.noteOn (legato);
+        v->cutoff = 80.0f;
+        v->envOct = 2.6f + 1.2f * vel;
+    }
+
+    void renderHeavy (PadVoice& v, float* left, float* right, int n) noexcept
+    {
+        const auto cutScale = std::exp2 ((macro (1) - 0.5f) * 3.5f);   // Bass cutoff
+        const auto drive = 1.0f + macro (2) * 9.0f;                    // Bass drive
+        const auto makeup = 1.0f / dsp::fastTanh (drive * 0.6f);
+        constexpr float detune[3] { 0.9948f, 1.0f, 1.0052f };           // about +-9 cents
+        for (int i = 0; i < n; ++i)
+        {
+            v.hz += (v.targetHz - v.hz) * v.glideK;
+            if (--v.countdown <= 0)
+            {
+                v.countdown = 16;
+                v.ladder.set (v.cutoff * cutScale * std::exp2 (v.envOct * v.filt.level), 0.3f, sr);
+            }
+            const auto inc = v.hz / (float) sr;
+            float saws = 0.0f;
+            for (size_t k = 0; k < 3; ++k)
+            {
+                auto& ph = v.phase[k];
+                const auto dt = std::min (0.45f, inc * detune[k]);
+                ph += dt;
+                if (ph >= 1.0f) ph -= 1.0f;
+                saws += 2.0f * ph - 1.0f - dsp::polyBlep (ph, dt);
+            }
+            v.subPhase = dsp::wrap01 (v.subPhase + std::min (0.45f, inc));
+            const auto sub = dsp::sine01 (v.subPhase);
+            const auto body = v.ladder.process (saws * 0.3f);
+            const auto driven = dsp::fastTanh ((body + sub * 0.8f) * drive * 0.6f) * makeup;
+            const auto y = driven * v.amp.next() * v.level * v.nextFade();
+            v.filt.next();
+            left[i] += y;
+            right[i] += y;
+        }
+        if (! v.amp.active() || (v.dying && v.fade <= 0.0f))
+            v.active = false;
     }
 
     static bool isMajorDegree (int note) noexcept
@@ -360,9 +462,18 @@ const char* padSoundName (int presetIndex, int pad) noexcept
         return "";
     static constexpr const char* bass[8] { "C", "Eb", "F", "G", "Bb", "C+", "Eb+", "F+" };
     static constexpr const char* stabs[8] { "Cm", "Dm", "Eb", "Fm", "Gm", "Ab", "Bb", "Cm+" };
+    if (p.variant == (int) Bank::DrumsBass) return pad < 8 ? kDrumNames[pad] : (pad < 16 ? kHeavyNames[pad - 8] : "");
     if (p.variant == (int) Bank::Bass) return pad < 16 ? bass[pad % 8] : "";
     if (p.variant == (int) Bank::Stabs) return pad < 16 ? stabs[pad % 8] : "";
     return kDrumNames[pad % kDrumSounds];
+}
+
+const char* padBankName (int presetIndex, int bank) noexcept
+{
+    const auto& p = InstrumentPresets::get (presetIndex);
+    if (p.engine == InstrumentEngine::Pads && p.variant == (int) Bank::DrumsBass)
+        return bank == 0 ? "Drums" : (bank == 1 ? "Bass" : "");
+    return "";
 }
 
 std::unique_ptr<Instrument> makePadInstrument (int presetIndex)

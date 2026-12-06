@@ -50,6 +50,8 @@ const InstrumentPresetInfo kPresets[] {
     { "pads-electro",  "Electro Kit",      kPads,   E::Pads,   2, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.1f } },
     { "pads-bass",     "Pad Bass Notes",   kPads,   E::Pads,   3, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.0f } },
     { "pads-stabs",    "Pad Chord Stabs",  kPads,   E::Pads,   4, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.25f } },
+    // the keyboard's own pads instrument: hardware pad bank A = drum kit, bank B = heavy mono synth bass
+    { "pads-drums-bass", "Drums + Heavy Bass", kPads, E::Pads, 5, { "Drum tone", "Bass cutoff", "Bass drive", "Decay", "Room" }, { 0.5f, 0.5f, 0.55f, 0.5f, 0.12f } },
 };
 constexpr int kNumPresets = (int) (sizeof (kPresets) / sizeof (kPresets[0]));
 } // namespace
@@ -68,6 +70,11 @@ int indexOf (const char* id) noexcept
     return -1;
 }
 int defaultIndex() noexcept { return 0; }
+int defaultPadsIndex() noexcept
+{
+    const auto i = indexOf ("pads-drums-bass");
+    return i >= 0 ? i : indexOf ("pads-analog");
+}
 } // namespace InstrumentPresets
 
 Instrument::Instrument (int index) : presetIndex (std::clamp (index, 0, kNumPresets - 1))

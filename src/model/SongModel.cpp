@@ -1,4 +1,5 @@
 #include "SongModel.h"
+#include "../engine/VolumeLaw.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +13,8 @@ bool sameEdit (const SongItem& a, const SongItem& b) noexcept
 {
     return a.start == b.start && a.length == b.length && a.track == b.track && a.offset == b.offset
            && a.fadeIn == b.fadeIn && a.fadeOut == b.fadeOut && std::abs (a.gain - b.gain) < 1e-7f
-           && a.reverse == b.reverse && a.muted == b.muted;
+           && a.reverse == b.reverse && a.muted == b.muted && std::abs (a.pan - b.pan) < 1e-7f
+           && a.stack == b.stack && a.printed == b.printed;
 }
 } // namespace
 
@@ -96,6 +98,8 @@ int SongModel::addClip (int track, int scene, int toTrack, int64_t start, int64_
     item.start = std::max<int64_t> (0, start);
     item.length = length > 0 ? length : snap.length;
     item.sourceScene = scene;
+    item.sourceTrack = track;
+    item.gain = 1.0f / (float) std::max (1, snap.layerCount);   // as the loop plays (its layers averaged)
     item.take = take;
     info.songItems.push_back (item);
     changed();
@@ -120,6 +124,75 @@ std::vector<int> SongModel::addScene (int scene, int64_t start)
         if (const auto id = addClip (t, scene, t, start, longest); id != 0)
             ids.push_back (id);
     endGesture();
+    return ids;
+}
+
+std::vector<int> SongModel::addSceneStack (int scene, int toTrack, int64_t start, bool* missedPlugins)
+{
+    std::vector<int> ids;
+    if (missedPlugins != nullptr)
+        *missedPlugins = false;
+    if (toTrack < 0 || toTrack >= kMaxTracks)
+        return ids;
+    const auto nt = engine.transport().numTracks.load();
+    const auto longest = sceneLength (scene);
+    if (longest <= 0)
+        return ids;
+
+    std::vector<SongItem> made;
+    const auto stackId = nextId();
+    for (int t = 0; t < nt; ++t)
+    {
+        ClipSnapshot snap;
+        if (! engine.readClip (t, scene, snap) || snap.length <= 0 || snap.audio == nullptr)
+            continue;
+        const auto& params = engine.trackParams (t);
+        auto take = std::make_shared<SongTake>();
+        float gain = 1.0f;   // a print carries the layer gain; a dry copy plays it like addClip
+        const bool replay = params.replayFx.load() && ! snap.audio->legacyPrintedFx;
+        std::vector<float> wetL, wetR;
+        if (replay && engine.renderReplayPrint (t, scene, info.trackFxForScene (t, scene), wetL, wetR))
+        {
+            take->channels = { std::move (wetL), std::move (wetR) };
+        }
+        else
+        {
+            if (replay && missedPlugins != nullptr)
+                *missedPlugins = true;   // plugin inserts: the loop comes in dry
+            take->channels.resize ((size_t) juce::jlimit (1, 2, snap.channels));
+            for (int c = 0; c < take->numChannels(); ++c)
+            {
+                const auto* src = snap.audio->channel (std::min (c, snap.audio->numChannels - 1));
+                take->channels[(size_t) c].assign (src, src + snap.length);
+            }
+            gain = 1.0f / (float) std::max (1, snap.layerCount);
+        }
+
+        SongItem item;
+        item.track = toTrack;
+        item.start = std::max<int64_t> (0, start);
+        item.length = longest;
+        item.sourceScene = scene;
+        item.sourceTrack = t;
+        item.stack = stackId;
+        item.printed = true;
+        // it starts as the scene sounded: its source track's level and pan (muted if muted)
+        item.gain = gain * VolumeLaw::clampTrackGain (params.volume.load());
+        item.pan = juce::jlimit (-1.0f, 1.0f, params.pan.load());
+        item.muted = params.mute.load();
+        item.take = take;
+        made.push_back (std::move (item));
+    }
+    if (made.empty())
+        return ids;
+    remember();
+    for (auto& item : made)
+    {
+        item.id = nextId();
+        ids.push_back (item.id);
+        info.songItems.push_back (std::move (item));
+    }
+    changed();
     return ids;
 }
 
@@ -473,6 +546,14 @@ juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce:
         o->setProperty ("reverse", item.reverse);
         o->setProperty ("muted", item.muted);
         o->setProperty ("scene", item.sourceScene);
+        if (item.pan != 0.0f)
+            o->setProperty ("pan", item.pan);
+        if (item.stack != 0)
+            o->setProperty ("stack", item.stack);
+        if (item.sourceTrack >= 0)
+            o->setProperty ("sourceTrack", item.sourceTrack);
+        if (item.printed)
+            o->setProperty ("printed", true);
         items.add (juce::var (o));
     }
     root->setProperty ("takes", takes);
@@ -527,6 +608,10 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
             item.reverse = (bool) o.getProperty ("reverse", false);
             item.muted = (bool) o.getProperty ("muted", false);
             item.sourceScene = juce::jlimit (-1, kMaxScenes - 1, (int) o.getProperty ("scene", -1));
+            item.pan = juce::jlimit (-1.0f, 1.0f, (float) (double) o.getProperty ("pan", 0.0));
+            item.stack = std::max (0, (int) o.getProperty ("stack", 0));
+            item.sourceTrack = juce::jlimit (-1, kMaxTracks - 1, (int) o.getProperty ("sourceTrack", -1));
+            item.printed = (bool) o.getProperty ("printed", false);
             maxId = std::max (maxId, item.id);
             info.songItems.push_back (item);
         }

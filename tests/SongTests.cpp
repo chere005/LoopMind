@@ -450,6 +450,79 @@ public:
             expectWithinAbsoluteError (ownSolo.first, base.first, 0.02f);
         }
 
+        beginTest ("a scene dropped as a stack lands on one track: each loop keeps its own level and pan, the lane's volume scales them all");
+        {
+            Rig r;
+            r.source = [] (int64_t, int) { return 0.0f; };
+            putClip (r, 0, 0, 12000, 0.5f);
+            putClip (r, 1, 0, 12000, 0.2f);
+            r.engine->trackParams (1).volume.store (0.5f);
+            r.engine->trackParams (1).pan.store (-1.0f);
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            const auto ids = song.addSceneStack (0, 2, 0);
+            expectEquals ((int) ids.size(), 2);
+            expectEquals ((int) song.items().size(), 2);
+            for (const auto& item : song.items())
+            {
+                expectEquals (item.track, 2);
+                expect (item.printed, "a stack member carries its own source's replay effects");
+                expectEquals (item.stack, song.items().front().stack);
+                expect (item.stack != 0);
+            }
+            const auto* second = song.find (ids[1]);
+            expect (second != nullptr && second->sourceTrack == 1);
+            expectWithinAbsoluteError (second->gain, 0.5f, 1e-4f);
+            expectWithinAbsoluteError (second->pan, -1.0f, 1e-6f);
+            expect (song.canUndo());
+
+            const auto play = [&] (float laneVolume)
+            {
+                r.engine->trackParams (2).volume.store (laneVolume);
+                r.engine->trackParams (0).mute.store (true);   // the LOOPER loops stay out of it
+                r.engine->trackParams (1).mute.store (true);
+                r.block (2048);
+                r.engine->song().locate (0);
+                r.engine->song().play();
+                std::vector<float> left, right;
+                while (left.size() < 9000)
+                {
+                    r.block (256);
+                    left.insert (left.end(), r.out[0].begin(), r.out[0].begin() + 256);
+                    right.insert (right.end(), r.out[1].begin(), r.out[1].begin() + 256);
+                }
+                r.engine->song().stop();
+                r.block (1024);
+                return std::pair { average (left, 6000, 9000), average (right, 6000, 9000) };
+            };
+            const auto full = play (1.0f);
+            expectWithinAbsoluteError (full.first, 0.5f + 0.2f * 0.5f, 0.03f);   // the second loop panned hard left
+            expectWithinAbsoluteError (full.second, 0.5f, 0.03f);
+            const auto half = play (0.5f);
+            expectWithinAbsoluteError (half.first, full.first * 0.5f, 0.03f);
+            expectWithinAbsoluteError (half.second, full.second * 0.5f, 0.03f);
+
+            // saved and loaded: the stack, its pans and the print flag come back
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getChildFile ("LoopMindStackTest-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt()));
+            juce::String error;
+            expect (ProjectIO::save (*r.engine, info, folder, error), error);
+            {
+                Rig r2;
+                ProjectInfo loaded;
+                expect (ProjectIO::load (*r2.engine, loaded, folder, error), error);
+                expectEquals ((int) loaded.songItems.size(), 2);
+                if (loaded.songItems.size() == 2)
+                {
+                    expect (loaded.songItems[1].printed);
+                    expectEquals (loaded.songItems[1].stack, info.songItems[1].stack);
+                    expectWithinAbsoluteError (loaded.songItems[1].pan, -1.0f, 1e-6f);
+                    expectEquals (loaded.songItems[1].sourceTrack, 1);
+                }
+            }
+            folder.deleteRecursively();
+        }
+
         beginTest ("the model reports loop and scene lengths and its beat for the view");
         {
             Rig r;

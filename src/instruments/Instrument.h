@@ -36,6 +36,7 @@ namespace InstrumentPresets
     /** -1 if unknown. */
     int indexOf (const char* id) noexcept;
     int defaultIndex() noexcept;   // the Concert Grand
+    int defaultPadsIndex() noexcept;   // "Drums + Heavy Bass": what a new pads track plays
 }
 
 /** A built-in instrument: a MIDI-played sound source that renders into a track's input.
@@ -107,6 +108,10 @@ private:
 
 /** The sound pad `pad` (0-based) plays in a pads preset ("Kick", "Cm"...), else "". */
 const char* padSoundName (int presetIndex, int pad) noexcept;
+
+/** What hardware pad bank `bank` (0 = A, 1 = B) holds in a pads preset ("Drums" / "Bass"),
+    else "" (a preset whose banks are not different sounds). */
+const char* padBankName (int presetIndex, int bank) noexcept;
 
 /** Creates the instrument for a preset (message thread; prepare() before use). */
 std::unique_ptr<Instrument> createInstrument (int presetIndex);
