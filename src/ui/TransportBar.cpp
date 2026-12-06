@@ -504,7 +504,7 @@ void TransportBar::paint (juce::Graphics& g)
     g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
 
     g.setColour (Palette::textQuiet);
-    g.setFont (juce::FontOptions (10.0f));
+    g.setFont (uiFont (Type::caption, true));
     g.drawText ("MODE", modeCaption, juce::Justification::centred);
 
     const auto meter = meterBounds.toFloat();
