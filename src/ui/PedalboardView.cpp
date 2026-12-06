@@ -3,6 +3,9 @@
 #include "LoopMindLookAndFeel.h"
 #include "PerformanceLabels.h"
 
+#include <algorithm>
+#include <vector>
+
 namespace lm
 {
 namespace
@@ -149,6 +152,22 @@ juce::String holdNote (Action hold)
         default:                 return "hold: " + juce::String (actionName (hold));
     }
 }
+/** The order an effect's parameters take the stomp's few knobs: the Amp shows its Gain and
+    input Gate (the noise gate) first, then Master, the voicing and the tone stack. */
+std::vector<int> boardKnobOrder (FxType type, int numParameters)
+{
+    std::vector<int> order;
+    if (type == FxType::Amp)
+        order = { AmpParam::Gain, AmpParam::Gate, AmpParam::Master, AmpParam::Voicing,
+                  AmpParam::Bass, AmpParam::Mid, AmpParam::Treble };
+    for (int p = 0; p < numParameters; ++p)
+        if (std::find (order.begin(), order.end(), p) == order.end())
+            order.push_back (p);
+    order.erase (std::remove_if (order.begin(), order.end(), [numParameters] (int p) { return p < 0 || p >= numParameters; }),
+                 order.end());
+    return order;
+}
+
 } // namespace
 
 //==============================================================================
@@ -244,8 +263,10 @@ public:
         if (fx != nullptr)
         {
             const auto& info = fxTypeInfo (fx->type);
-            for (int p = 0; p < info.numParameters && shown < maxKnobs; ++p)
+            const auto order = boardKnobOrder (fx->type, info.numParameters);
+            for (size_t o = 0; o < order.size() && shown < maxKnobs; ++o)
             {
+                const auto p = order[o];
                 const auto& spec = info.parameters[(size_t) p];
                 if (spec.hidden || (only >= 0 && p != only))
                     continue;
@@ -741,13 +762,15 @@ void PedalboardView::refresh()
     {
         auto& stomp = *rack[(size_t) code];
         const auto state = controller.stompState (code);
-        // plugin inserts only when the live track has one there
-        const bool visible = inRack (code) && (BoardStomps::isChain (code) || state >= 0);
+        // plugin inserts only when the live track has one there; the wah always sits under
+        // the pedal (its sweep), switch or not
+        const bool underPedal = code == TrackSlot::Wah;
+        const bool visible = underPedal || (inRack (code) && (BoardStomps::isChain (code) || state >= 0));
         if (stomp.isVisible() != visible)
             stomp.setVisible (visible);
         if (! visible)
             continue;
-        ++count;
+        count += underPedal ? 0 : 1;
         stomp.show (fxFor (code), state, BoardStomps::isPlugin (code) ? controller.stompName (code) : BoardStomps::name (code),
                     "+", {});
     }
@@ -938,13 +961,18 @@ void PedalboardView::resized()
         area.removeFromBottom (6);
     rackHeading = rackRow.removeFromLeft (96);
     const int rackWidth = rackCount > 0 ? juce::jmin (230, rackRow.getWidth() / rackCount) : 0;
-    for (auto& stomp : rack)
-        if (stomp->isVisible())
-            stomp->setBounds (rackRow.removeFromLeft (rackWidth).reduced (2, 0));
+    for (int code = 0; code < (int) rack.size(); ++code)
+        if (code != TrackSlot::Wah && rack[(size_t) code]->isVisible())
+            rack[(size_t) code]->setBounds (rackRow.removeFromLeft (rackWidth).reduced (2, 0));
 
-    // the board: five columns of switches, the pedal at the right
-    pedalBox = area.removeFromRight (juce::jlimit (120, 220, area.getWidth() / 7));
+    // the board: five columns of switches, the pedal at the right with the wah's own
+    // controls right under its sweep
+    auto pedalColumn = area.removeFromRight (juce::jlimit (120, 220, area.getWidth() / 7));
     area.removeFromRight (6);
+    auto wahBox = pedalColumn.removeFromBottom (juce::jlimit (70, 130, pedalColumn.getHeight() / 3));
+    pedalColumn.removeFromBottom (4);
+    rack[(size_t) TrackSlot::Wah]->setBounds (wahBox);
+    pedalBox = pedalColumn;
     const int cellW = area.getWidth() / 5;
     const int cellH = area.getHeight() / 3;
     const auto cell = [&] (juce::Point<int> at, int span)
