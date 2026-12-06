@@ -3,6 +3,7 @@
 #include "../midi/BoardKeys.h"
 #include "LoopMindLookAndFeel.h"
 #include "PerformanceLabels.h"
+#include "TrackHeader.h"
 #include "../model/PedalboardLayout.h"
 
 #include <algorithm>
@@ -1113,7 +1114,7 @@ void PedalboardView::refresh()
     {
         const auto& ts = engine.transport();
         const auto switchSet = engine.boardSwitches();
-        const auto page = Engine::switchPage (switchSet, ts.numTracks.load(), ts.numScenes.load());
+        const auto page = Engine::switchPage (switchSet, engine.boardTracks(), ts.numScenes.load());
         for (size_t i = 0; i < looperCells.size(); ++i)
             if (looperCells[i] != nullptr)
             {
@@ -1121,7 +1122,9 @@ void PedalboardView::refresh()
                 // A-D wear the colour of the track they press (the page's tracks); scenes, BANK, TAP the accent
                 const bool trackSwitch = slot >= BoardSlot::A && slot <= BoardSlot::D && ! switchSet.scenes;
                 looperCells[i]->show (describeBoardSwitch (engine, &controller, slot),
-                                      trackSwitch ? Palette::track (4 * page + ((int) slot - (int) BoardSlot::A)) : Palette::accent);
+                                      trackSwitch ? (engine.appMode() == AppMode::Song ? songTrackColour (controller.projectInfo(), 4 * page + ((int) slot - (int) BoardSlot::A))
+                                                                          : Palette::track (4 * page + ((int) slot - (int) BoardSlot::A)))
+                                    : Palette::accent);
             }
     }
 

@@ -2,6 +2,7 @@
 #include "../midi/BoardKeys.h"
 #include "LoopMindLookAndFeel.h"
 #include "PerformanceLabels.h"
+#include "../model/SongModel.h"
 
 namespace lm
 {
@@ -85,19 +86,19 @@ int nextSwitchPage (const Engine& engine, int step)
 {
     const auto& ts = engine.transport();
     const auto switches = engine.boardSwitches();
-    const auto page = Engine::switchPage (switches, ts.numTracks.load(), ts.numScenes.load());
+    const auto page = Engine::switchPage (switches, engine.boardTracks(), ts.numScenes.load());
     auto next = switches;
     (switches.scenes ? next.scenePage : next.trackPage) = page + step;
-    const auto to = Engine::switchPage (next, ts.numTracks.load(), ts.numScenes.load());
+    const auto to = Engine::switchPage (next, engine.boardTracks(), ts.numScenes.load());
     return to == page ? -1 : to;
 }
 
 juce::String holdText (const Engine& engine, Action hold)
 {
-    if (hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4) return "hold: undo";
+    if (hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4) return engine.appMode() == AppMode::Song ? "hold: undo take" : "hold: undo";
     const auto& ts = engine.transport();
     const auto switches = engine.boardSwitches();
-    const auto page = Engine::switchPage (switches, ts.numTracks.load(), ts.numScenes.load());
+    const auto page = Engine::switchPage (switches, engine.boardTracks(), ts.numScenes.load());
     switch (hold)
     {
         case Action::Redo:               return "hold: redo";
@@ -114,7 +115,7 @@ juce::String holdText (const Engine& engine, Action hold)
         {
             auto next = switches;
             (switches.scenes ? next.scenePage : next.trackPage) = page + (hold == Action::PageSwitchesUp ? 1 : -1);
-            const auto to = Engine::switchPage (next, ts.numTracks.load(), ts.numScenes.load());
+            const auto to = Engine::switchPage (next, engine.boardTracks(), ts.numScenes.load());
             if (to == page)
                 return hold == Action::PageSwitchesUp ? "hold: A-D (last page)" : "hold: A-D (first page)";
             return "hold: A-D " + pageRange (to);
@@ -156,7 +157,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
     text.colour = Palette::text;
     const auto abIndex = mode == BoardMode::Loop ? Engine::switchIndex (slot, target) : -1;
     const auto switches = engine.boardSwitches();
-    const auto abBase = 4 * Engine::switchPage (switches, ts.numTracks.load(), ts.numScenes.load());
+    const auto abBase = 4 * Engine::switchPage (switches, engine.boardTracks(), ts.numScenes.load());
     text.hold = entry.supportsHold() || ! entry.valid ? holdText (engine, entry.holdFor (mode)) : juce::String();
     if (abIndex >= 0 && switches.scenes)
     {
@@ -253,6 +254,25 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
     if (action >= Action::CycleTrack1 && action <= Action::CycleTrack8)
     {
         const auto track = abIndex >= 0 ? abBase + abIndex : (int) action - (int) Action::CycleTrack1;
+        if (abIndex >= 0 && engine.appMode() == AppMode::Song)
+        {
+            // Song mode: A-D are the SONG tracks of the page: press punches in / out
+            const auto count = engine.getNumSongTracks();
+            text.detail = controller != nullptr ? SongNames::songTrack (controller->projectInfo(), track) : "Song " + juce::String (track + 1);
+            text.active = track == engine.selectedSongTrack();
+            if (track >= count)
+            {
+                text.meaning = track == count ? "press to ADD + RECORD" : "-";
+                text.colour = Palette::textDim;
+                text.hold = {};
+                return text;
+            }
+            const auto rec = engine.songRecordStatus();
+            const bool recording = (rec.active || rec.requested) && rec.songTrack == track;
+            text.meaning = recording ? "RECORDING" + dot + "press to PUNCH OUT" : "press to PUNCH IN";
+            text.colour = recording ? Palette::recording : engine.songTrackParams (track).mute.load() ? Palette::muted : Palette::stopped;
+            return text;
+        }
         const auto name = controller != nullptr ? controller->trackLabel (track) : "Track " + juce::String (track + 1);
         text.detail = name;
         text.active = track == live;
@@ -393,7 +413,7 @@ juce::String switchModeText (const Engine& engine)
 {
     const auto& ts = engine.transport();
     const auto switches = engine.boardSwitches();
-    const auto page = Engine::switchPage (switches, ts.numTracks.load(), ts.numScenes.load());
+    const auto page = Engine::switchPage (switches, engine.boardTracks(), ts.numScenes.load());
     return juce::String::fromUTF8 ("A–" "D: ") + (switches.scenes ? "SCENES " : "TRACKS ") + pageRange (page);
 }
 
@@ -401,13 +421,16 @@ juce::String boardModeText (const Engine& engine)
 {
     if (engine.fbv().mode() == BoardMode::Pedalboard)
         return "PEDALBOARD";
+    if (engine.appMode() == AppMode::Song && ! engine.boardSwitches().scenes)
+        return "LOOPER" + dot + switchModeText (engine);   // the press mode is a loop matter
     return "LOOPER" + dot + switchModeText (engine) + dot + pressModeName (engine.pressMode());
 }
 
 juce::String liveHeadline (const Engine& engine, const BoardController& controller)
 {
     const auto live = controller.liveTrack();
-    juce::ignoreUnused (engine);
+    if (engine.appMode() == AppMode::Song)
+        return "SONG: " + SongNames::songTrack (controller.projectInfo(), engine.selectedSongTrack()) + dot + "records here";
     return "LIVE: " + controller.trackLabel (live) + dot + controller.soundName (live, controller.liveScene());
 }
 
@@ -669,6 +692,6 @@ bool FbvBoardOverlay::keyPressed (const juce::KeyPress& key)
 void FbvBoardOverlay::timerCallback()
 {
     heading.setText (liveHeadline (engine, controller) + "   " + boardModeText (engine), juce::dontSendNotification);
-    heading.setColour (juce::Label::textColourId, Palette::track (controller.liveTrack()));
+    heading.setColour (juce::Label::textColourId, engine.appMode() == AppMode::Song ? Palette::recording : Palette::track (controller.liveTrack()));
 }
 } // namespace lm

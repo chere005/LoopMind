@@ -75,6 +75,7 @@ private:
     void trackInputChosen (int channel, bool stereo);    void showSettings();
     void showMidiPanel();
     void showMixer (int track = -1);
+    void showMixerSongTrack (int songTrack);
     void selectMixerTrack (int track);
     void duplicateTrack (int track);
     void handleUiRequests();
@@ -86,6 +87,13 @@ private:
         on screen follows it (PaneLayout::boardModeChanged); other panes stay. */
     void setBoardMode (BoardMode);
     void showModeView();
+    /** LOOP | SONG (F12, the top bar's switch): what Play, Record, space and the board's A-D act on.
+        Switching to SONG shows the SONG pane when it is hidden. */
+    void setAppMode (bool songMode, bool announce = true);
+    /** Song mode's Record (button, R, the board's A-D): punch in on SONG track `track` (-1: the selected one),
+        or punch out when a take runs. Adds a track when there is none. */
+    void songRecordToggle (int track = -1);
+    void handleSongPad (const Engine::SongPadEvent&);
     /** The panes (LOOPER / SONG / KEYS / PEDALBOARD / EDIT, any combination): the top bar's toggles, F6 / F10 / F8 / F7 / F11. */
     void togglePane (Pane);
     void setPanes (const PaneLayout&);

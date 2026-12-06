@@ -44,6 +44,8 @@ public:
     std::function<void (MixerStripKind, int, int)> onStackChanged;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (int channel, bool stereo)> onTrackInputChosen;   // the user picked an input
+    /** A SONG track strip's name was edited (the song model owns the name). */
+    std::function<void (int songTrack, const juce::String&)> onRenameSongTrack;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -93,7 +95,7 @@ private:
     juce::TextButton presets { "Presets" }, duplicateTrack { "Duplicate Track" };
     juce::ToggleButton liveFx { "Live FX" }, captureFx { "Capture FX changes" };
     juce::ToggleButton replayMoves { "Replay captured moves" };
-    std::vector<std::unique_ptr<Strip>> tracks, buses, outputs;
+    std::vector<std::unique_ptr<Strip>> tracks, songTracks, buses, outputs;
     std::unique_ptr<Strip> master;
     std::unique_ptr<StreamStrip> streamStrip;
     std::vector<std::unique_ptr<FxRow>> fxRows;
@@ -109,7 +111,8 @@ private:
     int knownSceneCount = 0;
     std::array<juce::String, kMaxScenes> knownSceneNames;
     bool editingSceneFx = false;
-    int visibleTracks = 0;
+    int visibleTracks = 0, visibleSongTracks = 0;
+    bool showSong = false, shownSongMode = false;   // SONG track strips on show instead of the LOOPER ones
     juce::Rectangle<int> fxBounds;
     bool useSuppliedChannelNames = false;
 };

@@ -24,7 +24,10 @@ juce::LookAndFeel& sharedPanKnobLookAndFeel();
 class TrackHeader : public juce::Component
 {
 public:
-    TrackHeader (Engine& e, ProjectInfo& info, int trackIndex);
+    /** `songTrack`: the header of SONG track `trackIndex` (docs/SONG-TRACKS.md): the same name,
+        input, MON / M / S, volume and pan controls writing to its songTrackParams, an FX button for
+        its chain, a record-arm dot while it is the selected track, and a menu with Rename / Delete. */
+    TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool songTrack = false);
     ~TrackHeader() override;
 
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
@@ -41,6 +44,13 @@ public:
     /** "Remove last track" (the grid checks the track is the last and empty). */
     std::function<void()> onRemoveLast;
     std::function<void (int channel, bool stereo)> onInputChosen;   // the user picked an input
+    // SONG track headers
+    std::function<void (const juce::String&)> onRename;   // the name was edited (the model owns the name)
+    std::function<void()> onSelect;                        // a click on the header
+    std::function<void()> onDelete;                        // "Delete track"
+    std::function<bool()> isSelected;                      // the selected track (record target)
+    /** Start editing the name (the lane menu's Rename). */
+    void beginRename();
 
     /** The header's menu (right-click or the more button; also for the snapshots). */
     juce::PopupMenu trackMenu();
@@ -56,9 +66,13 @@ private:
     void rebuildOutputCombo();
     static void styleToggle (juce::TextButton& b, juce::Colour onColour);
 
+    TrackParams& params() const noexcept { return song ? engine.songTrackParams (track) : engine.trackParams (track); }
+    juce::String storedName() const;
+    juce::Colour colour() const;
     Engine& engine;
     ProjectInfo& project;
     const int track;
+    const bool song;
     juce::StringArray inputNames, outputNames;
     juce::BigInteger activeInputChannels;
     std::array<juce::String, kMixerBusCount> busNames;
@@ -66,7 +80,7 @@ private:
     juce::Label name, fxSummary;
     // the input and output choices (not on screen: the menu lists their items)
     juce::ComboBox input, output;
-    juce::TextButton monitor { "MON" }, mute { "M" }, solo { "S" };
+    juce::TextButton monitor { "MON" }, mute { "M" }, solo { "S" }, fxButton { "FX" };
     MenuButton more;
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };

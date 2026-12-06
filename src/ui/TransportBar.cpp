@@ -61,9 +61,36 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     play.setComponentID ("transport-play");
     play.onClick = [this]
     {
+        if (engine.appMode() == AppMode::Song)
+        {
+            if (onSongPlay) onSongPlay();
+            return;
+        }
         post (engine.transport().running.load() ? Command::Type::StopAll : Command::Type::TransportPlay);
     };
-    record.onClick = [this] { engine.postAction (Action::Cycle); };
+    record.onClick = [this]
+    {
+        if (engine.appMode() == AppMode::Song)
+        {
+            if (onSongRecord) onSongRecord();
+            return;
+        }
+        engine.postAction (Action::Cycle);
+    };
+
+    // LOOP | SONG: what Play, Record, space and the board's A-D act on (F12)
+    loopModeButton.setTooltip ("LOOP: Play and Record run the Looper (F12 switches)");
+    songModeButton.setTooltip ("SONG: Play and Record run the Song and record on the selected SONG track; the live input is heard through that track (F12 switches)");
+    loopModeButton.setConnectedEdges (juce::Button::ConnectedOnRight);
+    songModeButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    for (auto* b : { &loopModeButton, &songModeButton })
+    {
+        b->setClickingTogglesState (false);
+        b->setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.35f));
+    }
+    loopModeButton.setToggleState (true, juce::dontSendNotification);
+    loopModeButton.onClick = [this] { if (onAppMode) onAppMode (false); };
+    songModeButton.onClick = [this] { if (onAppMode) onAppMode (true); };
     record.setColour (juce::TextButton::buttonColourId, Palette::recording.darker (0.73f));
     record.setTooltip (juce::String::fromUTF8 ("Record, close, then mute / unmute the loop in the selected cell (Space or A–D on the FBV). "
                                                "Press mode OVERDUB: overdub instead of mute; the clip's right-click menu always overdubs"));
@@ -161,6 +188,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     for (juce::Component* child : std::initializer_list<juce::Component*> {
              &brand, &play, &record, &tempo, &timeSig, &countIn, &metronome, &modeButton, &sceneLoop, &position,
              &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel,
+             &loopModeButton, &songModeButton,
              &looperView, &songView, &keysView, &pedalboardView, &editView, &layoutButton })
     {
         addAndMakeVisible (child);
@@ -331,12 +359,38 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
                             bool midiOk, float inputPeak)
 {
     const auto& ts = engine.transport();
-    const auto running = ts.running.load();
-    playing = running || ts.stopping.load();
+    const bool songMode = engine.appMode() == AppMode::Song;
+    const auto running = songMode ? engine.song().isPlaying() : ts.running.load();
+    playing = songMode ? running : running || ts.stopping.load();
     play.setTitle (playing ? "Stop" : "Play");
-    play.setTooltip (playing ? "Stop all (Esc)" : "Play (P)");
+    play.setTooltip (songMode ? (playing ? "Stop the song (Space, Esc)" : "Play the song (Space, P)")
+                              : (playing ? "Stop all (Esc)" : "Play (P)"));
     play.setColour (juce::TextButton::buttonColourId, playing ? Palette::playing.darker (0.7f) : Palette::panelLight);
-    record.setButtonText (loopCommandLabel (engine, ts.selectedTrack.load(), ts.selectedScene.load()));
+    if (songMode)
+    {
+        const auto status = engine.songRecordStatus();
+        const bool recording = status.active || status.requested;
+        record.setButtonText (recording ? "Stop Recording" : "Record Song");
+        record.setColour (juce::TextButton::buttonColourId, recording ? Palette::recording.darker (0.2f) : Palette::recording.darker (0.73f));
+        record.setTooltip ("Punch in on the selected SONG track at the playhead (the song starts if stopped), press again to punch out (R)");
+    }
+    else
+    {
+        record.setButtonText (loopCommandLabel (engine, ts.selectedTrack.load(), ts.selectedScene.load()));
+        record.setColour (juce::TextButton::buttonColourId, Palette::recording.darker (0.73f));
+        record.setTooltip (juce::String::fromUTF8 ("Record, close, then mute / unmute the loop in the selected cell (Space or A–D on the FBV). "
+                                                   "Press mode OVERDUB: overdub instead of mute; the clip's right-click menu always overdubs"));
+    }
+    loopModeButton.setToggleState (! songMode, juce::dontSendNotification);
+    songModeButton.setToggleState (songMode, juce::dontSendNotification);
+    if (songMode != songShown)
+    {
+        songShown = songMode;
+        modeButton.setVisible (! songMode);
+        sceneLoop.setVisible (false);   // resized shows it again in Loop mode when there is room
+        countIn.setVisible (! songMode && ts.mode.load() != (int) LoopMode::Free);
+        resized();
+    }
 
     if (const auto mode = engine.fbv().mode(); mode != markedMode)
     {
@@ -369,7 +423,7 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     {
         freeShown = free;
         modeButton.repaint();
-        countIn.setVisible (! free);
+        countIn.setVisible (! free && ! songShown);
         resized();
     }
 
@@ -377,7 +431,19 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     litBeat = -1;
     juce::String counter ("1.1.00");
     const auto sampleRate = engine.getSampleRate();
-    if (running && sampleRate > 0.0)
+    if (songMode && sampleRate > 0.0 && bpm > 1.0)
+    {
+        // the song's own position, in bars from the start of the song
+        const TempoGrid grid { sampleRate, bpm, numerator, denominator, 0 };
+        const auto positionInBeats = (double) engine.song().position() / grid.beatLength();
+        const auto beat = std::floor (positionInBeats);
+        const auto bar = std::floor (beat / beatCount);
+        litBeat = running ? (int) (beat - bar * beatCount) : -1;
+        const auto tick = (int) ((positionInBeats - beat) * 96.0);
+        counter = juce::String ((int) bar + 1) + "." + juce::String ((int) (beat - bar * beatCount) + 1) + "."
+                  + juce::String (tick).paddedLeft ('0', 2);
+    }
+    else if (running && sampleRate > 0.0)
     {
         const TempoGrid grid { sampleRate, bpm, numerator, denominator, ts.origin.load() };
         const auto positionInBeats = (double) (ts.position.load() - grid.origin) / grid.beatLength();
@@ -389,7 +455,7 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
                   + juce::String (tick).paddedLeft ('0', 2);
     }
     position.setText (counter, juce::dontSendNotification);
-    position.setColour (juce::Label::textColourId, ts.countingIn.load() ? Palette::recording : Palette::text);
+    position.setColour (juce::Label::textColourId, ! songMode && ts.countingIn.load() ? Palette::recording : Palette::text);
     meterLevel = juce::jmax (inputPeak, meterLevel * 0.85f);
     // CPU: the device manager's average, the audio callback's peak load (held, decaying) and a
     // warning while dropouts happen: at a 32-sample buffer one slow callback is an audible crackle.
@@ -506,7 +572,7 @@ void TransportBar::resized()
     // narrow window (the status and the scene's loop line give way first); when the full labels
     // do not fit they shorten (the tooltips keep the full names)
     {
-        auto views = row.removeFromRight (juce::jlimit (310, 540, row.getWidth() - 960));
+        auto views = row.removeFromRight (juce::jlimit (310, 540, row.getWidth() - 1070));
         layoutButton.setBounds (views.removeFromRight (34));
         const std::array<juce::TextButton*, 5> buttons { &looperView, &songView, &keysView, &pedalboardView, &editView };
         const char* full[] { "LOOPER", "SONG", "KEYS", "PEDALBOARD", "EDIT" };
@@ -537,6 +603,12 @@ void TransportBar::resized()
     const bool tight = getWidth() < 1200;
     brand.setBounds (row.removeFromLeft (tight ? 60 : 134));
     row.removeFromLeft (8);
+    {
+        auto modeSwitch = row.removeFromLeft (tight ? 100 : 116);
+        loopModeButton.setBounds (modeSwitch.removeFromLeft (modeSwitch.getWidth() / 2));
+        songModeButton.setBounds (modeSwitch);
+        row.removeFromLeft (tight ? 6 : 10);
+    }
     play.setBounds (row.removeFromLeft (40));
     row.removeFromLeft (2);
     record.setBounds (row.removeFromLeft (tight ? 96 : 112).reduced (2, 0));
@@ -544,10 +616,13 @@ void TransportBar::resized()
     tempo.setBounds (row.removeFromLeft (tight ? 78 : 88).reduced (2, 3));
     timeSig.setBounds (row.removeFromLeft (50).reduced (2, 0));
     row.removeFromLeft (6);
-    modeButton.setBounds (row.removeFromLeft (tight ? 86 : 92).reduced (1, 0));
-    row.removeFromLeft (4);
-    if (countIn.isVisible())
-        countIn.setBounds (row.removeFromLeft (tight ? 80 : 86).reduced (1, 0));
+    if (! songShown)
+    {
+        modeButton.setBounds (row.removeFromLeft (tight ? 86 : 92).reduced (1, 0));
+        row.removeFromLeft (4);
+        if (countIn.isVisible())
+            countIn.setBounds (row.removeFromLeft (tight ? 80 : 86).reduced (1, 0));
+    }
     metronome.setBounds (row.removeFromLeft (tight ? 96 : 106).reduced (2, 0));
     row.removeFromLeft (8);
 
@@ -564,7 +639,7 @@ void TransportBar::resized()
     // what the recording menu has set (the scene's loop), then CPU over MIDI and the device
     // (messages pop up under the bar: MainComponent)
     const auto lineWidth = row.getWidth() - 240;
-    sceneLoop.setVisible (lineWidth >= 160);
+    sceneLoop.setVisible (! songShown && lineWidth >= 160);
     if (sceneLoop.isVisible())
         sceneLoop.setBounds (row.removeFromLeft (juce::jmin (300, lineWidth)));
     statusArea = row.withTrimmedLeft (juce::jmax (0, row.getWidth() - 440));

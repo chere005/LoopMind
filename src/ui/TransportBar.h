@@ -32,6 +32,10 @@ public:
     std::function<void (Pane)> onPaneToggle;
     /** The Layout button: the arrangement menu. */
     std::function<void (juce::Component&)> onLayoutMenu;
+    /** The LOOP | SONG switch: `true` = Song mode. */
+    std::function<void (bool song)> onAppMode;
+    /** Song mode: Play / Stop runs the song transport, Record punches in / out on the selected SONG track. */
+    std::function<void()> onSongPlay, onSongRecord;
     /** The panes on screen (the toggles light up) and the board mode (marked under its view). */
     void setPanes (const PaneLayout&);
 
@@ -54,6 +58,8 @@ private:
     /** Tempo mode only: the count-in before a recording (click: on / off, right-click: bars). */
     juce::TextButton countIn { "No count" };
     int lastCountIn = 1;   // the bars a click turns the count-in back on to
+    juce::TextButton loopModeButton { "LOOP" }, songModeButton { "SONG" };
+    bool songShown = false;
     juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" }, keysView { "KEYS" }, songView { "SONG" }, editView { "EDIT" };
     MenuButton layoutButton { {}, MenuButton::Glyph::Chevron };
     PaneLayout shownPanes;

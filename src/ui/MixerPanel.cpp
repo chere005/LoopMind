@@ -3,6 +3,8 @@
 #include "InstrumentSlotView.h"
 #include "LoopMindLookAndFeel.h"
 #include "VolumeSlider.h"
+#include "TrackHeader.h"
+#include "../model/SongModel.h"
 #include "../engine/AmpCab.h"
 #include "../engine/CabIrLibrary.h"
 #include "../engine/NamModel.h"
@@ -156,7 +158,7 @@ public:
         configureGain (fader, kind == MixerStripKind::Bus || kind == MixerStripKind::Output ? 6.0 : 0.0, true);
         fader.setTitle ("Fader level");
         fader.setTooltip ("Fader level in dB");
-        if (kind == MixerStripKind::Track)
+        if (trackLike())
         {
             // 0 dB in the middle of the travel, +12 dB of headroom above it (VolumeLaw.h)
             configureTrackVolumeSlider (fader);
@@ -167,8 +169,8 @@ public:
         addAndMakeVisible (outputMeter);
         fader.onValueChange = [this]
         {
-            setVolume (kind == MixerStripKind::Track ? VolumeLaw::faderToGain (fader.getValue())
-                                                     : linearGain (fader.getValue()));
+            setVolume (trackLike() ? VolumeLaw::faderToGain (fader.getValue())
+                                   : linearGain (fader.getValue()));
         };
 
         if (kind != MixerStripKind::Master)
@@ -181,11 +183,20 @@ public:
             addAndMakeVisible (fx);
         }
 
-        if (kind == MixerStripKind::Track || kind == MixerStripKind::Bus)
+        if (trackLike() || kind == MixerStripKind::Bus)
         {
             name.setEditable (false, true);
             name.onTextChange = [this]
             {
+                if (kind == MixerStripKind::SongTrack)
+                {
+                    if (owner.onRenameSongTrack)
+                        owner.onRenameSongTrack (index, name.getText().trim());
+                    else if ((size_t) index < owner.project.songTracks.size())
+                        owner.project.songTracks[(size_t) index].name = name.getText().trim();
+                    edited();
+                    return;
+                }
                 auto& stored = kind == MixerStripKind::Track ? owner.project.trackNames[(size_t) index]
                                                             : owner.project.busNames[(size_t) index];
                 stored = name.getText().trim();
@@ -198,12 +209,13 @@ public:
             addAndMakeVisible (routeLabel);
         }
 
-        if (kind == MixerStripKind::Track)
+        if (trackLike())
             configureTrack();
 
         switch (kind)
         {
             case MixerStripKind::Track:  category.setText ("TRACK " + juce::String (index + 1), quiet); break;
+            case MixerStripKind::SongTrack: category.setText ("SONG TRACK " + juce::String (index + 1), quiet); break;
             case MixerStripKind::Bus:    category.setText ("GROUP BUS " + juce::String (index + 1), quiet); break;
             case MixerStripKind::Output: category.setText ("HARDWARE OUTPUT", quiet); break;
             case MixerStripKind::Master: category.setText ("MAIN", quiet); break;
@@ -212,7 +224,7 @@ public:
 
     void rebuildSelectors()
     {
-        if (kind == MixerStripKind::Track)
+        if (trackLike())
         {
             populateInputSelector (input, owner.inputNames, owner.activeInputs);
 
@@ -222,7 +234,7 @@ public:
                 send.addItem (owner.stripName (MixerStripKind::Bus, bus), bus + 2);
         }
 
-        if (kind == MixerStripKind::Track || kind == MixerStripKind::Bus)
+        if (trackLike() || kind == MixerStripKind::Bus)
         {
             route.clear (quiet);
             route.addSectionHeading ("Hardware outputs");
@@ -254,7 +266,8 @@ public:
 
         switch (kind)
         {
-            case MixerStripKind::Track:  refreshTrack(); break;
+            case MixerStripKind::Track:
+            case MixerStripKind::SongTrack: refreshTrack(); break;
             case MixerStripKind::Bus:
             {
                 const auto& params = owner.engine.busParams (index);
@@ -295,6 +308,7 @@ public:
         g.setColour (selected ? Palette::accent : Palette::line);
         g.drawRoundedRectangle (area, 8.0f, 1.0f);
         g.setColour (kind == MixerStripKind::Track ? Palette::track (index)
+                    : kind == MixerStripKind::SongTrack ? songTrackColour (owner.project, index)
                     : kind == MixerStripKind::Bus ? Palette::overdubbing
                     : kind == MixerStripKind::Master ? Palette::playing : Palette::textQuiet);
         g.fillRoundedRectangle (area.reduced (8.0f, 0.0f).withHeight (3.0f), 1.5f);
@@ -315,7 +329,7 @@ public:
         {
             auto switches = area.removeFromBottom (27);
             area.removeFromBottom (4);
-            if (kind == MixerStripKind::Track)
+            if (trackLike())
             {
                 const auto width = (switches.getWidth() - 8) / 3;
                 mute.setBounds (switches.removeFromLeft (width));
@@ -328,11 +342,11 @@ public:
                 mute.setBounds (switches);
         }
 
-        if (kind == MixerStripKind::Track)
+        if (trackLike())
             inlineRow (area.removeFromBottom (27), panLabel, pan, 32);
 
         auto railHeight = getHeight() - (kind == MixerStripKind::Master ? 94 : 309);
-        if (kind == MixerStripKind::Track)
+        if (trackLike())
             railHeight = area.getHeight() - trackControlHeight - 4;
         railHeight = std::max (40, railHeight);
         auto levelArea = area.removeFromBottom (railHeight);
@@ -340,15 +354,15 @@ public:
         fader.setBounds (levelArea.removeFromLeft (80));
         outputMeter.setBounds (levelArea.withWidth (22).reduced (1, 7).withTrimmedBottom (17));
 
-        if (kind == MixerStripKind::Track)
+        if (trackLike())
         {
             comboRow (area, inputLabel, input);
             inputMeter.setBounds (area.removeFromTop (inputMeterHeight));
             inlineRow (area.removeFromTop (compactSliderHeight), trimLabel, trim, 34);
         }
-        if (kind == MixerStripKind::Track || kind == MixerStripKind::Bus)
+        if (trackLike() || kind == MixerStripKind::Bus)
             comboRow (area, routeLabel, route);
-        if (kind == MixerStripKind::Track)
+        if (trackLike())
         {
             comboRow (area, sendLabel, send);
             inlineRow (area.removeFromTop (compactSliderHeight), sendLevelLabel, sendLevel, 34);
@@ -382,11 +396,11 @@ private:
             const auto stereo = id % 2 == 0;
             if (! inputRouteAvailable (owner.inputNames, owner.activeInputs, channel, stereo))
                 return;
-            auto& params = owner.engine.trackParams (index);
+            auto& params = trackParamsOf();
             const bool changed = params.inputChannel.load() != channel || params.stereoInput.load() != stereo;
             params.inputChannel.store (channel);
             params.stereoInput.store (stereo);
-            if (changed && owner.onTrackInputChosen)
+            if (changed && kind == MixerStripKind::Track && owner.onTrackInputChosen)
                 owner.onTrackInputChosen (channel, stereo);
             edited();
         };
@@ -396,7 +410,7 @@ private:
         trim.setTooltip ("Input gain before recording and effects");
         trim.onValueChange = [this]
         {
-            owner.engine.trackParams (index).inputTrim.store (linearGain (trim.getValue()));
+            trackParamsOf().inputTrim.store (linearGain (trim.getValue()));
             edited();
         };
 
@@ -406,7 +420,7 @@ private:
         {
             if (const auto id = send.getSelectedId(); id > 0)
             {
-                owner.engine.trackParams (index).sendBus.store (id - 2);
+                trackParamsOf().sendBus.store (id - 2);
                 edited();
             }
         };
@@ -416,7 +430,7 @@ private:
         sendLevel.setTooltip ("Post-fader send level in dB");
         sendLevel.onValueChange = [this]
         {
-            owner.engine.trackParams (index).sendLevel.store (linearGain (sendLevel.getValue()));
+            trackParamsOf().sendLevel.store (linearGain (sendLevel.getValue()));
             edited();
         };
 
@@ -428,20 +442,20 @@ private:
         pan.setTitle ("Pan");
         pan.onValueChange = [this]
         {
-            owner.engine.trackParams (index).pan.store ((float) (pan.getValue() / 100.0));
+            trackParamsOf().pan.store ((float) (pan.getValue() / 100.0));
             edited();
         };
 
         configureToggle (solo, "Solo", Palette::playing);
         solo.onClick = [this]
         {
-            owner.engine.trackParams (index).solo.store (solo.getToggleState());
+            trackParamsOf().solo.store (solo.getToggleState());
             edited();
         };
         configureToggle (monitor, "Live input monitoring", Palette::accent);
         monitor.onClick = [this]
         {
-            owner.engine.trackParams (index).monitor.store (monitor.getToggleState());
+            trackParamsOf().monitor.store (monitor.getToggleState());
             edited();
         };
 
@@ -453,12 +467,12 @@ private:
 
     void refreshTrack()
     {
-        const auto& params = owner.engine.trackParams (index);
+        const auto& params = trackParamsOf();
         const auto channel = params.inputChannel.load();
         const bool stereo = params.stereoInput.load();
         const bool present = channel >= 0 && channel < owner.inputNames.size()
                           && (! stereo || channel + 1 < owner.inputNames.size());
-        const auto* instrument = owner.engine.getTrackInstrument (index);
+        const auto* instrument = kind == MixerStripKind::Track ? owner.engine.getTrackInstrument (index) : nullptr;
         input.setEnabled (instrument == nullptr);   // read-only: the FX panel's Instrument slot is the source
         if (instrument != nullptr)
             input.setText ("Instrument: " + juce::String::fromUTF8 (instrument->displayName()), quiet);
@@ -477,12 +491,18 @@ private:
         updateSlider (trim, decibels (params.inputTrim.load()));
         solo.setToggleState (params.solo.load(), quiet);
         monitor.setToggleState (params.monitor.load(), quiet);
-        updateFxLabel (owner.project.trackFxForScene (index, owner.engine.transport().selectedScene.load()));
+        if (kind == MixerStripKind::SongTrack)
+        {
+            if ((size_t) index < owner.project.songTracks.size())
+                updateFxLabel (owner.project.songTracks[(size_t) index].fx);
+        }
+        else
+            updateFxLabel (owner.project.trackFxForScene (index, owner.engine.transport().selectedScene.load()));
     }
 
     void updateFader (float gain, bool muted, const MixerMeter& meter)
     {
-        if (kind == MixerStripKind::Track)
+        if (trackLike())
         {
             const auto position = VolumeLaw::gainToFader (gain);
             if (! fader.isMouseButtonDown (true) && std::abs (fader.getValue() - position) >= 1.0e-4)
@@ -517,9 +537,9 @@ private:
 
         const auto bus = id >= firstBusId ? id - firstBusId : kMixerHardware;
         const auto channel = (id - 1) * 2;
-        if (kind == MixerStripKind::Track)
+        if (trackLike())
         {
-            auto& params = owner.engine.trackParams (index);
+            auto& params = trackParamsOf();
             if (bus == kMixerHardware)
                 params.outputChannel.store (channel);
             params.outputBus.store (bus);
@@ -546,6 +566,7 @@ private:
         switch (kind)
         {
             case MixerStripKind::Track:  owner.engine.trackParams (index).volume.store (gain); break;
+            case MixerStripKind::SongTrack: owner.engine.songTrackParams (index).volume.store (gain); break;
             case MixerStripKind::Bus:    owner.engine.busParams (index).volume.store (gain); break;
             case MixerStripKind::Output: owner.engine.outputParams (index).volume.store (gain); break;
             case MixerStripKind::Master: owner.engine.setMasterVolume (gain); break;
@@ -558,6 +579,7 @@ private:
         switch (kind)
         {
             case MixerStripKind::Track:  owner.engine.trackParams (index).mute.store (muted); break;
+            case MixerStripKind::SongTrack: owner.engine.songTrackParams (index).mute.store (muted); break;
             case MixerStripKind::Bus:    owner.engine.busParams (index).mute.store (muted); break;
             case MixerStripKind::Output: owner.engine.outputParams (index).mute.store (muted); break;
             case MixerStripKind::Master: return;
@@ -569,6 +591,12 @@ private:
     {
         if (owner.onEdited)
             owner.onEdited();
+    }
+
+    bool trackLike() const noexcept { return kind == MixerStripKind::Track || kind == MixerStripKind::SongTrack; }
+    TrackParams& trackParamsOf() const noexcept
+    {
+        return kind == MixerStripKind::SongTrack ? owner.engine.songTrackParams (index) : owner.engine.trackParams (index);
     }
 
     MixerPanel& owner;
@@ -1312,7 +1340,7 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
         if (const auto* first = findStrip (kind, 0))
             stripViewport.setViewPosition (first->getX(), 0);
     };
-    goToTracks.onClick = [jumpTo] { jumpTo (MixerStripKind::Track); };
+    goToTracks.onClick = [this, jumpTo] { jumpTo (showSong ? MixerStripKind::SongTrack : MixerStripKind::Track); };
     goToBuses.onClick = [jumpTo] { jumpTo (MixerStripKind::Bus); };
     goToOutputs.onClick = [jumpTo] { jumpTo (MixerStripKind::Output); };
     goToStream.setTooltip ("Stream out: send the mix to a call or streaming app");
@@ -1385,6 +1413,16 @@ MixerPanel::~MixerPanel()
 
 void MixerPanel::selectStrip (MixerStripKind kind, int index)
 {
+    if (kind == MixerStripKind::SongTrack || kind == MixerStripKind::Track)
+    {
+        const bool wantSong = kind == MixerStripKind::SongTrack;
+        if (wantSong != showSong)
+        {
+            showSong = wantSong;   // the strips of the other kind step aside
+            visibleSongTracks = engine.getNumSongTracks();
+            layoutStrips();
+        }
+    }
     const auto* strip = findStrip (kind, index);
     if (strip == nullptr || ! strip->isVisible())
         return;
@@ -1475,6 +1513,28 @@ void MixerPanel::changeListenerCallback (juce::ChangeBroadcaster*)
 
 void MixerPanel::timerCallback()
 {
+    // Song mode shows the SONG track strips instead of the LOOPER track strips
+    const bool songMode = engine.appMode() == AppMode::Song;
+    const auto songCount = engine.getNumSongTracks();
+    if (songMode != shownSongMode || (showSong && songCount != visibleSongTracks))
+    {
+        const bool modeChanged = songMode != shownSongMode;
+        shownSongMode = songMode;
+        if (modeChanged)
+            showSong = songMode;
+        visibleSongTracks = songCount;
+        layoutStrips();
+        if (modeChanged || (selectedKind == MixerStripKind::SongTrack && selectedIndex >= songCount))
+        {
+            // the selection follows: the first strip of the kind on show
+            selectedKind = showSong ? MixerStripKind::SongTrack : MixerStripKind::Track;
+            selectedIndex = juce::jlimit (0, std::max (0, (showSong ? songCount : visibleTracks) - 1),
+                                          showSong ? engine.selectedSongTrack() : engine.transport().selectedTrack.load());
+            if (showSong && songCount == 0)
+                selectedKind = MixerStripKind::Master, selectedIndex = 0;
+            refreshFx();
+        }
+    }
     const auto count = juce::jlimit (0, kMaxTracks, engine.transport().numTracks.load());
     if (visibleTracks != count)
     {
@@ -1499,7 +1559,9 @@ void MixerPanel::timerCallback()
         for (int index = 0; index < stripCount; ++index)
             strips[(size_t) index]->refresh (selectedKind == kind && selectedIndex == index);
     };
-    refresh (tracks, MixerStripKind::Track, visibleTracks);
+    refresh (tracks, MixerStripKind::Track, showSong ? 0 : visibleTracks);
+    if (showSong)
+        refresh (songTracks, MixerStripKind::SongTrack, visibleSongTracks);
     refresh (buses, MixerStripKind::Bus, kMixerBusCount);
     refresh (outputs, MixerStripKind::Output, outputCount());
     master->refresh (selectedKind == MixerStripKind::Master);
@@ -1576,6 +1638,7 @@ void MixerPanel::syncStrips()
         }
     };
     ensure (tracks, MixerStripKind::Track, kMaxTracks);
+    ensure (songTracks, MixerStripKind::SongTrack, kMaxSongTracks);
     ensure (buses, MixerStripKind::Bus, kMixerBusCount);
     ensure (outputs, MixerStripKind::Output, outputCount());
     refreshSelectors();
@@ -1595,7 +1658,7 @@ void MixerPanel::refreshSelectors()
     knownBusNames.clear();
     for (int bus = 0; bus < kMixerBusCount; ++bus)
         knownBusNames.add (stripName (MixerStripKind::Bus, bus));
-    for (auto* strips : { &tracks, &buses })
+    for (auto* strips : { &tracks, &songTracks, &buses })
         for (auto& strip : *strips)
             strip->rebuildSelectors();
     if (streamStrip != nullptr)
@@ -1622,7 +1685,8 @@ void MixerPanel::layoutStrips()
             }
         }
     };
-    layout (tracks, visibleTracks);
+    layout (tracks, showSong ? 0 : visibleTracks);
+    layout (songTracks, showSong ? visibleSongTracks : 0);
     layout (buses, kMixerBusCount);
     layout (outputs, outputCount());
     if (streamStrip != nullptr)
@@ -1637,6 +1701,7 @@ void MixerPanel::layoutStrips()
 void MixerPanel::refreshFx()
 {
     const auto trackSelected = selectedKind == MixerStripKind::Track;
+    const bool songSelected = selectedKind == MixerStripKind::SongTrack;
     if (trackSelected)
         refreshScenePicker();
     const auto* stack = selectedStack();
@@ -1646,12 +1711,12 @@ void MixerPanel::refreshFx()
         auto& row = *fxRows[(size_t) index];
         row.setVisible (index < count);
         if (index < count)
-            row.refresh ((*stack)[(size_t) index], count, fxSlotLabel (*stack, (size_t) index), trackSelected);
+            row.refresh ((*stack)[(size_t) index], count, fxSlotLabel (*stack, (size_t) index), trackSelected || songSelected);
     }
     // A track's chain is fixed (every effect loaded, in order): effects switch on and off but
     // are never added, removed or moved. Buses and outputs keep a free stack.
     addFx.setEnabled (stack != nullptr && count < kMaxFxSlots);
-    addFx.setVisible (stack != nullptr && ! trackSelected);
+    addFx.setVisible (stack != nullptr && ! trackSelected && ! songSelected);
     presets.setVisible (stack != nullptr);
     for (auto* component : std::initializer_list<juce::Component*> {
              &sceneLabel, &scenePicker, &sharedFx, &sceneFx, &liveFx, &captureFx, &captureNote, &duplicateTrack })
@@ -1666,8 +1731,8 @@ void MixerPanel::refreshFx()
     fxEmpty.setVisible (count == 0);
     if (pluginView != nullptr)
     {
-        pluginView->setVisible (stack != nullptr);
-        if (stack != nullptr)
+        pluginView->setVisible (stack != nullptr && ! songSelected);   // no plugin inserts on SONG tracks yet
+        if (stack != nullptr && ! songSelected)
             pluginView->showStrip (selectedKind, selectedIndex);
     }
     if (instrumentSlot != nullptr)
@@ -1823,6 +1888,7 @@ void MixerPanel::syncLiveFx (bool refreshWah)
             processor = editingSceneFx ? engine.getSceneTrackChain (selectedIndex, selectedFxScene)
                                        : engine.getTrackChain (selectedIndex);
             break;
+        case MixerStripKind::SongTrack: processor = engine.getSongTrackChain (selectedIndex); break;
         case MixerStripKind::Bus: processor = engine.getBusChain (selectedIndex); break;
         case MixerStripKind::Output: processor = engine.getOutputChain (selectedIndex); break;
         case MixerStripKind::Master: break;
@@ -2009,6 +2075,7 @@ juce::String MixerPanel::stripName (MixerStripKind kind, int index) const
     {
         case MixerStripKind::Track:  return project.trackNames[(size_t) index].isEmpty()
                                           ? "Track " + juce::String (index + 1) : project.trackNames[(size_t) index];
+        case MixerStripKind::SongTrack: return SongNames::songTrack (project, index);
         case MixerStripKind::Bus:    return project.busNames[(size_t) index].isEmpty()
                                           ? "Bus " + juce::String (index + 1) : project.busNames[(size_t) index];
         case MixerStripKind::Output: return outputName (index);
@@ -2031,6 +2098,8 @@ FxStackConfig* MixerPanel::selectedStack()
                 if (auto& stack = project.sceneTrackFx[(size_t) selectedIndex][(size_t) scene])
                     return &*stack;
             return &project.trackFx[(size_t) selectedIndex];
+        case MixerStripKind::SongTrack:
+            return (size_t) selectedIndex < project.songTracks.size() ? &project.songTracks[(size_t) selectedIndex].fx : nullptr;
         case MixerStripKind::Bus:    return &project.busFx[(size_t) selectedIndex];
         case MixerStripKind::Output: return &project.outputFx[(size_t) selectedIndex];
         case MixerStripKind::Master: return nullptr;
@@ -2044,7 +2113,8 @@ MixerPanel::Strip* MixerPanel::findStrip (MixerStripKind kind, int index) const
         return nullptr;
     switch (kind)
     {
-        case MixerStripKind::Track:  return index < visibleTracks ? tracks[(size_t) index].get() : nullptr;
+        case MixerStripKind::Track:  return index < visibleTracks && ! showSong ? tracks[(size_t) index].get() : nullptr;
+        case MixerStripKind::SongTrack: return index < visibleSongTracks && showSong ? songTracks[(size_t) index].get() : nullptr;
         case MixerStripKind::Bus:    return index < kMixerBusCount ? buses[(size_t) index].get() : nullptr;
         case MixerStripKind::Output: return index < outputCount() ? outputs[(size_t) index].get() : nullptr;
         case MixerStripKind::Master: return master.get();

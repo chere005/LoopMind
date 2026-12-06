@@ -36,15 +36,14 @@ public:
     /** A short status message (a toast, never a dialog). */
     std::function<void (const juce::String&)> onMessage;
 
-    /** The track headers' hooks (same as the LOOPER grid's). */
+    /** The track headers' hooks. A lane is a SONG track: `track` indexes SongModel's track list. */
     std::function<void()> onProjectEdited;
-    std::function<void (int track)> onEditTrackFx;
-    std::function<void (int track)> onDuplicateTrack;
-    std::function<void()> onRemoveLastTrack;
-    std::function<void (int channel, bool stereo)> onTrackInputChosen;
+    std::function<void (int songTrack)> onEditSongTrackFx;
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
                           const juce::BigInteger& activeInputs);
 
+    /** Play / stop the song transport (Space in the SONG view; Play and Space in Song mode). */
+    void togglePlay();
     /** The song changed (any edit, undo, load): prune the selection and repaint. */
     void songChanged();
     /** Move the song's playhead (also shown at once while stopped). */
@@ -156,6 +155,11 @@ private:
     void drawWave (juce::Graphics&, const SongItem&, juce::Rectangle<float> wave, juce::Colour);
     void paintGhosts (juce::Graphics&);
     void paintPlayhead (juce::Graphics&);
+    /** The take being recorded, growing in red on its lane (Engine::songRecordPeaks). */
+    void paintRecording (juce::Graphics&);
+    void repaintHeaders();
+    void deleteTrack (int lane);
+    void renameTrack (int lane);
     const SongLayout::Peaks& peaksFor (const std::shared_ptr<const SongTake>&);
     juce::String itemName (const SongItem&) const;
     juce::String trackName (int track) const;
@@ -176,7 +180,6 @@ private:
     void finishDrop();
     void selectGroup (const std::vector<int>& ids, bool add);
     void toggleStack (int stack);
-    void togglePlay();
     void splitAtPlayhead();
     void duplicateSelection();
     void copySelection();
@@ -201,13 +204,14 @@ private:
         zoomOut { "-" }, zoomIn { "+" }, stopAtEnd { "Stop at end" };
     juce::ScrollBar hbar { false }, vbar { true };
     juce::Component headerHost;   // clipped to the name column; the headers scroll inside it
-    std::array<std::unique_ptr<TrackHeader>, kMaxTracks> headers;
+    std::array<std::unique_ptr<TrackHeader>, kMaxSongTracks> headers;
+    juce::TextButton addTrackButton { "+ Track" };
     int shownTracks = 0, headerTick = 0;
 
     // layout (set by resized)
     juce::Rectangle<int> panel, laneArea, rulerArea, nameArea, readoutArea, snapLabelArea;
     int timeLeft = 0, timeRight = 0, laneHeight = 64, scrollY = 0, headerHeight = 38;
-    static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 78, kBar = 12, kSubRow = 34;
+    static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 78, kBar = 12, kSubRow = 34, kAddRow = 40;
 
     // rows (rebuilt by rebuildRows: the stacks, which are expanded, where every lane starts)
     std::vector<int> laneTops;                            // numTracks + 1 entries, from the lane area's top
@@ -244,6 +248,7 @@ private:
     bool filesOver = false;
 
     int hoverId = 0;
+    bool recordingShown = false;
     int64_t shownPosition = 0, pendingLocate = -1;
     bool wasPlaying = false;
     int shownPlayX = -1000;

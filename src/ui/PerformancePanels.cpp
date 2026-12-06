@@ -139,7 +139,7 @@ void BoardStrip::paint (juce::Graphics& g)
     drawFitted (g, modeText, modeArea.reduced (6, 0), juce::Justification::centred, 1);
 
     const auto live = controller.liveTrack();
-    g.setColour (Palette::track (live));
+    g.setColour (engine.appMode() == AppMode::Song ? Palette::recording : Palette::track (live));
     drawFitted (g, liveHeadline (engine, controller), line, juce::Justification::centredLeft, 1);
 
     if (compact && ! pedalArea.isEmpty())

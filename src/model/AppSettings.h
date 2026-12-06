@@ -47,6 +47,8 @@ struct AppSettings
     /** The board mode (LOOPER / PEDALBOARD: FUNCTION 2, the screen switch, Tab) and which
         effect each stomp switch toggles in each mode. */
     BoardMode boardMode = BoardMode::Loop;
+    /** The LOOP | SONG switch (docs/SONG-TRACKS.md): in Song mode Play / Record / A-D act on the SONG tracks. */
+    bool songMode = false;
     BoardStomps::Table boardStomps = BoardStomps::defaults();
     /** The views on screen (LOOPER / KEYS / PEDALBOARD, any combination), their arrangement
         and divider positions. Independent of boardMode. */

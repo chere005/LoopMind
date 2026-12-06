@@ -4,6 +4,7 @@
 #include "InstrumentPanel.h"
 #include "InstrumentSlotView.h"
 #include "../model/InstrumentTracks.h"
+#include "../model/SongModel.h"
 
 namespace lm
 {
@@ -66,19 +67,41 @@ juce::LookAndFeel& sharedPanKnobLookAndFeel()
     return panKnobLookAndFeel();
 }
 
-TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
-    : engine (e), project (info), track (trackIndex)
+juce::String TrackHeader::storedName() const
 {
-    name.setText (project.trackNames[(size_t) track], juce::dontSendNotification);
+    return song ? SongNames::songTrack (project, track) : project.trackNames[(size_t) track];
+}
+
+juce::Colour TrackHeader::colour() const
+{
+    return song ? songTrackColour (project, track) : Palette::track (track);
+}
+
+void TrackHeader::beginRename()
+{
+    name.showEditor();
+}
+
+TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool songTrack)
+    : engine (e), project (info), track (trackIndex), song (songTrack)
+{
+    name.setText (storedName(), juce::dontSendNotification);
     name.setFont (uiFont (Type::label, true));
     name.setEditable (false, true, false);
     name.setTooltip ("Double-click to rename");
     name.onTextChange = [this]
     {
+        if (song)
+        {
+            if (onRename) onRename (name.getText().trim());
+            return;
+        }
         project.trackNames[(size_t) track] = name.getText();
         if (onEdited) onEdited();
     };
     addAndMakeVisible (name);
+    if (song)
+        name.addMouseListener (this, false);   // a click on the name selects the track too
     fxSummary.setFont (uiFont (Type::caption));
     fxSummary.setColour (juce::Label::textColourId, Palette::textDim);
     fxSummary.setMinimumHorizontalScale (Type::minimumScale);
@@ -90,14 +113,14 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     {
         const auto id = input.getSelectedId();
         if (id <= 0 || ! input.isItemEnabled (id)) return;
-        if (engine.getTrackInstrument (track) != nullptr)
+        if (! song && engine.getTrackInstrument (track) != nullptr)
         {
             refreshInputSelection();   // read-only while the instrument slot is in use
             return;
         }
         const auto channel = (id - 1) / 2;
         const auto stereo = id % 2 == 0;
-        auto& p = engine.trackParams (track);
+        auto& p = params();
         if (channel == p.inputChannel.load() && stereo == p.stereoInput.load()) return;
         p.inputChannel.store (channel);
         p.stereoInput.store (stereo);
@@ -109,15 +132,15 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     {
         const auto id = output.getSelectedId();
         if (id <= 0) return;
-        auto& params = engine.trackParams (track);
+        auto& out = params();
         if (id <= kMixerOutputCount)
         {
-            params.outputChannel.store ((id - 1) * 2);
-            params.outputBus.store (kMixerHardware);
+            out.outputChannel.store ((id - 1) * 2);
+            out.outputBus.store (kMixerHardware);
         }
         else
         {
-            params.outputBus.store (id - kMixerOutputCount - 1);
+            out.outputBus.store (id - kMixerOutputCount - 1);
         }
         if (onEdited) onEdited();
     };
@@ -130,18 +153,27 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     solo.setTooltip ("Solo");
     more.setTooltip ("Edit FX, Replay FX, input and output, duplicate, instruments (or right-click the track)");
 
-    monitor.onClick = [this] { engine.trackParams (track).monitor.store (monitor.getToggleState()); };
-    mute.onClick = [this] { engine.trackParams (track).mute.store (mute.getToggleState()); };
-    solo.onClick = [this] { engine.trackParams (track).solo.store (solo.getToggleState()); };
+    monitor.onClick = [this] { params().monitor.store (monitor.getToggleState()); };
+    mute.onClick = [this] { params().mute.store (mute.getToggleState()); };
+    solo.onClick = [this] { params().solo.store (solo.getToggleState()); };
     more.onClick = [this] { showTrackMenu (&more); };
     for (auto* b : std::initializer_list<juce::Button*> { &monitor, &mute, &solo, &more })
         addAndMakeVisible (b);
+    if (song)
+    {
+        monitor.setTooltip ("Hear the live input through this SONG track's effects while it is the selected track");
+        solo.setTooltip ("Solo among the SONG tracks");
+        more.setTooltip ("Rename, delete, input and output (or right-click the track)");
+        fxButton.setTooltip ("Edit this SONG track's effects");
+        fxButton.onClick = [this] { if (onEditFx) onEditFx(); };
+        addAndMakeVisible (fxButton);
+    }
 
     configureTrackVolumeSlider (volume);
     volume.setPopupDisplayEnabled (true, false, nullptr);
-    volume.setValue (VolumeLaw::gainToFader (engine.trackParams (track).volume.load()), juce::dontSendNotification);
+    volume.setValue (VolumeLaw::gainToFader (params().volume.load()), juce::dontSendNotification);
     volume.setTooltip ("Volume: 0 dB in the middle, up to +12 dB (double-click for 0 dB). Pan: the knob beside it");
-    volume.onValueChange = [this] { engine.trackParams (track).volume.store (VolumeLaw::faderToGain (volume.getValue())); };
+    volume.onValueChange = [this] { params().volume.store (VolumeLaw::faderToGain (volume.getValue())); };
     addAndMakeVisible (volume);
 
     pan.setLookAndFeel (&panKnobLookAndFeel());
@@ -155,8 +187,8 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
     };
     pan.setTitle ("Pan");
     pan.setTooltip ("Pan. Double-click to centre.");
-    pan.setValue (engine.trackParams (track).pan.load() * 100.0, juce::dontSendNotification);
-    pan.onValueChange = [this] { engine.trackParams (track).pan.store ((float) (pan.getValue() / 100.0)); };
+    pan.setValue (params().pan.load() * 100.0, juce::dontSendNotification);
+    pan.onValueChange = [this] { params().pan.store ((float) (pan.getValue() / 100.0)); };
     addAndMakeVisible (pan);
 
     for (auto* c : getChildren())
@@ -201,7 +233,7 @@ void TrackHeader::rebuildInputCombo()
 
 void TrackHeader::chooseInstrument (int preset)
 {
-    const bool wasAudio = engine.getTrackInstrument (track) == nullptr;
+    const bool wasAudio = engine.getTrackInstrument (track) == nullptr;   // (LOOPER tracks only)
     if (! InstrumentSlotView::choose (engine, project, track, preset))
     {
         refreshInputSelection();
@@ -223,7 +255,7 @@ void TrackHeader::showInstrumentPanel()
 
 void TrackHeader::refreshInputSelection()
 {
-    const auto* instrument = engine.getTrackInstrument (track);
+    const auto* instrument = song ? nullptr : engine.getTrackInstrument (track);
     if (instrument != nullptr)
     {
         // read-only: the instrument slot is the source (None there returns to the input)
@@ -233,9 +265,9 @@ void TrackHeader::refreshInputSelection()
             input.setText (label, juce::dontSendNotification);
         return;
     }
-    const auto& params = engine.trackParams (track);
-    const auto channel = params.inputChannel.load();
-    const auto stereo = params.stereoInput.load();
+    const auto& in = params();
+    const auto channel = in.inputChannel.load();
+    const auto stereo = in.stereoInput.load();
     const auto channels = std::min (inputNames.size(), kMaxDeviceChannels);
     const auto validChannel = channel >= 0 && channel < kMaxDeviceChannels;
     if (validChannel && channel + (stereo ? 1 : 0) < channels)
@@ -270,16 +302,17 @@ void TrackHeader::rebuildOutputCombo()
 
 void TrackHeader::refresh()
 {
-    const auto& tp = engine.trackParams (track);
+    const auto& tp = params();
     refreshInputSelection();
 
     // what the track plays: its input (or instrument) and the effects on in the stored chain
     // (the board's live switches show in the FX panel)
     const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
-    const auto effects = fxActiveCount (project.trackFxForScene (track, engine.transport().selectedScene.load()));
+    const auto effects = song ? (track < (int) project.songTracks.size() ? fxActiveCount (project.songTracks[(size_t) track].fx) : 0)
+                              : fxActiveCount (project.trackFxForScene (track, engine.transport().selectedScene.load()));
     auto summary = effects == 0 ? juce::String ("dry")
                                 : juce::String (effects) + (effects == 1 ? " effect" : " effects");
-    if (const auto instrument = InstrumentTracks::describe (engine, track); instrument.isNotEmpty())
+    if (const auto instrument = song ? juce::String() : InstrumentTracks::describe (engine, track); instrument.isNotEmpty())
         summary = juce::String::fromUTF8 ("\xe2\x99\xaa ") + instrument + dot + summary
                   + juce::String::fromUTF8 ("  \xe2\x96\xb8 sound");
     else if (input.getText().isNotEmpty())
@@ -290,10 +323,11 @@ void TrackHeader::refresh()
         summaryText = summary;
         updateNameTooltip();
     }
-    fxSummary.setColour (juce::Label::textColourId, engine.getTrackInstrument (track) != nullptr ? Palette::text : Palette::textDim);
+    fxSummary.setColour (juce::Label::textColourId, ! song && engine.getTrackInstrument (track) != nullptr ? Palette::text : Palette::textDim);
+    fxButton.setButtonText (effects == 0 ? juce::String ("FX") : "FX " + juce::String (effects));
 
-    if (name.getText() != project.trackNames[(size_t) track] && ! name.isBeingEdited())
-        name.setText (project.trackNames[(size_t) track], juce::dontSendNotification);
+    if (name.getText() != storedName() && ! name.isBeingEdited())
+        name.setText (storedName(), juce::dontSendNotification);
 
     if (busNames != project.busNames)
         rebuildOutputCombo();
@@ -324,18 +358,40 @@ void TrackHeader::updateNameTooltip()
 
 void TrackHeader::paint (juce::Graphics& g)
 {
-    const auto selectedTrack = engine.transport().selectedTrack.load();
+    const bool selectedHere = song ? (isSelected != nullptr && isSelected()) : engine.transport().selectedTrack.load() == track;
     const auto r = getLocalBounds().toFloat().reduced (3.0f);
-    g.setColour (selectedTrack == track ? Palette::panelLight : Palette::panel);
+    g.setColour (selectedHere ? Palette::panelLight : Palette::panel);
     g.fillRoundedRectangle (r, 8.0f);
-    g.setColour (Palette::line);
+    g.setColour (song && selectedHere ? colour().withAlpha (0.8f) : Palette::line);
     g.drawRoundedRectangle (r, 8.0f, 1.0f);
-    g.setColour (Palette::track (track));
+    g.setColour (colour());
     g.fillRoundedRectangle (r.withWidth (3.0f).reduced (0.0f, 7.0f), 1.5f);
+    if (song && selectedHere)
+    {
+        // the record target: a dot at the right of the name, lit while a take runs on it
+        const auto status = engine.songRecordStatus();
+        const bool live = (status.active || status.requested) && status.songTrack == track;
+        const auto dotArea = name.getBounds().toFloat().withLeft (name.getRight() + 1.0f).withWidth (14.0f);
+        const auto dotBounds = dotArea.withSizeKeepingCentre (9.0f, 9.0f);
+        g.setColour (live ? Palette::recording : Palette::recording.withAlpha (0.35f));
+        g.fillEllipse (dotBounds);
+        g.setColour (Palette::recording);
+        g.drawEllipse (dotBounds, 1.0f);
+    }
 }
 
 void TrackHeader::mouseDown (const juce::MouseEvent& e)
 {
+    if (song)
+    {
+        if (onSelect)
+            onSelect();
+        if (e.mods.isPopupMenu())
+            showTrackMenu (nullptr);
+        else if (fxSummary.isVisible() && fxSummary.getBounds().contains (e.getPosition()) && onEditFx)
+            onEditFx();
+        return;
+    }
     Command c;
     c.type = Command::Type::Select;
     c.track = track;
@@ -359,6 +415,20 @@ void TrackHeader::mouseDown (const juce::MouseEvent& e)
 
 juce::PopupMenu TrackHeader::trackMenu()
 {
+    if (song)
+    {
+        juce::PopupMenu menu, inputs, outputs;
+        addComboItems (inputs, input, kInputBase);
+        addComboItems (outputs, output, kOutputBase);
+        menu.addSectionHeader (storedName());
+        menu.addItem (2, "Edit FX (Mixer)");
+        menu.addItem (8, juce::String::fromUTF8 ("Rename\xe2\x80\xa6"));
+        menu.addSubMenu ("Input: " + input.getText().replace ("  ", " "), inputs, inputs.getNumItems() > 0);
+        menu.addSubMenu ("Output: " + output.getText(), outputs, outputs.getNumItems() > 0);
+        menu.addSeparator();
+        menu.addItem (9, "Delete track");
+        return menu;
+    }
     const auto* instrument = engine.getTrackInstrument (track);
     const auto& params = engine.trackParams (track);
     const bool canAdd = engine.transport().numTracks.load() < kMaxTracks;
@@ -417,12 +487,16 @@ void TrackHeader::trackMenuChosen (int result, int last)
         chooseInstrument (InstrumentTracks::kNoInstrument);
     if (result == 6)
     {
-        auto& replay = engine.trackParams (track).replayFx;
+        auto& replay = params().replayFx;
         replay.store (! replay.load());
         if (onEdited) onEdited();
     }
     if (result == 7 && onRemoveLast)
         onRemoveLast();
+    if (result == 8)
+        beginRename();
+    if (result == 9 && onDelete)
+        onDelete();
     if (result >= kInputBase && result < kOutputBase)
         input.setSelectedId (result - kInputBase, juce::sendNotificationSync);
     if (result >= kOutputBase && result < kChangeBase)
@@ -469,25 +543,37 @@ void TrackHeader::resized()
 
     if (compact)
     {
-        name.setBounds (r.removeFromTop (18));
+        name.setBounds (song ? r.removeFromTop (18).withTrimmedRight (16) : r.removeFromTop (18));
         fxSummary.setBounds ({});
         r.removeFromTop (2);
     }
     else
     {
-        name.setBounds (r.removeFromTop (24));
+        name.setBounds (song ? r.removeFromTop (24).withTrimmedRight (16) : r.removeFromTop (24));
         fxSummary.setBounds (r.removeFromTop (16));
         r.removeFromTop (3);
     }
 
     // the essentials, big enough to hit: MON, M, S and the menu
     auto buttons = r.removeFromTop (juce::jmin (compact ? 22 : 28, r.getHeight() - (compact ? 0 : 16)));
-    const auto unit = buttons.getWidth() / 10;
-    monitor.setBounds (buttons.removeFromLeft (unit * 3).reduced (1, 0));
-    mute.setBounds (buttons.removeFromLeft (unit * 2).reduced (1, 0));
-    solo.setBounds (buttons.removeFromLeft (unit * 2).reduced (1, 0));
-    buttons.removeFromLeft (unit / 2);
-    more.setBounds (buttons.reduced (1, 0));
+    if (song)
+    {
+        const auto unit = buttons.getWidth() / 12;
+        monitor.setBounds (buttons.removeFromLeft (unit * 3).reduced (1, 0));
+        mute.setBounds (buttons.removeFromLeft (unit * 2).reduced (1, 0));
+        solo.setBounds (buttons.removeFromLeft (unit * 2).reduced (1, 0));
+        fxButton.setBounds (buttons.removeFromLeft (unit * 3).reduced (1, 0));
+        more.setBounds (buttons.reduced (1, 0));
+    }
+    else
+    {
+        const auto unit = buttons.getWidth() / 10;
+        monitor.setBounds (buttons.removeFromLeft (unit * 3).reduced (1, 0));
+        mute.setBounds (buttons.removeFromLeft (unit * 2).reduced (1, 0));
+        solo.setBounds (buttons.removeFromLeft (unit * 2).reduced (1, 0));
+        buttons.removeFromLeft (unit / 2);
+        more.setBounds (buttons.reduced (1, 0));
+    }
 
     r.removeFromTop (compact ? 2 : 3);
     auto row = r.removeFromTop (juce::jmin (24, r.getHeight()));

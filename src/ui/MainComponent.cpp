@@ -127,11 +127,12 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     grid.onProjectEdited = [this] { mixerEdited = true; };
-    songView.onEditTrackFx = [this] (int track) { showMixer (track); };
-    songView.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
-    songView.onRemoveLastTrack = [this] { grid.removeLastTrack(); };
-    songView.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
+    songView.onEditSongTrackFx = [this] (int songTrack) { showMixerSongTrack (songTrack); };
     songView.onProjectEdited = [this] { mixerEdited = true; };
+    song.onMessage = [this] (const juce::String& m) { showError (m); };
+    transportBar.onAppMode = [this] (bool songMode) { setAppMode (songMode); };
+    transportBar.onSongPlay = [this] { songView.togglePlay(); };
+    transportBar.onSongRecord = [this] { songRecordToggle(); };
     grid.onLoopDragBegin = [this] (const juce::Image& i) { loopDragBegin (i); };
     grid.onLoopDragMove = [this] (const juce::var& w, juce::Point<int> p) { return loopDragMove (w, p); };
     grid.onLoopDragEnd = [this] (const juce::var& w, juce::Point<int> p, bool d) { loopDragEnd (w, p, d); };
@@ -248,6 +249,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     addChildComponent (toast);
     shownMode = engine.fbv().mode();   // the board mode saved last time; the panes as saved
     setPanes (settings.panes);
+    if (settings.songMode)
+        setAppMode (true, false);
 
     if (snapshotMode)
         prepareSnapshotDemo();
@@ -528,6 +531,9 @@ void MainComponent::timerCallback()
 {
     engine.service();
     engine.song().collectGarbage();
+    song.serviceRecording();   // finished takes become items
+    for (Engine::SongPadEvent pad; engine.pollSongPad (pad);)
+        handleSongPad (pad);
     convertClipsAfterRateChange();
     handleUiRequests();
     if (updates != nullptr)
@@ -608,7 +614,8 @@ void MainComponent::timerCallback()
         layoutToast();
     }
 
-    const auto& input = engine.trackParams (engine.transport().selectedTrack.load()).inputMeter;
+    const auto& input = engine.appMode() == AppMode::Song ? engine.songTrackParams (engine.selectedSongTrack()).inputMeter
+                                                            : engine.trackParams (engine.transport().selectedTrack.load()).inputMeter;
     transportBar.refresh (deviceManager.getCpuUsage(), engine.takePeakLoad(), engine.overloadCount(), latencyText, midiRouter.getSummary(),
                           ! midiRouter.isAnyWantedDisconnected() && ! midiRouter.getWantedNames().isEmpty(),
                           juce::jmax (input.peakLeft.load(), input.peakRight.load()));
@@ -684,7 +691,15 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (code == juce::KeyPress::F9Key) { showMixer(); return true; }
     if (code == juce::KeyPress::F10Key) { togglePane (Pane::Song); return true; }
     if (code == juce::KeyPress::F11Key) { togglePane (Pane::Edit); return true; }
+    if (code == juce::KeyPress::F12Key) { setAppMode (engine.appMode() != AppMode::Song); return true; }
     if (code == juce::KeyPress::F5Key) { cycleArrangement(); return true; }
+    if (engine.appMode() == AppMode::Song)
+    {
+        // Song mode: the song transport; R punches in / out on the selected SONG track
+        if (code == juce::KeyPress::spaceKey || ch == 'P') { songView.togglePlay(); return true; }
+        if (code == juce::KeyPress::escapeKey)              { engine.song().stop(); return true; }
+        if (ch == 'R')                                      { songRecordToggle(); return true; }
+    }
     if (code == juce::KeyPress::spaceKey)       { postAction (Action::Cycle); return true; }
     if (code == juce::KeyPress::escapeKey)      { postAction (Action::StopAll); return true; }
     if (code == juce::KeyPress::upKey)          { postAction (Action::PrevTrack); return true; }
@@ -907,6 +922,7 @@ void MainComponent::showMixer (int track)
     };
     panel->onDuplicateTrack = [this] (int t) { duplicateTrack (t); };
     panel->onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
+    panel->onRenameSongTrack = [this] (int st, const juce::String& text) { song.renameTrack (st, text); };
 
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned (panel);
@@ -932,6 +948,13 @@ void MainComponent::selectMixerTrack (int track)
 {
     if (mixerWindow != nullptr)
         static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (MixerStripKind::Track, track);
+}
+
+void MainComponent::showMixerSongTrack (int songTrack)
+{
+    showMixer (engine.transport().selectedTrack.load());
+    if (mixerWindow != nullptr)
+        static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (MixerStripKind::SongTrack, songTrack);
 }
 
 void MainComponent::duplicateTrack (int track)
@@ -1039,6 +1062,78 @@ void MainComponent::setBoardMode (BoardMode mode)
         settings.boardMode = mode;
         saveSettings();
     }
+}
+
+void MainComponent::setAppMode (bool songMode, bool announce)
+{
+    const auto mode = songMode ? AppMode::Song : AppMode::Loop;
+    if (const auto status = engine.songRecordStatus (); mode != engine.appMode() && (status.active || status.requested))
+        engine.stopSongRecord();   // a take never outlives the mode it was started in
+    engine.setAppMode (mode);
+    song.selectTrack (song.selectedTrack());
+    if (songMode && ! panes.getLayout().isVisible (Pane::Song))
+    {
+        auto layout = panes.getLayout();
+        layout.toggle (Pane::Song);   // the switch shows what it controls
+        setPanes (layout);
+    }
+    if (! snapshotMode && settings.songMode != songMode)
+    {
+        settings.songMode = songMode;
+        saveSettings();
+    }
+    if (announce)
+        showError (songMode ? "SONG mode: Play, Record and the board's A-D act on the SONG tracks"
+                            : "LOOP mode: Play, Record and the board's A-D act on the Looper");
+    songView.repaint();
+    boardStrip.refresh();
+}
+
+void MainComponent::songRecordToggle (int track)
+{
+    const auto status = engine.songRecordStatus();
+    if (status.active || status.requested)
+    {
+        engine.stopSongRecord();   // punch out (also when the press was on another track)
+        return;
+    }
+    if (song.numTracks() == 0)
+        song.addTrack();
+    if (track < 0)
+        track = song.selectedTrack();
+    if (track == song.numTracks())
+        song.addTrack();   // the next new track: its empty switch adds and records on it
+    if (track < 0 || track >= song.numTracks())
+    {
+        showError ("No SONG track " + juce::String (track + 1) + " (add one with + Track)");
+        return;
+    }
+    song.selectTrack (track);
+    if (! engine.startSongRecord (track))
+        showError ("Could not start recording on " + song.trackName (track));
+    songView.repaint();
+}
+
+void MainComponent::handleSongPad (const Engine::SongPadEvent& pad)
+{
+    using Kind = Engine::SongPadEvent::Kind;
+    if (pad.kind == Kind::Press)
+    {
+        songRecordToggle (pad.songTrack);
+        return;
+    }
+    // hold: take that track's last take back (a take this press started or ended, or the last one recorded)
+    const auto status = engine.songRecordStatus();
+    if ((status.active || status.requested) && status.songTrack == pad.songTrack)
+    {
+        engine.stopSongRecord();
+        song.discardNextTake (pad.songTrack);
+        showError ("Take on " + song.trackName (pad.songTrack) + " cancelled");
+    }
+    else if (song.undoLastTake (pad.songTrack))
+        showError ("Last take on " + song.trackName (pad.songTrack) + " undone");
+    else
+        showError ("Nothing to undo on " + (pad.songTrack < song.numTracks() ? song.trackName (pad.songTrack) : "Song " + juce::String (pad.songTrack + 1)));
 }
 
 void MainComponent::showModeView()

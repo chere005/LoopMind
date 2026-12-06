@@ -109,6 +109,7 @@ bool AppSettings::load (const juce::File& file)
     boardScenePage = juce::jlimit (0, kMaxScenes / 4 - 1, (int) v.getProperty ("boardScenePage", 0));
     boardMode = v.getProperty ("boardMode", "looper").toString() == "pedalboard" ? BoardMode::Pedalboard : BoardMode::Loop;
     panes = PaneLayout::fromVar (v.getProperty ("panes", {}), boardMode);
+    songMode = v.getProperty ("appMode", "loop").toString() == "song";
     footerBoard = footerBoardFromId (v.getProperty ("footerBoard", "auto").toString());
     pressMode = v.getProperty ("pressMode", "mute").toString() == "overdub" ? PressMode::Overdub : PressMode::Mute;
     {
@@ -216,6 +217,7 @@ bool AppSettings::save (const juce::File& file) const
     o->setProperty ("boardScenePage", boardScenePage);
     o->setProperty ("boardMode", boardMode == BoardMode::Pedalboard ? "pedalboard" : "looper");
     o->setProperty ("panes", panes.toVar());
+    o->setProperty ("appMode", songMode ? "song" : "loop");
     o->setProperty ("footerBoard", footerBoardId (footerBoard));
     o->setProperty ("pressMode", pressMode == PressMode::Overdub ? "overdub" : "mute");
     o->setProperty ("muteTiming", muteTiming == MuteTiming::NextBeat ? "beat" : muteTiming == MuteTiming::NextBar ? "bar" : "instant");
