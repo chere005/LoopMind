@@ -1,6 +1,7 @@
 #include "TestRig.h"
 #include <set>
 #include "midi/BoardKeys.h"
+#include "midi/MidiDevices.h"
 #include "midi/MidiDuplicateFilter.h"
 #include "model/AppSettings.h"
 #include "model/BoardController.h"
@@ -1904,4 +1905,134 @@ public:
 
 BoardKeysTest boardKeysTest;
 FbvTwoModesTest fbvTwoModesTest;
+} // namespace
+
+namespace
+{
+using namespace lmtest;
+
+/** LOOPER A-D from the FBV, as the app receives it: the four Windows ports of one board
+    (MidiInputRouter: isBoard, the duplicate filter, Engine::pushMidi) and the engine set up
+    from a settings file the way MainComponent does it. */
+class LooperRecordFromSettingsTest : public juce::UnitTest
+{
+public:
+    LooperRecordFromSettingsTest() : juce::UnitTest ("LooperRecordFromSettings", "MIDI") {}
+
+    struct Board
+    {
+        Rig& rig;
+        MidiDuplicateFilter duplicates { MidiDuplicateFilter::kDefaultWindowMs };
+        double nowMs = 1000.0;
+
+        /** One switch message as the FBV can deliver it: the same bytes on all four ports. */
+        void send (int cc, int value)
+        {
+            static const char* const ports[] { "FBV Shortboard Mk II", "MIDIIN2 (FBV Shortboard Mk II)",
+                                               "MIDIIN3 (FBV Shortboard Mk II)", "MIDIIN4 (FBV Shortboard Mk II)" };
+            const uint8_t data[] { 0xb0, (uint8_t) cc, (uint8_t) value };   // CC on channel 1
+            int port = 0;
+            for (const auto* portName : ports)
+            {
+                // MidiInputRouter::handleIncomingMidiMessage: board ports skip the keyboard hub
+                jassert (MidiDevices::isBoard (portName));
+                if (duplicates.accept ("global-" + juce::String (++port), portName, data, 3, nowMs))
+                    rig.engine->pushMidi (data, 3);
+                nowMs += 0.2;
+            }
+            rig.block (16);
+            nowMs += 16.0;
+        }
+
+        void press (int cc) { send (cc, 127); send (cc, 0); }
+    };
+
+    static AppSettings settingsFrom (const juce::String& json)
+    {
+        const auto file = juce::File::createTempFile (".json");
+        file.replaceWithText (json);
+        AppSettings settings;
+        settings.load (file);
+        file.deleteFile();
+        return settings;
+    }
+
+    /** MainComponent's constructor, engine part. */
+    static void apply (Engine& engine, const AppSettings& settings)
+    {
+        engine.setMaxClipSeconds (settings.maxClipSeconds);
+        engine.mapping().fromVar (settings.midiMappings);
+        engine.setBoardSwitches ({ settings.boardSwitchScenes, settings.boardTrackPage, settings.boardScenePage });
+        engine.setBoardMode (settings.boardMode);
+        engine.setPressMode (settings.pressMode);
+        engine.setMuteTiming (settings.muteTiming);
+        engine.setStompAssignments (settings.boardStomps);
+        Command c;
+        c.type = Command::Type::SetMode;
+        c.i64 = (int) LoopMode::Free;
+        engine.post (c);
+    }
+
+    void runTest() override
+    {
+        beginTest ("the four Windows ports of the FBV are one board, never a keyboard");
+        for (const auto* portName : { "FBV Shortboard Mk II", "MIDIIN2 (FBV Shortboard Mk II)",
+                                  "MIDIIN3 (FBV Shortboard Mk II)", "MIDIIN4 (FBV Shortboard Mk II)" })
+        {
+            expect (MidiDevices::isBoard (portName));
+            expectEquals (MidiDevices::groupKey (portName), juce::String ("FBV Shortboard Mk II"));
+        }
+        expect (! MidiDevices::isBoard ("Focusrite USB MIDI") && ! MidiDevices::isBoard ("MIDIIN2 (Oxygen 49 MKV)"));
+
+        beginTest ("LOOPER, A-D TRACKS (a settings file with no board keys): A records, closes, then mutes");
+        {
+            Rig rig (1000, 4);
+            apply (*rig.engine, settingsFrom (R"({ "midiMappings": { "profile": "loopmind-1", "entries": [] } })"));
+            expect (rig.engine->fbv().mode() == BoardMode::Loop);
+            expect (! rig.engine->boardSwitches().scenes);
+            Board board { rig };
+            for (int i = 0; i < 4; ++i)
+            {
+                board.press (28 + i);   // A-D: track 1-4
+                expect (rig.state (i, 0) == ClipState::Recording || rig.state (i, 0) == ClipState::ArmedRecord);
+                rig.run (1200);
+                expect (rig.state (i, 0) == ClipState::Recording);
+                board.press (28 + i);
+                rig.run (2000);
+                expect (rig.state (i, 0) == ClipState::Playing);
+                expect (! rig.engine->trackParams (i).mute.load());
+                board.press (28 + i);   // press mode MUTE
+                rig.run (50);
+                expect (rig.engine->trackParams (i).mute.load());
+            }
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("A-D on SCENES (saved by a hold of BANK UP) select scenes and record nothing; hold BANK UP: A records again");
+        {
+            Rig rig (1000, 4);
+            apply (*rig.engine, settingsFrom (R"({ "midiMappings": { "profile": "loopmind-6", "entries": [] },
+                                                   "boardSwitchScenes": true, "boardMode": "looper", "pressMode": "mute" })"));
+            expect (rig.engine->boardSwitches().scenes);
+            Board board { rig };
+            board.press (29);   // B: scene 2 is empty, so it becomes the selected scene
+            rig.run (1200);
+            expectEquals (rig.engine->transport().selectedScene.load(), 1);
+            for (int t = 0; t < 4; ++t)
+                for (int s = 0; s < 4; ++s)
+                    expect (rig.state (t, s) == ClipState::Empty);
+
+            board.send (22, 127);   // HOLD BANK UP: back to TRACKS
+            rig.run (700);
+            board.send (22, 0);
+            expect (! rig.engine->boardSwitches().scenes);
+            board.press (28);
+            rig.run (1200);
+            expect (rig.state (0, 1) == ClipState::Recording);
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+    }
+};
+
+LooperRecordFromSettingsTest looperRecordFromSettingsTest;
 } // namespace
