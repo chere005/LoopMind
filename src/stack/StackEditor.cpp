@@ -30,14 +30,16 @@ StackEditor::StackEditor (StackProcessor& p)
     for (int i = 1; i <= kStackGroups; ++i)
         groupBox.addItem ("Group " + juce::String (i), i);
     roleBox.addItemList ({ "Loop", "Live", "Bus" }, 1);
-    // The attachments fill the selection from the host parameters.
+    // the attachments were made before the items: show the parameters' values now
+    groupAttachment.sendInitialUpdate();
+    roleAttachment.sendInitialUpdate();
     addAndMakeVisible (groupBox);
     addAndMakeVisible (roleBox);
 
     setupRow (loopRow, "Loops trim", -12.0, 6.0);
     setupRow (liveRow, "Live trim", -12.0, 6.0);
     setupRow (busRow, "Bus trim", -12.0, 6.0);
-    setupRow (ceilingRow, "Ceiling", -6.0, 0.0);
+    setupRow (ceilingRow, "Limit from", -6.0, 0.0);
     loopRow.slider.onValueChange = [this] { owner.group().setLoopTrimDb ((float) loopRow.slider.getValue()); };
     liveRow.slider.onValueChange = [this] { owner.group().setLiveTrimDb ((float) liveRow.slider.getValue()); };
     busRow.slider.onValueChange = [this] { owner.group().setBusTrimDb ((float) busRow.slider.getValue()); };
@@ -171,11 +173,12 @@ void StackEditor::paint (juce::Graphics& g)
     g.setFont (juce::FontOptions (12.0f));
     g.drawText (status, 12, kMeterTop - 22, kWidth - 24, 18, juce::Justification::centredLeft);
 
+    const auto dbText = [] (float db) { return db <= -59.9f ? juce::String ("-inf") : juce::String (std::min (db, -0.0f) > -0.05f ? 0.0f : db, 1) + " dB"; };
     struct Meter { const char* name; float dbValue; float lo; float hi; juce::String text; };
     const Meter meters[] = {
-        { "Loop peak", dbOf (loopPeak), -60.0f, 0.0f, juce::String (dbOf (loopPeak), 1) + " dB" },
-        { "Live peak", dbOf (livePeak), -60.0f, 0.0f, juce::String (dbOf (livePeak), 1) + " dB" },
-        { "Bus out", dbOf (busPeak), -60.0f, 0.0f, juce::String (dbOf (busPeak), 1) + " dB" },
+        { "Loop peak", dbOf (loopPeak), -60.0f, 0.0f, dbText (dbOf (loopPeak)) },
+        { "Live peak", dbOf (livePeak), -60.0f, 0.0f, dbText (dbOf (livePeak)) },
+        { "Bus out", dbOf (busPeak), -60.0f, 0.0f, dbText (dbOf (busPeak)) },
         { "Bus limiter", reduction, 0.0f, 6.0f,
           reduction > 0.05f ? "limiting " + juce::String (reduction, 1) + " dB" : juce::String ("not limiting") }
     };
