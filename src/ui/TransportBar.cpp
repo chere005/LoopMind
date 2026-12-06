@@ -604,26 +604,26 @@ void TransportBar::resized()
     brand.setBounds (row.removeFromLeft (tight ? 60 : 134));
     row.removeFromLeft (8);
     {
-        auto modeSwitch = row.removeFromLeft (tight ? 100 : 116);
+        auto modeSwitch = row.removeFromLeft (tight ? 114 : 116);
         loopModeButton.setBounds (modeSwitch.removeFromLeft (modeSwitch.getWidth() / 2));
         songModeButton.setBounds (modeSwitch);
-        row.removeFromLeft (tight ? 6 : 10);
+        row.removeFromLeft (tight ? 4 : 10);
     }
     play.setBounds (row.removeFromLeft (40));
     row.removeFromLeft (2);
-    record.setBounds (row.removeFromLeft (tight ? 96 : 112).reduced (2, 0));
-    position.setBounds (row.removeFromLeft (tight ? 80 : 90).withTrimmedBottom (9));
-    tempo.setBounds (row.removeFromLeft (tight ? 78 : 88).reduced (2, 3));
-    timeSig.setBounds (row.removeFromLeft (50).reduced (2, 0));
+    record.setBounds (row.removeFromLeft (tight ? 84 : 112).reduced (2, 0));
+    position.setBounds (row.removeFromLeft (tight ? 66 : 90).withTrimmedBottom (9));
+    tempo.setBounds (row.removeFromLeft (tight ? 82 : 88).reduced (2, 3));
+    timeSig.setBounds (row.removeFromLeft (tight ? 50 : 50).reduced (2, 0));
     row.removeFromLeft (6);
     if (! songShown)
     {
-        modeButton.setBounds (row.removeFromLeft (tight ? 86 : 92).reduced (1, 0));
+        modeButton.setBounds (row.removeFromLeft (tight ? 74 : 92).reduced (1, 0));
         row.removeFromLeft (4);
         if (countIn.isVisible())
-            countIn.setBounds (row.removeFromLeft (tight ? 80 : 86).reduced (1, 0));
+            countIn.setBounds (row.removeFromLeft (tight ? 68 : 86).reduced (1, 0));
     }
-    metronome.setBounds (row.removeFromLeft (tight ? 96 : 106).reduced (2, 0));
+    metronome.setBounds (row.removeFromLeft (tight ? 68 : 106).reduced (2, 0));
     row.removeFromLeft (8);
 
     // the live input: its meter over its monitoring level

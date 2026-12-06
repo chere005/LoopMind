@@ -414,7 +414,7 @@ juce::String switchModeText (const Engine& engine)
     const auto& ts = engine.transport();
     const auto switches = engine.boardSwitches();
     const auto page = Engine::switchPage (switches, engine.boardTracks(), ts.numScenes.load());
-    return juce::String::fromUTF8 ("A–" "D: ") + (switches.scenes ? "SCENES " : "TRACKS ") + pageRange (page);
+    return juce::String::fromUTF8 ("A–" "D: ") + (switches.scenes ? "SCENES " : engine.appMode() == AppMode::Song ? "SONG TRACKS " : "TRACKS ") + pageRange (page);
 }
 
 juce::String boardModeText (const Engine& engine)

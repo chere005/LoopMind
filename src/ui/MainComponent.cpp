@@ -1388,6 +1388,55 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         resized();
         return createComponentSnapshot (getLocalBounds());
     }
+    if (which == "song-mode" || which == "loop-mode")
+    {
+        // song-mode: the SONG pane with three SONG tracks (a recorded-looking take, a printed
+        // loop, an empty selected one), switch on SONG. loop-mode: LOOPER + SONG, switch on LOOP.
+        const bool songMode = which == "song-mode";
+        ProjectIO::installTrackChains (engine, project);
+        boardController.projectChanged();
+        boardController.loadStartupSound (true);
+        while (song.numTracks() > 0)
+            song.removeTrack (0);
+        song.addTrack ("Vocal take");
+        song.addTrack ("Looper print with a long name");
+        song.addTrack ("Bass");
+        const double rate = 48000.0;
+        const int n = (int) (rate * 6.0);
+        auto take = std::make_shared<SongTake>();
+        take->channels.assign (1, std::vector<float> ((size_t) n));
+        for (int i = 0; i < n; ++i)
+        {
+            const auto t = (float) i / (float) rate;
+            take->channels[0][(size_t) i] = 0.4f * std::sin (6.2831853f * 220.0f * t) * (0.4f + 0.6f * std::sin (3.1f * t) * std::sin (3.1f * t));
+        }
+        SongItem a;
+        a.track = 0;
+        a.start = song.barSamples();
+        a.length = n;
+        a.name = "Take 1";
+        a.take = take;
+        song.insert (a);
+        SongItem b = a;
+        b.track = 1;
+        b.start = song.barSamples() * 3;
+        b.sourceTrack = 0;
+        b.printed = true;
+        b.name = "Fingerpicked guitar";
+        song.insert (b);
+        song.selectTrack (2);
+        PaneLayout layout;
+        layout.visible.fill (false);
+        layout.visible[(size_t) Pane::Song] = true;
+        if (! songMode)
+            layout.visible[(size_t) Pane::Looper] = true;
+        setPanes (layout);
+        setAppMode (songMode, false);
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        timerCallback();
+        resized();
+        return createComponentSnapshot (getLocalBounds());
+    }
     if (which.startsWith ("panes") || which == "song-demo" || which == "stem-demo" || which == "stem-edit")
     {
         // --panel panes-looper-pedalboard-keys[-row|-stack][-fullfooter|-compactfooter][-message]: the views on

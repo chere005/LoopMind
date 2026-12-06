@@ -387,7 +387,18 @@ rescans for the FBV every two seconds and reopens it after a replug or sleep.
   later takes are phase-locked whole loops (see [Loop lengths](#loop-lengths-per-scene)).
   Tempo mode records whole bars at the set tempo.
 
-### Song view: Split stems and dropping songs
+### Song view: SONG tracks, recording, stems and dropping songs
+
+The **Song** view has its own tracks, separate from the LOOPER tracks: up to 16, each with a name (double-click to rename), colour, input, **MON**, **M**, **S**, volume, pan, an **FX** button (that track's own 16-slot effects chain in the mixer's rack editor, every slot off to start) and, on the selected track, a red record dot. Click a header to select the track; **+ Track** at the end of the lanes adds one, and right-click a lane for **Rename track** and **Delete track** (its items go with it, in one undo step). Nothing is shared with the LOOPER tracks' effects.
+
+**LOOP | SONG switch** (top bar, **F12**, remembered between runs) decides what Play, Record, the space bar and the board's A-D act on. Choosing SONG in the view tabs only shows the view; the switch changes the mode (and shows the Song view if it was hidden).
+
+- **LOOP**: everything as before.
+- **SONG**: Play, Stop and space (or P) run the song. **Record** (the button, which reads *Record Song* / *Stop Recording*, and the **R** key) punches in on the selected SONG track at the playhead (the song starts if stopped) and punches out on the next press. The take is recorded dry through the track's input and lands as an item at the punch-in point, one undo step; while it runs the Song view draws it growing in red. Pressing Esc stops the song. The Free / Tempo readouts, count-in and Mute Loop are hidden. The live input is heard through the selected SONG track's chain (its MON switch), and the volume pedal and tuner follow that track's input.
+- **FBV in SONG mode** (LOOPER board mode, TRACKS): A-D are SONG tracks 1-4 of the page (BANK pages by four). Press = select that track and punch in, press again = punch out, hold = undo that track's last take. An empty D adds a track and records on it. PEDALBOARD mode is unchanged.
+- **Mixer** in SONG mode shows the SONG track strips (name, input, volume, pan, mute, solo, meters, output / send, FX) instead of the LOOPER strips; buses and outputs are as before.
+
+A loop, scene or scene stack you drag in from the LOOPER arrives **printed** through its LOOPER track's replay effects at its loop level, so it sounds as it did there; the SONG track's own chain then applies on top. If the LOOPER track has plug-in inserts those loops come in dry, with a message.
 
 Drop audio files (wav, aif, aiff, flac, ogg, mp3, m4a; up to 20 minutes each) on the **Song** view to bring in a whole song: each file becomes an item named after it, at the lane and bar line you drop on, one after another. Right-click an item and choose **Split stems** to separate it into Drums, Bass, Vocals and Other. The first time, LoopMind asks to download the 84 MB Demucs model once; after that it runs on your computer, in about real time (a progress panel with Cancel sits at the top right). The four stems appear as four lanes in a stack under the source, which is muted, not deleted, and add back up to the source exactly. Undo removes the split. Stem splitting is built on macOS (CMake option `LOOPMIND_STEMS`).
 
@@ -530,6 +541,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | Enter | launch selected scene |
 | Tab | switch the board mode LOOPER / PEDALBOARD (a single Looper / Pedalboard view follows) |
 | B | show / hide the FBV board |
+| F12 | switch LOOP / SONG mode (Play, Record, space and the board's A-D act on the Looper or on the SONG tracks) |
 | F6 / F8 / F7 / F10 / F11 | show / hide the Looper / Keys / Pedalboard / Song / Edit view (any combination) |
 | F5 | arrange the views: Looper | Song beside Pedalboard / Keys / Edit, all side by side, all stacked |
 | C | start or mute the click |
