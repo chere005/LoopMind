@@ -635,9 +635,12 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (code == juce::KeyPress::escapeKey && board.isVisible()) { board.setVisible (false); return true; }
     if (ch == 'X' && ! mods.isAnyModifierKeyDown())
     {
-        if (dynamic_cast<juce::TextInputTarget*> (getCurrentlyFocusedComponent()) != nullptr)
+        if (! isMixerToggleKey (key))
             return false;
-        showMixer();
+        if (mixerWindow != nullptr && mixerWindow->isVisible())
+            mixerWindow->setVisible (false);
+        else
+            showMixer();
         return true;
     }
     if (code == juce::KeyPress::tabKey && ! mods.isAnyModifierKeyDown())
@@ -846,6 +849,15 @@ void MainComponent::showMetronome()
     metronomeWindow = options.launchAsync();
 }
 
+bool MainComponent::isMixerToggleKey (const juce::KeyPress& key)
+{
+    if (juce::CharacterFunctions::toUpperCase (key.getTextCharacter()) != 'X'
+        || key.getModifiers().isAnyModifierKeyDown())
+        return false;
+    auto* focused = juce::Component::getCurrentlyFocusedComponent();
+    return dynamic_cast<juce::TextInputTarget*> (focused) == nullptr;
+}
+
 void MainComponent::showMixer (int track)
 {
     const auto selected = track >= 0 ? track : engine.transport().selectedTrack.load();
@@ -878,6 +890,14 @@ void MainComponent::showMixer (int track)
     options.useNativeTitleBar = true;
     options.resizable = true;
     mixerWindow = options.create();
+    mixerKeys.onKey = [this] (const juce::KeyPress& k)
+    {
+        if (! isMixerToggleKey (k) || mixerWindow == nullptr)
+            return false;
+        mixerWindow->setVisible (false);
+        return true;
+    };
+    mixerWindow->addKeyListener (&mixerKeys);
     mixerWindow->setVisible (true);
     mixerWindow->toFront (true);
 }

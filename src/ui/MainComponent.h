@@ -155,6 +155,14 @@ private:
     juce::TooltipWindow tooltips { this, 600 };
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Component::SafePointer<juce::DialogWindow> settingsWindow, midiWindow, metronomeWindow, mixerWindow;
+    /** X typed in the mixer window closes it again (X in the main window toggles it). */
+    struct MixerKeys : juce::KeyListener
+    {
+        std::function<bool (const juce::KeyPress&)> onKey;
+        bool keyPressed (const juce::KeyPress& k, juce::Component*) override { return onKey != nullptr && onKey (k); }
+    } mixerKeys;
+    /** True when `key` is a bare X and no text field has focus. */
+    static bool isMixerToggleKey (const juce::KeyPress& key);
     bool mixerEdited = false;
     uint32_t boardRequests = 0;
     uint32_t unmappedFbvSeen = 0;      // MidiInputRouter count behind the "load LoopMind.fbv" hint
