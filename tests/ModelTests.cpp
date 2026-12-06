@@ -21,6 +21,8 @@ public:
             config.maxClipSeconds = 1.0;
             config.asyncPoolRefill = false;
             config.asyncFreeze = false;
+            config.outputHeadroomDb = 0.0f;   // routing check: levels exact
+            config.liveMonitorLiftDb = 0.0f;
             auto engine = std::make_unique<Engine> (config);
             expectEquals (engine->transport().numTracks.load(), 1);
             expectEquals (engine->transport().selectedTrack.load(), 0);

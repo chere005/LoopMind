@@ -43,6 +43,13 @@ struct EngineConfig
     /** Soft-limit the hardware outputs above -1 dBFS (the sum of unity loops can go over).
         Sample-exact tests that write counters through the outputs turn it off. */
     bool outputLimiter = true;
+    /** Fixed trim on every hardware output pair, before the limiter: three or four unity loops
+        summed sat in the limiter's knee and sounded muffled (Sean, 2026-12-06). Tests use 0. */
+    float outputHeadroomDb = -1.5f;
+    /** Lift on the live input monitor (after its effects, never what is recorded), so the
+        live guitar sits ever so slightly above the loops: +1 dB here less the 1.5 dB output
+        headroom leaves it 0.5 dB under its old level and 1 dB over the loops. Tests use 0. */
+    float liveMonitorLiftDb = 1.0f;
     /** Frozen replay: a playing loop whose track rack has effects on is rendered through a
         copy of that rack off the audio thread, then replayed from the wet render, so a
         replayed loop costs almost nothing. The live replay rack plays until the render is

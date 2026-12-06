@@ -4259,9 +4259,10 @@ void Engine::renderOutputFaders (int off, int n) noexcept
         auto& gain = outputGainSm[pair];
         auto& peak = outputPeaks[pair];
         const auto target = mixerFader (outputPairs[pair]);
+        const auto headroom = juce::Decibels::decibelsToGain (config.outputHeadroomDb, -100.0f);
         for (int i = 0; i < n; ++i)
         {
-            const auto effectiveGain = gain.next (target, smoothCoeff) * scratchMaster[(size_t) i];
+            const auto effectiveGain = gain.next (target, smoothCoeff) * scratchMaster[(size_t) i] * headroom;
             const auto l = left != nullptr ? left[off + i] * effectiveGain : 0.0f;
             const auto r = right != nullptr ? right[off + i] * effectiveGain : 0.0f;
             peak.observe (l, r);   // the meter shows the level before the limiter: overs stay visible
@@ -4429,6 +4430,7 @@ void Engine::render (int offset, int numSamples) noexcept
     const auto tunerRevision = fbvPerformance.tunerRevision();
     const bool tuning = (tunerRevision & 1u) != 0;
     const auto monitorTarget = tuning ? 0.0f : inputMonitorTarget.load (std::memory_order_relaxed);
+    const auto liveMonitorLift = juce::Decibels::decibelsToGain (config.liveMonitorLiftDb, -100.0f);
     const auto* tunerInput = tuning ? trackInput (monitoredTrack()) : nullptr;
     {
         // the volume pedal swells the live track: its input channel(s), or its instrument
@@ -4454,7 +4456,7 @@ void Engine::render (int offset, int numSamples) noexcept
             scratchPedal[(size_t) i] = inputPedalSm.next (pedalTarget, pedalCoeff);
             scratchFeedback[(size_t) i] = feedbackSm.next (fbTarget, smoothCoeff);
             scratchMaster[(size_t) i] = masterSm.next (masterTarget, smoothCoeff);
-            scratchMonitor[(size_t) i] = inputMonitorSm.next (monitorTarget, smoothCoeff);
+            scratchMonitor[(size_t) i] = inputMonitorSm.next (monitorTarget, smoothCoeff) * liveMonitorLift;
         }
 
         groupHasSignal.fill (false);
