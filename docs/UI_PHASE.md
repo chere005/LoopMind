@@ -38,18 +38,22 @@ LOOPER:
 | Toe switch | pedal wah ↔ volume | – |
 | PEDAL 2 | live track volume | – |
 
-PEDALBOARD (every switch a stompbox on the live track; every assignment editable):
+PEDALBOARD (the player's Logic Pro pedalboard on the same board, sticker = the Logic label; every assignment editable):
 
-| Switch | Press | Hold (600 ms) |
-|---|---|---|
-| A / B / C / D | Drive 1 / Drive 2 / Phaser / Tremolo | – |
-| STOMP / MODULATION / DELAY / REVERB | Compressor / Chorus / Delay / Reverb | – |
-| BANK ▲ / ▼ | Auto-Funk / Whammy | next / previous preset |
-| FUNCTION 1 | record / close / overdub / play the live track's slot | undo the live track's last layer; one layer left → clear |
-| FUNCTION 2 | switch to LOOPER | stop all / play all |
-| TAP, pedal, toe switch, PEDAL 2 | as in LOOPER | TAP: tuner |
+| Row | Switch | Sticker | Press | Hold (600 ms) |
+|---|---|---|---|---|
+| back | BANK ▲ | GAIN | pedal target: the pedal (WAH position) sets Drive 1's drive; again: back to the wah | next preset |
+| back | FUNCTION 1 | WHAMMY | pedal target: the Whammy on, the pedal sweeps it, the wah off; again: Whammy off, back to the wah | undo the live track's last layer; one layer left → clear |
+| back | FUNCTION 2 | LOOPER | switch to LOOPER | record / close / overdub / play the live track's loop |
+| middle | BANK ▼ | DLY TIME | pedal target: the pedal sets the delay time, 100–800 ms; again: back to the wah | previous preset |
+| middle | STOMP / MODULATION / DELAY / REVERB | TREM / CHORUS / DELAY / REVERB | Tremolo / Chorus / Delay / Reverb | – |
+| front | A / B / C / D | AUTO FUNK / PHASER / COMP / DRIVE 2 | Auto-Funk / Phaser / Compressor / Drive 2 | – |
+| front | TAP | DRIVE 1 | Drive 1 (on the release) | tuner |
+| | pedal, toe switch, PEDAL 2 | | VOL: input volume; WAH: the wah or the aimed target / VOL ↔ WAH / loop volume | – |
 
-- **Screen.** A **LOOPER | PEDALBOARD** segmented switch at the right of the top bar (and the Tab key) switches the mode together with the board. In PEDALBOARD the grid and inspector give way to the pedalboard view: the live track's 16 chain slots and its plugin inserts as stompboxes with an LED, knobs and the switch they sit on. Click one to switch it. A footswitch badge or the switch buttons under the board reassign any switch of either mode. The header names the live track, its preset and the mode. The footer strip shows each switch's meaning in the current mode. The mode and assignments persist.
+FUNCTION 2 is the one deliberate difference from Logic (there: WAH): it stays the mode switch so one tap changes mode the same way in both modes, and the toe switch already plays the wah. With FUNCTION 1 now the WHAMMY, recording in PEDALBOARD is HOLD FUNCTION 2: the hold fires exactly 600 ms after the press, so start and close are equally late and the loop is exactly press to press (stop / play all stays HOLD FUNCTION 2 in LOOPER). Presets stay on HOLD BANK ▲ / ▼; GAIN and DLY TIME act on the release.
+
+- **Screen.** A **LOOPER | PEDALBOARD** segmented switch at the right of the top bar (and the Tab key) switches the mode together with the board. In PEDALBOARD the grid and inspector give way to the pedalboard view, laid out like the board: thirteen footswitches in its three rows (back BANK ▲ / FUNCTION 1 / FUNCTION 2 and the live track and preset where the display is; middle BANK ▼ / STOMP / MODULATION / DELAY / REVERB; front A / B / C / D / TAP), each with its name badge, sticker (GAIN, WHAMMY, LOOPER, DLY TIME, TREM, CHORUS, DELAY, REVERB, AUTO FUNK, PHASER, COMP, DRIVE 2, DRIVE 1), LED, hold and the effect's key knobs; the pedal at the right with VOL / WAH, "→ GAIN" (the target) and its value. Effects on no switch (Wah, Amp, Cab, EQs, Room, plugins) sit in a compact rack strip below, still clickable and with knobs. Click a switch to do what pressing it does; click its name badge to choose what it does (an effect, a plugin insert, a pedal target or nothing); a rack effect's "+" badge puts it on a switch; buttons at the bottom set LOOPER's quick switches. The footer strip uses the same stickers ("AUTO FUNK ON", "PEDAL → GAIN", the pedal "→ GAIN 18.0 dB"). The mode and assignments persist; 1.1.0 settings move to this layout once (switches on the 1.1.0 defaults take the new ones, edited ones stay).
 
 - A press fires on the press edge. A hold fires at 600 ms (the LoopMind preset sets every switch to momentary). A hold on A–D that follows a press which started an overdub first takes that overdub back, so the hold undoes the layer before it.
 - A track that becomes live with no FX of its own copies the previous live track's FX, so a second track keeps the same sound. Applying a preset never interrupts other tracks.

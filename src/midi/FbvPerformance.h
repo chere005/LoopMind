@@ -35,6 +35,10 @@ public:
     /** The pedal's mode: false = VOL (the board's volume LED, CC35, power-up), true = WAH (CC34). */
     bool pedalWah() const noexcept { return wah.load(); }
     void setPedalWah (bool isWah) noexcept { wah.store (isWah); }
+    /** What the pedal's WAH position plays (PedalAim::Wah unless a GAIN / WHAMMY / DLY TIME
+        switch aimed it elsewhere). The audio thread sets it; the screen reads it. */
+    PedalAim pedalAim() const noexcept { return aim.load(); }
+    void setPedalAim (PedalAim target) noexcept { aim.store (target); }
     void setPedalPosition (float position) noexcept { pedal.store (position); }
 
     bool pressed (BoardSlot slot) const noexcept { return buttons[(size_t) slot].down.load(); }
@@ -140,6 +144,7 @@ private:
     std::array<std::atomic<bool>, 2> toe {};
     std::atomic<float> pedal { 1.0f };
     std::atomic<bool> wah { false };
+    std::atomic<PedalAim> aim { PedalAim::Wah };
 };
 
 /** Selected raw input samples for the tuner worker, captured before monitoring is muted. */

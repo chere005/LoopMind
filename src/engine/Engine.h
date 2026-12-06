@@ -301,6 +301,10 @@ public:
     /** UiRequest::effect of an FBV effects-bank press that switched a plugin slot
         (UiRequest::instance = the slot). */
     static constexpr int kPluginEffect = -2;
+    /** UiRequest::effect of a pedal target switch (UiRequest::instance = the PedalAim now
+        aimed, bypassed = the Whammy is off; done = false: no live stack, the message thread
+        switches the chain's Whammy on). */
+    static constexpr int kPedalAimEffect = -3;
 
     /** Copy `numChannels` x `length` samples into a new clip on (track, scene).
         `exactLength` is the loop period when it is not a whole number of samples (tempo
@@ -709,6 +713,9 @@ private:
     void tapDelay() noexcept;
     void setPedalWah (bool wah) noexcept;
     void engageWah (bool on) noexcept;
+    /** A pedal target switch (GAIN / WHAMMY / DLY TIME / WAH): aim the pedal's WAH position,
+        or release it back to the wah when it is already aimed there. */
+    void aimPedal (PedalAim target) noexcept;
     void retire (ClipBuffer* b) noexcept;
     bool takeFromPool (ClipBuffer*& a, ClipBuffer*& b) noexcept;
     int64_t retryRecordAt() const noexcept;

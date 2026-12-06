@@ -2474,6 +2474,11 @@ bool Engine::togglePluginSlot (int pluginSlot, Action source) noexcept
 void Engine::toggleStomp (BoardMode boardMode, BoardSlot boardSlot) noexcept
 {
     const auto code = stompAssignment (boardMode, boardSlot);
+    if (BoardStomps::isPedal (code))
+    {
+        aimPedal (BoardStomps::pedalAim (code));   // GAIN / WHAMMY / DLY TIME / WAH
+        return;
+    }
     if (BoardStomps::isPlugin (code))
     {
         if (! togglePluginSlot (code - BoardStomps::kPluginBase, Action::StompSwitch))
@@ -2560,7 +2565,45 @@ void Engine::setPedalWah (bool wah) noexcept
     if (fbvPerformance.pedalWah() == wah)
         return;
     fbvPerformance.setPedalWah (wah);
-    engageWah (wah);   // the input volume stays where it was
+    // the input volume stays where it was; the wah only plays while the pedal is not aimed elsewhere
+    engageWah (wah && fbvPerformance.pedalAim() == PedalAim::Wah);
+}
+
+void Engine::aimPedal (PedalAim target) noexcept
+{
+    // The Logic pedalboard's UP / FUNCTION 1 / DOWN (GAIN / WHAMMY / DLY TIME): the pedal's WAH
+    // position plays what was chosen last. WHAMMY and WAH exclude each other; GAIN and DLY TIME
+    // only aim the pedal. Pressing the aimed target again releases it: the pedal is the wah again.
+    const auto current = fbvPerformance.pedalAim();
+    const auto next = target == current ? PedalAim::Wah : target;
+    auto* stack = liveStack (selTrack);
+    UiRequest request;
+    request.action = aimAction (target);
+    request.track = selTrack;
+    request.scene = selScene;
+    request.bank = boardBank;
+    request.effect = kPedalAimEffect;
+    request.instance = (int) next;
+    request.done = true;
+    request.value = fbvPerformance.pedalPosition();
+    if (target == PedalAim::Whammy || target == PedalAim::Wah)
+    {
+        // WHAMMY on at the pedal's position; off when released or when WAH is chosen
+        const bool whammyOn = next == PedalAim::Whammy;
+        if (stack != nullptr && stack->setEffectBypassed (FxType::Whammy, ! whammyOn))
+        {
+            if (whammyOn)
+                stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, fbvPerformance.pedalPosition());
+        }
+        else if (whammyOn)
+        {
+            request.done = false;   // no live stack yet: the message thread switches the chain's Whammy on
+        }
+    }
+    request.bypassed = stack == nullptr || stack->effectState (FxType::Whammy) != 1;
+    fbvPerformance.setPedalAim (next);
+    engageWah (next == PedalAim::Wah && fbvPerformance.pedalWah());
+    uiRequests.push (request);
 }
 
 void Engine::engageWah (bool on) noexcept
@@ -2729,6 +2772,12 @@ void Engine::doAction (Action a) noexcept
         case Action::PageSwitchesDown: pageSwitches (-1); break;
         case Action::StompSwitch: break;   // needs the board switch it came from (handleMidi)
         case Action::UndoLive: undoOrClear (selTrack, selScene); break;
+        case Action::AimPedalWah:
+        case Action::AimPedalWhammy:
+        case Action::AimPedalGain:
+        case Action::AimPedalDelayTime:
+            aimPedal (aimOf (a));
+            break;
         case Action::NextPreset:
         case Action::PrevPreset:
         {
@@ -2775,12 +2824,32 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
         }
         case Continuous::LivePedal:
         {
-            // A Whammy that is on owns the pedal. Otherwise VOL mode: a volume pedal on the
-            // live input (before recording and the FX); WAH mode or the latched wah: the live
-            // track's wah (engaged when the mode was entered).
-            if (auto* stack = liveStack (selTrack); stack != nullptr && stack->effectState (FxType::Whammy) == 1)
+            // The pedal's target (PedalAim, the GAIN / WHAMMY / DLY TIME switches) in its WAH
+            // position: GAIN = Drive 1's drive, DLY TIME = the delay time (100-800 ms). A
+            // Whammy that is on owns the pedal in both positions, unless GAIN or DLY TIME is
+            // aimed. Otherwise VOL mode: a volume pedal on the live input (before recording and
+            // the FX); WAH mode or the latched wah: the live track's wah (engaged when the
+            // mode was entered).
+            auto* stack = liveStack (selTrack);
+            const auto aim = fbvPerformance.pedalAim();
+            const bool aimedAtParameter = aim == PedalAim::Gain || aim == PedalAim::DelayTime;
+            if (! aimedAtParameter && stack != nullptr && stack->effectState (FxType::Whammy) == 1)
             {
                 stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, v);
+                break;
+            }
+            if (aimedAtParameter && fbvPerformance.pedalWah())
+            {
+                if (stack != nullptr && aim == PedalAim::Gain)
+                {
+                    const auto& spec = fxTypeInfo (FxType::Drive).parameters[DriveParam::Drive];
+                    stack->setEffectParameter (FxType::Drive, DriveParam::Drive, spec.minimum + v * (spec.maximum - spec.minimum), 0);
+                }
+                else if (stack != nullptr)
+                {
+                    stack->setEffectParameter (FxType::Delay, DelayParam::Time,
+                                               kPedalDelayMinMs + v * (kPedalDelayMaxMs - kPedalDelayMinMs));
+                }
                 break;
             }
             if (! fbvPerformance.pedalWah() && ! wahLatch)
@@ -2788,9 +2857,11 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
                 inputPedalTarget.store (vol);
                 break;
             }
+            if (aim == PedalAim::Whammy)
+                break;   // WHAMMY aimed but this track's Whammy is off: the wah stays out
             if (wahTrack != selTrack)
                 engageWah (true);   // the live track changed while in wah mode
-            if (auto* stack = liveStack (selTrack))
+            if (stack != nullptr)
                 stack->setWahPosition (v);
             break;
         }
@@ -2941,12 +3012,15 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
                 holdTrack += abBase;
         }
         if (hold == Action::UndoLive)
-            holdTrack = selTrack;   // PEDALBOARD FUNCTION 1: the hold takes back what the press did on the live track
+            holdTrack = selTrack;   // PEDALBOARD FUNCTION 1 (or a user mapping): undo on the live track
         bool tapOnRelease = false;
         if (slot != BoardSlot::None && ! hit.target.isContinuous())
         {
             const auto deadline = clock + (int64_t) std::llround (kHoldSeconds * sampleRate);
-            tapOnRelease = hit.mapping.supportsHold() && tapWaitsForRelease (hold);
+            // a stompbox with a hold (PEDALBOARD BANK: presets, FUNCTION 1: undo, TAP: tuner)
+            // switches on the release, so holding never flips the effect as well
+            tapOnRelease = hit.mapping.supportsHold()
+                        && (tapWaitsForRelease (hold) || (hold != Action::Count && hit.target.getAction() == Action::StompSwitch));
             if (! fbvPerformance.press (hit, hold, deadline, selScene, holdTrack,
                                         tapOnRelease ? hit.target.getAction() : Action::Count))
                 continue;
@@ -3003,7 +3077,7 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         }
         else
         {
-            // A-D (or PEDALBOARD FUNCTION 1) whose hold undoes: remember the loop as it was, in case
+            // A-D (or a switch mapped to Cycle + UndoLive) whose hold undoes: remember the loop as it was, in case
             // this press starts an overdub that the hold must take back
             const bool watch = holdTrack >= 0 && holdTrack < numTracks && hit.mapping.supportsHold();
             if (slot != BoardSlot::None)

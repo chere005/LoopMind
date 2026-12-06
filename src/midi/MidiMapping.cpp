@@ -373,7 +373,12 @@ bool MidiMapping::isMapped (const uint8_t* data, int size) const noexcept
     return slot != BoardSlot::None && factoryEntry (slot).valid;
 }
 
-static constexpr const char* kProfileId = "loopmind-4";
+static constexpr const char* kProfileId = "loopmind-5";
+// loopmind-4 (LoopMind 1.0.2-1.1.0): the first PEDALBOARD layout (FUNCTION 1 records, hold
+// undo; HOLD FUNCTION 2 stops / plays all; TAP the delay time). Learned entries still on those
+// built-in PEDALBOARD actions move to the Logic layout (FUNCTION 1 / TAP stompboxes, HOLD
+// FUNCTION 2 records); an edited action stays.
+static constexpr const char* kBeforeLogicLayoutProfileId = "loopmind-4";
 // loopmind-3 and older: the one-mode layout (BANK = FX banks, hold BANK pages A-D, FUNCTION 2
 // = stop / play all, hold = A-D tracks / scenes, STOMP-REVERB = presets 1-4 of the bank) and
 // an unreachable FX layout. Entries still on that layout's built-in actions move to the
@@ -421,6 +426,23 @@ Target oneModeTarget (BoardSlot slot, BoardMode mode) noexcept
         case BoardSlot::Count: break;
     }
     return {};
+}
+
+/** The PEDALBOARD press / hold of LoopMind 1.0.2-1.1.0 (profile loopmind-4). */
+Target firstPedalboardTarget (BoardSlot slot) noexcept
+{
+    switch (slot)
+    {
+        case BoardSlot::Function1: return Target::action (Action::Cycle);
+        case BoardSlot::Tap:       return Target::action (Action::TapDelay);
+        default:                   return defaultBoardTarget (slot, BoardMode::Pedalboard);
+    }
+}
+
+Action firstPedalboardHold (BoardSlot slot) noexcept
+{
+    if (slot == BoardSlot::Function2) return Action::PlayStopAll;
+    return defaultBoardHold (slot, BoardMode::Pedalboard);
 }
 
 Action oneModeHold (BoardSlot slot, BoardMode mode) noexcept
@@ -503,6 +525,7 @@ void MidiMapping::fromVar (const juce::var& v)
     const bool beforePedalFix = ! legacy && profile == kPedalFixProfileId;
     const bool beforeSwitchModes = ! legacy && (beforePedalFix || profile == kBeforeSwitchModesProfileId);
     const bool beforeTwoModes = ! legacy && (beforeSwitchModes || profile == kBeforeTwoModesProfileId);
+    const bool beforeLogicLayout = ! legacy && ! beforeTwoModes && profile == kBeforeLogicLayoutProfileId;
     const auto savedTarget = [beforeTwoModes] (BoardSlot slot, BoardMode mode)
     {
         return beforeTwoModes ? oneModeTarget (slot, mode) : defaultBoardTarget (slot, mode);
@@ -602,6 +625,14 @@ void MidiMapping::fromVar (const juce::var& v)
                 (loop ? e.target : e.fxTarget) = defaultBoardTarget (e.boardSlot, mode);
                 (loop ? e.loopHold : e.fxHold) = defaultBoardHold (e.boardSlot, mode);
             }
+        }
+
+        if (beforeLogicLayout && e.boardSlot != BoardSlot::None
+             && e.fxTarget == firstPedalboardTarget (e.boardSlot) && e.fxHold == firstPedalboardHold (e.boardSlot))
+        {
+            // PEDALBOARD still on the 1.1.0 built-in press and hold: the Logic layout's
+            e.fxTarget = defaultBoardTarget (e.boardSlot, BoardMode::Pedalboard);
+            e.fxHold = defaultBoardHold (e.boardSlot, BoardMode::Pedalboard);
         }
 
         setEntry (idx++, e);

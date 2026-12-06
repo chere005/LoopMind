@@ -111,6 +111,8 @@ juce::String holdText (const Engine& engine, Action hold)
         }
         case Action::ToggleBoardOverlay: return "hold: board";
         case Action::ShowTuner:          return "hold: tuner";
+        case Action::Cycle:
+            return "hold: " + juce::String (loopCommandLabel (engine.slotStatus (ts.selectedTrack.load(), ts.selectedScene.load()))).toLowerCase();
         case Action::Count:              return {};
         default:                         return "hold: " + juce::String (actionName (hold));
     }
@@ -197,6 +199,17 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
         {
             case Continuous::LivePedal:
             {
+                if (controller != nullptr)
+                {
+                    // "PEDAL" / "-> GAIN 18.0 dB": what the pedal plays (the toe switch shows VOL / WAH)
+                    const auto readout = controller->pedalReadout();
+                    text.meaning = juce::String::fromUTF8 ("\xe2\x86\x92 ") + readout.target + " " + readout.value;
+                    text.colour = readout.target == "VOL" ? Palette::playing
+                                : readout.target == "WAH" ? Palette::overdubbing
+                                : readout.target == "WHAMMY" ? Palette::recording : Palette::selected;
+                    text.active = true;
+                    break;
+                }
                 const auto percent = juce::String (juce::roundToInt (engine.fbv().pedalPosition() * 100.0f)) + "%";
                 if (controller != nullptr && controller->liveEffectState (FxType::Whammy) == 1)
                 {
@@ -293,9 +306,16 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
                 text.colour = Palette::textDim;
                 break;
             }
-            const auto name = controller != nullptr ? controller->stompName (code) : BoardStomps::name (code);
+            // the Logic pedalboard's stickers: "AUTO FUNK ON", "PEDAL -> GAIN"
             const auto state = controller != nullptr ? controller->stompState (code) : 0;
             text.active = state == 1;
+            if (BoardStomps::isPedal (code) && BoardStomps::pedalAim (code) != PedalAim::Whammy)
+            {
+                text.meaning = (text.active ? juce::String::fromUTF8 ("PEDAL \xe2\x86\x92 ") : juce::String()) + BoardStomps::sticker (code);
+                text.colour = text.active ? Palette::selected : Palette::textDim;
+                break;
+            }
+            const auto name = BoardStomps::isPlugin (code) && controller != nullptr ? controller->stompName (code) : BoardStomps::sticker (code);
             text.meaning = name + (state == 1 ? " ON" : state == 0 ? " OFF" : " (none)");
             text.colour = text.active ? Palette::playing : Palette::textDim;
             break;

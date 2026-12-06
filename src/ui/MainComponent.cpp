@@ -128,6 +128,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         settings.boardStomps = engine.stompAssignments();
         saveSettings();
     };
+    pedalboard.onLooper = [this] { setBoardMode (BoardMode::Loop); };
     inspector.onEdit = [this] { showMixer (engine.transport().selectedTrack.load()); };
 
     boardStrip.onBoard = [this] { toggleBoard(); };
@@ -954,6 +955,18 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         boardController.loadStartupSound (true);
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
+        return createComponentSnapshot (getLocalBounds());
+    }
+    if (which == "pedalboard")
+    {
+        ProjectIO::installTrackChains (engine, project);
+        boardController.projectChanged();
+        boardController.loadStartupSound (true);
+        engine.setBoardMode (BoardMode::Pedalboard);
+        showModeView();
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        timerCallback();
+        resized();
         return createComponentSnapshot (getLocalBounds());
     }
     if (which == "board" || which == "tuner")

@@ -40,9 +40,11 @@ constexpr int kNumBoardSlots = (int) BoardSlot::Count;
     PEDALBOARD switch, Tab):
       - Loop (LOOPER): A-D record / play / overdub tracks (or launch scenes), BANK pages A-D,
         STOMP / MODULATION / DELAY / REVERB are four quick effect switches on the live track.
-      - Pedalboard (PEDALBOARD): every footswitch but FUNCTION 1 / 2 and TAP is a stompbox on
-        the live track (BoardStomps.h); FUNCTION 1 records / overdubs / closes the live track's
-        loop in the selected scene.
+      - Pedalboard (PEDALBOARD): the player's Logic Pro pedalboard. Every footswitch but
+        FUNCTION 2 is a stompbox on the live track or aims the pedal (BoardStomps.h): BANK UP
+        GAIN, FUNCTION 1 WHAMMY, BANK DOWN DLY TIME, STOMP Tremolo, MODULATION Chorus, DELAY,
+        REVERB, A Auto-Funk, B Phaser, C Comp, D Drive 2, TAP Drive 1. FUNCTION 2 still switches
+        back to LOOPER on a tap; held, it records / overdubs / closes the live track's loop.
     A mapping entry keeps one target and hold per mode (MappingEntry::target / fxTarget). */
 enum class BoardMode : uint8_t { Loop, Pedalboard };
 
@@ -109,7 +111,7 @@ inline Target defaultBoardTarget (BoardSlot slot, BoardMode mode) noexcept
     if (mode == BoardMode::Loop)
         return boardSlotInfo (slot).defaultTarget;
 
-    // PEDALBOARD: ten stompboxes; FUNCTION 1 loops on the live track, FUNCTION 2 back to LOOPER
+    // PEDALBOARD: twelve stompboxes / pedal targets (BoardStomps::defaultFor), FUNCTION 2 back to LOOPER
     switch (slot)
     {
         case BoardSlot::A:
@@ -121,10 +123,10 @@ inline Target defaultBoardTarget (BoardSlot slot, BoardMode mode) noexcept
         case BoardSlot::Delay:
         case BoardSlot::Reverb:
         case BoardSlot::BankUp:
-        case BoardSlot::BankDown:   return Target::action (Action::StompSwitch);
-        case BoardSlot::Function1:  return Target::action (Action::Cycle);
+        case BoardSlot::BankDown:
+        case BoardSlot::Function1:
+        case BoardSlot::Tap:        return Target::action (Action::StompSwitch);
         case BoardSlot::Function2:
-        case BoardSlot::Tap:
         case BoardSlot::ToeSwitch:
         case BoardSlot::ExpressionPedal:
         case BoardSlot::ExpressionPedal2:
@@ -139,27 +141,31 @@ inline Target defaultBoardTarget (BoardSlot slot, BoardMode mode) noexcept
 inline Action defaultBoardHold (BoardSlot slot, BoardMode mode) noexcept
 {
     if (slot == BoardSlot::Tap) return Action::ShowTuner;
-    if (slot == BoardSlot::Function2) return Action::PlayStopAll;
     if (mode == BoardMode::Loop)
     {
+        if (slot == BoardSlot::Function2) return Action::PlayStopAll;
         if (slot == BoardSlot::Function1) return Action::Undo;
         if (slot == BoardSlot::BankUp) return Action::ToggleSwitchMode;
         if (slot >= BoardSlot::A && slot <= BoardSlot::D)
             return (Action) ((int) Action::UndoTrack1 + (int) slot - (int) BoardSlot::A);
         return Action::Count;
     }
+    // PEDALBOARD: HOLD FUNCTION 2 records / overdubs / closes the live track (FUNCTION 1 is the
+    // WHAMMY), HOLD FUNCTION 1 undoes it, HOLD BANK steps the preset, HOLD TAP the tuner
+    if (slot == BoardSlot::Function2) return Action::Cycle;
     if (slot == BoardSlot::Function1) return Action::UndoLive;
     if (slot == BoardSlot::BankUp) return Action::NextPreset;
     if (slot == BoardSlot::BankDown) return Action::PrevPreset;
     return Action::Count;
 }
 
-/** A switch whose hold is something other than taking its own press back (A-D in LOOPER,
-    FUNCTION 1 in PEDALBOARD: undo) or the tuner (TAP) fires its tap on release, and only if
-    the hold did not fire: holding FUNCTION 1 (LOOPER) undoes without adding a track first,
-    holding FUNCTION 2 stops / plays all without switching the mode, holding BANK UP switches
-    A-D without paging, holding a PEDALBOARD BANK switch steps the preset without switching
-    its effect. */
+/** A switch whose hold is something other than taking its own press back (A-D in LOOPER:
+    undo) or the tuner (TAP) fires its tap on release, and only if the hold did not fire:
+    holding FUNCTION 1 (LOOPER) undoes without adding a track first, holding FUNCTION 2 stops /
+    plays all (LOOPER) or records (PEDALBOARD) without switching the mode, holding BANK UP
+    switches A-D without paging. A stompbox (Action::StompSwitch) with any hold always waits
+    for the release (Engine::handleMidi): holding a PEDALBOARD BANK switch steps the preset,
+    FUNCTION 1 undoes and TAP opens the tuner without switching its effect. */
 inline bool tapWaitsForRelease (Action hold) noexcept
 {
     return hold != Action::Count && hold != Action::ShowTuner && hold != Action::UndoLive

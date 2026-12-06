@@ -126,18 +126,18 @@ public:
             expect (rig.state (0, 0) == ClipState::Recording);
             Engine::UiRequest request;
             while (engine.popUiRequest (request)) {}
-            ccAt (rig, 20, 127);   // A in PEDALBOARD: its stompbox (Drive 1) on the live track
+            ccAt (rig, 20, 127);   // A in PEDALBOARD: its stompbox (Auto-Funk) on the live track
             ccAt (rig, 20, 0);
             bool switched = false;
             while (engine.popUiRequest (request))
-                switched = switched || (request.action == Action::StompSwitch && request.effect == (int) FxType::Drive && request.instance == 0);
+                switched = switched || (request.action == Action::StompSwitch && request.effect == (int) FxType::AutoFunk && request.instance == 0);
             expect (switched);
             expect (rig.state (0, 0) == ClipState::Recording);
             ccAt (rig, 22, 127);
-            rig.run (600);   // PEDALBOARD: the hold stops all and the mode stays
+            rig.run (600);   // PEDALBOARD: the hold closes the live track's loop and the mode stays
             ccAt (rig, 22, 0);   // the hold fired: the release does not tap
             expect (engine.fbv().mode() == BoardMode::Pedalboard);
-            expect (! engine.transport().running.load());
+            expect (rig.state (0, 0) == ClipState::Playing);
             ccAt (rig, 22, 127);
             ccAt (rig, 22, 0);
             expect (engine.fbv().mode() == BoardMode::Loop);
@@ -202,7 +202,7 @@ public:
             expectEquals ((int) function2.binding.number, 21);
             const auto generic = restored.findTargetEntry (Target::action (Action::StopAll));
             expect (generic >= 0 && restored.getEntry (generic).valid);
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-4");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-5");
 
             // loopmind-2 settings: switches still on the former built-in FUNCTION / BANK actions
             // move through the one-mode layout to the two-mode one; an edited one is kept
@@ -215,11 +215,11 @@ public:
             const auto entry = [&restored] (BoardSlot slot) { return restored.getEntry (restored.findBoardEntry (slot)); };
             expect (entry (BoardSlot::Function1).target == Target::action (Action::AddTrack));
             expect (entry (BoardSlot::Function1).holdFor (BoardMode::Loop) == Action::Undo);
-            expect (entry (BoardSlot::Function1).targetFor (BoardMode::Pedalboard) == Target::action (Action::Cycle));
+            expect (entry (BoardSlot::Function1).targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
             expect (entry (BoardSlot::Function1).holdFor (BoardMode::Pedalboard) == Action::UndoLive);
             expect (entry (BoardSlot::Function2).target == Target::action (Action::ToggleBoardMode));
             expect (entry (BoardSlot::Function2).holdFor (BoardMode::Loop) == Action::PlayStopAll);
-            expect (entry (BoardSlot::Function2).holdFor (BoardMode::Pedalboard) == Action::PlayStopAll);
+            expect (entry (BoardSlot::Function2).holdFor (BoardMode::Pedalboard) == Action::Cycle);
             expect (entry (BoardSlot::BankUp).target == Target::action (Action::PageSwitchesUp));
             expect (entry (BoardSlot::BankUp).holdFor (BoardMode::Loop) == Action::ToggleSwitchMode);
             expect (entry (BoardSlot::BankUp).targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
@@ -241,7 +241,29 @@ public:
             expect (entry (BoardSlot::BankDown).target == Target::action (Action::PageSwitchesDown));
             expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::Count);
             expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Pedalboard) == Action::PrevPreset);
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-4");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-5");
+
+            // loopmind-4 (LoopMind 1.1.0): learned switches still on the first PEDALBOARD layout's
+            // press and hold (FUNCTION 1 records, HOLD FUNCTION 2 stops all, TAP delay time) take the
+            // Logic layout; an edited PEDALBOARD action and the LOOPER actions stay
+            const auto firstLayout = juce::JSON::parse (R"({"profile":"loopmind-4","entries":[)"
+                R"({"board":"function1","target":"addTrack","fxTarget":"cycle","loopHold":"undo","fxHold":"undoLive","valid":true,"type":1,"channel":1,"number":50,"trigger":"press"},)"
+                R"({"board":"function2","target":"toggleBoardMode","fxTarget":"toggleBoardMode","loopHold":"playStopAll","fxHold":"playStopAll","valid":true,"type":1,"channel":1,"number":51,"trigger":"press"},)"
+                R"({"board":"tap","target":"tapDelay","fxTarget":"tapDelay","loopHold":"showTuner","fxHold":"showTuner","valid":true,"type":1,"channel":1,"number":52,"trigger":"press"},)"
+                R"({"board":"a","target":"cycleTrack1","fxTarget":"stopAll","loopHold":"undoTrack1","fxHold":"","valid":true,"type":1,"channel":1,"number":53,"trigger":"press"}]})");
+            restored.fromVar (firstLayout);
+            expect (entry (BoardSlot::Function1).target == Target::action (Action::AddTrack));
+            expect (entry (BoardSlot::Function1).holdFor (BoardMode::Loop) == Action::Undo);
+            expect (entry (BoardSlot::Function1).targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
+            expect (entry (BoardSlot::Function1).holdFor (BoardMode::Pedalboard) == Action::UndoLive);
+            expect (entry (BoardSlot::Function2).targetFor (BoardMode::Pedalboard) == Target::action (Action::ToggleBoardMode));
+            expect (entry (BoardSlot::Function2).holdFor (BoardMode::Loop) == Action::PlayStopAll);
+            expect (entry (BoardSlot::Function2).holdFor (BoardMode::Pedalboard) == Action::Cycle);
+            expect (entry (BoardSlot::Tap).target == Target::action (Action::TapDelay));
+            expect (entry (BoardSlot::Tap).targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
+            expect (entry (BoardSlot::Tap).holdFor (BoardMode::Pedalboard) == Action::ShowTuner);
+            expect (entry (BoardSlot::A).targetFor (BoardMode::Pedalboard) == Target::action (Action::StopAll));   // edited: kept
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-5");
         }
 
         beginTest ("duplicate ports: names of one device's ports reduce to the device");
@@ -479,7 +501,14 @@ public:
             expectEquals ((int) Action::UndoLive, 54);
             expectEquals ((int) Action::NextPreset, 55);
             expectEquals ((int) Action::PrevPreset, 56);
-            expectEquals (kNumActions, 57);
+            expectEquals ((int) Action::AimPedalWah, 57);
+            expectEquals ((int) Action::AimPedalDelayTime, 60);
+            expectEquals (kNumActions, 61);
+            expectEquals (juce::String (actionId (Action::AimPedalGain)), juce::String ("aimPedalGain"));
+            expect (aimAction (PedalAim::Whammy) == Action::AimPedalWhammy && aimOf (Action::AimPedalDelayTime) == PedalAim::DelayTime);
+            expectEquals (BoardStomps::kPedalBase, 20);
+            expectEquals (BoardStomps::id (BoardStomps::pedalCode (PedalAim::Gain)), juce::String ("pedalGain"));
+            expectEquals (BoardStomps::fromId ("pedalDelayTime"), BoardStomps::pedalCode (PedalAim::DelayTime));
             expectEquals (juce::String (actionId (Action::StompSwitch)), juce::String ("stompSwitch"));
             expectEquals (juce::String (actionId (Action::PrevPreset)), juce::String ("prevPreset"));
             expectEquals (juce::String (actionId (Action::ToggleSwitchMode)), juce::String ("toggleSwitchMode"));
@@ -544,17 +573,24 @@ public:
             expect (defaultBoardTarget (BoardSlot::Function2, BoardMode::Loop) == Target::action (Action::ToggleBoardMode));
             expect (defaultBoardHold (BoardSlot::Function2, BoardMode::Loop) == Action::PlayStopAll);
 
-            // the PEDALBOARD layout: every switch a stompbox; F1 records; BANK holds step presets
+            // the PEDALBOARD (Logic) layout: every switch but FUNCTION 2 a stompbox or pedal target;
+            // HOLD FUNCTION 2 records, HOLD FUNCTION 1 undoes, BANK holds step presets, TAP holds the tuner
+            expectEquals ((int) BoardStomps::kPedalboardSlots.size(), 12);
             for (auto slot : BoardStomps::kPedalboardSlots)
+            {
                 expect (defaultBoardTarget (slot, BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
-            expect (defaultBoardTarget (BoardSlot::Function1, BoardMode::Pedalboard) == Target::action (Action::Cycle));
+                expect (BoardStomps::isStompSlot (BoardMode::Pedalboard, slot));
+            }
+            expect (! BoardStomps::isStompSlot (BoardMode::Pedalboard, BoardSlot::Function2));
+            expect (defaultBoardTarget (BoardSlot::Function1, BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
             expect (defaultBoardHold (BoardSlot::Function1, BoardMode::Pedalboard) == Action::UndoLive);
             expect (defaultBoardTarget (BoardSlot::Function2, BoardMode::Pedalboard) == Target::action (Action::ToggleBoardMode));
-            expect (defaultBoardHold (BoardSlot::Function2, BoardMode::Pedalboard) == Action::PlayStopAll);
+            expect (defaultBoardHold (BoardSlot::Function2, BoardMode::Pedalboard) == Action::Cycle);
             expect (defaultBoardHold (BoardSlot::BankUp, BoardMode::Pedalboard) == Action::NextPreset);
             expect (defaultBoardHold (BoardSlot::BankDown, BoardMode::Pedalboard) == Action::PrevPreset);
             expect (defaultBoardHold (BoardSlot::A, BoardMode::Pedalboard) == Action::Count);
-            expect (defaultBoardTarget (BoardSlot::Tap, BoardMode::Pedalboard) == Target::action (Action::TapDelay));
+            expect (defaultBoardTarget (BoardSlot::Tap, BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
+            expect (defaultBoardHold (BoardSlot::Tap, BoardMode::Pedalboard) == Action::ShowTuner);
             expect (defaultBoardTarget (BoardSlot::ExpressionPedal, BoardMode::Pedalboard) == Target::continuous (Continuous::LivePedal));
             expect (tapWaitsForRelease (Action::PlayStopAll) && ! tapWaitsForRelease (Action::UndoLive));
             expect (tapWaitsForRelease (Action::ToggleSwitchMode) && tapWaitsForRelease (Action::Undo));
@@ -783,7 +819,7 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("FUNCTION 2: tap switches LOOPER / PEDALBOARD on release; hold stops all and plays all, in both modes");
+        beginTest ("FUNCTION 2: tap switches LOOPER / PEDALBOARD on release in both modes; LOOPER hold stops all and plays all");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
@@ -808,13 +844,16 @@ public:
             for (auto mode : { BoardMode::Loop, BoardMode::Pedalboard })
             {
                 expect (engine.fbv().mode() == mode);
-                hold (21);   // HOLD FUNCTION 2: stop all, the mode stays
-                expect (rig.state (0, 0) == ClipState::Stopped && rig.state (1, 0) == ClipState::Stopped);
-                expect (! engine.transport().running.load());
-                expect (engine.fbv().mode() == mode);
-                hold (21);   // and play all
-                expect (rig.state (0, 0) == ClipState::Playing && rig.state (1, 0) == ClipState::Playing);
-                expect (engine.fbv().mode() == mode);
+                if (mode == BoardMode::Loop)   // (PEDALBOARD: the hold records, FbvTwoModes)
+                {
+                    hold (21);   // HOLD FUNCTION 2: stop all, the mode stays
+                    expect (rig.state (0, 0) == ClipState::Stopped && rig.state (1, 0) == ClipState::Stopped);
+                    expect (! engine.transport().running.load());
+                    expect (engine.fbv().mode() == mode);
+                    hold (21);   // and play all
+                    expect (rig.state (0, 0) == ClipState::Playing && rig.state (1, 0) == ClipState::Playing);
+                    expect (engine.fbv().mode() == mode);
+                }
 
                 ccAt (rig, 21, 127);   // TAP FUNCTION 2: the tap waits for the release (it has a hold)
                 expect (engine.fbv().mode() == mode);
@@ -1250,6 +1289,31 @@ class FbvTwoModesTest : public juce::UnitTest
 public:
     FbvTwoModesTest() : juce::UnitTest ("FbvTwoModes", "MIDI") {}
 
+    /** A PEDALBOARD rig: track chains installed, Clean on track 1, the board in PEDALBOARD. */
+    struct Board
+    {
+        Rig rig { 1000, 4 };
+        Engine& engine = *rig.engine;
+        ProjectInfo project;
+        BoardController controller { engine, project, juce::File() };
+
+        Board()
+        {
+            ProjectIO::installTrackChains (engine, project);
+            controller.loadStartupSound();
+            rig.block (1);
+            controller.update();
+            engine.setBoardMode (BoardMode::Pedalboard);
+        }
+
+        FxStackConfig chain() const { return toTrackChain (ProjectIO::liveTrackFx (engine, project, 0, 0)).chain; }
+        bool on (int code) const { return ! chain()[(size_t) code].bypassed; }
+        float value (int code, int parameter) const { return chain()[(size_t) code].values[(size_t) parameter]; }
+        PedalAim aim() const { return engine.fbv().pedalAim(); }
+        void pedal (int cc, int value) { ccAt (rig, cc, value); controller.update(); }
+        void tap (int cc) { press (rig, cc); controller.update(); }
+    };
+
     void runTest() override
     {
         const auto hold = [] (Rig& rig, int cc)
@@ -1259,33 +1323,31 @@ public:
             ccAt (rig, cc, 0);
         };
 
-        beginTest ("PEDALBOARD: every switch toggles its stompbox on the live track; BANK acts on release; A-D choose nothing");
+        beginTest ("PEDALBOARD (Logic layout): each switch's default; stompboxes switch on the live track, TAP on the release");
         {
-            Rig rig (1000, 4);
-            auto& engine = *rig.engine;
-            ProjectInfo project;
-            ProjectIO::installTrackChains (engine, project);
-            BoardController controller (engine, project, juce::File());
-            controller.loadStartupSound();
-            rig.block (1);
-            controller.update();
-            press (rig, 21);   // TAP FUNCTION 2
-            expect (engine.fbv().mode() == BoardMode::Pedalboard);
-
+            Board board;
+            auto& engine = board.engine;
+            auto& rig = board.rig;
+            auto& controller = board.controller;
             const std::pair<BoardSlot, int> defaults[] {
-                { BoardSlot::A, TrackSlot::Drive1 }, { BoardSlot::B, TrackSlot::Drive2 }, { BoardSlot::C, TrackSlot::Phaser },
-                { BoardSlot::D, TrackSlot::Tremolo }, { BoardSlot::Stomp, TrackSlot::Compressor },
-                { BoardSlot::Modulation, TrackSlot::Chorus }, { BoardSlot::Delay, TrackSlot::Delay },
-                { BoardSlot::Reverb, TrackSlot::Reverb }, { BoardSlot::BankUp, TrackSlot::AutoFunk },
-                { BoardSlot::BankDown, TrackSlot::Whammy },
+                { BoardSlot::BankUp, BoardStomps::pedalCode (PedalAim::Gain) },
+                { BoardSlot::Function1, BoardStomps::pedalCode (PedalAim::Whammy) },
+                { BoardSlot::BankDown, BoardStomps::pedalCode (PedalAim::DelayTime) },
+                { BoardSlot::Stomp, TrackSlot::Tremolo }, { BoardSlot::Modulation, TrackSlot::Chorus },
+                { BoardSlot::Delay, TrackSlot::Delay }, { BoardSlot::Reverb, TrackSlot::Reverb },
+                { BoardSlot::A, TrackSlot::AutoFunk }, { BoardSlot::B, TrackSlot::Phaser }, { BoardSlot::C, TrackSlot::Compressor },
+                { BoardSlot::D, TrackSlot::Drive2 }, { BoardSlot::Tap, TrackSlot::Drive1 },
             };
             for (const auto& [slot, code] : defaults)
             {
-                expectEquals (engine.stompAssignment (BoardMode::Pedalboard, slot), code);
+                expectEquals (engine.stompAssignment (BoardMode::Pedalboard, slot), code, slotLabelText (slot));
+                expectEquals (BoardStomps::defaultFor (BoardMode::Pedalboard, slot), code);
+                if (BoardStomps::isPedal (code))
+                    continue;   // the pedal targets: their own tests below
                 const auto cc = (int) FbvLoopMindProfile::ccFor (slot);
                 const auto before = controller.stompState (code);
                 expect (before == 0 || before == 1);
-                const bool waits = slot == BoardSlot::BankUp || slot == BoardSlot::BankDown;   // they hold for presets
+                const bool waits = slot == BoardSlot::Tap;   // TAP holds for the tuner: it switches on the release
                 ccAt (rig, cc, 127);
                 controller.update();
                 expectEquals (controller.stompState (code), waits ? before : 1 - before, BoardStomps::name (code));
@@ -1296,10 +1358,23 @@ public:
                 controller.update();
                 expectEquals (controller.stompState (code), before, BoardStomps::name (code));
             }
-            expect (isTrackChain (project.trackFx[0]), "switched in the chain, nothing inserted");
+            expectEquals (BoardStomps::sticker (TrackSlot::AutoFunk), juce::String ("AUTO FUNK"));
+            expectEquals (BoardStomps::sticker (TrackSlot::Tremolo), juce::String ("TREM"));
+            expectEquals (BoardStomps::sticker (TrackSlot::Compressor), juce::String ("COMP"));
+            expectEquals (BoardStomps::sticker (BoardStomps::pedalCode (PedalAim::DelayTime)), juce::String ("DLY TIME"));
+            expect (isTrackChain (board.project.trackFx[0]), "switched in the chain, nothing inserted");
             expectEquals (engine.transport().selectedTrack.load(), 0);
             expect (rig.state (0, 0) == ClipState::Empty && rig.state (1, 0) == ClipState::Empty);
             expectEquals (engine.transport().boardBank.load(), 0);
+
+            // HOLD TAP: the tuner, Drive 1 untouched
+            const auto drive = controller.stompState (TrackSlot::Drive1);
+            hold (rig, 32);
+            controller.update();
+            expect (engine.fbv().tunerActive());
+            expectEquals (controller.stompState (TrackSlot::Drive1), drive);
+            press (rig, 32);   // TAP closes the tuner
+            expect (! engine.fbv().tunerActive());
 
             // a switch assigned the wah latches it (no toe switch); one assigned nothing does nothing
             engine.setStompAssignment (BoardMode::Pedalboard, BoardSlot::A, TrackSlot::Wah);
@@ -1311,10 +1386,10 @@ public:
             controller.update();
             expect (! engine.transport().wahLatched.load());
             engine.setStompAssignment (BoardMode::Pedalboard, BoardSlot::A, BoardStomps::kNone);
-            const auto stack = project.trackFx[0];
+            const auto stack = board.project.trackFx[0];
             press (rig, 28);
             controller.update();
-            expect (project.trackFx[0] == stack);
+            expect (board.project.trackFx[0] == stack);
 
             // Plugin 1 with no plugin on the live track: nothing flips, the status says why
             juce::StringArray messages;
@@ -1326,43 +1401,188 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("PEDALBOARD FUNCTION 1: tap records / closes / overdubs the live track's slot; hold undoes, then clears");
+        beginTest ("PEDALBOARD record: HOLD FUNCTION 2 records / closes / overdubs the live track at exactly 600 ms; "
+                   "the loop is press to press; HOLD FUNCTION 1 undoes; tap FUNCTION 2 is still LOOPER");
         {
             Rig rig (1000, 4);
+            auto& engine = *rig.engine;
             rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
-            rig.engine->setBoardMode (BoardMode::Pedalboard);
+            engine.setBoardMode (BoardMode::Pedalboard);
             rig.post (Command::Type::Select, 1, 0);   // track 2 is live
             rig.block (1);
-            press (rig, 20);
-            expect (rig.state (1, 0) == ClipState::Recording);
-            rig.run (400);
-            press (rig, 20);
+
+            ccAt (rig, 21, 127);   // HOLD FUNCTION 2
+            const auto firstPress = rig.clock - 1;
+            rig.run (598);
+            expect (rig.state (1, 0) == ClipState::Empty);   // a tap must stay possible: nothing yet
+            rig.run (2);
+            expect (rig.state (1, 0) == ClipState::Recording);   // the hold, 600 ms after the press
+            ccAt (rig, 21, 0);
+            expect (engine.fbv().mode() == BoardMode::Pedalboard);   // the hold fired: no mode switch
+            rig.run (700);
+            ccAt (rig, 21, 127);   // HOLD FUNCTION 2 again: close the loop
+            const auto secondPress = rig.clock - 1;
+            rig.run (650);
+            ccAt (rig, 21, 0);
             expect (rig.state (1, 0) == ClipState::Playing);
-            rig.run (50);
-            const auto firstLayer = rig.copyClip (1, 0);
-            press (rig, 20);
+            // both ends are 600 ms late by the same amount: the loop is exactly press to press
+            expectEquals (rig.length (1, 0), secondPress - firstPress);
+            expect (rig.state (0, 0) == ClipState::Empty);   // the live track only
+
+            hold (rig, 21);   // overdub a layer...
             expect (rig.state (1, 0) == ClipState::Overdubbing);
-            rig.run (500);
-            press (rig, 20);
+            rig.run (300);
+            hold (rig, 21);   // ...and close it
             expect (rig.state (1, 0) == ClipState::Playing);
             expectEquals (rig.slot (1, 0).layerCount.load(), 2);
 
-            ccAt (rig, 20, 127);   // the press starts a third layer at once...
-            expect (rig.state (1, 0) == ClipState::Overdubbing);
-            rig.run (650);         // ...and the hold takes it back and undoes layer two
-            expect (rig.state (1, 0) == ClipState::Playing);
+            Engine::UiRequest request;
+            while (engine.popUiRequest (request)) {}
+            hold (rig, 20);   // HOLD FUNCTION 1: undo the layer; its WHAMMY waits for a release the hold took
+            rig.run (10);
             expectEquals (rig.slot (1, 0).layerCount.load(), 1);
-            ccAt (rig, 20, 0);
-            rig.run (100);
-            expect (rig.copyClip (1, 0) == firstLayer);
-            hold (rig, 20);        // one layer left: the hold clears the track
+            expect (engine.fbv().pedalAim() == PedalAim::Wah);
+            bool aimed = false;
+            while (engine.popUiRequest (request))
+                aimed = aimed || request.effect == Engine::kPedalAimEffect;
+            expect (! aimed);
+            hold (rig, 20);   // one layer left: the hold clears the track
             expect (rig.state (1, 0) == ClipState::Empty);
-            expect (rig.state (0, 0) == ClipState::Empty);
-            expect (rig.engine->fbv().mode() == BoardMode::Pedalboard);
+
+            press (rig, 21);   // TAP FUNCTION 2: back to LOOPER, as in LOOPER it goes to PEDALBOARD
+            expect (engine.fbv().mode() == BoardMode::Loop);
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("PEDALBOARD: HOLD BANK UP / DOWN steps the live track's preset and wraps; no stomp flips");
+        beginTest ("pedal target GAIN (BANK UP): the WAH position sets Drive 1's drive 0-36 dB; VOL stays volume; again: back to the wah");
+        {
+            Board board;
+            auto& engine = board.engine;
+            auto& controller = board.controller;
+            board.pedal (34, 64);   // WAH position: the wah plays
+            expect (board.on (TrackSlot::Wah));
+            const auto drive1 = board.on (TrackSlot::Drive1);
+            board.tap (22);   // BANK UP
+            expect (board.aim() == PedalAim::Gain);
+            expect (! board.on (TrackSlot::Wah), "the wah is out while the pedal is aimed elsewhere");
+            expect (board.on (TrackSlot::Drive1) == drive1);   // GAIN only aims: TAP switches Drive 1
+            expectEquals (controller.stompState (BoardStomps::pedalCode (PedalAim::Gain)), 1);
+            const auto wah = board.value (TrackSlot::Wah, 0);
+            board.pedal (34, 127);
+            expectWithinAbsoluteError (board.value (TrackSlot::Drive1, DriveParam::Drive), 36.0f, 0.01f);
+            board.pedal (34, 0);
+            expectWithinAbsoluteError (board.value (TrackSlot::Drive1, DriveParam::Drive), 0.0f, 0.01f);
+            board.pedal (34, 127);
+            expectEquals (board.value (TrackSlot::Wah, 0), wah);
+            expectEquals (controller.pedalReadout().target, juce::String ("GAIN"));
+            expectEquals (controller.pedalReadout().value, juce::String ("36.0 dB"));
+
+            board.pedal (35, 0);   // VOL position: the input volume, the drive stays
+            board.rig.run (300);
+            expectWithinAbsoluteError (engine.getInputPedalGain(), 0.0f, 1.0e-6f);
+            expectWithinAbsoluteError (board.value (TrackSlot::Drive1, DriveParam::Drive), 36.0f, 0.01f);
+            expectEquals (controller.pedalReadout().target, juce::String ("VOL"));
+            board.pedal (35, 127);
+            board.pedal (34, 127);   // back in WAH: still GAIN, the wah stays out
+            expect (! board.on (TrackSlot::Wah));
+
+            board.tap (22);   // BANK UP again: released, the pedal is the wah again
+            expect (board.aim() == PedalAim::Wah);
+            expect (board.on (TrackSlot::Wah));
+            board.pedal (34, 100);
+            expectWithinAbsoluteError (board.value (TrackSlot::Wah, 0), 100.0f / 127.0f, 0.01f);
+            expectWithinAbsoluteError (board.value (TrackSlot::Drive1, DriveParam::Drive), 36.0f, 0.01f);
+            expectEquals (controller.pedalReadout().target, juce::String ("WAH"));
+
+            // the screen aims the pedal as the switch does
+            controller.toggleStomp (BoardStomps::pedalCode (PedalAim::Gain));
+            board.rig.block (1);
+            controller.update();
+            expect (board.aim() == PedalAim::Gain);
+            expectEquals (board.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("pedal target DLY TIME (BANK DOWN): the WAH position sets the delay time 100-800 ms; GAIN and DLY TIME take over from each other");
+        {
+            Board board;
+            auto& controller = board.controller;
+            board.pedal (34, 64);
+            const auto delayOn = board.on (TrackSlot::Delay);
+            board.tap (23);   // BANK DOWN
+            expect (board.aim() == PedalAim::DelayTime);
+            board.pedal (34, 0);
+            expectWithinAbsoluteError (board.value (TrackSlot::Delay, DelayParam::Time), 100.0f, 0.01f);
+            board.pedal (34, 127);
+            expectWithinAbsoluteError (board.value (TrackSlot::Delay, DelayParam::Time), 800.0f, 0.01f);
+            board.pedal (34, 64);
+            expectWithinAbsoluteError (board.value (TrackSlot::Delay, DelayParam::Time), 100.0f + 700.0f * 64.0f / 127.0f, 0.01f);
+            expect (board.on (TrackSlot::Delay) == delayOn);   // the delay is not switched
+            expectEquals (controller.pedalReadout().target, juce::String ("DLY TIME"));
+            expectEquals (controller.pedalReadout().value, juce::String ("453 ms"));
+
+            board.tap (22);   // GAIN: aimed from DLY TIME (not a release)
+            expect (board.aim() == PedalAim::Gain);
+            board.pedal (34, 127);
+            expectWithinAbsoluteError (board.value (TrackSlot::Delay, DelayParam::Time), 100.0f + 700.0f * 64.0f / 127.0f, 0.01f);
+            board.tap (23);
+            expect (board.aim() == PedalAim::DelayTime);
+            board.tap (23);   // released
+            expect (board.aim() == PedalAim::Wah);
+            expect (board.on (TrackSlot::Wah));
+            expectEquals (board.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("pedal target WHAMMY (FUNCTION 1): on and swept by the pedal, the wah off; WAH turns it off; again: back to the wah");
+        {
+            Board board;
+            auto& engine = board.engine;
+            auto& controller = board.controller;
+            board.pedal (34, 64);
+            expect (board.on (TrackSlot::Wah) && ! board.on (TrackSlot::Whammy));
+            board.tap (20);   // FUNCTION 1 (it holds for undo: on the release)
+            expect (board.aim() == PedalAim::Whammy);
+            expect (board.on (TrackSlot::Whammy));
+            expect (! board.on (TrackSlot::Wah));
+            expectEquals (controller.stompState (BoardStomps::pedalCode (PedalAim::Whammy)), 1);
+            const auto wah = board.value (TrackSlot::Wah, 0);
+            board.pedal (34, 127);
+            expectWithinAbsoluteError (board.value (TrackSlot::Whammy, WhammyParam::Pedal), 1.0f, 0.01f);
+            expectEquals (board.value (TrackSlot::Wah, 0), wah);
+            expectEquals (controller.pedalReadout().target, juce::String ("WHAMMY"));
+
+            // a switch aimed at the WAH: the Whammy off, the wah back
+            engine.setStompAssignment (BoardMode::Pedalboard, BoardSlot::A, BoardStomps::pedalCode (PedalAim::Wah));
+            board.tap (28);
+            expect (board.aim() == PedalAim::Wah);
+            expect (! board.on (TrackSlot::Whammy));
+            expect (board.on (TrackSlot::Wah));
+            board.pedal (34, 20);
+            expectWithinAbsoluteError (board.value (TrackSlot::Wah, 0), 20.0f / 127.0f, 0.01f);
+
+            board.tap (20);   // WHAMMY on again: the wah off
+            expect (board.on (TrackSlot::Whammy) && ! board.on (TrackSlot::Wah));
+            board.tap (20);   // WHAMMY again: released, the Whammy off and the pedal is the wah
+            expect (board.aim() == PedalAim::Wah);
+            expect (! board.on (TrackSlot::Whammy));
+            expect (board.on (TrackSlot::Wah));
+            expectEquals (controller.stompState (BoardStomps::pedalCode (PedalAim::Whammy)), 0);
+
+            // GAIN while the Whammy is on: the Whammy stays where it is, the pedal sets the gain
+            board.tap (20);
+            board.pedal (34, 40);
+            const auto bend = board.value (TrackSlot::Whammy, WhammyParam::Pedal);
+            board.tap (22);
+            expect (board.aim() == PedalAim::Gain && board.on (TrackSlot::Whammy));
+            board.pedal (34, 127);
+            expectWithinAbsoluteError (board.value (TrackSlot::Drive1, DriveParam::Drive), 36.0f, 0.01f);
+            expectEquals (board.value (TrackSlot::Whammy, WhammyParam::Pedal), bend);
+            board.tap (28);   // WAH: the Whammy off
+            expect (! board.on (TrackSlot::Whammy) && board.on (TrackSlot::Wah));
+            expect (isTrackChain (board.project.trackFx[0]));
+            expectEquals (board.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("PEDALBOARD: HOLD BANK UP / DOWN steps the live track's preset and wraps; no stomp flips, the pedal stays aimed");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
@@ -1382,6 +1602,7 @@ public:
             expectEquals (controller.presetPosition (0, 0), 1);
             expect (project.trackFx[0] == factory[1].stack);
             expectEquals (controller.stompState (TrackSlot::AutoFunk), factory[1].stack[TrackSlot::AutoFunk].bypassed ? 0 : 1);
+            expect (engine.fbv().pedalAim() == PedalAim::Wah);   // the hold did not aim GAIN
 
             hold (rig, 23);
             hold (rig, 23);   // below the first: the last
@@ -1391,6 +1612,7 @@ public:
             hold (rig, 22);   // and up past the last: the first again
             controller.update();
             expectEquals (controller.presetPosition (0, 0), 0);
+            expect (engine.fbv().pedalAim() == PedalAim::Wah);
             expect (engine.fbv().mode() == BoardMode::Pedalboard);
             expectEquals (rig.callbackAllocations, 0LL);
         }
@@ -1422,7 +1644,7 @@ public:
             controller.update();
             expectEquals (controller.stompState (TrackSlot::Phaser), 1 - phaser);
             expectEquals (controller.stompState (TrackSlot::Drive1), drive);
-            expectEquals (engine.stompAssignment (BoardMode::Pedalboard, BoardSlot::Stomp), (int) TrackSlot::Compressor);   // per mode
+            expectEquals (engine.stompAssignment (BoardMode::Pedalboard, BoardSlot::Stomp), (int) TrackSlot::Tremolo);   // per mode
             expect (rig.state (0, 0) == ClipState::Empty);
             expectEquals (rig.callbackAllocations, 0LL);
         }
@@ -1433,6 +1655,7 @@ public:
             table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Stomp] = TrackSlot::Phaser;
             table[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::A] = BoardStomps::kPluginBase + 2;
             table[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::BankDown] = BoardStomps::kNone;
+            table[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::Tap] = BoardStomps::pedalCode (PedalAim::Wah);
             expect (BoardStomps::fromVar (BoardStomps::toVar (table)) == table);
             expect (BoardStomps::fromVar ({}) == BoardStomps::defaults());
 
@@ -1456,7 +1679,46 @@ public:
             expectEquals (rig.engine->stompAssignment (BoardMode::Pedalboard, BoardSlot::A), BoardStomps::kPluginBase + 2);
             expectEquals (BoardStomps::name (BoardStomps::kPluginBase + 2), juce::String ("Plugin 3"));
         }
+
+        beginTest ("1.1.0 settings: PEDALBOARD switches still on the 1.1.0 defaults take the Logic layout, edited ones stay");
+        {
+            // LoopMind 1.1.0 saved every switch, with no "layout"
+            const auto saved = juce::JSON::parse (R"({"looper":{"stomp":"phaser","modulation":"drive2","delay":"delay","reverb":"reverb"},)"
+                R"("pedalboard":{"a":"drive1","b":"reverb","c":"phaser","d":"tremolo","stomp":"compressor","modulation":"none",)"
+                R"("delay":"delay","reverb":"plugin1","bankUp":"autoFunk","bankDown":"whammy"}})");
+            const auto table = BoardStomps::fromVar (saved);
+            const auto pedalboard = [&table] (BoardSlot slot) { return table[(size_t) BoardMode::Pedalboard][(size_t) slot]; };
+            const auto logic = [] (BoardSlot slot) { return BoardStomps::defaultFor (BoardMode::Pedalboard, slot); };
+            for (const auto slot : { BoardSlot::A, BoardSlot::C, BoardSlot::D, BoardSlot::Stomp, BoardSlot::Delay,
+                                     BoardSlot::BankUp, BoardSlot::BankDown, BoardSlot::Function1, BoardSlot::Tap })
+                expectEquals (pedalboard (slot), logic (slot), slotLabelText (slot));   // 1.1.0 default (or not saved): the new one
+            expectEquals (pedalboard (BoardSlot::A), (int) TrackSlot::AutoFunk);
+            expectEquals (pedalboard (BoardSlot::BankUp), BoardStomps::pedalCode (PedalAim::Gain));
+            expectEquals (pedalboard (BoardSlot::B), (int) TrackSlot::Reverb);            // edited: kept
+            expectEquals (pedalboard (BoardSlot::Modulation), BoardStomps::kNone);        // edited: kept
+            expectEquals (pedalboard (BoardSlot::Reverb), BoardStomps::kPluginBase);      // edited: kept
+            expectEquals (table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Stomp], (int) TrackSlot::Phaser);   // LOOPER untouched
+
+            // saved again, it is the new layout: a switch set to a 1.1.0 default now stays
+            auto edited = table;
+            edited[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::A] = TrackSlot::Drive1;
+            const auto again = BoardStomps::toVar (edited);
+            expectEquals (again.getProperty ("layout", {}).toString(), juce::String ("logic"));
+            expect (BoardStomps::fromVar (again) == edited);
+
+            // through the settings file
+            const auto file = juce::File::createTempFile (".json");
+            auto* root = new juce::DynamicObject();
+            root->setProperty ("boardStomps", saved);
+            expect (file.replaceWithText (juce::JSON::toString (juce::var (root))));
+            AppSettings restored;
+            expect (restored.load (file));
+            file.deleteFile();
+            expect (restored.boardStomps == table);
+        }
     }
+
+    static juce::String slotLabelText (BoardSlot slot) { return boardSlotInfo (slot).id; }
 };
 
 BoardKeysTest boardKeysTest;
