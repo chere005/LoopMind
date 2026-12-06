@@ -307,6 +307,7 @@ if(LOOPMIND_BUILD_TESTS)
         InstrumentSounds
         InstrumentVoices
         KeyboardRouting
+        OxygenMkvMap
         InstrumentTrack
         MidiDeviceGroups
         InstrumentCpu

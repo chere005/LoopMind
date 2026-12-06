@@ -9,7 +9,7 @@
 
 namespace lm
 {
-constexpr int kMaxKeyControls = 24;   // faders + knobs + encoders + buttons of one controller
+constexpr int kMaxKeyControls = 32;  // faders + knobs + encoders + buttons of one controller
 constexpr int kMaxPads = 16;          // two hardware pad banks of 8
 constexpr int kPadNoteBase = 36;      // pad k reaches the pads instrument as note 36 + k
 
@@ -33,9 +33,16 @@ enum class KeyTarget : uint8_t
 struct KeyBinding
 {
     enum Type : uint8_t { None, CC, Note };
+    enum Port : uint8_t { MainPort, DawPort };
+    static constexpr uint8_t kAnyValue = 0xff;
     uint8_t type = None;
     uint8_t channel = 0;   // 0 = any, 1..16
     uint8_t number = 0;
+    /** A button told apart by its CC value too (the Oxygen MKV fader buttons share CC 15 /
+        24 and differ only in the value); kAnyValue for everything else. */
+    uint8_t value = kAnyValue;
+    /** Which port of the device: the main port, or the layout's DAW (transport) port. */
+    uint8_t port = MainPort;
     bool operator== (const KeyBinding&) const = default;
 };
 
@@ -57,6 +64,7 @@ struct KeyLayoutControl
     const char* name = "";   // "F1", "K3", "Play", "Main"...
     KeyControlKind kind = KeyControlKind::Knob;
     KeyControlConfig defaults;
+    bool underFaders = false;   // a button drawn in the row under the faders
 };
 
 /** One controller model: its controls in drawing order (faders, knobs, encoders, buttons),
@@ -74,6 +82,18 @@ struct KeyboardLayout
     std::array<KeyLayoutControl, kMaxKeyControls> controls {};
     int padChannel = 10, numPads = 8, padsPerBank = 8;
     std::array<int, kMaxPads> padNotes {};
+    /** The pads send the same channel and notes as the keys (Oxygen MKV: channel 1, notes
+        36-51), so a pad cannot be told from a key. The pads then start as keys (nothing is
+        taken from the keyboard) until the player turns pad mode on in the Keys view. */
+    bool padsShareKeys = false;
+    bool padsTopRowFirst = false;   // pads 1-4 are the top row (else the bottom row)
+    /** OS port number (2 = Windows "MIDIIN2 (...)") of the device's DAW port: its messages
+        only drive controls bound to KeyBinding::DawPort and never reach an instrument, and
+        the device's other extra ports are ignored. 0 = every port is the main port. */
+    int dawPort = 0;
+    /** Bumped when the default map changes: a saved map of an older version keeps its
+        targets but takes the new default MIDI bindings and pads. */
+    int mapVersion = 1;
     const char* notes = "";   // shown in the Keys view (what is a guess, what to set on the hardware)
 
     int find (const char* controlName) const noexcept;
@@ -87,5 +107,8 @@ namespace KeyboardLayouts
     int indexOf (const juce::String& id) noexcept;
     /** The layout for a MIDI device name ("Oxygen 49", "Minilab37 MIDI"...); Generic if none. */
     int forDeviceName (const juce::String& name) noexcept;
+    /** OS port number of a MIDI port name: "MIDIIN2 (Oxygen 49 MKV)" -> 2, "X Port 3" or
+        "X MIDI 3" -> 3, anything else (a device's main port) -> 1. */
+    int portNumber (const juce::String& portName) noexcept;
 }
 } // namespace lm

@@ -407,13 +407,17 @@ track the keys play; switch the pad sounds from the keyboard or the Keys view.
 
 **Keys** (the footer button, or K) shows the connected keyboard drawn as it looks, with what
 every fader, knob, encoder, button and pad does and their live values. Click any control to
-assign it or **Learn** it. Layouts: **Oxygen 49** (faders 1-8 track volumes, fader 9 master,
-knobs 1-5 the instrument's knobs, transport buttons, Loop = next pad sounds), **MiniLab 37**
+assign it or **Learn** it. Layouts: **Oxygen 49** (MKV in Preset mode: faders 1-8 track
+volumes, fader 9 master, knobs 1-5 the instrument's knobs, fader buttons 1-8 record / play
+track 1-8, button 9 play / stop all, transport Stop / Play / Record, Loop = next pad sounds;
+its pads send the keys' own channel 1 notes, so they play as keys until **Pad mode** is
+turned on in the Keys view's pads menu, which makes notes 36-51 play the pads), **MiniLab 37**
 (knobs 1-5 the instrument, faders 1-4 track volumes, main encoder selects the track,
 Shift + main encoder the pad sounds, click records / plays the slot, pads A and B) and
 **Generic**. The layout is chosen from the MIDI device name (pick another in the Keys view);
-each keyboard keeps its own learned map. Both can be connected at once. The factory MIDI
-numbers in these layouts are best guesses: learn any control that does not respond.
+each keyboard keeps its own learned map. Both can be connected at once. The Oxygen 49 MKV map
+is measured; the MiniLab's factory MIDI numbers are best guesses: learn any control that
+does not respond.
 
 The FBV never plays notes and keyboards never trigger the board's switches. The ports of one
 device are one entry in **Audio / Settings** (the FBV's four ports show as one

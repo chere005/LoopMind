@@ -166,12 +166,26 @@ void KeysDiagram::layout()
         faders = rel (body, 0.62f, 0.05f, 0.36f, 0.50f);
     }
 
+    // buttons under the faders (the Oxygen MKV's fader buttons) take a row of their own
+    int faderButtons = 0, faderButtonsSeen = 0;
+    for (int c = 0; c < l.numControls; ++c)
+        faderButtons += l.controls[(size_t) c].underFaders ? 1 : 0;
+    juce::Rectangle<float> faderButtonRow;
+    if (faderButtons > 0)
+        faderButtonRow = faders.removeFromBottom (faders.getHeight() * 0.22f);
+
     int counts[4] {}, seen[4] {};
     for (int c = 0; c < l.numControls; ++c)
-        ++counts[(int) l.controls[(size_t) c].kind];
+        if (! l.controls[(size_t) c].underFaders)
+            ++counts[(int) l.controls[(size_t) c].kind];
     controlRects = {};
     for (int c = 0; c < l.numControls; ++c)
     {
+        if (l.controls[(size_t) c].underFaders)
+        {
+            controlRects[(size_t) c] = cell (faderButtonRow, faderButtonsSeen++, faderButtons, 1).reduced (2.0f, 0.0f);
+            continue;
+        }
         const auto kind = (int) l.controls[(size_t) c].kind;
         const auto i = seen[kind]++;
         switch (l.controls[(size_t) c].kind)
@@ -193,8 +207,10 @@ void KeysDiagram::layout()
         else
         {
             const auto cols = (shownPads + 1) / 2;
-            const auto col = p % cols, row = p / cols;   // pads 1-4 bottom row, 5-8 top (as on the hardware)
-            padRects[(size_t) p] = rel (padGrid, (float) col / (float) cols, row == 0 ? 0.5f : 0.0f, 1.0f / (float) cols, 0.48f).reduced (4.0f);
+            // pads 1-4 on the bottom row and 5-8 on top, or the other way round, as on the hardware
+            const auto col = p % cols, row = p / cols;
+            const bool top = l.padsTopRowFirst ? row == 0 : row != 0;
+            padRects[(size_t) p] = rel (padGrid, (float) col / (float) cols, top ? 0.0f : 0.5f, 1.0f / (float) cols, 0.48f).reduced (4.0f);
         }
     }
     stripArea = rel (body, 0.025f, 0.64f, 0.06f, 0.33f);
@@ -385,7 +401,9 @@ void KeysDiagram::paint (juce::Graphics& g)
     juce::String padTitle = padsInstrument != nullptr ? "PADS: " + juce::String (padsInstrument->preset().name).toUpperCase()
                                                            + "  (" + trackLabel (project, padsTrack) + ")"
                                                      : juce::String ("PADS: no pads track (they play the keys' instrument)");
-    if (banks > 1)
+    if (! hub.arePadsActive (profile))
+        padTitle = "PADS: play as keys (click: pad mode)";
+    else if (banks > 1)
         padTitle << "   bank " << bankLetter;
     g.setColour (Palette::text);
     g.setFont (font (15.0f, true));
@@ -530,6 +548,15 @@ void KeysDiagram::showPadsMenu()
     const auto& l = engine.keyboardHub().layoutOf (profile);
     juce::PopupMenu menu;
     menu.addSectionHeader ("Pads");
+    // pads that send the keys' own channel and notes (Oxygen MKV: channel 1, 36-51) cannot be
+    // told from keys: pad mode makes those notes play the pads, from the pads or the keys
+    menu.addItem (4, l.padsShareKeys ? "Pad mode: the pads play the pads track (keys "
+                                           + noteName (*std::min_element (l.padNotes.begin(), l.padNotes.begin() + std::max (1, l.numPads)))
+                                           + "-" + noteName (*std::max_element (l.padNotes.begin(), l.padNotes.begin() + std::max (1, l.numPads)))
+                                           + " too)"
+                                     : juce::String ("Pad mode: the pads play the pads track"),
+                  true, engine.keyboardHub().arePadsActive (profile));
+    menu.addSeparator();
     menu.addItem (1, "Learn 8 pads: hit pads 1-8 in order");
     menu.addItem (2, "Learn 16 pads (both pad banks of the hardware)");
     menu.addItem (3, "Reset to the " + juce::String (l.name) + " pads (channel " + juce::String (l.padChannel) + ")");
@@ -549,6 +576,7 @@ void KeysDiagram::showPadsMenu()
         auto& h = safe->engine.keyboardHub();
         if (result == 1) h.beginPadLearn (8, p);
         if (result == 2) h.beginPadLearn (16, p);
+        if (result == 4) h.setPadsActive (! h.arePadsActive (p), p);
         if (result == 3)
         {
             const auto& layout = h.layoutOf (p);

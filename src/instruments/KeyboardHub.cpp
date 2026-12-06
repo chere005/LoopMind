@@ -16,7 +16,8 @@ namespace
 uint64_t pack (const KeyControlConfig& k) noexcept
 {
     return (uint64_t) (uint8_t) k.target | ((uint64_t) (uint8_t) k.param << 8) | ((uint64_t) k.binding.type << 16)
-           | ((uint64_t) k.binding.channel << 24) | ((uint64_t) k.binding.number << 32);
+           | ((uint64_t) k.binding.channel << 24) | ((uint64_t) k.binding.number << 32)
+           | ((uint64_t) k.binding.value << 40) | ((uint64_t) k.binding.port << 48);
 }
 KeyControlConfig unpack (uint64_t v) noexcept
 {
@@ -26,6 +27,8 @@ KeyControlConfig unpack (uint64_t v) noexcept
     k.binding.type = (uint8_t) ((v >> 16) & 0xff);
     k.binding.channel = (uint8_t) ((v >> 24) & 0xff);
     k.binding.number = (uint8_t) ((v >> 32) & 0x7f);
+    k.binding.value = (uint8_t) ((v >> 40) & 0xff);
+    k.binding.port = (uint8_t) ((v >> 48) & 0xff);
     return k;
 }
 
@@ -97,6 +100,7 @@ void KeyboardHub::applyLayout (Profile& p, int layout) noexcept
     }
     p.padChannel.store (std::clamp (l.padChannel, 0, 16));
     p.padCount.store (count);
+    p.padsActive.store (! l.padsShareKeys);
 }
 
 int KeyboardHub::attachDevice (uint32_t device, int layout)
@@ -153,16 +157,21 @@ void KeyboardHub::setLayout (int profile, int layout) noexcept
     }
 }
 
-void KeyboardHub::push (uint32_t device, const uint8_t* data, int size) noexcept
+void KeyboardHub::push (uint32_t device, const uint8_t* data, int size, int port) noexcept
 {
+    // channel voice messages only: realtime clock / start / continue / stop / system reset
+    // (the Oxygen MKV sends them on Play / Stop), sysex and the rest never get queued
     if (data == nullptr || size <= 0 || size > 3 || (data[0] & 0x80) == 0 || data[0] >= 0xf0)
-        return;   // channel voice messages only
+        return;
+    const auto now = juce::Time::getMillisecondCounter();
     const std::scoped_lock lock (producerLock);
     const auto scope = fifo.write (1);
     if (scope.blockSize1 > 0)
     {
         auto& item = items[(size_t) scope.startIndex1];
         item.device = device;
+        item.timeMs = now;
+        item.port = (uint8_t) std::clamp (port, 1, 255);
         item.size = (uint8_t) size;
         std::copy (data, data + size, item.data);
     }
@@ -183,7 +192,7 @@ void KeyboardHub::process (KeyboardHost& host) noexcept
         if (scope.blockSize1 <= 0)
             break;
         const auto item = items[(size_t) scope.startIndex1];
-        handle (host, item.device, item.data, item.size);
+        handle (host, item.device, item.data, item.size, item.port, item.timeMs);
     }
 }
 
@@ -272,10 +281,10 @@ void KeyboardHub::updateFocus (const KeyboardHost& host) noexcept
     }
 }
 
-void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* data, int size) noexcept
+void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* data, int size, int port, uint32_t timeMs) noexcept
 {
-    if (data == nullptr || size < 1)
-        return;
+    if (data == nullptr || size < 1 || (data[0] & 0x80) == 0 || data[0] >= 0xf0)
+        return;   // system / realtime messages (clock, start / stop, reset) do nothing here
     const auto status = data[0] & 0xf0;
     const auto channel = (data[0] & 0x0f) + 1;
     const auto d1 = size > 1 ? (int) (data[1] & 0x7f) : 0;
@@ -283,11 +292,25 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
     const bool noteOn = status == 0x90 && size >= 3 && d2 > 0;
     const bool noteOff = (status == 0x80 && size >= 2) || (status == 0x90 && size >= 3 && d2 == 0);
     auto* profile = profileFor (device);
+    if (profile == nullptr && port > 1)
+        return;   // no profile, so no layout to say what an extra port (a DAW port) is: never play it
 
     if (profile != nullptr)
     {
         auto& pr = *profile;
-        const auto numControls = KeyboardLayouts::get (pr.layout.load (std::memory_order_relaxed)).numControls;
+        const auto& layout = KeyboardLayouts::get (pr.layout.load (std::memory_order_relaxed));
+        const auto numControls = layout.numControls;
+
+        // 0. ports: on a layout with a DAW port, that port only drives its own controls
+        //    (Mackie transport notes: never an instrument, never the board) and any other
+        //    extra port (an editor port) is ignored
+        uint8_t portClass = KeyBinding::MainPort;
+        if (layout.dawPort > 1 && port > 1)
+        {
+            if (port != layout.dawPort)
+                return;
+            portClass = KeyBinding::DawPort;
+        }
 
         // 1. learning a control: the next CC (or struck key / pad) becomes its binding
         if (const auto lc = pr.learnControl.load (std::memory_order_relaxed); lc >= 0 && lc < numControls)
@@ -298,6 +321,15 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
                 b.type = status == 0xb0 ? KeyBinding::CC : KeyBinding::Note;
                 b.channel = 0;
                 b.number = (uint8_t) d1;
+                b.port = portClass;
+                // a (CC, value) button learns the value too, and swallows its doubled message
+                const bool valueButton = layout.controls[(size_t) lc].defaults.binding.value != KeyBinding::kAnyValue;
+                if (valueButton && b.type == KeyBinding::CC)
+                {
+                    b.value = (uint8_t) d2;
+                    pr.awaitingRelease[(size_t) lc] = true;
+                    pr.pressMs[(size_t) lc] = timeMs;
+                }
                 for (int c = 0; c < kMaxKeyControls; ++c)
                 {
                     auto k = unpack (pr.controls[(size_t) c].load());
@@ -319,6 +351,13 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
                 return;
         }
 
+        if (portClass == KeyBinding::DawPort)
+        {
+            if ((status == 0xb0 && size >= 3) || noteOn || noteOff)
+                applyControls (host, pr, status, channel, d1, noteOff ? 0 : d2, portClass, timeMs);
+            return;
+        }
+
         // 2. learning the pads: the next N distinct struck notes, in order
         if (const auto wanted = pr.padLearnWanted.load (std::memory_order_relaxed); wanted > 0)
         {
@@ -337,6 +376,7 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
                 {
                     pr.padLearnWanted.store (0);
                     setPads (pr.learnChannel, pr.learnNotes.data(), got, (int) (&pr - profiles.data()));
+                    pr.padsActive.store (true);   // learned pads are meant to play the pads
                 }
                 return;
             }
@@ -344,8 +384,8 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
                 return;
         }
 
-        // 3. pads
-        if ((noteOn || noteOff) && size >= 2)
+        // 3. pads (unless pad mode is off: then they are keys)
+        if ((noteOn || noteOff) && size >= 2 && pr.padsActive.load (std::memory_order_relaxed))
         {
             const auto padChannel = pr.padChannel.load (std::memory_order_relaxed);
             const auto pad = (padChannel == 0 || padChannel == channel) ? (int) pr.padOfNote[(size_t) d1].load (std::memory_order_relaxed) : -1;
@@ -403,7 +443,7 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
 
         // 5. faders / knobs / encoders / buttons
         if ((status == 0xb0 && size >= 3) || noteOn || noteOff)
-            if (applyControls (host, pr, status, channel, d1, noteOff ? 0 : d2))
+            if (applyControls (host, pr, status, channel, d1, noteOff ? 0 : d2, portClass, timeMs))
                 return;
 
         if (status == 0xe0 && size >= 3)
@@ -468,7 +508,8 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
         host.boardMidi (data, size);
 }
 
-bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, int channel, int number, int value) noexcept
+bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, int channel, int number, int value,
+                                 uint8_t port, uint32_t timeMs) noexcept
 {
     const auto& layout = KeyboardLayouts::get (pr.layout.load (std::memory_order_relaxed));
     const auto type = status == 0xb0 ? KeyBinding::CC : KeyBinding::Note;
@@ -476,16 +517,34 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
     for (int c = 0; c < layout.numControls; ++c)
     {
         const auto k = unpack (pr.controls[(size_t) c].load (std::memory_order_relaxed));
-        if (k.binding.type != type || k.binding.number != number || (k.binding.channel != 0 && k.binding.channel != channel))
+        if (k.binding.type != type || k.binding.number != number || k.binding.port != port
+             || (k.binding.channel != 0 && k.binding.channel != channel))
+            continue;
+        const bool valueButton = k.binding.value != KeyBinding::kAnyValue;
+        if (valueButton && k.binding.value != value)
             continue;
         consumed = true;
+        if (valueButton)
+        {
+            // sent twice per press: the copy that follows is the release
+            auto& waiting = pr.awaitingRelease[(size_t) c];
+            if (waiting && timeMs - pr.pressMs[(size_t) c] <= kButtonPairMs)
+            {
+                waiting = false;
+                continue;
+            }
+            waiting = true;
+            pr.pressMs[(size_t) c] = timeMs;
+        }
         pr.controlValues[(size_t) c].store (value, std::memory_order_relaxed);
         pr.controlHits[(size_t) c].fetch_add (1, std::memory_order_relaxed);
         const auto kind = layout.controls[(size_t) c].kind;
         const auto v01 = (float) value / 127.0f;
-        // an encoder sends relative steps around 64 (binary offset); anything else is absolute
-        const int step = kind == KeyControlKind::Encoder ? (value > 64 ? 1 : (value < 64 ? -1 : 0))
-                                                         : (value >= 64 ? 1 : 0);
+        // an encoder sends relative steps around 64 (binary offset); a (CC, value) button
+        // presses whatever its value; anything else is absolute
+        const int step = valueButton ? 1
+                                     : kind == KeyControlKind::Encoder ? (value > 64 ? 1 : (value < 64 ? -1 : 0))
+                                                                       : (value >= 64 ? 1 : 0);
         switch (k.target)
         {
             case KeyTarget::None:
@@ -591,6 +650,18 @@ int KeyboardHub::padForNote (int channel, int note, int profile) const noexcept
     return p->padOfNote[(size_t) note].load (std::memory_order_relaxed);
 }
 
+bool KeyboardHub::arePadsActive (int profile) const noexcept
+{
+    const auto* p = get (profile);
+    return p != nullptr && p->padsActive.load();
+}
+
+void KeyboardHub::setPadsActive (bool active, int profile) noexcept
+{
+    if (auto* p = get (profile); p != nullptr && p->padsActive.exchange (active) != active)
+        configVersion.fetch_add (1);
+}
+
 void KeyboardHub::beginPadLearn (int pads, int profile) noexcept
 {
     if (auto* p = get (profile))
@@ -649,6 +720,7 @@ juce::var KeyboardHub::toVar (int profile) const
     const auto& layout = layoutOf (profile);
     auto* root = new juce::DynamicObject();
     root->setProperty ("layout", juce::String (layout.id));
+    root->setProperty ("mapVersion", layout.mapVersion);
     juce::Array<juce::var> list;
     for (int c = 0; c < layout.numControls; ++c)
     {
@@ -663,6 +735,10 @@ juce::var KeyboardHub::toVar (int profile) const
         o->setProperty ("type", k.binding.type == KeyBinding::CC ? "cc" : (k.binding.type == KeyBinding::Note ? "note" : "none"));
         o->setProperty ("channel", (int) k.binding.channel);
         o->setProperty ("number", (int) k.binding.number);
+        if (k.binding.value != KeyBinding::kAnyValue)
+            o->setProperty ("value", (int) k.binding.value);
+        if (k.binding.port == KeyBinding::DawPort)
+            o->setProperty ("port", "daw");
         list.add (juce::var (o));
     }
     root->setProperty ("controls", list);
@@ -672,6 +748,7 @@ juce::var KeyboardHub::toVar (int profile) const
     for (int i = 0; i < getPadCount (profile); ++i)
         notes.add (getPadNote (i, profile));
     pads->setProperty ("notes", notes);
+    pads->setProperty ("active", arePadsActive (profile));
     root->setProperty ("pads", juce::var (pads));
     return juce::var (root);
 }
@@ -685,6 +762,9 @@ void KeyboardHub::fromVar (const juce::var& v, int profile)
         layoutIndex >= 0 && layoutIndex != p->layout.load())
         applyLayout (*p, layoutIndex);
     const auto& layout = layoutOf (profile);
+    // a map saved for an older default map (the Oxygen's MK IV guess) keeps what each control
+    // does, but its MIDI bindings and pads give way to the new defaults
+    const bool stale = (int) v.getProperty ("mapVersion", 1) < layout.mapVersion;
     if (const auto* list = v.getProperty ("controls", {}).getArray())
         for (const auto& entry : *list)
         {
@@ -715,10 +795,15 @@ void KeyboardHub::fromVar (const juce::var& v, int profile)
             k.binding.type = type == "cc" ? KeyBinding::CC : (type == "note" ? KeyBinding::Note : KeyBinding::None);
             k.binding.channel = (uint8_t) juce::jlimit (0, 16, (int) entry.getProperty ("channel", 0));
             k.binding.number = (uint8_t) juce::jlimit (0, 127, (int) entry.getProperty ("number", 0));
+            k.binding.value = entry.hasProperty ("value") ? (uint8_t) juce::jlimit (0, 127, (int) entry.getProperty ("value", 0))
+                                                          : KeyBinding::kAnyValue;
+            k.binding.port = entry.getProperty ("port", "").toString() == "daw" ? KeyBinding::DawPort : KeyBinding::MainPort;
+            if (stale)
+                k.binding = layout.controls[(size_t) c].defaults.binding;
             p->controls[(size_t) c].store (pack (k));
         }
     const auto pads = v.getProperty ("pads", {});
-    if (const auto* notes = pads.getProperty ("notes", {}).getArray())
+    if (const auto* notes = pads.getProperty ("notes", {}).getArray(); notes != nullptr && ! stale)
     {
         std::array<int, kMaxPads> n {};
         int count = 0;
@@ -726,6 +811,8 @@ void KeyboardHub::fromVar (const juce::var& v, int profile)
             if (count < kMaxPads)
                 n[(size_t) count++] = (int) note;
         setPads ((int) pads.getProperty ("channel", 10), n.data(), count, profile);
+        if (pads.hasProperty ("active"))
+            p->padsActive.store ((bool) pads.getProperty ("active", true));
     }
     p->takeoverReset.store (true);
     configVersion.fetch_add (1);

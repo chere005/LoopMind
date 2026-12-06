@@ -512,7 +512,15 @@ edited in the mixer and captured by FX automation like the others.
   map. Order of handling: learn, pads (to the pads track as notes 36 + pad), pad-bank
   program change, controls (faders / knobs with soft takeover, relative encoders,
   buttons), performance messages (to the device's tracks or the focus track; note-offs
-  follow their note-ons), and the rest to learned board mappings only.
+  follow their note-ons), and the rest to learned board mappings only. System messages
+  (clock, start / stop, system reset) from keyboards are dropped. Each message carries its
+  port number: a layout's DAW port (Oxygen MKV: MIDIIN2, Mackie transport notes) only
+  drives controls bound to that port and never reaches an instrument; other extra ports are
+  ignored. Buttons may be bound by (CC, value) (the Oxygen MKV fader buttons); their doubled
+  press / release message is paired into one press. Pads that share the keys' channel and
+  notes (Oxygen MKV) start as keys until pad mode is turned on (the pads menu, or a pad
+  learn). A saved map older than its layout's `mapVersion` keeps its targets and takes the
+  new default bindings and pads.
 - Settings keep each keyboard's layout and map by device, the known MIDI inputs (a new one
   is enabled on hot-plug) and the last instrument.
 

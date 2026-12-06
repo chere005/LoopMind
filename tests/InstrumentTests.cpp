@@ -302,6 +302,7 @@ public:
             host.instruments[1] = createInstrument (presetIndex ("pads-analog"));
             for (int t = 0; t < 2; ++t)
                 host.instruments[(size_t) t]->prepare (kRate, 512);
+            hub.attachDevice (5, KeyboardLayouts::kMiniLab37);   // pads on channel 10
             hub.process (host);
             send (hub, host, 5, 0x99, 36, 120);   // pad 1 on channel 10
             expectEquals (host.instruments[1]->activeVoices(), 1);
@@ -310,7 +311,7 @@ public:
             send (hub, host, 5, 0x90, 36, 120);   // the same note on channel 1 is a key
             expectEquals (host.instruments[0]->activeVoices(), 1);
 
-            send (hub, host, 5, 0xb0, 113, 127);  // Loop button (default: next pad bank)
+            send (hub, host, 5, 0xb0, 112, 65);   // Shift + main encoder: next pad bank
             expectEquals (host.instruments[1]->getPresetIndex(), presetIndex ("pads-acoustic"));
             const uint8_t pc[2] { 0xc9, 3 };
             hub.handle (host, 5, pc, 2);
@@ -337,16 +338,16 @@ public:
             KeyboardHub hub;
             FakeHost host;
             host.values[0] = 0.5f;               // track 1 at unity (fader middle)
-            send (hub, host, 5, 0xb0, 12, 127);   // F1 far above: ignored
+            send (hub, host, 5, 0xb0, 20, 127);   // F1 far above: ignored
             expectEquals (host.writes, 0);
-            send (hub, host, 5, 0xb0, 12, 72);
+            send (hub, host, 5, 0xb0, 20, 72);
             expectEquals (host.writes, 0);
-            send (hub, host, 5, 0xb0, 12, 60);    // crossed the current value: picked up
+            send (hub, host, 5, 0xb0, 20, 60);    // crossed the current value: picked up
             expectEquals (host.writes, 1);
-            send (hub, host, 5, 0xb0, 12, 100);
+            send (hub, host, 5, 0xb0, 20, 100);
             expectWithinAbsoluteError (host.values[0], 100.0f / 127.0f, 1.0e-6f);
             host.values[0] = 0.1f;               // moved with the mouse: pickup lost
-            send (hub, host, 5, 0xb0, 12, 110);
+            send (hub, host, 5, 0xb0, 20, 110);
             expectWithinAbsoluteError (host.values[0], 0.1f, 1.0e-6f);
         }
 
@@ -359,7 +360,7 @@ public:
             expectEquals (hub.getControlLearn(), -1);
             send (hub, host, 5, 0xb0, 41, 127);
             expect (host.actions.size() == 1 && host.actions[0] == Action::PlayStopAll);
-            send (hub, host, 5, 0xb0, 28, 127);   // FBV-profile CC from a keyboard
+            send (hub, host, 5, 0xb0, 102, 127);  // a CC no Oxygen control uses
             expectEquals (host.boardMessages, 1); // offered to learned mappings only (the engine checks)
             const auto saved = hub.toVar();
             KeyboardHub restored;
@@ -449,8 +450,8 @@ public:
             expectEquals (hub.attachDevice (oxygen, KeyboardLayouts::kGeneric), po, "attaching again keeps the profile");
             expectEquals (hub.getLayout (po), KeyboardLayouts::kOxygen49);
             hub.process (host);
-            // CC113 is the Oxygen's Loop button but nothing on the MiniLab
-            send (hub, host, minilab, 0xb0, 113, 127);
+            // CC20 is the Oxygen's F1 but nothing on the MiniLab
+            send (hub, host, minilab, 0xb0, 20, 127);
             expectEquals (host.boardMessages, 1);
             expect (host.actions.empty());
             // learn on the MiniLab does not touch the Oxygen
@@ -461,7 +462,7 @@ public:
             send (hub, host, minilab, 0xb0, 50, 127);
             expectEquals (hub.getControlLearn (pm), -1);
             expectEquals ((int) hub.getControl (play, pm).binding.number, 50);
-            expectEquals ((int) hub.getControl (KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find ("Play"), po).binding.number, 117);
+            expectEquals ((int) hub.getControl (KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find ("Play"), po).binding.number, 94);
             // a keyboard with no profile still plays notes, but its CCs are no controls
             hub.attachDevice (34, KeyboardLayouts::kGeneric);
             hub.attachDevice (35, KeyboardLayouts::kGeneric);
@@ -474,7 +475,7 @@ public:
             expectEquals (other.getLayout (2), KeyboardLayouts::kMiniLab37);
             expectEquals ((int) other.getControl (play, 2).binding.number, 50);
             other.setLayout (2, KeyboardLayouts::kOxygen49);
-            expectEquals ((int) other.getControl (KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find ("F9"), 2).binding.number, 7);
+            expectEquals ((int) other.getControl (KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find ("F9"), 2).binding.number, 30);
         }
 
         beginTest ("engine: keyboard traffic never fires the board; the board never plays notes");
@@ -503,6 +504,273 @@ public:
             r.engine->pushKeyboardMidi (9, note, 3);
             r.run (64);
             expectEquals (r.engine->getTrackInstrument (0)->activeVoices(), 1);
+        }
+    }
+};
+
+//==============================================================================
+/** The measured M-Audio Oxygen 49 MKV map (Preset mode): faders / knobs by CC, fader
+    buttons by (CC, value) sent twice per press, the Mackie transport on the DAW port
+    (MIDIIN2) that never plays, channel 1 pads that start as keys, realtime messages dropped,
+    and an old saved (MK IV guess) map giving way to the new defaults. */
+class OxygenMkvMapTest : public juce::UnitTest
+{
+public:
+    OxygenMkvMapTest() : juce::UnitTest ("OxygenMkvMap", kCategory) {}
+
+    static constexpr uint32_t kOxygen = 49;
+
+    static void send (KeyboardHub& hub, KeyboardHost& host, uint8_t a, uint8_t b, uint8_t c, int port = 1, uint32_t timeMs = 0)
+    {
+        const uint8_t m[3] { a, b, c };
+        hub.handle (host, kOxygen, m, 3, port, timeMs);
+    }
+    static int control (const char* name) { return KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find (name); }
+
+    void runTest() override
+    {
+        beginTest ("faders 1-9 and knobs 1-8 by CC");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("ladder-bass"));
+            host.instruments[0]->prepare (kRate, 512);
+            expectEquals (hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49), 0);
+            hub.process (host);
+            static constexpr int faderCC[9] { 20, 21, 22, 23, 25, 26, 27, 28, 30 };
+            static constexpr int knobCC[8] { 31, 33, 34, 56, 41, 42, 43, 45 };
+            static const char* faders[9] { "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9" };
+            static const char* knobs[8] { "K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8" };
+            for (int f = 0; f < 9; ++f)
+            {
+                send (hub, host, 0xb0, (uint8_t) faderCC[f], 0);
+                expectEquals ((int) hub.getControlHits (control (faders[f])), 1, faders[f]);
+            }
+            for (int k = 0; k < 8; ++k)
+            {
+                send (hub, host, 0xb0, (uint8_t) knobCC[k], 0);
+                expectEquals ((int) hub.getControlHits (control (knobs[k])), 1, knobs[k]);
+            }
+            // F3 = track 3 volume (soft takeover: picked up at 0, then follows)
+            send (hub, host, 0xb0, 22, 90);
+            expectWithinAbsoluteError (host.values[2], 90.0f / 127.0f, 1.0e-6f);
+            expect (hub.getControl (control ("F9")).target == KeyTarget::MasterVolume);
+            // K4 (CC56) = the instrument's 4th knob
+            auto* bass = host.instruments[0].get();
+            send (hub, host, 0xb0, 56, (uint8_t) std::lround (bass->getMacro (3) * 127.0f));
+            send (hub, host, 0xb0, 56, 127);
+            expectWithinAbsoluteError (bass->getMacro (3), 1.0f, 1.0e-6f);
+            // pitch bend and mod wheel still play
+            send (hub, host, 0xe0, 0, 100);
+            expectEquals (hub.getPitchBend(), 100 << 7);
+            send (hub, host, 0xb0, 1, 77);
+            expectEquals (hub.getModWheel(), 77);
+            expectEquals (host.boardMessages, 0);
+            expect (host.actions.empty());
+        }
+
+        beginTest ("fader buttons: (CC, value), the doubled press / release message is one press");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.actions.reserve (32);
+            hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.process (host);
+            static constexpr int cc[9] { 15, 15, 15, 15, 15, 15, 15, 24, 24 };
+            static constexpr int value[9] { 0, 14, 32, 39, 49, 62, 127, 0, 14 };
+            uint32_t t = 1000;
+            for (int b = 0; b < 9; ++b, t += 500)
+            {
+                send (hub, host, 0xb0, (uint8_t) cc[b], (uint8_t) value[b], 1, t);
+                send (hub, host, 0xb0, (uint8_t) cc[b], (uint8_t) value[b], 1, t + 8);
+            }
+            expectEquals ((int) host.actions.size(), 9);
+            for (int b = 0; b < 8; ++b)
+                expect (host.actions[(size_t) b] == (Action) ((int) Action::CycleTrack1 + b), "button " + juce::String (b + 1));
+            expect (host.actions[8] == Action::PlayStopAll);
+            // a quick double tap is two presses (four messages)
+            host.actions.clear();
+            for (uint32_t m : { 0u, 6u, 120u, 126u })
+                send (hub, host, 0xb0, 15, 32, 1, 20000 + m);
+            expectEquals ((int) host.actions.size(), 2);
+            // a lone copy long after the press is a new press
+            host.actions.clear();
+            send (hub, host, 0xb0, 15, 39, 1, 30000);
+            send (hub, host, 0xb0, 15, 39, 1, 30000 + KeyboardHub::kButtonPairMs + 100);
+            expectEquals ((int) host.actions.size(), 2);
+            // a CC 15 value no button sends is no button
+            host.actions.clear();
+            send (hub, host, 0xb0, 15, 5, 1, 40000);
+            expect (host.actions.empty());
+            expectEquals (host.boardMessages, 1);
+
+            // learnable: the value is learned too, and the learning press does not fire
+            hub.beginControlLearn (control ("B3"));
+            send (hub, host, 0xb0, 16, 99, 1, 50000);
+            send (hub, host, 0xb0, 16, 99, 1, 50005);
+            expect (host.actions.empty());
+            const auto learned = hub.getControl (control ("B3")).binding;
+            expect (learned.type == KeyBinding::CC && learned.number == 16 && learned.value == 99);
+            send (hub, host, 0xb0, 16, 99, 1, 51000);
+            send (hub, host, 0xb0, 16, 99, 1, 51005);
+            expect (host.actions.size() == 1 && host.actions[0] == Action::CycleTrack3);
+            KeyboardHub restored;
+            restored.fromVar (hub.toVar());
+            expect (restored.getControl (control ("B3")).binding == learned);
+            expect (restored.getControl (control ("Play")).binding == hub.getControl (control ("Play")).binding);
+        }
+
+        beginTest ("DAW port: Mackie transport notes, never an instrument; the editor port is ignored");
+        {
+            using namespace KeyboardLayouts;
+            expectEquals (portNumber ("Oxygen 49 MKV"), 1);
+            expectEquals (portNumber ("MIDIIN2 (Oxygen 49 MKV)"), 2);
+            expectEquals (portNumber ("MIDIIN3 (Oxygen 49 MKV)"), 3);
+            expectEquals (portNumber ("Minilab37 MIDI"), 1);
+            expectEquals (portNumber ("FBV Shortboard Mk II Port 3"), 3);
+            expectEquals (forDeviceName ("Oxygen 49 MKV"), kOxygen49);
+            expectEquals (forDeviceName ("MIDIIN2 (Oxygen 49 MKV)"), kOxygen49);
+            expect (midiDeviceId (MidiDevices::groupKey ("MIDIIN2 (Oxygen 49 MKV)")) == midiDeviceId (MidiDevices::groupKey ("Oxygen 49 MKV")),
+                    "the DAW port is the same keyboard, not a second one");
+
+            KeyboardHub hub;
+            FakeHost host;
+            host.actions.reserve (16);
+            host.instruments[0] = createInstrument (presetIndex ("grand"));
+            host.instruments[0]->prepare (kRate, 512);
+            hub.attachDevice (kOxygen, kOxygen49);
+            hub.process (host);
+            const std::pair<int, Action> transport[] { { 93, Action::StopAll }, { 94, Action::PlayStopAll }, { 95, Action::Cycle } };
+            for (const auto& [note, action] : transport)
+            {
+                send (hub, host, 0x90, (uint8_t) note, 127, 2);
+                send (hub, host, 0x90, (uint8_t) note, 0, 2);   // release
+                expect (! host.actions.empty() && host.actions.back() == action, "note " + juce::String (note));
+            }
+            expectEquals ((int) host.actions.size(), 3);
+            send (hub, host, 0x90, 86, 127, 2);   // Loop: next pad sounds (no pads track: nothing)
+            send (hub, host, 0x90, 86, 0, 2);
+            expectEquals ((int) hub.getControlHits (control ("Loop")), 2);
+            send (hub, host, 0x90, 60, 100, 2);   // any other note on the DAW port
+            send (hub, host, 0xb0, 64, 127, 2);
+            expectEquals (host.instruments[0]->activeVoices(), 0, "the DAW port never plays");
+            expectEquals (host.boardMessages, 0);
+            expectEquals ((int) hub.getNoteHits(), 0);
+            // the editor port (MIDIIN3): ignored, even a fader CC or a note
+            send (hub, host, 0xb0, 20, 64, 3);
+            send (hub, host, 0x90, 62, 100, 3);
+            expectEquals ((int) hub.getControlHits (control ("F1")), 0);
+            expectEquals (host.instruments[0]->activeVoices(), 0);
+            // the same note numbers on the main port are keys
+            send (hub, host, 0x90, 94, 100, 1);
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+            expectEquals ((int) host.actions.size(), 3);
+            // a DAW-port control is learnable on that port
+            hub.beginControlLearn (control ("Stop"));
+            send (hub, host, 0x90, 91, 127, 2);
+            const auto b = hub.getControl (control ("Stop")).binding;
+            expect (b.type == KeyBinding::Note && b.number == 91 && b.port == KeyBinding::DawPort);
+        }
+
+        beginTest ("realtime clock / start / stop / system reset do nothing");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("grand"));
+            host.instruments[0]->prepare (kRate, 512);
+            hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.process (host);
+            send (hub, host, 0x90, 60, 100);
+            for (uint8_t rt : { (uint8_t) 0xf8, (uint8_t) 0xfa, (uint8_t) 0xfb, (uint8_t) 0xfc, (uint8_t) 0xff })
+            {
+                hub.handle (host, kOxygen, &rt, 1, 1, 0);
+                hub.push (kOxygen, &rt, 1, 1);
+            }
+            hub.process (host);
+            expect (host.actions.empty());
+            expectEquals (host.boardMessages, 0);
+            expectEquals (host.instruments[0]->activeVoices(), 1, "no reset");
+
+            Rig r;
+            r.engine->setTrackInstrument (0, createInstrument (presetIndex ("grand")));
+            r.block (64);
+            const uint8_t note[3] { 0x90, 60, 100 };
+            r.engine->pushKeyboardMidi (kOxygen, note, 3);
+            r.run (64);
+            for (uint8_t rt : { (uint8_t) 0xfa, (uint8_t) 0xf8, (uint8_t) 0xf8, (uint8_t) 0xfc, (uint8_t) 0xff })
+                r.engine->pushKeyboardMidi (kOxygen, &rt, 1);
+            r.run (4800);
+            expect (! r.engine->transport().running.load());
+            expectEquals (r.engine->getTrackInstrument (0)->activeVoices(), 1);
+        }
+
+        beginTest ("pads share channel 1 with the keys: keys until pad mode is on");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("grand"));
+            host.instruments[1] = createInstrument (presetIndex ("pads-analog"));
+            for (int t = 0; t < 2; ++t)
+                host.instruments[(size_t) t]->prepare (kRate, 512);
+            hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.process (host);
+            expect (! hub.arePadsActive());
+            expectEquals (hub.getPadChannel(), 1);
+            send (hub, host, 0x90, 36, 100);   // pad 5 / the lowest C: a key
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+            expectEquals (host.instruments[1]->activeVoices(), 0);
+            send (hub, host, 0x80, 36, 0);
+            hub.setPadsActive (true);
+            send (hub, host, 0x90, 40, 100);   // pad 1 (top left)
+            send (hub, host, 0x90, 44, 100);   // bank 2, pad 5 (bottom left)
+            expectEquals ((int) hub.getPadHits (0), 1);
+            expectEquals ((int) hub.getPadHits (12), 1);
+            expectEquals (host.instruments[1]->activeVoices(), 2);
+            expectEquals (host.instruments[0]->activeVoices(), 1, "only the released key's tail");
+            send (hub, host, 0x90, 60, 100);   // above the pads: still a key
+            expectEquals ((int) hub.getNoteHits(), 2);
+            KeyboardHub restored;
+            restored.fromVar (hub.toVar());
+            expect (restored.arePadsActive());
+        }
+
+        beginTest ("an old saved Oxygen map (MK IV guess) keeps its targets, takes the new bindings");
+        {
+            auto* f1 = new juce::DynamicObject();
+            f1->setProperty ("control", "F1");
+            f1->setProperty ("target", "trackVolume");
+            f1->setProperty ("param", 3);
+            f1->setProperty ("type", "cc");
+            f1->setProperty ("channel", 0);
+            f1->setProperty ("number", 12);
+            auto* play = new juce::DynamicObject();
+            play->setProperty ("control", "Play");
+            play->setProperty ("target", "action");
+            play->setProperty ("action", actionId (Action::PlayStopAll));
+            play->setProperty ("type", "cc");
+            play->setProperty ("channel", 0);
+            play->setProperty ("number", 117);
+            juce::Array<juce::var> controls { juce::var (f1), juce::var (play) };
+            auto* pads = new juce::DynamicObject();
+            pads->setProperty ("channel", 10);
+            pads->setProperty ("notes", juce::Array<juce::var> { 36, 37, 38, 39, 40, 41, 42, 43 });
+            auto* root = new juce::DynamicObject();
+            root->setProperty ("layout", "oxygen49");
+            root->setProperty ("controls", controls);
+            root->setProperty ("pads", juce::var (pads));
+
+            KeyboardHub hub;
+            hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.fromVar (juce::var (root));
+            const auto k = hub.getControl (control ("F1"));
+            expect (k.target == KeyTarget::TrackVolume && k.param == 3, "the saved target stays");
+            expectEquals ((int) k.binding.number, 20);
+            const auto p = hub.getControl (control ("Play")).binding;
+            expect (p.type == KeyBinding::Note && p.number == 94 && p.port == KeyBinding::DawPort);
+            expectEquals (hub.getPadChannel(), 1);
+            expectEquals (hub.getPadNote (0), 40);
+            expect (! hub.arePadsActive());
+            expectEquals ((int) hub.toVar().getProperty ("mapVersion", 0), KeyboardLayouts::get (KeyboardLayouts::kOxygen49).mapVersion);
         }
     }
 };
@@ -691,6 +959,7 @@ public:
 InstrumentSoundsTest instrumentSoundsTest;
 InstrumentVoicesTest instrumentVoicesTest;
 KeyboardRoutingTest keyboardRoutingTest;
+OxygenMkvMapTest oxygenMkvMapTest;
 InstrumentTrackTest instrumentTrackTest;
 MidiDeviceGroupsTest midiDeviceGroupsTest;
 InstrumentCpuTest instrumentCpuTest;
