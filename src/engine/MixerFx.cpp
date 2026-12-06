@@ -69,7 +69,8 @@ constexpr std::array<FxTypeInfo, kNumFxTypes> effects {{
         { "Mid", "", 0.0f, 10.0f, 5.0f, 0.1f },
         { "Treble", "", 0.0f, 10.0f, 5.0f, 0.1f },
         { "Master", "dB", -30.0f, 12.0f, 0.0f, 0.1f },
-        { "Model", "", 0.0f, 16777215.0f, 0.0f, 1.0f, nullptr, 0, true } }}, 7, 1.0f },
+        { "Model", "", 0.0f, 16777215.0f, 0.0f, 1.0f, nullptr, 0, true },
+        { "Gate", "", 0.0f, 10.0f, kAmpGateDefault, 0.1f, nullptr, 0, false, true } }}, 8, 1.0f },
     { "cab", "Cab", {{
         { "Cabinet", "", 0.0f, (float) (kNumCabinetChoices - 1), 2.0f, 1.0f, kCabinetNames, kNumCabinetChoices },
         { "Low cut", "Hz", 20.0f, 400.0f, 60.0f, 1.0f },
@@ -367,6 +368,7 @@ struct FxSlot
                                     targets[AmpParam::Bass], targets[AmpParam::Mid], targets[AmpParam::Treble],
                                     targets[AmpParam::Master], immediate,
                                     (uint32_t) std::lround (targets[AmpParam::Model]));
+                amp->setGate (targets[AmpParam::Gate]);
                 break;
             case FxType::Cab:
                 cab->setParameters ((int) std::lround (targets[CabParam::Cabinet]),
@@ -1083,9 +1085,27 @@ struct FxRenderBuffer
         keys.assign ((size_t) maxBlock, 0.0f);
     }
 
+    /** The amp gate's key for one process call of a whole stack: `external` (the guitar before
+        the volume pedal) when given, else the chain input's per-sample peak. Taken once at the
+        chain's start, so nothing in front of the amp (a compressor's make-up, a wah, a plugin)
+        moves it. Null when the block is longer than prepared (the amp keys on its own input). */
+    const float* gateKey (float* const* channels, int numChannels, int numSamples, const float* external) noexcept
+    {
+        if (external != nullptr)
+            return external;
+        if (maxBlock == 0 || channels == nullptr || numSamples <= 0 || numSamples > maxBlock)
+            return nullptr;
+        std::fill_n (keys.begin(), numSamples, 0.0f);
+        for (int channel = 0; channel < std::min (numChannels, 2); ++channel)
+            if (const auto* x = channels[channel])
+                for (int i = 0; i < numSamples; ++i)
+                    keys[(size_t) i] = std::max (keys[(size_t) i], std::abs (x[i]));
+        return keys.data();
+    }
+
     template <typename Slots>
     void process (const Slots& slots, float* const* channels, int numChannels, int numSamples,
-                  bool updateTargets) noexcept
+                  bool updateTargets, const float* key) noexcept
     {
         if (maxBlock == 0 || channels == nullptr || numChannels <= 0 || numSamples <= 0)
             return;
@@ -1100,20 +1120,6 @@ struct FxRenderBuffer
 
         const juce::ScopedNoDenormals noDenormals;
         float* wet[2] { scratch[0].data(), scratch[1].data() };
-        // The chain's raw input level keys the amp's noise gate, so a compressor's make-up
-        // before the amp cannot lift the idle hum over the gate.
-        const float* key = nullptr;
-        if (numSamples <= maxBlock)
-        {
-            for (int i = 0; i < numSamples; ++i)
-            {
-                float level = 0.0f;
-                for (int channel = 0; channel < count; ++channel)
-                    level = std::max (level, std::abs (active[channel][i]));
-                keys[(size_t) i] = level;
-            }
-            key = keys.data();
-        }
         for (const auto& slot : slots)
         {
             if (slot == nullptr)
@@ -1195,7 +1201,7 @@ struct FxRenderBuffer
 
     std::array<std::vector<float>, 2> scratch;
     std::vector<float> sendGains;
-    std::vector<float> keys;   // the chain input's per-sample peak (amp gate key)
+    std::vector<float> keys;   // the chain input's per-sample peak (amp gate key, gateKey())
     int maxBlock = 0;
 };
 } // namespace
@@ -1394,7 +1400,9 @@ FxStackConfig MixerFxStack::currentConfig() const
 
 void MixerFxStack::process (float* const* channels, int numChannels, int numSamples) noexcept
 {
-    impl->buffer.process (impl->slots, channels, numChannels, numSamples, true);
+    const auto* key = impl->buffer.gateKey (channels, numChannels, numSamples, gateKey);
+    gateKey = nullptr;
+    impl->buffer.process (impl->slots, channels, numChannels, numSamples, true, key);
 }
 
 void MixerFxStack::processWithInserts (float* const* channels, int numChannels, int numSamples,
@@ -1405,18 +1413,20 @@ void MixerFxStack::processWithInserts (float* const* channels, int numChannels, 
         InputProcessor::processWithInserts (channels, numChannels, numSamples, inserts);
         return;
     }
+    const auto* key = impl->buffer.gateKey (channels, numChannels, numSamples, gateKey);
+    gateKey = nullptr;
     const std::span<const std::unique_ptr<FxSlot>> slots (impl->slots);
     size_t from = 0;
     for (int point = 0; point < kInsertPointCount; ++point)
     {
         const auto to = std::clamp ((size_t) insertPointBoundary (point), from, slots.size());
         if (to > from)
-            impl->buffer.process (slots.subspan (from, to - from), channels, numChannels, numSamples, true);
+            impl->buffer.process (slots.subspan (from, to - from), channels, numChannels, numSamples, true, key);
         inserts->processPoint (point, channels, numChannels, numSamples);
         from = to;
     }
     if (from < slots.size())
-        impl->buffer.process (slots.subspan (from), channels, numChannels, numSamples, true);
+        impl->buffer.process (slots.subspan (from), channels, numChannels, numSamples, true, key);
 }
 
 bool MixerFxStack::updateSlot (int index, const FxSlotConfig& config) noexcept
@@ -1612,7 +1622,8 @@ void MixerFxPlayback::process (float* const* channels, int numChannels, int numS
 {
     if (impl != nullptr && state.count > 0)
         impl->buffer.process (std::span (impl->selected.data(), (size_t) state.count),
-                              channels, numChannels, numSamples, false);
+                              channels, numChannels, numSamples, false,
+                              impl->buffer.gateKey (channels, numChannels, numSamples, nullptr));
 }
 
 void MixerFxPlayback::processWithInserts (float* const* channels, int numChannels, int numSamples,
@@ -1624,13 +1635,15 @@ void MixerFxPlayback::processWithInserts (float* const* channels, int numChannel
         InputProcessor::processWithInserts (channels, numChannels, numSamples, inserts);
         return;
     }
+    // a replayed loop recorded the pedal with the guitar: its own level keys the gate
+    const auto* key = impl->buffer.gateKey (channels, numChannels, numSamples, nullptr);
     const std::span<FxSlot* const> slots (impl->selected.data(), (size_t) state.count);
     size_t from = 0;
     for (int point = 0; point < kInsertPointCount; ++point)
     {
         const auto to = std::clamp ((size_t) insertPointBoundary (point), from, slots.size());
         if (to > from)
-            impl->buffer.process (slots.subspan (from, to - from), channels, numChannels, numSamples, false);
+            impl->buffer.process (slots.subspan (from, to - from), channels, numChannels, numSamples, false, key);
         inserts->processPoint (point, channels, numChannels, numSamples);
         from = to;
     }

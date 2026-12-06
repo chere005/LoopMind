@@ -17,7 +17,7 @@ constexpr int kVersion = 1;
 FxSlotConfig amp (int voicing, float gain, float bass, float mid, float treble, float masterDb = 0.0f, uint32_t model = 0)
 {
     auto slot = defaultFxSlot (FxType::Amp);
-    slot.values = { (float) voicing, gain, bass, mid, treble, masterDb, (float) model };
+    slot.values = { (float) voicing, gain, bass, mid, treble, masterDb, (float) model, kAmpGateDefault };
     return slot;
 }
 

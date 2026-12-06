@@ -1033,6 +1033,7 @@ private:
     int streamDestination = -1;   // the pair the copy went to last chunk (a new one fades in)
     bool streamCaptured = false;
     std::array<float, kChunk> scratchFeedback {}, scratchMaster {}, scratchMonitor {}, scratchPedal {};
+    std::array<float, kChunk> scratchGateKey {};   // a track's input level before the volume pedal (amp gate key)
     int pedalChannel = -1, pedalChannel2 = -1;   // input channels the volume pedal scales (this chunk)
     struct StereoPeaks
     {

@@ -47,6 +47,8 @@ inline constexpr int kNumAmpVoicings = (int) std::size (kAmpVoicingNames);
     native amp; a missing model falls back to the Clean voicing. */
 inline constexpr int kNamVoicing = 5;
 inline constexpr int kNumNativeVoicings = kNamVoicing;
+/** The amp input gate's default amount (AmpParam::Gate, 0 = off .. 10). */
+inline constexpr float kAmpGateDefault = 5.0f;
 
 /** A guitar amp is a mono device: the amp runs once on the mono sum of its input and
     writes the result to every channel (width comes after the cabinet).
@@ -77,8 +79,13 @@ public:
         (AmpParam::Model), used by kNamVoicing. */
     void setParameters (int voicing, float gain, float bass, float mid, float treble, float masterDb,
                         bool immediate = false, uint32_t model = 0) noexcept;
-    /** `key`: optional per-sample level of the chain's own input (before any compressor) that
-        keys the input noise gate; null keys it on the amp's input. */
+    /** Input gate amount 0..10 (0 = off). The gate is a downward expander whose threshold sits
+        2 + amount dB over the input's measured noise floor (hum and hiss), so a ringing note
+        is never cut while it is above that floor; it holds 250 ms and releases over 350 ms.
+        Audio thread safe. */
+    void setGate (float amount) noexcept;
+    /** `key`: optional per-sample level of the guitar (the chain's own input, before the volume
+        pedal and any compressor) that keys the input gate; null keys it on the amp's input. */
     void process (float* const* data, int channels, int samples, const float* key = nullptr) noexcept;
     /** Group delay of the oversampler at low frequencies, in samples at the device rate. */
     float latencySamples() const noexcept;
@@ -86,6 +93,9 @@ public:
     bool usingFallback() const noexcept;
     /** The leveller's current input trim in dB (tests and metering). */
     float levellerDb() const noexcept;
+    /** The input gate's measured noise floor (RMS dBFS of its key) and current gain (dB). */
+    float gateFloorDb() const noexcept;
+    float gateGainDb() const noexcept;
 
 private:
     struct Impl;

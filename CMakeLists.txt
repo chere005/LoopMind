@@ -239,6 +239,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/MixerTests.cpp
         tests/MixerFxTests.cpp
         tests/AmpCabTests.cpp
+        tests/AmpGateTests.cpp
         tests/ToneTests.cpp
         tests/NamTests.cpp
         tests/PresetTests.cpp
@@ -285,6 +286,7 @@ if(LOOPMIND_BUILD_TESTS)
         TunerPitch
         ProjectRoundTrip
         AmpCab
+        AmpGate
         FxPresets
         DuplicateTrack
         LegacyProjectFx

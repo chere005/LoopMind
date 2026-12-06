@@ -16,6 +16,7 @@
 #include "engine/AmpCab.h"
 #include "engine/CabIrLibrary.h"
 #include "engine/NamModel.h"
+#include "engine/VolumeLaw.h"
 
 #include <complex>
 #include <cstdio>
@@ -24,6 +25,12 @@
 namespace
 {
 using namespace tonerig;
+void setGate (lm::FxStackConfig& stack, bool on)
+{
+    for (auto& slot : stack)
+        if (slot.type == lm::FxType::Amp)
+            slot.values[lm::AmpParam::Gate] = on ? lm::kAmpGateDefault : 0.0f;
+}
 
 bool writeWav (const juce::File& file, const Stereo& audio, double rate)
 {
@@ -47,7 +54,7 @@ int main (int argc, char* argv[])
     for (int i = 1; i < argc; ++i)
     {
         const juce::String arg (argv[i]);
-        if (arg == "--try" || arg == "--dump" || arg == "--irtrim" || arg == "--soak" || arg == "--cpu" || arg == "--gaps")
+        if (arg == "--try" || arg == "--dump" || arg == "--irtrim" || arg == "--soak" || arg == "--cpu" || arg == "--gaps" || arg == "--gate")
             break;
         if (arg == "--nouser")
             continue;
@@ -121,6 +128,92 @@ int main (int argc, char* argv[])
                              lm::fxTypeInfo (stack[last].type).name, d[15], d[38], d[53], d[57], d[59],
                              20.0 * std::log10 (std::max (1.0e-9f, r.peak)));
             }
+        }
+        return 0;
+    }
+
+    if (std::any_of (argv + 1, argv + argc, [] (const char* a) { return juce::String (a) == "--gate"; }))
+    {
+        // Amp input gate on sustained notes: a long decaying note (DI peaks -6/-12/-18/-24 dBFS,
+        // volume pedal at toe and at 60 % travel) through every factory preset with the gate on
+        // and off, 32-sample blocks. "cut": the first 50 ms window where the gated output is 3 dB
+        // under the ungated one, with the note's DI level (RMS dBFS, before the pedal) there; "dev":
+        // the largest difference (dB) of the two while the note is 6 dB over the floor. "drop":
+        // with the gate off, the largest fall of the chain's gain (output against input) while
+        // the note rings, i.e. anything else that pulls the tone down over a note.
+        lm::NamLibrary::instance().scan();
+        const auto window = (size_t) (rate * 0.05);
+        const auto db = [] (double power) { return 10.0 * std::log10 (std::max (1.0e-20, power)); };
+        const auto windows = [&] (const std::vector<float>& x)
+        {
+            std::vector<double> out;
+            for (size_t w = 0; w + window <= x.size(); w += window)
+            {
+                double sum = 0.0;
+                for (size_t i = w; i < w + window; ++i)
+                    sum += (double) x[i] * x[i];
+                out.push_back (db (sum / (double) window));
+            }
+            return out;
+        };
+        for (const auto floorDb : { -90.0f, -62.0f })
+        {
+            std::printf ("input noise floor: %s\n", floorDb < -80.0f ? "hiss -90 dBFS RMS" : "the soak hum (-62 dBFS) and hiss");
+            for (const auto pedal : { 1.0f, 0.6f })
+                for (const auto peakDb : { -6.0f, -12.0f, -18.0f, -24.0f })
+                {
+                    const auto note = soak::sustainedNote (rate, 22.0, peakDb);
+                    auto input = note;
+                    soak::addNoiseFloor (input, rate, floorDb);
+                    const auto gain = lm::VolumeLaw::pedalToGain (pedal);
+                    const auto inDb = windows (input);
+                    std::vector<float> floorOnly (input.size());
+                    for (size_t i = 0; i < input.size(); ++i)
+                        floorOnly[i] = input[i] - note[i];
+                    double floorPower = 0.0;
+                    for (const auto v : floorOnly)
+                        floorPower += (double) v * v;
+                    const auto floorRmsDb = db (floorPower / (double) floorOnly.size());
+                    const auto noteDb = windows (note);
+                    std::printf ("  DI peak %5.1f dBFS, pedal %3.0f%%:", peakDb, pedal * 100.0f);
+                    for (const auto& preset : lm::FxPresets::factory())
+                    {
+                        std::vector<float> on, off;
+                        for (const bool gate : { true, false })
+                        {
+                            auto stack = preset.stack;
+                            setGate (stack, gate);
+                            auto out = soak::renderWithPedal (stack, input, rate, 32, gain);
+                            (gate ? on : off) = std::move (out);
+                        }
+                        const auto onDb = windows (on), offDb = windows (off);
+                        // the note rings until it is within 6 dB of the floor
+                        double cutAt = -1.0, cutDi = 0.0, drop = 0.0, best = -1.0e9, deviation = 0.0;
+                        bool ringing = true;
+                        for (size_t w = (size_t) ((soak::kNoteStart + 0.3) / 0.05); w < onDb.size(); ++w)
+                        {
+                            ringing = ringing && noteDb[w] >= floorRmsDb + 6.0;
+                            if (cutAt < 0.0 && onDb[w] < offDb[w] - 3.0)
+                            {
+                                cutAt = (double) (w * window) / rate - soak::kNoteStart;
+                                cutDi = noteDb[w];
+                            }
+                            if (! ringing)
+                                continue;
+                            deviation = std::max (deviation, std::abs (onDb[w] - offDb[w]));
+                            const auto g = offDb[w] - inDb[w];
+                            best = std::max (best, g);
+                            drop = std::max (drop, best - g);
+                        }
+                        std::printf ("  %s: ", preset.name.toRawUTF8());
+                        if (cutAt < 0.0)
+                            std::printf ("no cut");
+                        else
+                            std::printf ("cut %5.2f s @%6.1f", cutAt, cutDi);
+                        std::printf (", dev %3.1f, drop %3.1f", deviation, drop);
+                    }
+                    std::printf ("\n");
+                }
         }
         return 0;
     }

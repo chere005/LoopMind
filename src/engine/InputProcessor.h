@@ -34,6 +34,10 @@ struct InputProcessor
     virtual bool toggleEffect (FxType) noexcept { return false; }
     /** Tempo-synced effects (Tremolo) follow this BPM. Audio thread, every block. */
     virtual void setHostTempo (double) noexcept {}
+    /** The guitar's per-sample level before the volume pedal (max |sample| over the input
+        channels) for the next process call only, numSamples long: it keys the amp's input gate,
+        so a pedal swell or a half-down pedal does not close it. Unset, the input is the key. */
+    virtual void setGateKey (const float*) noexcept {}
     /** process() with user plugins at their insert points. A stack without fixed points (a
         bus, an output, a test chain) runs every point after itself, in point order. */
     virtual void processWithInserts (float* const* channels, int numChannels, int numSamples,

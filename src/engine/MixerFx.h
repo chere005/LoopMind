@@ -29,6 +29,8 @@ struct FxParameterSpec
     int numChoices = 0;
     /** Stored and saved, but edited by a dedicated control (e.g. the Cab's user IR id). */
     bool hidden = false;
+    /** The minimum means off (the UI shows "Off" there). */
+    bool offAtMinimum = false;
 };
 
 struct FxTypeInfo
@@ -57,9 +59,10 @@ FxSlotConfig defaultFxSlot (FxType type) noexcept;
 
 /** Parameter indices of the Amp, Cab, Compressor, EQ and Room effects. */
 /** Amp Model: hidden 24-bit id (NamLibrary::idForName of the .nam file name) used when
-    the voicing is kNamVoicing. Cab RightCabinet / Stereo: the right channel blends from
+    the voicing is kNamVoicing. Amp Gate: the input gate's amount, 0 = off .. 10 (AmpSim::setGate;
+    appended, so a project or preset saved without it gets kAmpGateDefault). Cab RightCabinet / Stereo: the right channel blends from
     the main cabinet to RightCabinet by Stereo (0 = mono, the cabinet on both sides). */
-namespace AmpParam { enum { Voicing, Gain, Bass, Mid, Treble, Master, Model }; }
+namespace AmpParam { enum { Voicing, Gain, Bass, Mid, Treble, Master, Model, Gate }; }
 namespace CabParam { enum { Cabinet, LowCut, HighCut, UserIr, RightCabinet, Stereo }; }
 namespace CompParam { enum { Threshold, Ratio, Attack, Release, Makeup }; }
 namespace EqParam { enum { Low, MidFreq, Mid, High, LowCut, HighCut }; }
@@ -165,6 +168,7 @@ public:
     /** The live settings of every slot (bypass and wah moves included). */
     FxStackConfig currentConfig() const;
     bool toggleEffect (FxType type) noexcept override;
+    void setGateKey (const float* key) noexcept override { gateKey = key; }
     /** Instance `instance` of `type` (0 = first): toggles its bypass. False if absent. */
     bool toggleEffect (FxType type, int instance) noexcept;
     /** -1 = the stack has no such instance, 0 = bypassed, 1 = on. */
@@ -178,6 +182,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> impl;
     int latency = 0;
+    const float* gateKey = nullptr;   // for the next process call only
 };
 
 /** Playback insert backed by a prepared bank with independent DSP history. */
