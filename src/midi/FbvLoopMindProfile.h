@@ -2,6 +2,7 @@
 
 #include "FbvShortboard.h"
 
+#include <cstddef>
 #include <cstdint>
 
 namespace lm
@@ -61,7 +62,7 @@ namespace FbvLoopMindProfile
         { BoardSlot::ExpressionJack,   36, "PEDAL 2 (ext. jack)" },
     };
 
-    static_assert (sizeof (kRows) / sizeof (kRows[0]) == (size_t) kNumBoardSlots, "one CC per board slot");
+    static_assert (sizeof (kRows) / sizeof (kRows[0]) == (std::size_t) kNumBoardSlots, "one CC per board slot");
 
     /** The CC a slot sends with the LoopMind preset. */
     constexpr uint8_t ccFor (BoardSlot slot) noexcept

@@ -192,7 +192,7 @@ public:
             r.post (Command::Type::Redo, 0, 0);
             r.run (2048);
             expectEquals (r.sample (0, 0, 48000 - 700), src[0]);
-            expectEquals (r.engine->transport().regionRejects.load(), 0u);
+            expectEquals ((int) r.engine->transport().regionRejects.load(), 0);
             expectEquals (r.callbackAllocations, 0LL);
         }
 

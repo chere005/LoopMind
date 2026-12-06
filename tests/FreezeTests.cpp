@@ -138,9 +138,9 @@ public:
                 f.r.run (2400);
                 expect (! f.r.engine->isReplayFrozen (0), "frozen while the knob moves");
             }
-            expectEquals (f.r.engine->freezeRenderCount(), renders, "rendered while the knob moved");
+            expectEquals ((int) f.r.engine->freezeRenderCount(), (int) renders, "rendered while the knob moved");
             expect (f.runUntilFrozen (2.0), "did not re-freeze");
-            expectEquals (f.r.engine->freezeRenderCount(), renders + 1);
+            expectEquals ((int) f.r.engine->freezeRenderCount(), (int) renders + 1);
             expectEquals (f.r.callbackAllocations, 0LL);
         }
 
