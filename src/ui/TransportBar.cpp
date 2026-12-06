@@ -122,8 +122,8 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     // do) is separate: Tab, FUNCTION 2 or the board strip's mode badge; a bar marks its view.
     looperView.setTooltip ("Show / hide the Looper: tracks and scenes (F6). The bar under it: the board is in LOOPER mode (Tab switches)");
     keysView.setTooltip ("Show / hide Keys: your MIDI keyboard and the instrument picker (F8)");
-    songView.setTooltip ("Show / hide the Song: the multitrack timeline; drag loops from the Looper into it (F9)");
-    editView.setTooltip ("Show / hide Edit: one song item at full size (F10)");
+    songView.setTooltip ("Show / hide the Song: the multitrack timeline; drag loops from the Looper into it (F10)");
+    editView.setTooltip ("Show / hide Edit: one song item at full size (F11)");
     pedalboardView.setTooltip ("Show / hide the Pedalboard: every footswitch as a stompbox on the live track (F7). "
                                "The bar under it: the board is in PEDALBOARD mode (Tab switches)");
     layoutButton.setTitle ("Layout");
@@ -167,7 +167,7 @@ juce::PopupMenu TransportBar::appMenu() const
     menu.addItem (menuItem (3, "Save", "Ctrl+S"));
     menu.addItem (menuItem (4, juce::String::fromUTF8 ("Save as\xe2\x80\xa6"), "Ctrl+Shift+S"));
     menu.addSectionHeader ("Setup");
-    menu.addItem (menuItem (5, "Mixer", "X"));
+    menu.addItem (menuItem (5, "Mixer", "F9 / X"));
     menu.addItem (menuItem (6, juce::String::fromUTF8 ("Audio settings\xe2\x80\xa6"), "Ctrl+,"));
     menu.addItem (menuItem (7, juce::String::fromUTF8 ("MIDI / FBV Shortboard\xe2\x80\xa6")));
     menu.addItem (menuItem (8, juce::String::fromUTF8 ("Plugins\xe2\x80\xa6")));
@@ -374,8 +374,13 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     const bool recentOverload = now - lastOverloadMs < 5000.0;
     juce::String cpuText ("CPU " + juce::String (juce::roundToInt (cpuUsage * 100.0)) + "%  peak "
                           + juce::String (juce::roundToInt (loadShown * 100.0f)) + "%");
+    cpuShort = "CPU " + juce::String (juce::roundToInt (cpuUsage * 100.0)) + "%";
     if (recentOverload)
+    {
         cpuText = "OVERLOAD  peak " + juce::String (juce::roundToInt (loadShown * 100.0f)) + "%";
+        cpuShort = "OVERLOAD";
+    }
+    cpuFull = cpuText;
     cpu.setText (cpuText, juce::dontSendNotification);
     cpu.setColour (juce::Label::textColourId, recentOverload ? Palette::recording
                                                : loadShown > 0.8f ? juce::Colours::orange : Palette::text);
@@ -388,6 +393,7 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     midi.setText (midiText, juce::dontSendNotification);
     midi.setTooltip (midiText);
     midi.setColour (juce::Label::textColourId, midiOk ? Palette::playing : Palette::textDim);
+    layoutStatus();
     repaint();
 }
 
@@ -528,9 +534,30 @@ void TransportBar::resized()
     sceneLoop.setVisible (lineWidth >= 160);
     if (sceneLoop.isVisible())
         sceneLoop.setBounds (row.removeFromLeft (juce::jmin (300, lineWidth)));
-    auto status = row.withTrimmedLeft (juce::jmax (0, row.getWidth() - 440));
-    cpu.setBounds (status.removeFromTop (status.getHeight() / 2));
-    midi.setBounds (status.removeFromLeft (juce::jmin (status.getWidth() * 45 / 100, 170)));
-    latency.setBounds (status);
+    statusArea = row.withTrimmedLeft (juce::jmax (0, row.getWidth() - 440));
+    layoutStatus();
+}
+
+void TransportBar::layoutStatus()
+{
+    // never a truncated fragment: a text that does not fit is hidden (CPU and the device matter
+    // more than the MIDI line)
+    const auto widthOf = [] (const juce::Label& l, const juce::String& t) { return juce::GlyphArrangement::getStringWidthInt (l.getFont(), t) + 14; };
+    const auto need = [&widthOf] (const juce::Label& l) { return widthOf (l, l.getText()); };
+    auto status = statusArea;
+    const auto top = status.removeFromTop (status.getHeight() / 2);
+    cpu.setText (widthOf (cpu, cpuFull) <= top.getWidth() ? cpuFull : cpuShort, juce::dontSendNotification);
+    cpu.setVisible (cpu.getText().isNotEmpty() && need (cpu) <= top.getWidth());
+    cpu.setBounds (top);
+    const auto width = status.getWidth();
+    const auto latencyNeed = need (latency), midiNeed = need (midi);
+    const bool showLatency = latency.getText().isNotEmpty() && latencyNeed <= width;
+    const bool showMidi = midi.getText().isNotEmpty() && midiNeed + (showLatency ? latencyNeed : 0) <= width;
+    latency.setVisible (showLatency);
+    midi.setVisible (showMidi);
+    if (showLatency)
+        latency.setBounds (status.removeFromRight (showMidi ? width - midiNeed : width));
+    if (showMidi)
+        midi.setBounds (status.removeFromLeft (midiNeed));
 }
 } // namespace lm

@@ -59,6 +59,10 @@ private:
     juce::Slider inputMonitor { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Label inputMonitorLabel { {}, "IN" };
     juce::Label position, cpu, latency, midi, sceneLoop;
+    juce::Rectangle<int> statusArea;
+    juce::String cpuFull, cpuShort;   // CPU text by room: with the peak, or just the average
+    /** CPU over MIDI and the device: whole texts only, the least important hidden when they do not fit. */
+    void layoutStatus();
     juce::Rectangle<int> meterBounds;
     float meterLevel = 0.0f;
     float loadShown = 0.0f;

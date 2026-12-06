@@ -180,7 +180,18 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     panes.setContent (Pane::Keys, keys, { 600, 400 }, { 600, 240 });
     panes.setContent (Pane::Song, songView, {}, { 480, 240 });
     panes.setContent (Pane::Edit, stemEditor, { 600, 260 }, { 480, 200 });
-    song.onChanged = [this] { mixerEdited = true; };
+    song.onChanged = [this]
+    {
+        mixerEdited = true;
+        songView.songChanged();
+        stemEditor.repaint();
+    };
+    songView.onEditItem = [this] (int id)
+    {
+        if (! panes.getLayout().isVisible (Pane::Edit))
+            togglePane (Pane::Edit);   // the same path as F11
+        stemEditor.showItem (id);
+    };
     panes.onLayoutChanged = [this]
     {
         settings.panes = panes.getLayout();
@@ -591,6 +602,14 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
     if (mods.isCommandDown())
     {
+        // the SONG and EDIT views have their own undo history; everywhere else it is the looper's
+        const auto* focused = getCurrentlyFocusedComponent();
+        if (focused != nullptr && (songView.owns (focused) || stemEditor.isParentOf (focused) || focused == &stemEditor))
+        {
+            if (code == 'Z' && mods.isShiftDown()) { song.redo(); return true; }
+            if (code == 'Z') { song.undo(); return true; }
+            if (code == 'Y') { song.redo(); return true; }
+        }
         if (code == 'Z' && mods.isShiftDown()) { postAction (Action::Redo); return true; }
         if (code == 'Z') { postAction (Action::Undo); return true; }
         if (code == 'Y') { postAction (Action::Redo); return true; }
@@ -622,8 +641,9 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (code == juce::KeyPress::F8Key) { togglePane (Pane::Keys); return true; }
     if (code == juce::KeyPress::F6Key) { togglePane (Pane::Looper); return true; }
     if (code == juce::KeyPress::F7Key) { togglePane (Pane::Pedalboard); return true; }
-    if (code == juce::KeyPress::F9Key) { togglePane (Pane::Song); return true; }
-    if (code == juce::KeyPress::F10Key) { togglePane (Pane::Edit); return true; }
+    if (code == juce::KeyPress::F9Key) { showMixer(); return true; }
+    if (code == juce::KeyPress::F10Key) { togglePane (Pane::Song); return true; }
+    if (code == juce::KeyPress::F11Key) { togglePane (Pane::Edit); return true; }
     if (code == juce::KeyPress::F5Key) { cycleArrangement(); return true; }
     if (code == juce::KeyPress::spaceKey)       { postAction (Action::Cycle); return true; }
     if (code == juce::KeyPress::escapeKey)      { postAction (Action::StopAll); return true; }
@@ -1100,14 +1120,15 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         resized();
         return createComponentSnapshot (getLocalBounds());
     }
-    if (which.startsWith ("panes"))
+    if (which.startsWith ("panes") || which == "song-demo")
     {
         // --panel panes-looper-pedalboard-keys[-row|-stack][-fullfooter|-compactfooter][-message]: the views on
         // screen together (the footer board as chosen, a status message up); track 4
         // plays an instrument (selected) so Keys shows its picker
         PaneLayout layout;
         layout.visible.fill (false);
-        for (const auto& token : juce::StringArray::fromTokens (which.fromFirstOccurrenceOf ("panes", false, false), "-", ""))
+        for (const auto& token : juce::StringArray::fromTokens (which == "song-demo" ? juce::String ("-looper-song-row")
+                                                                                          : which.fromFirstOccurrenceOf ("panes", false, false), "-", ""))
         {
             for (int p = 0; p < kPaneCount; ++p)
                 if (token.equalsIgnoreCase (paneName ((Pane) p)))
@@ -1133,6 +1154,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         for (int i = 0; i < 4; ++i)
             engine.process (nullptr, 0, nullptr, 0, 128);
         setPanes (layout);
+        if (layout.isVisible (Pane::Song))
+            fillSnapshotSong();
         timerCallback();
         keys.refreshNow();
         resized();
@@ -1189,6 +1212,34 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
     if (panel->getWidth() == 0)
         panel->setSize (which == "midi" ? 1180 : 860, which == "midi" ? 760 : 820);
     return panel->createComponentSnapshot (panel->getLocalBounds());
+}
+
+void MainComponent::fillSnapshotSong()
+{
+    // a scene at bar 1, a loop stretched to repeat, one reversed and muted, one with fades, one selected
+    const auto bar = song.barSamples();
+    const auto length = song.clipLength (1, 1);
+    song.addScene (0, 0);
+    song.addClip (0, 1, 0, bar, 0);
+    const auto stretched = song.addClip (1, 1, 1, 2 * bar, 2 * length);
+    if (const auto id = song.addClip (2, 2, 2, 4 * bar, 0); id != 0)
+        if (const auto* item = song.find (id))
+        {
+            auto copy = *item;
+            copy.reverse = true;
+            copy.muted = true;
+            song.update (copy);
+        }
+    if (const auto id = song.addClip (3, 1, 3, 3 * bar, 0); id != 0)
+        if (const auto* item = song.find (id))
+        {
+            auto copy = *item;
+            copy.fadeIn = item->length / 3;
+            copy.fadeOut = item->length / 2;
+            song.update (copy);
+        }
+    songView.setSelection ({ stretched });
+    songView.locate (bar * 3 / 2);
 }
 
 void MainComponent::prepareSnapshotDemo()

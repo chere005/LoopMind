@@ -1,22 +1,1154 @@
 #include "SongView.h"
 #include "LoopMindLookAndFeel.h"
 
+#include <cmath>
+
 namespace lm
 {
+namespace
+{
+constexpr int kBandHeight = 16;   // the title band at the top of an item
+constexpr int kEdgeGrab = 6;      // trim zone at each end of an item, in pixels
+constexpr float kHandle = 9.0f;   // fade handle size
+
+juce::String clock (int64_t sample, double rate)
+{
+    const auto t = std::max (0.0, (double) sample / std::max (1.0, rate));
+    const auto tenths = (int) std::floor (t * 10.0);
+    return juce::String (tenths / 600) + ":" + juce::String ((tenths / 10) % 60).paddedLeft ('0', 2) + "." + juce::String (tenths % 10);
+}
+
+void styleToggle (juce::TextButton& b)
+{
+    b.setClickingTogglesState (true);
+    b.setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.35f));
+    b.setColour (juce::TextButton::textColourOnId, Palette::text);
+}
+} // namespace
+
 SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), project (p), song (s)
 {
     setTitle ("Song");
+    setWantsKeyboardFocus (true);
+
+    for (auto* b : { &play, &start, &snapBar, &snapBeat, &snapOff, &zoomOut, &zoomIn, &loopToEnd })
+    {
+        b->setWantsKeyboardFocus (false);   // the space bar and Delete stay with the timeline
+        addAndMakeVisible (*b);
+    }
+    for (auto* b : { &snapBar, &snapBeat, &snapOff })
+    {
+        styleToggle (*b);
+        b->setRadioGroupId (4711);
+        b->setConnectedEdges (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
+    }
+    snapBar.setConnectedEdges (juce::Button::ConnectedOnRight);
+    snapOff.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    snapBar.setToggleState (true, juce::dontSendNotification);
+    styleToggle (loopToEnd);
+
+    play.setTooltip ("Play / stop the song (Space)");
+    start.setTooltip ("Back to the start (Home)");
+    snapBar.setTooltip ("Snap moves and trims to bar lines");
+    snapBeat.setTooltip ("Snap moves and trims to beats");
+    snapOff.setTooltip ("No snapping");
+    zoomOut.setTooltip ("Zoom out (Cmd + scroll, or pinch)");
+    zoomIn.setTooltip ("Zoom in (Cmd + scroll, or pinch)");
+    loopToEnd.setTooltip ("Off: the song stops at the end of its last item. On: it keeps running past it.");
+
+    play.onClick = [this] { togglePlay(); };
+    start.onClick = [this] { locate (0); scrollTo (0); };
+    snapBar.onClick = [this] { snap = SongLayout::Snap::Bar; };
+    snapBeat.onClick = [this] { snap = SongLayout::Snap::Beat; };
+    snapOff.onClick = [this] { snap = SongLayout::Snap::Off; };
+    zoomOut.onClick = [this] { setZoom (pps / 1.5, 0.5 * (timeLeft + timeRight)); };
+    zoomIn.onClick = [this] { setZoom (pps * 1.5, 0.5 * (timeLeft + timeRight)); };
+    loopToEnd.onClick = [this] { engine.song().setStopAtEnd (! loopToEnd.getToggleState()); };
+    engine.song().setStopAtEnd (true);
+
+    hbar.setAutoHide (false);
+    vbar.setAutoHide (false);
+    hbar.addListener (this);
+    vbar.addListener (this);
+    addChildComponent (hbar);
+    addChildComponent (vbar);
+    startTimerHz (30);
 }
 
+SongView::~SongView()
+{
+    stopTimer();
+    hbar.removeListener (this);
+    vbar.removeListener (this);
+}
+
+//==============================================================================
+int SongView::numTracks() const noexcept
+{
+    return std::max (1, engine.transport().numTracks.load());
+}
+
+int64_t SongView::sampleAt (double x) const noexcept
+{
+    return viewStart + (int64_t) std::llround ((x - (double) timeLeft) / std::max (1e-9, pps));
+}
+
+int SongView::laneAtY (int y, bool clampIt) const noexcept
+{
+    const auto n = numTracks();
+    const auto lane = (int) std::floor ((double) (y - laneArea.getY() + scrollY) / (double) laneHeight);
+    if (clampIt)
+        return std::clamp (lane, 0, n - 1);
+    return y >= laneArea.getY() && y < laneArea.getBottom() && lane >= 0 && lane < n ? lane : -1;
+}
+
+juce::Rectangle<float> SongView::itemRect (const SongItem& i) const noexcept
+{
+    const auto x0 = xOf (i.start), x1 = xOf (i.end());
+    return { (float) x0, (float) laneTopOf (i.track) + 4.0f, (float) std::max (2.0, x1 - x0), (float) laneHeight - 8.0f };
+}
+
+juce::Rectangle<float> SongView::fadeHandle (const SongItem& i, bool fadeIn) const noexcept
+{
+    const auto r = itemRect (i);
+    if (r.getWidth() < 46.0f)
+        return {};
+    const auto px = (float) std::min ((double) (fadeIn ? i.fadeIn : i.fadeOut) * pps, (double) r.getWidth() - 24.0);
+    const auto cx = fadeIn ? r.getX() + px + 9.0f : r.getRight() - px - 9.0f;
+    return { cx - kHandle * 0.5f, r.getY() + (float) kBandHeight * 0.5f - kHandle * 0.5f, kHandle, kHandle };
+}
+
+SongView::Hit SongView::hitTest (juce::Point<int> p) const
+{
+    if (! laneArea.contains (p))
+        return {};
+    const auto lane = laneAtY (p.y, false);
+    const auto& items = song.items();
+    for (auto it = items.rbegin(); it != items.rend(); ++it)
+    {
+        if (it->track != lane)
+            continue;
+        const auto r = itemRect (*it);
+        if (! r.expanded (2.0f, 0.0f).contains (p.toFloat()))
+            continue;
+        if (fadeHandle (*it, true).expanded (3.0f).contains (p.toFloat()))
+            return { it->id, Part::FadeIn };
+        if (fadeHandle (*it, false).expanded (3.0f).contains (p.toFloat()))
+            return { it->id, Part::FadeOut };
+        const auto grab = r.getWidth() > 24.0f ? (float) kEdgeGrab : 3.0f;
+        if ((float) p.x < r.getX() + grab)
+            return { it->id, Part::EdgeLeft };
+        if ((float) p.x > r.getRight() - grab)
+            return { it->id, Part::EdgeRight };
+        return { it->id, Part::Body };
+    }
+    return {};
+}
+
+int64_t SongView::totalSamples() const
+{
+    return std::max (song.end() + 4 * song.barSamples(), 16 * song.barSamples());
+}
+
+void SongView::updateScrollBars()
+{
+    const auto total = (double) std::max (totalSamples(), viewStart + viewSamples());
+    hbar.setRangeLimits (0.0, total);
+    hbar.setCurrentRange ((double) viewStart, (double) viewSamples(), juce::dontSendNotification);
+    const auto content = numTracks() * laneHeight;
+    vbar.setRangeLimits (0.0, (double) std::max (content, laneArea.getHeight()));
+    vbar.setCurrentRange ((double) scrollY, (double) laneArea.getHeight(), juce::dontSendNotification);
+}
+
+void SongView::scrollBarMoved (juce::ScrollBar* bar, double start)
+{
+    if (bar == &hbar)
+        viewStart = std::max<int64_t> (0, (int64_t) start);
+    else
+        scrollY = (int) start;
+    repaint();
+}
+
+void SongView::setZoom (double newPps, double anchorX)
+{
+    const auto bar = (double) song.barSamples();
+    newPps = std::clamp (newPps, (double) kBar / bar, 0.05);
+    const auto anchor = (double) sampleAt (anchorX);
+    pps = newPps;
+    viewStart = std::max<int64_t> (0, (int64_t) std::llround (anchor - (anchorX - (double) timeLeft) / pps));
+    updateScrollBars();
+    repaint();
+}
+
+void SongView::scrollTo (int64_t startSample)
+{
+    viewStart = std::max<int64_t> (0, startSample);
+    updateScrollBars();
+    repaint();
+}
+
+void SongView::followPlayhead (int64_t pos)
+{
+    const auto margin = viewSamples() / 10;
+    if (pos > viewStart + viewSamples() - margin / 2 || pos < viewStart)
+        scrollTo (std::max<int64_t> (0, pos - margin));
+}
+
+//==============================================================================
+void SongView::layoutHeader (juce::Rectangle<int> inner)
+{
+    const bool wide = inner.getWidth() >= 700;
+    const int rowH = 28;
+    headerHeight = (wide ? 1 : 2) * (rowH + 6) + 4;
+
+    auto row1 = inner.removeFromTop (rowH);
+    play.setBounds (row1.removeFromLeft (64));
+    row1.removeFromLeft (4);
+    start.setBounds (row1.removeFromLeft (58));
+    row1.removeFromLeft (10);
+    readoutArea = row1.removeFromLeft (190);
+    zoomIn.setBounds (row1.removeFromRight (30));
+    row1.removeFromRight (4);
+    zoomOut.setBounds (row1.removeFromRight (30));
+
+    juce::Rectangle<int> row2 = row1;
+    if (! wide)
+    {
+        inner.removeFromTop (6);
+        row2 = inner.removeFromTop (rowH);
+    }
+    else
+        row2.removeFromLeft (10);
+    snapLabelArea = row2.removeFromLeft (40);
+    snapBar.setBounds (row2.removeFromLeft (44));
+    snapBeat.setBounds (row2.removeFromLeft (48));
+    snapOff.setBounds (row2.removeFromLeft (44));
+    row2.removeFromLeft (14);
+    loopToEnd.setBounds (row2.removeFromLeft (104));
+}
+
+void SongView::resized()
+{
+    panel = getLocalBounds().reduced (6);
+    layoutHeader (panel.reduced (10, 6));
+
+    const auto top = panel.getY() + headerHeight;
+    rulerArea = { panel.getX() + kNameWidth, top, 0, kRulerHeight };
+    const auto lanesTop = top + kRulerHeight;
+    const auto lanesBottom = panel.getBottom() - 14;
+    const auto h = std::max (0, lanesBottom - lanesTop);
+    const auto n = numTracks();
+
+    laneHeight = std::clamp (h / n, kMinLane, 96);
+    const bool needV = n * laneHeight > h;
+    if (needV)
+        laneHeight = kMinLane + 8;
+    timeLeft = panel.getX() + kNameWidth;
+    timeRight = panel.getRight() - 8 - (needV ? 10 : 0);
+    laneArea = { timeLeft, lanesTop, std::max (0, timeRight - timeLeft), h };
+    nameArea = { panel.getX(), lanesTop, kNameWidth, h };
+    rulerArea.setWidth (laneArea.getWidth());
+    scrollY = std::clamp (scrollY, 0, std::max (0, n * laneHeight - h));
+
+    hbar.setBounds (timeLeft, lanesBottom + 2, laneArea.getWidth(), 10);
+    vbar.setBounds (timeRight, lanesTop, 10, h);
+    vbar.setVisible (needV);
+    hbar.setVisible (true);
+
+    if (! zoomSet && laneArea.getWidth() > 0)
+    {
+        zoomSet = true;
+        pps = (double) laneArea.getWidth() / (6.0 * (double) song.barSamples());
+    }
+    updateScrollBars();
+}
+
+//==============================================================================
+juce::String SongView::trackName (int track) const
+{
+    const auto& n = project.trackNames[(size_t) std::clamp (track, 0, kMaxTracks - 1)];
+    return n.isEmpty() ? "Track " + juce::String (track + 1) : n;
+}
+
+juce::String SongView::itemName (const SongItem& i) const
+{
+    if (i.sourceScene >= 0 && i.sourceScene < kMaxScenes)
+    {
+        const auto& clip = project.clipNames[(size_t) i.track][(size_t) i.sourceScene];
+        if (clip.isNotEmpty())
+            return clip;
+        return trackName (i.track) + juce::String::fromUTF8 (" \xc2\xb7 ") + project.sceneNames[(size_t) i.sourceScene];
+    }
+    return trackName (i.track);
+}
+
+juce::String SongView::positionText() const
+{
+    const auto [bar, beat] = SongLayout::barBeat (shownPosition, song.barSamples(), song.beatSamples());
+    return juce::String (bar).paddedLeft ('0', 3) + "." + juce::String (beat) + "    " + clock (shownPosition, engine.getSampleRate());
+}
+
+const SongLayout::Peaks& SongView::peaksFor (const std::shared_ptr<const SongTake>& take)
+{
+    auto& entry = peakCache[take.get()];
+    if (entry.take.expired() || entry.take.lock() != take)   // new, or the address was reused
+    {
+        entry.take = take;
+        entry.peaks = SongLayout::computePeaks (*take);
+    }
+    return entry.peaks;
+}
+
+//==============================================================================
 void SongView::paint (juce::Graphics& g)
 {
-    auto r = getLocalBounds().toFloat().reduced (6.0f);
+    const auto r = panel.toFloat();
     g.setColour (Palette::panel);
     g.fillRoundedRectangle (r, 10.0f);
     g.setColour (Palette::line);
     g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
+
+    g.setColour (Palette::text);
+    g.setFont (monoFont (15.0f));
+    g.drawText (positionText(), readoutArea, juce::Justification::centredLeft, false);
     g.setColour (Palette::textDim);
-    g.setFont (uiFont (13.0f, true));
-    g.drawText ("SONG", r.reduced (14.0f, 10.0f).removeFromTop (20.0f), juce::Justification::centredLeft);
+    g.setFont (uiFont (12.0f, true));
+    g.drawText ("Snap", snapLabelArea, juce::Justification::centredLeft, false);
+
+    paintRuler (g);
+    paintLanes (g);
+    paintTrackColumn (g);
+    paintPlayhead (g);
+}
+
+void SongView::paintRuler (juce::Graphics& g)
+{
+    g.setColour (Palette::panelLight);
+    g.fillRect (juce::Rectangle<int> (panel.getX() + 1, rulerArea.getY(), panel.getWidth() - 2, kRulerHeight));
+    g.setColour (Palette::line);
+    g.drawHorizontalLine (rulerArea.getBottom() - 1, (float) panel.getX() + 1.0f, (float) panel.getRight() - 1.0f);
+
+    g.saveState();
+    g.reduceClipRegion (rulerArea);
+    const auto bar = song.barSamples(), beat = song.beatSamples();
+    const auto barPx = (double) bar * pps, beatPx = (double) beat * pps;
+    int step = 1;
+    while ((double) step * barPx < 46.0 && step < 4096)
+        step *= 2;
+    const auto first = std::max<int64_t> (0, viewStart / bar);
+    const auto last = (viewStart + viewSamples()) / bar + 1;
+    g.setFont (monoFont (11.0f));
+    for (auto b = first; b <= last; ++b)
+    {
+        const auto x = (float) xOf (b * bar);
+        const bool labelled = b % step == 0;
+        if (barPx >= 5.0 || labelled)
+        {
+            g.setColour (labelled ? Palette::textDim : Palette::stopped.withAlpha (0.5f));
+            g.fillRect (x, (float) rulerArea.getBottom() - (labelled ? 12.0f : 7.0f), 1.0f, labelled ? 11.0f : 6.0f);
+        }
+        if (labelled)
+        {
+            g.setColour (Palette::textDim);
+            g.drawText (juce::String (b + 1), juce::Rectangle<float> (x + 4.0f, (float) rulerArea.getY(), 40.0f, 14.0f), juce::Justification::centredLeft, false);
+        }
+        if (beatPx >= 12.0 && step == 1)
+            for (int k = 1; k < std::max (1, (int) (bar / beat)); ++k)
+            {
+                g.setColour (Palette::stopped.withAlpha (0.45f));
+                g.fillRect ((float) xOf (b * bar + k * beat), (float) rulerArea.getBottom() - 6.0f, 1.0f, 5.0f);
+            }
+    }
+    g.restoreState();
+}
+
+void SongView::paintLanes (juce::Graphics& g)
+{
+    g.saveState();
+    g.reduceClipRegion (laneArea);
+    const auto n = numTracks();
+    for (int t = 0; t < n; ++t)
+    {
+        const auto y = laneTopOf (t);
+        g.setColour (t % 2 == 0 ? Palette::cellEmpty : Palette::panel);
+        g.fillRect (laneArea.getX(), y, laneArea.getWidth(), laneHeight);
+        g.setColour (Palette::line);
+        g.drawHorizontalLine (y + laneHeight - 1, (float) laneArea.getX(), (float) laneArea.getRight());
+    }
+
+    // bar lines (beat lines when zoomed in) under the items
+    const auto bar = song.barSamples(), beat = song.beatSamples();
+    const auto barPx = (double) bar * pps;
+    int step = 1;
+    while ((double) step * barPx < 12.0 && step < 4096)
+        step *= 2;
+    const auto lanesBottom = std::min (laneArea.getBottom(), laneTopOf (n));
+    for (auto b = std::max<int64_t> (0, viewStart / bar); b <= (viewStart + viewSamples()) / bar + 1; ++b)
+    {
+        if (b % step != 0)
+            continue;
+        g.setColour (Palette::line.brighter (0.25f));
+        g.fillRect ((float) xOf (b * bar), (float) laneArea.getY(), 1.0f, (float) (lanesBottom - laneArea.getY()));
+        if ((double) beat * pps >= 24.0 && step == 1)
+            for (int k = 1; k < std::max (1, (int) (bar / beat)); ++k)
+            {
+                g.setColour (Palette::line.withAlpha (0.55f));
+                g.fillRect ((float) xOf (b * bar + k * beat), (float) laneArea.getY(), 1.0f, (float) (lanesBottom - laneArea.getY()));
+            }
+    }
+
+    for (const auto& item : song.items())
+        if (item.track < n)
+            paintItem (g, item, isSelected (item.id));
+
+    paintGhosts (g);
+
+    if (song.items().empty() && ghosts.empty())
+    {
+        g.setColour (Palette::textDim);
+        g.setFont (uiFont (14.0f));
+        g.drawFittedText ("Drag loops or scenes here from the LOOPER", laneArea.reduced (20, 0), juce::Justification::centred, 2);
+    }
+    g.restoreState();
+}
+
+void SongView::paintTrackColumn (juce::Graphics& g)
+{
+    g.saveState();
+    g.reduceClipRegion (nameArea);
+    g.setColour (Palette::panelLight);
+    g.fillRect (nameArea);
+    for (int t = 0; t < numTracks(); ++t)
+    {
+        const auto y = laneTopOf (t);
+        const auto c = Palette::track (t);
+        g.setColour (c);
+        g.fillRect (nameArea.getX() + 1, y + 6, 4, laneHeight - 12);
+        g.setColour (Palette::text);
+        g.setFont (uiFont (13.0f, true));
+        g.drawFittedText (trackName (t), nameArea.getX() + 14, y + 4, kNameWidth - 22, laneHeight - 8, juce::Justification::centredLeft, 2, 1.0f);
+        g.setColour (Palette::line);
+        g.drawHorizontalLine (y + laneHeight - 1, (float) nameArea.getX(), (float) nameArea.getRight());
+    }
+    g.setColour (Palette::line);
+    g.drawVerticalLine (nameArea.getRight() - 1, (float) nameArea.getY(), (float) nameArea.getBottom());
+    g.restoreState();
+}
+
+void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel)
+{
+    auto r = itemRect (item);
+    if (r.getRight() < (float) timeLeft || r.getX() > (float) timeRight)
+        return;
+    const auto base = Palette::track (item.track);
+    const auto alpha = item.muted ? 0.42f : 1.0f;
+    const auto n = item.take != nullptr ? item.take->length() : 0;
+
+    g.saveState();
+    juce::Path shape;
+    shape.addRoundedRectangle (r, 5.0f);
+    g.reduceClipRegion (laneArea);
+    g.setColour (base.darker (0.62f).withAlpha (alpha));
+    g.fillPath (shape);
+    g.reduceClipRegion (shape);   // the rounded item shape
+
+    const auto band = r.withHeight ((float) kBandHeight);
+    g.setColour (base.darker (0.15f).withAlpha (alpha));
+    g.fillRect (band);
+
+    // waveform
+    const auto wave = r.withTrimmedTop ((float) kBandHeight + 2.0f).reduced (0.0f, 3.0f);
+    const auto mid = wave.getCentreY(), half = wave.getHeight() * 0.5f;
+    if (n > 0 && wave.getHeight() > 4.0f)
+    {
+        const auto& peaks = peaksFor (item.take);
+        const auto x0 = (int) std::max ((double) r.getX(), (double) timeLeft);
+        const auto x1 = (int) std::min ((double) r.getRight(), (double) timeRight) + 1;
+        g.setColour (base.brighter (0.6f).withAlpha (alpha * 0.95f));
+        const auto perPixel = 1.0 / pps;
+        for (int x = x0; x < x1; ++x)
+        {
+            const auto l0 = (int64_t) std::floor (((double) x - (double) r.getX()) * perPixel);
+            const auto l1 = std::max<int64_t> (l0 + 1, (int64_t) std::floor (((double) x + 1.0 - (double) r.getX()) * perPixel));
+            if (l1 <= 0 || l0 >= item.length)
+                continue;
+            float lo = 0.0f, hi = 0.0f;
+            SongLayout::itemPeaks (peaks, n, item.offset, item.reverse, std::max<int64_t> (0, l0), std::min (l1, item.length), lo, hi);
+            lo = std::clamp (lo * item.gain, -1.0f, 1.0f);
+            hi = std::clamp (hi * item.gain, -1.0f, 1.0f);
+            const auto top = mid - hi * half, bottom = mid - lo * half;
+            g.fillRect ((float) x, top, 1.0f, std::max (1.0f, bottom - top));
+        }
+        g.setColour (base.brighter (0.3f).withAlpha (alpha * 0.35f));
+        g.fillRect (wave.getX(), mid, wave.getWidth(), 1.0f);
+    }
+
+    // the take starting again (a stretched loop): dashed markers
+    if (n > 0 && (double) n * pps >= 6.0)
+    {
+        g.setColour (Palette::text.withAlpha (0.55f * alpha));
+        for (const auto at : SongLayout::repeatPoints (item.length, item.offset, n))
+        {
+            const auto x = (float) xOf (item.start + at);
+            if (x < (float) timeLeft - 1.0f || x > (float) timeRight)
+                continue;
+            for (float y = band.getBottom() + 1.0f; y < r.getBottom() - 2.0f; y += 7.0f)
+                g.fillRect (x, y, 1.0f, 3.5f);
+        }
+    }
+
+    // fades: the dimmed corner above the curve
+    const auto fade = [&] (int64_t length, bool fadeIn)
+    {
+        const auto w = (float) std::min ((double) length * pps, (double) r.getWidth());
+        if (length <= 0 || w < 2.0f)
+            return;
+        juce::Path dim, line;
+        const auto bottom = wave.getBottom(), top = wave.getY();
+        const auto steps = std::max (2, (int) (w / 3.0f));
+        for (int i = 0; i <= steps; ++i)
+        {
+            const auto t = (float) i / (float) steps;   // 0..1 along the fade
+            const auto gain = SongItem::curve (fadeIn ? t : 1.0f - t);
+            const auto x = fadeIn ? r.getX() + t * w : r.getRight() - w + t * w;
+            const auto y = bottom - gain * (bottom - top);
+            if (i == 0) line.startNewSubPath (x, y); else line.lineTo (x, y);
+        }
+        dim = line;
+        dim.lineTo (fadeIn ? r.getX() + w : r.getRight() - w, top);
+        dim.lineTo (fadeIn ? r.getX() : r.getRight(), top);
+        dim.closeSubPath();
+        g.setColour (juce::Colours::black.withAlpha (0.38f));
+        g.fillPath (dim);
+        g.setColour (Palette::text.withAlpha (0.7f * alpha));
+        g.strokePath (line, juce::PathStrokeType (1.2f));
+    };
+    fade (item.fadeIn, true);
+    fade (item.fadeOut, false);
+
+    // title
+    const bool showHandles = (isSel || item.id == hoverId) && r.getWidth() >= 46.0f;   // fade handles: the item under the mouse
+    auto text = band.withTrimmedLeft (showHandles ? 20.0f : 6.0f).withTrimmedRight (showHandles ? 20.0f : 6.0f);
+    if (item.reverse)
+    {
+        const auto badge = juce::Rectangle<float> (text.getRight() - 14.0f, band.getY() + 2.0f, 14.0f, 12.0f);
+        if (badge.getWidth() > 0.0f && text.getWidth() > 40.0f)
+        {
+            g.setColour (Palette::overdubbing.withAlpha (alpha));
+            g.fillRoundedRectangle (badge, 3.0f);
+            g.setColour (Palette::background);
+            g.setFont (uiFont (10.0f, true));
+            g.drawText ("R", badge, juce::Justification::centred, false);
+            text.removeFromRight (18.0f);
+        }
+    }
+    if (text.getWidth() > 12.0f)
+    {
+        g.setColour (Palette::text.withAlpha (alpha + 0.1f));
+        g.setFont (uiFont (12.0f, true));
+        g.drawText (itemName (item), text, juce::Justification::centredLeft, true);
+    }
+    // fade handles in the band's corners
+    for (const auto isIn : { true, false })
+    {
+        const auto h = showHandles ? fadeHandle (item, isIn) : juce::Rectangle<float>();
+        if (h.isEmpty())
+            continue;
+        g.setColour ((isSel ? Palette::selected : Palette::text).withAlpha (0.8f * alpha));
+        g.fillEllipse (h.reduced (1.5f));
+    }
+    g.restoreState();
+
+    g.saveState();
+    g.reduceClipRegion (laneArea);
+    if (isSel)
+    {
+        g.setColour (Palette::selected.withAlpha (0.2f));
+        g.drawRoundedRectangle (r.expanded (1.5f), 6.0f, 3.0f);
+        g.setColour (Palette::selected);
+        g.drawRoundedRectangle (r, 5.0f, 1.8f);
+    }
+    else
+    {
+        g.setColour (base.brighter (0.2f).withAlpha (0.75f * alpha));
+        g.drawRoundedRectangle (r.reduced (0.5f), 5.0f, 1.0f);
+    }
+    g.restoreState();
+}
+
+void SongView::paintGhosts (juce::Graphics& g)
+{
+    for (const auto& gh : ghosts)
+    {
+        const auto x0 = (float) xOf (gh.start), x1 = (float) xOf (gh.start + gh.length);
+        const juce::Rectangle<float> r (x0, (float) laneTopOf (gh.track) + 4.0f, std::max (3.0f, x1 - x0), (float) laneHeight - 8.0f);
+        const auto c = Palette::track (gh.track);
+        g.setColour (c.withAlpha (0.28f));
+        g.fillRoundedRectangle (r, 5.0f);
+        juce::Path outline, dashed;
+        outline.addRoundedRectangle (r, 5.0f);
+        const float dashes[] { 5.0f, 4.0f };
+        juce::PathStrokeType (1.6f).createDashedStroke (dashed, outline, dashes, 2);
+        g.setColour (Palette::selected.withAlpha (0.9f));
+        g.fillPath (dashed);
+        if (r.getWidth() > 50.0f)
+        {
+            g.setFont (uiFont (12.0f, true));
+            g.drawText (gh.label, r.reduced (6.0f, 0.0f).withHeight ((float) kBandHeight), juce::Justification::centredLeft, true);
+        }
+    }
+}
+
+void SongView::paintPlayhead (juce::Graphics& g)
+{
+    const auto x = (int) std::lround (xOf (shownPosition));
+    shownPlayX = x;
+    if (x < timeLeft || x > timeRight)
+        return;
+    g.setColour (Palette::overdubbing);
+    g.fillRect (x, rulerArea.getY(), 2, laneArea.getBottom() - rulerArea.getY());
+    juce::Path flag;
+    flag.addTriangle ((float) x - 5.0f, (float) rulerArea.getY(), (float) x + 7.0f, (float) rulerArea.getY(), (float) x + 1.0f, (float) rulerArea.getY() + 8.0f);
+    g.fillPath (flag);
+}
+
+//==============================================================================
+void SongView::timerCallback()
+{
+    engine.song().collectGarbage();
+    const auto playing = engine.song().isPlaying();
+    auto pos = engine.song().position();
+    if (pendingLocate >= 0)
+    {
+        if (playing || pos == pendingLocate)
+            pendingLocate = -1;
+        else
+            pos = pendingLocate;   // the audio thread has not taken the locate yet
+    }
+    if (playing != wasPlaying)
+    {
+        wasPlaying = playing;
+        play.setButtonText (playing ? "Stop" : "Play");
+    }
+    if (pos == shownPosition)
+        return;
+    shownPosition = pos;
+    if (playing && ! drag.scrub)
+        followPlayhead (pos);
+    repaint (readoutArea);
+    const auto x = (int) std::lround (xOf (pos));
+    repaint (juce::Rectangle<int> (std::min (x, shownPlayX) - 8, rulerArea.getY(), std::abs (x - shownPlayX) + 18, laneArea.getBottom() - rulerArea.getY()));
+}
+
+void SongView::locate (int64_t sample)
+{
+    sample = std::max<int64_t> (0, sample);
+    engine.song().locate (sample);
+    pendingLocate = sample;
+    shownPosition = sample;
+    repaint();
+}
+
+void SongView::locateAt (double x)
+{
+    locate (snapped (sampleAt (x)));
+}
+
+void SongView::togglePlay()
+{
+    auto& sp = engine.song();
+    if (sp.isPlaying())
+        sp.stop();
+    else
+    {
+        if (! loopToEnd.getToggleState() && song.end() > 0 && shownPosition >= song.end())
+            locate (0);   // at the end: play again from the top
+        sp.play();
+    }
+}
+
+void SongView::songChanged()
+{
+    std::erase_if (selected, [this] (int id) { return song.find (id) == nullptr; });
+    for (auto it = peakCache.begin(); it != peakCache.end();)
+        it = it->second.take.expired() ? peakCache.erase (it) : std::next (it);
+    if (zoomSet)
+        updateScrollBars();
+    repaint();
+}
+
+void SongView::setSelection (std::vector<int> ids)
+{
+    selected = std::move (ids);
+    repaint();
+}
+
+bool SongView::isSelected (int id) const noexcept
+{
+    return std::find (selected.begin(), selected.end(), id) != selected.end();
+}
+
+void SongView::select (int id, bool add)
+{
+    if (! add)
+        selected.clear();
+    if (const auto it = std::find (selected.begin(), selected.end(), id); it == selected.end())
+        selected.push_back (id);
+    else if (add)
+        selected.erase (it);
+    repaint();
+}
+
+int64_t SongView::snapped (int64_t sample, bool force) const
+{
+    return SongLayout::snapSample (sample, song.barSamples(), song.beatSamples(), force ? SongLayout::Snap::Beat : snap);
+}
+
+//==============================================================================
+void SongView::mouseDown (const juce::MouseEvent& e)
+{
+    grabKeyboardFocus();
+    drag = {};
+    hoverId = hitTest (e.getPosition()).id;
+    drag.start = e.getPosition();
+
+    if (rulerArea.contains (e.getPosition()))
+    {
+        drag.scrub = true;
+        locateAt ((double) e.x);
+        return;
+    }
+
+    const auto hit = hitTest (e.getPosition());
+    if (e.mods.isPopupMenu())
+    {
+        if (hit.id != 0)
+        {
+            if (! isSelected (hit.id))
+                select (hit.id, false);
+            showItemMenu (hit.id);
+        }
+        return;
+    }
+    if (hit.id == 0)
+    {
+        if (laneArea.contains (e.getPosition()) && ! e.mods.isShiftDown() && ! e.mods.isCommandDown())
+        {
+            selected.clear();
+            repaint();
+        }
+        return;
+    }
+
+    if (e.mods.isShiftDown() || e.mods.isCommandDown())
+    {
+        select (hit.id, true);
+        if (! isSelected (hit.id))
+            return;   // toggled off
+        drag.addedToSelection = true;
+    }
+    else if (! isSelected (hit.id))
+        select (hit.id, false);
+
+    drag.part = hit.part;
+    drag.anchor = hit.id;
+    drag.pressLane = laneAtY (e.y, true);
+    if (hit.part == Part::Body)
+    {
+        for (const auto id : selected)
+            if (const auto* item = song.find (id))
+                drag.orig.push_back (*item);
+    }
+    else if (const auto* item = song.find (hit.id))
+        drag.orig.push_back (*item);
+}
+
+void SongView::applyDrag (const juce::MouseEvent& e)
+{
+    const auto it = std::find_if (drag.orig.begin(), drag.orig.end(), [this] (const SongItem& i) { return i.id == drag.anchor; });
+    if (it == drag.orig.end())
+        return;
+    const auto& anchor = *it;
+    const auto dx = (int64_t) std::llround ((double) (e.x - drag.start.x) / pps);
+    const auto minLen = std::max<int64_t> (1, (int64_t) (4.0 / pps));
+
+    switch (drag.part)
+    {
+        case Part::Body:
+        {
+            auto delta = snapped (anchor.start + dx) - anchor.start;
+            int64_t earliest = anchor.start;
+            int minTrack = anchor.track, maxTrack = anchor.track;
+            for (const auto& o : drag.orig)
+            {
+                earliest = std::min (earliest, o.start);
+                minTrack = std::min (minTrack, o.track);
+                maxTrack = std::max (maxTrack, o.track);
+            }
+            delta = std::max (delta, -earliest);
+            const auto laneDelta = std::clamp (laneAtY (e.y, true) - drag.pressLane, -minTrack, numTracks() - 1 - maxTrack);
+            for (const auto& o : drag.orig)
+            {
+                auto moved = o;
+                moved.start = o.start + delta;
+                moved.track = o.track + laneDelta;
+                song.update (moved);
+            }
+            break;
+        }
+        case Part::EdgeLeft:
+        {
+            auto moved = anchor;
+            const auto newStart = std::clamp<int64_t> (snapped (anchor.start + dx), 0, anchor.end() - minLen);
+            const auto delta = newStart - anchor.start;
+            moved.start = newStart;
+            moved.offset = anchor.offset + delta;
+            moved.length = anchor.length - delta;
+            song.update (moved);
+            break;
+        }
+        case Part::EdgeRight:
+        {
+            auto moved = anchor;
+            moved.length = std::max (minLen, snapped (anchor.end() + dx) - anchor.start);
+            song.update (moved);
+            break;
+        }
+        case Part::FadeIn:
+        {
+            auto moved = anchor;
+            moved.fadeIn = std::clamp<int64_t> (anchor.fadeIn + dx, 0, anchor.length - anchor.fadeOut);
+            song.update (moved);
+            break;
+        }
+        case Part::FadeOut:
+        {
+            auto moved = anchor;
+            moved.fadeOut = std::clamp<int64_t> (anchor.fadeOut - dx, 0, anchor.length - anchor.fadeIn);
+            song.update (moved);
+            break;
+        }
+        case Part::None: break;
+    }
+}
+
+void SongView::mouseDrag (const juce::MouseEvent& e)
+{
+    if (drag.scrub)
+    {
+        locateAt ((double) e.x);
+        return;
+    }
+    if (drag.part == Part::None)
+        return;
+    if (! drag.moved)
+    {
+        if (e.getDistanceFromDragStart() < 3)
+            return;
+        drag.moved = true;
+        drag.gesture = true;
+        song.beginGesture();
+        if (drag.part == Part::Body && e.mods.isAltDown())   // Option-drag: move copies, the originals stay
+        {
+            std::vector<SongItem> copies;
+            std::vector<int> ids;
+            for (const auto& o : drag.orig)
+                if (const auto id = song.duplicate (o.id, o.start, o.track); id != 0)
+                {
+                    if (const auto* made = song.find (id))
+                        copies.push_back (*made);
+                    ids.push_back (id);
+                    if (o.id == drag.anchor)
+                        drag.anchor = id;
+                }
+            if (! copies.empty())
+            {
+                drag.orig = copies;
+                selected = ids;
+            }
+        }
+    }
+    applyDrag (e);
+}
+
+void SongView::mouseUp (const juce::MouseEvent& e)
+{
+    if (drag.gesture)
+        song.endGesture();
+    if (! drag.moved && drag.part == Part::Body && ! drag.addedToSelection && ! e.mods.isPopupMenu()
+        && ! e.mods.isShiftDown() && ! e.mods.isCommandDown())
+        select (drag.anchor, false);   // a plain click inside a group picks just that item
+    drag = {};
+    repaint();
+}
+
+void SongView::mouseExit (const juce::MouseEvent&)
+{
+    if (hoverId != 0)
+    {
+        hoverId = 0;
+        repaint();
+    }
+}
+
+void SongView::mouseMove (const juce::MouseEvent& e)
+{
+    const auto hit = hitTest (e.getPosition());
+    if (hit.id != hoverId)
+    {
+        hoverId = hit.id;
+        repaint();
+    }
+    switch (hit.part)
+    {
+        case Part::EdgeLeft:
+        case Part::EdgeRight: setMouseCursor (juce::MouseCursor::LeftRightResizeCursor); break;
+        case Part::FadeIn:
+        case Part::FadeOut:   setMouseCursor (juce::MouseCursor::PointingHandCursor); break;
+        default:              setMouseCursor (juce::MouseCursor::NormalCursor); break;
+    }
+}
+
+void SongView::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (const auto hit = hitTest (e.getPosition()); hit.id != 0 && onEditItem)
+        onEditItem (hit.id);
+}
+
+void SongView::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (e.mods.isCommandDown() || e.mods.isCtrlDown())
+    {
+        setZoom (pps * std::exp ((double) (w.deltaY != 0.0f ? w.deltaY : w.deltaX) * 1.2), (double) e.x);
+        return;
+    }
+    const bool canScrollV = numTracks() * laneHeight > laneArea.getHeight();
+    auto dx = w.deltaX, dy = w.deltaY;
+    if (e.mods.isShiftDown() && dx == 0.0f)
+    {
+        dx = dy;
+        dy = 0.0f;
+    }
+    else if (! canScrollV && dx == 0.0f)
+    {
+        dx = dy;
+        dy = 0.0f;
+    }
+    if (dx != 0.0f)
+        scrollTo (viewStart - (int64_t) ((double) dx * 600.0 / pps));
+    if (dy != 0.0f && canScrollV)
+    {
+        scrollY = std::clamp (scrollY - (int) (dy * 400.0f), 0, std::max (0, numTracks() * laneHeight - laneArea.getHeight()));
+        updateScrollBars();
+        repaint();
+    }
+}
+
+void SongView::mouseMagnify (const juce::MouseEvent& e, float scaleFactor)
+{
+    if (scaleFactor > 0.0f)
+        setZoom (pps * (double) scaleFactor, (double) e.x);
+}
+
+//==============================================================================
+void SongView::splitAtPlayhead()
+{
+    const auto at = shownPosition;
+    std::vector<int> ids;
+    song.beginGesture();
+    for (const auto id : selected)
+        if (const auto* item = song.find (id); item != nullptr && at > item->start && at < item->end())
+        {
+            ids.push_back (id);
+            if (const auto right = song.split (id, at); right != 0)
+                ids.push_back (right);
+        }
+    song.endGesture();
+    if (! ids.empty())
+        setSelection (ids);
+}
+
+void SongView::duplicateSelection()
+{
+    std::vector<int> ids;
+    song.beginGesture();
+    for (const auto id : std::vector<int> (selected))
+        if (const auto* item = song.find (id))
+            if (const auto made = song.duplicate (id, item->end(), -1); made != 0)
+                ids.push_back (made);
+    song.endGesture();
+    if (! ids.empty())
+        setSelection (ids);
+}
+
+void SongView::deleteSelection()
+{
+    song.beginGesture();
+    for (const auto id : std::vector<int> (selected))
+        song.remove (id);
+    song.endGesture();
+    selected.clear();
+    repaint();
+}
+
+void SongView::toggleSelected (bool toggleReverse)
+{
+    // all selected items follow the first one's new state
+    bool state = false;
+    bool first = true;
+    song.beginGesture();
+    for (const auto id : std::vector<int> (selected))
+        if (const auto* item = song.find (id))
+        {
+            auto copy = *item;
+            if (first)
+            {
+                state = toggleReverse ? ! item->reverse : ! item->muted;
+                first = false;
+            }
+            (toggleReverse ? copy.reverse : copy.muted) = state;
+            song.update (copy);
+        }
+    song.endGesture();
+}
+
+void SongView::showItemMenu (int id)
+{
+    const auto* item = song.find (id);
+    if (item == nullptr)
+        return;
+    const bool canSplit = shownPosition > item->start && shownPosition < item->end();
+    const bool many = selected.size() > 1;
+    juce::PopupMenu m;
+    m.addItem (1, "Split at playhead", canSplit);
+    m.addItem (2, "Duplicate");
+    m.addItem (3, item->muted ? "Unmute" : "Mute");
+    m.addItem (4, "Reverse", true, item->reverse);
+    m.addItem (5, "Edit...", ! many);
+    m.addSeparator();
+    m.addItem (6, many ? "Delete " + juce::String (selected.size()) + " items" : juce::String ("Delete"));
+    juce::Component::SafePointer<SongView> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options(), [safe, id] (int result)
+    {
+        auto* self = safe.getComponent();
+        if (self == nullptr || result == 0)
+            return;
+        switch (result)
+        {
+            case 1: self->splitAtPlayhead(); break;
+            case 2: self->duplicateSelection(); break;
+            case 3: self->toggleSelected (false); break;
+            case 4: self->toggleSelected (true); break;
+            case 5: if (self->onEditItem) self->onEditItem (id); break;
+            case 6: self->deleteSelection(); break;
+            default: break;
+        }
+    });
+}
+
+bool SongView::keyPressed (const juce::KeyPress& key)
+{
+    const auto mods = key.getModifiers();
+    const auto code = key.getKeyCode();
+    if (mods.isCommandDown())
+    {
+        if (code == 'Z' && mods.isShiftDown()) { song.redo(); return true; }
+        if (code == 'Z') { song.undo(); return true; }
+        if (code == 'Y') { song.redo(); return true; }
+        if (code == 'D') { duplicateSelection(); return true; }
+        return false;
+    }
+    if (mods.isAnyModifierKeyDown() && ! mods.isShiftDown())
+        return false;
+    if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { deleteSelection(); return true; }
+    if (code == juce::KeyPress::spaceKey) { togglePlay(); return true; }
+    if (code == juce::KeyPress::homeKey) { locate (0); scrollTo (0); return true; }
+    if (code == 'S' && ! mods.isShiftDown()) { splitAtPlayhead(); return true; }
+    return false;
+}
+
+//==============================================================================
+bool SongView::parse (const juce::var& d, juce::String& kind, int& track, int& scene)
+{
+    if (! d.isObject())
+        return false;
+    kind = d.getProperty ("kind", {}).toString();
+    track = (int) d.getProperty ("track", -1);
+    scene = (int) d.getProperty ("scene", -1);
+    if (kind == "clip")
+        return track >= 0 && track < kMaxTracks && scene >= 0 && scene < kMaxScenes;
+    return kind == "scene" && scene >= 0 && scene < kMaxScenes;
+}
+
+bool SongView::computeGhosts (juce::Point<int> p, const juce::var& description)
+{
+    ghosts.clear();
+    juce::String kind;
+    int track = 0, scene = 0;
+    if (! parse (description, kind, track, scene))
+        return false;
+    const auto lane = laneArea.contains (p) ? laneAtY (p.y, false) : -1;
+    const auto mouse = p.x < timeLeft ? viewStart : sampleAt ((double) p.x);
+    const auto at = SongLayout::placeDrop (lane, kind == "clip" ? track : 0, numTracks(), mouse, song.barSamples(), song.beatSamples(), snap);
+    const auto label = [this, scene] (int t) { return trackName (t) + juce::String::fromUTF8 (" \xc2\xb7 ") + project.sceneNames[(size_t) scene]; };
+    if (kind == "clip")
+    {
+        if (const auto len = song.clipLength (track, scene); len > 0)
+            ghosts.push_back ({ at.track, at.start, len, label (at.track) });
+    }
+    else if (const auto longest = song.sceneLength (scene); longest > 0)
+        for (int t = 0; t < numTracks(); ++t)
+            if (song.clipLength (t, scene) > 0)
+                ghosts.push_back ({ t, at.start, longest, label (t) });
+    return ! ghosts.empty();
+}
+
+bool SongView::isInterestedInDragSource (const SourceDetails& d)
+{
+    juce::String kind;
+    int t = 0, s = 0;
+    return parse (d.description, kind, t, s);
+}
+
+void SongView::itemDragEnter (const SourceDetails& d)
+{
+    computeGhosts (d.localPosition, d.description);
+    repaint();
+}
+
+void SongView::itemDragMove (const SourceDetails& d)
+{
+    computeGhosts (d.localPosition, d.description);
+    repaint();
+}
+
+void SongView::itemDragExit (const SourceDetails&)
+{
+    ghosts.clear();
+    repaint();
+}
+
+void SongView::itemDropped (const SourceDetails& d)
+{
+    const bool ok = computeGhosts (d.localPosition, d.description);
+    const auto drop = ghosts;
+    ghosts.clear();
+    if (ok)
+    {
+        juce::String kind;
+        int track = 0, scene = 0;
+        parse (d.description, kind, track, scene);
+        std::vector<int> ids;
+        if (kind == "clip")
+        {
+            if (const auto id = song.addClip (track, scene, drop.front().track, drop.front().start); id != 0)
+                ids.push_back (id);
+        }
+        else
+            ids = song.addScene (scene, drop.front().start);
+        if (! ids.empty())
+            setSelection (ids);
+    }
+    repaint();
 }
 } // namespace lm

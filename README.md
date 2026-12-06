@@ -173,7 +173,7 @@ and PEDALBOARD is for playing over them. The mode is kept across restarts, and a
 bar under the matching view toggle in the top bar shows it.
 
 **Views: Looper, Keys and Pedalboard, side by side.** The **LOOPER | KEYS | PEDALBOARD**
-toggles at the right of the top bar (or **F6 / F8 / F7**; **F9** shows the Song and **F10** the Edit view) show or hide each view. Any
+toggles at the right of the top bar (or **F6 / F8 / F7**; **F10** shows the Song and **F11** the Edit view) show or hide each view. Any
 combination works: drag the dividers between them to resize (double-click centres one).
 The default arrangement puts the Looper on the left with Pedalboard over Keys on the right;
 **Layout** (or **F5**) switches to all side by side, for a wide screen, or all stacked, for a
@@ -509,13 +509,13 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | Enter | launch selected scene |
 | Tab | switch the board mode LOOPER / PEDALBOARD (a single Looper / Pedalboard view follows) |
 | B | show / hide the FBV board |
-| F6 / F8 / F7 / F9 / F10 | show / hide the Looper / Keys / Pedalboard / Song / Edit view (any combination) |
+| F6 / F8 / F7 / F10 / F11 | show / hide the Looper / Keys / Pedalboard / Song / Edit view (any combination) |
 | F5 | arrange the views: Looper | Song beside Pedalboard / Keys / Edit, all side by side, all stacked |
 | C | start or mute the click |
 | T | tap tempo |
 | E | expression pedal target (volume / feedback) |
 | P | transport play / stop |
-| X | open the mixer |
+| X or F9 | open the mixer |
 | Delete | clear selected slot |
 | Ctrl+S / Ctrl+Shift+S / Ctrl+O / Ctrl+N | save / save as / open / new project |
 

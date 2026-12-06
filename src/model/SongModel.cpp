@@ -47,6 +47,25 @@ int64_t SongModel::barSamples() const noexcept
     return std::max<int64_t> (1, (int64_t) std::llround (beat * num * rate));
 }
 
+int64_t SongModel::beatSamples() const noexcept
+{
+    return std::max<int64_t> (1, barSamples() / std::max (1, engine.transport().numerator.load()));
+}
+
+int64_t SongModel::clipLength (int track, int scene) const
+{
+    ClipSnapshot snap;
+    return engine.readClip (track, scene, snap) ? std::max<int64_t> (0, snap.length) : 0;
+}
+
+int64_t SongModel::sceneLength (int scene) const
+{
+    int64_t longest = 0;
+    for (int t = 0, n = engine.transport().numTracks.load(); t < n; ++t)
+        longest = std::max (longest, clipLength (t, scene));
+    return longest;
+}
+
 int64_t SongModel::snap (int64_t sample, bool beats) const noexcept
 {
     auto grid = barSamples();

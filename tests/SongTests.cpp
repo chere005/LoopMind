@@ -3,6 +3,7 @@
 
 #include "AllocGuard.h"
 #include "TestRig.h"
+#include "model/SongLayout.h"
 #include "model/SongModel.h"
 
 #include <juce_core/juce_core.h>
@@ -214,6 +215,73 @@ public:
                 expect (info.songNextId > std::max (info.songItems[0].id, info.songItems[1].id));
             }
             folder.deleteRecursively();
+        }
+
+        beginTest ("snapping lands on bar or beat lines, never below zero, and Off leaves the sample");
+        {
+            using SongLayout::Snap;
+            expectEquals (SongLayout::snapSample (1049, 1000, 250, Snap::Bar), (int64_t) 1000);
+            expectEquals (SongLayout::snapSample (1500, 1000, 250, Snap::Bar), (int64_t) 2000);
+            expectEquals (SongLayout::snapSample (1130, 1000, 250, Snap::Beat), (int64_t) 1250);
+            expectEquals (SongLayout::snapSample (1130, 1000, 250, Snap::Off), (int64_t) 1130);
+            expectEquals (SongLayout::snapSample (-400, 1000, 250, Snap::Bar), (int64_t) 0);
+            const auto bb = SongLayout::barBeat (2600, 1000, 250);
+            expectEquals (bb.first, 3);
+            expectEquals (bb.second, 3);
+        }
+
+        beginTest ("a loop dropped on the song lands on the lane under the mouse, snapped; its own track over the ruler");
+        {
+            using SongLayout::Snap;
+            auto d = SongLayout::placeDrop (2, 0, 4, 2400, 1000, 250, Snap::Bar);
+            expectEquals (d.track, 2);
+            expectEquals (d.start, (int64_t) 2000);
+            d = SongLayout::placeDrop (-1, 1, 4, 2400, 1000, 250, Snap::Beat);
+            expectEquals (d.track, 1);
+            expectEquals (d.start, (int64_t) 2500);
+            expectEquals (SongLayout::placeDrop (9, 0, 4, 0, 1000, 250, Snap::Bar).track, 3);
+            expectEquals (SongLayout::placeDrop (-1, 7, 4, 0, 1000, 250, Snap::Bar).track, 3);
+        }
+
+        beginTest ("peaks summarise a take, and follow an item's offset, reverse and repeats");
+        {
+            SongTake take;
+            take.channels.resize (1);
+            for (int i = 0; i < 1000; ++i)
+                take.channels[0].push_back ((float) i / 1000.0f);   // a ramp up
+            const auto peaks = SongLayout::computePeaks (take, 100);
+            expectEquals ((int) peaks.lo.size(), 10);
+            expectWithinAbsoluteError (peaks.hi[9], 0.999f, 1e-5f);
+            expectWithinAbsoluteError (peaks.lo[0], 0.0f, 1e-5f);
+
+            float lo = 0.0f, hi = 0.0f;
+            SongLayout::itemPeaks (peaks, 1000, 0, false, 0, 100, lo, hi);
+            expectWithinAbsoluteError (hi, 0.099f, 1e-5f);
+            SongLayout::itemPeaks (peaks, 1000, 0, true, 0, 100, lo, hi);   // reversed: starts at the loud end
+            expectWithinAbsoluteError (lo, 0.9f, 1e-5f);
+            SongLayout::itemPeaks (peaks, 1000, 900, false, 100, 200, lo, hi);   // wraps past the end
+            expectWithinAbsoluteError (hi, 0.099f, 1e-5f);
+            SongLayout::itemPeaks (peaks, 1000, 0, false, 0, 5000, lo, hi);   // longer than the take: all of it
+            expectWithinAbsoluteError (hi, 0.999f, 1e-5f);
+            expectWithinAbsoluteError (lo, 0.0f, 1e-5f);
+
+            expectEquals ((int) SongLayout::repeatPoints (2500, 0, 1000).size(), 2);
+            expectEquals (SongLayout::repeatPoints (2500, 0, 1000)[0], (int64_t) 1000);
+            expectEquals (SongLayout::repeatPoints (2500, 300, 1000)[0], (int64_t) 700);   // started 300 in
+            expect (SongLayout::repeatPoints (900, 0, 1000).empty());
+        }
+
+        beginTest ("the model reports loop and scene lengths and its beat for the view");
+        {
+            Rig r;
+            putClip (r, 0, 1, 3000, 0.1f);
+            putClip (r, 1, 1, 5000, 0.1f);
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            expectEquals (song.clipLength (0, 1), (int64_t) 3000);
+            expectEquals (song.clipLength (0, 0), (int64_t) 0);
+            expectEquals (song.sceneLength (1), (int64_t) 5000);
+            expectEquals (song.beatSamples() * r.engine->transport().numerator.load(), song.barSamples());
         }
     }
 };

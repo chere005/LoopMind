@@ -88,6 +88,11 @@ private:
 
     Cell pressCell, dragTarget, fileDropTarget;
     bool dragging = false;
+    int pressScene = -1;          // a scene header pressed (launches on release unless dragged out)
+    bool externalDrag = false;    // the press became a drag into another view (the SONG)
+    bool leftViewport (const juce::MouseEvent&) const;
+    /** Drag a clip cell (scene < 0 is not used) or a scene header (track < 0) to the SONG view. */
+    void startExternalDrag (int track, int scene, juce::Rectangle<float> source);
 
     juce::ThreadPool importPool { 1 };   // file decoding / resampling, off the message thread
     std::unique_ptr<LoopRegionWindow> regionWindow;   // "Fix loop region" (one at a time, non-modal)

@@ -28,6 +28,7 @@
 namespace lm
 {
 class MainComponent : public juce::Component,
+                      public juce::DragAndDropContainer,
                       private juce::Timer,
                       private juce::AudioIODeviceCallback,
                       private juce::ChangeListener
@@ -82,7 +83,7 @@ private:
         on screen follows it (PaneLayout::boardModeChanged); other panes stay. */
     void setBoardMode (BoardMode);
     void showModeView();
-    /** The panes (LOOPER / SONG / KEYS / PEDALBOARD / EDIT, any combination): the top bar's toggles, F6 / F9 / F8 / F7 / F10. */
+    /** The panes (LOOPER / SONG / KEYS / PEDALBOARD / EDIT, any combination): the top bar's toggles, F6 / F10 / F8 / F7 / F11. */
     void togglePane (Pane);
     void setPanes (const PaneLayout&);
     void showLayoutMenu (juce::Component& target);
@@ -98,6 +99,7 @@ private:
     bool selectDeviceMetronomeRoutes();   // settings follow the open device; false: none open
     void layoutGrid();
     void prepareSnapshotDemo();
+    void fillSnapshotSong();   // --panel song-demo / panes-song: a few items on the timeline
     void newProject();
     void openProject();
     void saveProject (bool saveAs, std::function<void (bool saved)> done = {});

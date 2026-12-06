@@ -524,9 +524,37 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
     }
 }
 
+bool GridComponent::leftViewport (const juce::MouseEvent& e) const
+{
+    if (auto* vp = findParentComponentOfClass<juce::Viewport>())
+        return ! vp->getLocalBounds().contains (vp->getLocalPoint (this, e.getPosition()));
+    return ! getLocalBounds().contains (e.getPosition());
+}
+
+void GridComponent::startExternalDrag (int track, int scene, juce::Rectangle<float> source)
+{
+    auto* container = juce::DragAndDropContainer::findParentDragContainerFor (this);
+    if (container == nullptr || container->isDragAndDropActive())
+        return;
+    auto* object = new juce::DynamicObject();
+    object->setProperty ("kind", track >= 0 ? "clip" : "scene");
+    object->setProperty ("track", track);
+    object->setProperty ("scene", scene);
+    const auto scale = juce::Component::getApproximateScaleFactorForComponent (this);
+    auto image = createComponentSnapshot (source.reduced (3.0f).toNearestInt(), true, scale);
+    image.multiplyAllAlphas (0.75f);
+    externalDrag = true;
+    dragging = false;
+    dragTarget = {};
+    container->startDragging (juce::var (object), this, juce::ScaledImage (image, scale), false);
+    repaint();
+}
+
 void GridComponent::mouseDown (const juce::MouseEvent& e)
 {
     dragging = false;
+    externalDrag = false;
+    pressScene = -1;
     pressCell = cellAt (e.getPosition());
     dragTarget = {};
 
@@ -547,15 +575,20 @@ void GridComponent::mouseDown (const juce::MouseEvent& e)
         if (e.mods.isPopupMenu())
             showSceneMenu (scene);
         else
-        {
-            post (Command::Type::Select, engine.transport().selectedTrack.load(), scene);
-            post (Command::Type::LaunchScene, 0, scene);
-        }
+            pressScene = scene;   // launches on release, so the header can also be dragged to the SONG
     }
 }
 
 void GridComponent::mouseDrag (const juce::MouseEvent& e)
 {
+    if (externalDrag)
+        return;
+    if (pressScene >= 0)
+    {
+        if (e.getDistanceFromDragStart() > 8 && leftViewport (e))
+            startExternalDrag (-1, pressScene, sceneBounds (pressScene));
+        return;
+    }
     if (! pressCell.valid())
         return;
     const auto st = engine.slotStatus (pressCell.track, pressCell.scene).getState();
@@ -566,6 +599,11 @@ void GridComponent::mouseDrag (const juce::MouseEvent& e)
         dragging = true;
     if (dragging)
     {
+        if (leftViewport (e))
+        {
+            startExternalDrag (pressCell.track, pressCell.scene, cellBounds (pressCell.track, pressCell.scene));
+            return;
+        }
         dragTarget = cellAt (e.getPosition());
         repaint();
     }
@@ -573,6 +611,27 @@ void GridComponent::mouseDrag (const juce::MouseEvent& e)
 
 void GridComponent::mouseUp (const juce::MouseEvent& e)
 {
+    if (externalDrag)
+    {
+        externalDrag = false;
+        dragging = false;
+        pressCell = {};
+        pressScene = -1;
+        dragTarget = {};
+        repaint();
+        return;
+    }
+    if (pressScene >= 0)
+    {
+        const auto scene = pressScene;
+        pressScene = -1;
+        if (sceneHeaderAt (e.getPosition()) == scene)
+        {
+            post (Command::Type::Select, engine.transport().selectedTrack.load(), scene);
+            post (Command::Type::LaunchScene, 0, scene);
+        }
+        return;
+    }
     if (! pressCell.valid())
         return;
 

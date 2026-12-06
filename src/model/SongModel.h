@@ -23,6 +23,11 @@ public:
 
     /** One bar at the current tempo / time signature, in samples (2 s when there is no tempo). */
     int64_t barSamples() const noexcept;
+    /** One beat in samples. */
+    int64_t beatSamples() const noexcept;
+    /** Length of loop (track, scene) in samples (0: empty); of a scene: its longest loop. */
+    int64_t clipLength (int track, int scene) const;
+    int64_t sceneLength (int scene) const;
     /** `sample` snapped to the nearest bar line (or beat when `beats`). */
     int64_t snap (int64_t sample, bool beats = false) const noexcept;
 
