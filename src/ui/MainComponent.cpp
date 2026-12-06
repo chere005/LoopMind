@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "../midi/BoardKeys.h"
+#include "../midi/MidiDuplicateFilter.h"
 #include "MidiLearnPanel.h"
 #include "MetronomePanel.h"
 #include "MixerPanel.h"
@@ -1087,9 +1088,19 @@ void MainComponent::attachKeyboards()
         if (hub.profileOf (id) >= 0)
             continue;
         // the layout comes from the device name unless one was picked (and saved) for it
-        const auto saved = settings.keyboardControls.isObject() && k.key.isNotEmpty()
-                               ? settings.keyboardControls.getProperty (juce::Identifier (k.key), {})
-                               : juce::var();
+        auto saved = settings.keyboardControls.isObject() && k.key.isNotEmpty()
+                         ? settings.keyboardControls.getProperty (juce::Identifier (k.key), {})
+                         : juce::var();
+        // a map saved under an older group key ("MiniLab37 MIDI", before role suffixes were
+        // dropped from the group) belongs to the same device
+        if (! saved.isObject() && k.key.isNotEmpty())
+            if (auto* all = settings.keyboardControls.getDynamicObject())
+                for (const auto& prop : all->getProperties())
+                    if (prop.value.isObject() && MidiDuplicateFilter::deviceOf (prop.name.toString()).equalsIgnoreCase (k.key))
+                    {
+                        saved = prop.value;
+                        break;
+                    }
         const auto profile = hub.attachDevice (id, KeyboardLayouts::forDeviceName (k.name));
         if (saved.isObject())
             hub.fromVar (saved, profile);
@@ -1124,8 +1135,12 @@ void MainComponent::installInstrumentHooks()
     InstrumentUi::showMessage = [this] (const juce::String& m) { showError (m); };
 }
 
-juce::Image MainComponent::snapshotPanel (const juce::String& which)
+juce::Image MainComponent::snapshotPanel (const juce::String& requested)
 {
+    // keys-oxygen / keys-minilab: the Keys view with that controller attached and a few
+    // knobs / faders moved on the hardware (some away from the sound's value, so the pickup ticks show)
+    const bool keysDemo = requested == "keys-oxygen" || requested == "keys-minilab";
+    const auto which = keysDemo ? juce::String ("panes-keys") : requested;
     if (which == "first-loop")
     {
         Command clear;
@@ -1213,6 +1228,31 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
                     stemEditor.locate (it->start + it->length * 2 / 5);
                 }
             }
+        }
+        if (keysDemo)
+        {
+            const auto name = requested == "keys-oxygen" ? juce::String ("Oxygen 49 MKV") : juce::String ("MiniLab37 MIDI");
+            const auto key = MidiDuplicateFilter::deviceOf (name);
+            const auto id = midiDeviceId (key);
+            engine.keyboardHub().attachDevice (id, KeyboardLayouts::forDeviceName (name));
+            keys.keyboards = [id, key] { return std::vector<std::pair<uint32_t, juce::String>> { { id, key } }; };
+            const bool oxygen = requested == "keys-oxygen";
+            const int knobCCs[] = { oxygen ? 31 : 74, oxygen ? 33 : 71, oxygen ? 34 : 76, oxygen ? 56 : 77 };
+            const int knobValues[] = { 100, 30, 64, 127 };
+            const int faderCCs[] = { oxygen ? 20 : 82, oxygen ? 21 : 83, oxygen ? 22 : 85 };
+            const int faderValues[] = { 20, 100, 64 };
+            for (int i = 0; i < 4; ++i)
+            {
+                const uint8_t m[3] { 0xb0, (uint8_t) knobCCs[i], (uint8_t) knobValues[i] };
+                engine.pushKeyboardMidi (id, m, 3, 1);
+            }
+            for (int i = 0; i < 3; ++i)
+            {
+                const uint8_t m[3] { 0xb0, (uint8_t) faderCCs[i], (uint8_t) faderValues[i] };
+                engine.pushKeyboardMidi (id, m, 3, 1);
+            }
+            for (int i = 0; i < 4; ++i)
+                engine.process (nullptr, 0, nullptr, 0, 128);
         }
         timerCallback();
         keys.refreshNow();
@@ -1386,7 +1426,18 @@ void MainComponent::saveSettings()
         settings.keyboardControls = juce::var (new juce::DynamicObject());
     for (int p = 0; p < KeyboardHub::kMaxKeyDevices; ++p)
         if (const auto it = keyboardKeys.find (engine.keyboardHub().getDevice (p)); it != keyboardKeys.end() && it->second.isNotEmpty())
-            settings.keyboardControls.getDynamicObject()->setProperty (juce::Identifier (it->second), engine.keyboardHub().toVar (p));
+        {
+            auto* all = settings.keyboardControls.getDynamicObject();
+            // drop the entry an older group key left behind: the new key replaces it
+            juce::Array<juce::Identifier> stale;
+            for (const auto& prop : all->getProperties())
+                if (prop.name.toString() != it->second
+                     && MidiDuplicateFilter::deviceOf (prop.name.toString()).equalsIgnoreCase (it->second))
+                    stale.add (prop.name);
+            for (const auto& name : stale)
+                all->removeProperty (name);
+            all->setProperty (juce::Identifier (it->second), engine.keyboardHub().toVar (p));
+        }
     settings.calibrationMs = engine.transport().calibrationMs.load();
     settings.feedback = engine.transport().feedback.load();
     settings.inputMonitorLevel = engine.getInputMonitorLevel();

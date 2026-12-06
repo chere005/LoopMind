@@ -578,6 +578,27 @@ float Engine::KeysHost::getValue (KeyTarget target, int param) const noexcept
         default:                             return 0.0f;
     }
 }
+float Engine::getKeyTargetValue (KeyTarget target, int param) const noexcept
+{
+    switch (target)
+    {
+        case KeyTarget::Macro:
+        {
+            const auto* inst = getTrackInstrument (keyboard.getFocusTrack());
+            return inst != nullptr && param >= 0 && param < kInstrumentMacros ? inst->getMacro (param) : -1.0f;
+        }
+        case KeyTarget::TrackVolume:
+            return param >= 0 && param < numTracks ? keysHost.getValue (target, param) : -1.0f;
+        case KeyTarget::MasterVolume:
+        case KeyTarget::InputMonitor:
+        case KeyTarget::SelectedTrackVolume:
+        case KeyTarget::SelectedTrackPan:
+            return keysHost.getValue (target, param);
+        default:
+            return -1.0f;
+    }
+}
+
 void Engine::KeysHost::setValue (KeyTarget target, int param, float v) noexcept
 {
     v = std::clamp (v, 0.0f, 1.0f);

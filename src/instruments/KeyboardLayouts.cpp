@@ -158,7 +158,11 @@ KeyboardLayout makeMiniLab37()
     // Arturia MiniLab 37 (same controller map as MiniLab 3), Arturia mode: 8 encoders, 4 faders,
     // a clickable main encoder (Shift + turn sends its own CC), pitch / mod touch strips,
     // 8 pads with a Pad A / B bank (notes 36-43 / 44-51 on channel 10), 37 keys.
-    // Shift + pads send transport in DAW mode (Stop 106, Play 107, Rec 108).
+    // Measured on hardware: nothing yet. From Arturia's manual (MiniLab 3 & MiniLab 37 v1.0): the
+    // ARTURIA-mode CCs and pad notes below, the port names ("MiniLab37 MIDI" = keys, pads, knobs,
+    // faders, strips; "MiniLab37 DAW" = Mackie Control), and Shift + pads 4-8 = Loop, Stop, Play,
+    // Record, Tap tempo, which a DAW without a script receives as Mackie notes on the DAW port
+    // (Cycle 86, Stop 93, Play 94, Record 95), like the Oxygen's measured DAW port.
     KeyboardLayout l;
     l.id = "minilab37";
     l.name = "MiniLab 37";
@@ -166,6 +170,9 @@ KeyboardLayout makeMiniLab37()
     l.match = { "minilab", nullptr, nullptr, nullptr };
     l.keys = 37;
     l.lowestNote = 48;
+    l.dawPort = 2;      // "MiniLab37 DAW" (Windows MIDIIN2); other extra ports are ignored
+    l.mapVersion = 2;   // 1 = the guess: transport as CC 106 / 107 / 108 on the main port
+    l.padsTopRowFirst = true;   // pads 1-4 are the top (far) row, 5-8 the row nearest the keys
     Builder b { l };
     static const char* knobs[8] { "K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8" };
     static constexpr int knobCC[8] { 74, 71, 76, 77, 93, 18, 19, 16 };
@@ -182,12 +189,14 @@ KeyboardLayout makeMiniLab37()
     b.add ("Main", KeyControlKind::Encoder, KeyTarget::TrackSelect, 0, 114);
     b.add ("Shift+Main", KeyControlKind::Encoder, KeyTarget::PadBankNext, 0, 112);
     b.add ("Main click", KeyControlKind::Button, KeyTarget::Action, (int) Action::Cycle, 118);
-    b.add ("Stop", KeyControlKind::Button, KeyTarget::Action, (int) Action::StopAll, 106);
-    b.add ("Play", KeyControlKind::Button, KeyTarget::Action, (int) Action::PlayStopAll, 107);
-    b.add ("Rec", KeyControlKind::Button, KeyTarget::Action, (int) Action::Cycle, 108);
+    b.addDawNote ("Loop", KeyTarget::PadBankNext, 0, 86);
+    b.addDawNote ("Stop", KeyTarget::Action, (int) Action::StopAll, 93);
+    b.addDawNote ("Play", KeyTarget::Action, (int) Action::PlayStopAll, 94);
+    b.addDawNote ("Rec", KeyTarget::Action, (int) Action::Cycle, 95);
     b.pads (10, 36, 16, 8);
-    l.notes = "Main encoder: select track; Shift + Main: pad sounds; click: record / play the slot. "
-              "Pad A / B on the hardware switches pads 1-8 / 9-16.";
+    l.notes = "From Arturia's manual, not yet measured on hardware: Shift + pads 4-7 send Loop, Stop, Play, "
+              "Record on the DAW port. The main encoder is undocumented, so Main, Shift + Main and its click "
+              "are guesses and may need Learn. Shift + pad 2 switches pad bank A / B.";
     return l;
 }
 
@@ -263,6 +272,14 @@ int portNumber (const juce::String& portName) noexcept
         if (number.isNotEmpty() && number.containsOnly ("0123456789") && name.endsWithChar (')'))
             return std::max (1, number.getIntValue());
     }
+    // role-named ports: a DAW / Mackie port is the layout's second port, the Analog Lab screen
+    // port (ALV) and the DIN THRU port are extra ports a layout ignores
+    for (const auto* role : { " DAW", " MCU/HUI", " MCU", " HUI" })
+        if (name.endsWithIgnoreCase (role))
+            return 2;
+    for (const auto* role : { " ALV", " DIN THRU" })
+        if (name.endsWithIgnoreCase (role))
+            return 3;
     for (const auto* suffix : { " Port", " MIDI" })
     {
         const auto at = name.lastIndexOfIgnoreCase (suffix);

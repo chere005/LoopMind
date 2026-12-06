@@ -431,8 +431,9 @@ public:
             expectEquals (host.instruments[1]->getPresetIndex(), presetIndex ("pads-acoustic"));
             send (hub, host, minilab, 0xb0, 112, 62);
             expectEquals (host.instruments[1]->getPresetIndex(), presetIndex ("pads-analog"));
-            // Shift + pad transport (DAW-mode CCs)
-            send (hub, host, minilab, 0xb0, 107, 127);
+            // Shift + pad transport: Mackie notes on the DAW port (the old CC 107 guess is gone)
+            const uint8_t play[3] { 0x90, 94, 127 };
+            hub.handle (host, minilab, play, 3, 2, 0);
             expect (host.actions.size() == 3 && host.actions[2] == Action::PlayStopAll);
             expectEquals (host.boardMessages, 0);
         }
@@ -627,6 +628,16 @@ public:
             expectEquals (portNumber ("MIDIIN2 (Oxygen 49 MKV)"), 2);
             expectEquals (portNumber ("MIDIIN3 (Oxygen 49 MKV)"), 3);
             expectEquals (portNumber ("Minilab37 MIDI"), 1);
+            expectEquals (portNumber ("MiniLab37 MIDI"), 1);
+            expectEquals (portNumber ("MiniLab37 DAW"), 2);
+            expectEquals (portNumber ("Minilab3 MCU/HUI"), 2);
+            expectEquals (portNumber ("Minilab3 ALV"), 3);
+            expectEquals (portNumber ("Minilab3 DIN THRU"), 3);
+            expectEquals (forDeviceName ("MiniLab37 DAW"), kMiniLab37);
+            expectEquals (forDeviceName ("Minilab3 MCU/HUI"), kMiniLab37);
+            expect (midiDeviceId (MidiDevices::groupKey ("MiniLab37 DAW")) == midiDeviceId (MidiDevices::groupKey ("MiniLab37 MIDI"))
+                    && midiDeviceId (MidiDevices::groupKey ("MIDIIN2 (MiniLab37 MIDI)")) == midiDeviceId (MidiDevices::groupKey ("MiniLab37 MIDI")),
+                    "every MiniLab port is one keyboard");
             expectEquals (portNumber ("FBV Shortboard Mk II Port 3"), 3);
             expectEquals (forDeviceName ("Oxygen 49 MKV"), kOxygen49);
             expectEquals (forDeviceName ("MIDIIN2 (Oxygen 49 MKV)"), kOxygen49);
@@ -670,6 +681,44 @@ public:
             send (hub, host, 0x90, 91, 127, 2);
             const auto b = hub.getControl (control ("Stop")).binding;
             expect (b.type == KeyBinding::Note && b.number == 91 && b.port == KeyBinding::DawPort);
+        }
+
+        beginTest ("MiniLab 37: Mackie transport on the DAW port, keys and knobs on the main port");
+        {
+            using namespace KeyboardLayouts;
+            constexpr uint32_t kMini = 37;
+            const auto& l = get (kMiniLab37);
+            expectEquals (l.dawPort, 2);
+            expect (l.padsTopRowFirst);
+            expectEquals (l.mapVersion, 2);
+            KeyboardHub hub;
+            FakeHost host;
+            host.actions.reserve (16);
+            host.instruments[0] = createInstrument (presetIndex ("ladder-bass"));
+            host.instruments[0]->prepare (kRate, 512);
+            hub.attachDevice (kMini, kMiniLab37);
+            hub.process (host);
+            const auto sendMini = [&] (uint8_t a, uint8_t b, uint8_t c, int port)
+            {
+                const uint8_t m[3] { a, b, c };
+                hub.handle (host, kMini, m, 3, port, 0);
+            };
+            sendMini (0x90, 94, 127, 2);   // Play on the DAW port
+            sendMini (0x90, 94, 0, 2);
+            expect (! host.actions.empty() && host.actions.back() == Action::PlayStopAll);
+            expectEquals ((int) hub.getNoteHits (), 0);
+            expectEquals (host.instruments[0]->activeVoices(), 0, "a DAW-port note plays nothing");
+            sendMini (0x90, 94, 100, 1);   // the same note on the main port is a key
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+            expectEquals ((int) host.actions.size(), 1);
+            // Knob 1 (CC 74) moves the focused instrument's macro 0
+            auto* inst = host.instruments[0].get();
+            sendMini (0xb0, 74, (uint8_t) std::lround (inst->getMacro (0) * 127.0f), 1);
+            sendMini (0xb0, 74, 127, 1);
+            expectWithinAbsoluteError (inst->getMacro (0), 1.0f, 1.0e-6f);
+            // the Analog Lab screen port is ignored
+            sendMini (0xb0, 74, 0, 3);
+            expectWithinAbsoluteError (inst->getMacro (0), 1.0f, 1.0e-6f);
         }
 
         beginTest ("realtime clock / start / stop / system reset do nothing");

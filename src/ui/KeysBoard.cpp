@@ -177,19 +177,18 @@ void KeysDiagram::layout()
     body = r;
 
     juce::Rectangle<float> faders, knobs, buttons, encoders;
-    int padRows = 2, buttonRows = 1;
+    int buttonRows = 1;
     if (l.style == KeyboardStyle::MiniLab)
     {
-        // a small screen with the main encoder on the left, eight encoders over a row of
-        // eight pads, four faders, then the Shift + pad transport
+        // a small screen with the main encoder on the left, eight encoders over two rows of
+        // four pads, four faders, then the Shift + pad transport
         displayArea = rel (body, 0.03f, 0.06f, 0.17f, 0.20f);
         encoders = rel (body, 0.03f, 0.29f, 0.17f, 0.27f);
         knobs = rel (body, 0.22f, 0.04f, 0.38f, 0.32f);
-        padArea = rel (body, 0.22f, 0.37f, 0.60f, 0.20f);
-        padRows = 1;
+        padArea = rel (body, 0.22f, 0.37f, 0.34f, 0.20f);
         faders = rel (body, 0.62f, 0.04f, 0.20f, 0.32f);
         buttons = rel (body, 0.84f, 0.04f, 0.14f, 0.53f);
-        buttonRows = 4;
+        buttonRows = 5;   // Main click, Loop, Stop, Play, Rec
     }
     else
     {
@@ -234,12 +233,9 @@ void KeysDiagram::layout()
 
     const auto shownPads = std::clamp (l.padsPerBank, 1, 8);
     padRects = {};
-    const auto padGrid = padArea.withTrimmedTop (padArea.getHeight() * (padRows == 1 ? 0.0f : 0.16f));
+    const auto padGrid = padArea.withTrimmedTop (padArea.getHeight() * (l.style == KeyboardStyle::MiniLab ? 0.0f : 0.16f));
     for (int p = 0; p < shownPads; ++p)
     {
-        if (padRows == 1)
-            padRects[(size_t) p] = cell (padGrid, p, shownPads, 1).reduced (3.0f);
-        else
         {
             const auto cols = (shownPads + 1) / 2;
             // pads 1-4 on the bottom row and 5-8 on top, or the other way round, as on the hardware
@@ -317,6 +313,13 @@ void KeysDiagram::paintControl (juce::Graphics& g, int c, double now, float unit
     const auto r = controlRects[(size_t) c];
     const bool lit = now < controlFlash[(size_t) c];
     const auto value = hub.getControlValue (c, profile);
+    // what the control's target is set to now (the sound's value), and where the hardware is: the
+    // arc / fill shows the target; a tick marks the hardware while it differs (pickup pending)
+    const auto cfg = hub.getControl (c, profile);
+    const auto targetValue = lc.kind == KeyControlKind::Encoder ? -1.0f : engine.getKeyTargetValue (cfg.target, cfg.param);
+    const float hardware = value >= 0 ? (float) value / 127.0f : -1.0f;
+    const float shown = targetValue >= 0.0f ? targetValue : hardware;
+    const bool pickupPending = targetValue >= 0.0f && hardware >= 0.0f && std::abs (targetValue - hardware) > 0.02f;
     const auto label = describeKeyControl (engine, project, c, profile);
     const auto bound = hub.getControl (c, profile).binding.type != KeyBinding::None;
     auto font = [unit] (float size, bool strong = false) { return uiFont (std::max (Type::minimumUi, size * unit), strong); };
@@ -351,13 +354,21 @@ void KeysDiagram::paintControl (juce::Graphics& g, int c, double now, float unit
             g.setColour (Palette::accent);
             g.fillEllipse (juce::Rectangle<float> (5.0f * unit, 5.0f * unit).withCentre (dot));
         }
-        else if (value >= 0)
+        else if (shown >= 0.0f)
         {
             juce::Path arc;
             arc.addCentredArc (knob.getCentreX(), knob.getCentreY(), size * 0.42f, size * 0.42f, 0.0f,
-                               -pi * 0.75f, -pi * 0.75f + (float) value / 127.0f * pi * 1.5f, true);
+                               -pi * 0.75f, -pi * 0.75f + shown * pi * 1.5f, true);
             g.setColour (Palette::accent);
             g.strokePath (arc, juce::PathStrokeType (3.0f * unit));
+            if (pickupPending)
+            {
+                // the hardware knob is elsewhere: a tick on the rim at its position
+                const auto angle = -pi * 0.75f + hardware * pi * 1.5f;   // from 12 o'clock, like the arc
+                g.setColour (Palette::overdubbing);
+                g.drawLine ({ knob.getCentre().getPointOnCircumference (size * 0.33f, angle),
+                              knob.getCentre().getPointOnCircumference (size * 0.5f, angle) }, 2.0f * unit);
+            }
         }
         g.setColour (Palette::textDim);
         g.setFont (font (Type::caption));
@@ -384,11 +395,19 @@ void KeysDiagram::paintControl (juce::Graphics& g, int c, double now, float unit
         const auto slot = r.withTrimmedTop (nameHeight + 2.0f).withTrimmedBottom (labelHeight + 2.0f);
         g.setColour (Palette::background);
         g.fillRoundedRectangle (slot.withSizeKeepingCentre (5.0f * unit, slot.getHeight()), 2.0f);
-        const auto v = value >= 0 ? (float) value / 127.0f : 0.5f;
+        const auto v = shown >= 0.0f ? shown : 0.5f;
         const auto capY = slot.getBottom() - v * slot.getHeight();
         const auto cap = juce::Rectangle<float> (std::min (slot.getWidth() * 0.8f, 30.0f * unit), 12.0f * unit).withCentre ({ slot.getCentreX(), capY });
         g.setColour (lit ? Palette::selected : (value >= 0 ? Palette::stopped : Palette::line));
         g.fillRoundedRectangle (cap, 2.0f);
+        if (pickupPending)
+        {
+            // the hardware fader is elsewhere: a tick across the slot at its position
+            const auto tickY = slot.getBottom() - hardware * slot.getHeight();
+            g.setColour (Palette::overdubbing);
+            g.fillRect (juce::Rectangle<float> (std::min (slot.getWidth(), 34.0f * unit), 2.0f * unit)
+                            .withCentre ({ slot.getCentreX(), tickY }));
+        }
         g.setColour (Palette::textDim);
         g.setFont (font);
         drawNameIfFits (g, name, r.withHeight (nameHeight));
@@ -854,6 +873,7 @@ void KeysOverlay::refreshNow()
     timerCallback();
     picker.refresh();
     resized();
+    diagram.relayout();
 }
 
 bool KeysOverlay::keyPressed (const juce::KeyPress& key)

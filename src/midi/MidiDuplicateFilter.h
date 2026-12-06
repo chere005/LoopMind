@@ -27,7 +27,8 @@ public:
     explicit MidiDuplicateFilter (double windowMs = kDefaultWindowMs) : window (windowMs) {}
 
     /** The device a port belongs to: "MIDIIN3 (FBV Shortboard Mk II)" -> "FBV Shortboard Mk II";
-        "FBV Shortboard Mk II Port 2" or "... MIDI 2" -> "FBV Shortboard Mk II". */
+        "FBV Shortboard Mk II Port 2" or "... MIDI 2" -> "FBV Shortboard Mk II";
+        "MiniLab37 MIDI" / "MiniLab37 DAW" / "Minilab3 MCU/HUI" -> "MiniLab37" / "Minilab3". */
     static juce::String deviceOf (const juce::String& portName)
     {
         auto name = portName.trim();
@@ -50,6 +51,18 @@ public:
                     name = name.substring (0, at).trim();
                     break;
                 }
+            }
+        }
+
+        // a trailing port role ("MiniLab37 MIDI", "MiniLab37 DAW", "Minilab3 MCU/HUI", "... ALV",
+        // "... DIN THRU") is not part of the device name: every port of one unit is one device
+        for (const auto* role : { " MIDI", " DAW", " MCU/HUI", " MCU", " HUI", " ALV", " DIN THRU" })
+        {
+            const auto len = (int) std::strlen (role);
+            if (name.length() > len && name.endsWithIgnoreCase (role))
+            {
+                name = name.dropLastCharacters (len).trim();
+                break;
             }
         }
         return name;

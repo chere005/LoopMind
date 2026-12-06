@@ -362,6 +362,10 @@ public:
     void pushKeyboardMidi (uint32_t device, const uint8_t* data, int size, int port = 1) noexcept { keyboard.push (device, data, size, port); }
     KeyboardHub& keyboardHub() noexcept                      { return keyboard; }
     const KeyboardHub& keyboardHub() const noexcept          { return keyboard; }
+    /** What a keyboard control's target is set to now, 0..1 (message thread, for the Keys view):
+        the focused instrument's macro, or the volume / pan / monitor value the hub drives.
+        -1 when the target has no value (an action, pad bank, none) or does not exist. */
+    float getKeyTargetValue (KeyTarget, int param) const noexcept;
     MidiMapping& mapping() noexcept                          { return midiMapping; }
     const MidiMapping& mapping() const noexcept              { return midiMapping; }
     const FbvPerformance& fbv() const noexcept              { return fbvPerformance; }

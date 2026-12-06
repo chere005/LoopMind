@@ -295,7 +295,20 @@ public:
             expectEquals (MidiDuplicateFilter::deviceOf ("FBV Shortboard Mk II"), juce::String ("FBV Shortboard Mk II"));
             expectEquals (MidiDuplicateFilter::deviceOf ("FBV Shortboard Mk II Port 3"), juce::String ("FBV Shortboard Mk II"));
             expectEquals (MidiDuplicateFilter::deviceOf ("FBV Shortboard Mk II MIDI 1"), juce::String ("FBV Shortboard Mk II"));
-            expectEquals (MidiDuplicateFilter::deviceOf ("Focusrite USB MIDI"), juce::String ("Focusrite USB MIDI"));
+            expectEquals (MidiDuplicateFilter::deviceOf ("Focusrite USB MIDI"), juce::String ("Focusrite USB"));
+            // every port of one controller is one device, whatever role the port has
+            const auto minilab = MidiDuplicateFilter::deviceOf ("MiniLab37 MIDI");
+            expectEquals (minilab, juce::String ("MiniLab37"));
+            expectEquals (MidiDuplicateFilter::deviceOf ("MiniLab37 DAW"), minilab);
+            expectEquals (MidiDuplicateFilter::deviceOf ("MIDIIN2 (MiniLab37 MIDI)"), minilab);
+            expectEquals (MidiDuplicateFilter::deviceOf ("MIDIIN2 (MiniLab37 DAW)"), minilab);
+            const auto minilab3 = MidiDuplicateFilter::deviceOf ("Minilab3 MIDI");
+            expectEquals (minilab3, juce::String ("Minilab3"));
+            for (const auto* port : { "Minilab3 MCU/HUI", "Minilab3 ALV", "Minilab3 DIN THRU" })
+                expectEquals (MidiDuplicateFilter::deviceOf (port), minilab3, port);
+            expectEquals (MidiDuplicateFilter::deviceOf ("minilab3 MIDI"), juce::String ("minilab3"));
+            expectEquals (MidiDuplicateFilter::deviceOf ("Oxygen 49 MKV"), juce::String ("Oxygen 49 MKV"));
+            expectEquals (MidiDuplicateFilter::deviceOf ("MIDIIN2 (Oxygen 49 MKV)"), juce::String ("Oxygen 49 MKV"));
             expectEquals (MidiDuplicateFilter::deviceOf ("MIDIIN (odd)"), juce::String ("MIDIIN (odd)"));
         }
 
