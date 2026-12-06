@@ -358,6 +358,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/FreezeTests.cpp
         tests/SongTests.cpp
         tests/SongTrackTests.cpp
+        tests/SongTrackModelTests.cpp
         tests/StemTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
@@ -429,6 +430,7 @@ if(LOOPMIND_BUILD_TESTS)
         Freeze
         Song
         SongTracks
+        SongTrackModel
         StemSplit
         UpdateVersion
         UpdateFeed

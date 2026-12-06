@@ -67,7 +67,52 @@ void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index, 
         case MixerStripKind::Bus:    apply (busFx, &Engine::getBusChain, &Engine::setBusChain); break;
         case MixerStripKind::Output: apply (outputFx, &Engine::getOutputChain, &Engine::setOutputChain); break;
         case MixerStripKind::Master: break;
+        case MixerStripKind::SongTrack:
+        {
+            if (index < 0 || (size_t) index >= songTracks.size())
+                break;
+            const auto& config = songTracks[(size_t) index].fx;
+            auto* chain = engine.getSongTrackChain (index);
+            if (auto* stack = dynamic_cast<MixerFxStack*> (chain); stack != nullptr && stack->updateConfig (config))
+                break;
+            engine.setSongTrackChain (index, config.empty() ? nullptr : std::make_unique<MixerFxStack> (config));
+            break;
+        }
     }
+}
+
+SongTrackSettings SongTrackSettings::from (const TrackParams& p)
+{
+    SongTrackSettings s;
+    s.volume = p.volume.load();
+    s.pan = p.pan.load();
+    s.mute = p.mute.load();
+    s.solo = p.solo.load();
+    s.monitor = p.monitor.load();
+    s.inputChannel = p.inputChannel.load();
+    s.stereoInput = p.stereoInput.load();
+    s.inputTrim = p.inputTrim.load();
+    s.outputChannel = p.outputChannel.load();
+    s.outputBus = p.outputBus.load();
+    s.sendBus = p.sendBus.load();
+    s.sendLevel = p.sendLevel.load();
+    return s;
+}
+
+void SongTrackSettings::apply (TrackParams& p) const
+{
+    p.volume.store (volume);
+    p.pan.store (pan);
+    p.mute.store (mute);
+    p.solo.store (solo);
+    p.monitor.store (monitor);
+    p.inputChannel.store (inputChannel);
+    p.stereoInput.store (stereoInput);
+    p.inputTrim.store (inputTrim);
+    p.outputChannel.store (outputChannel);
+    p.outputBus.store (outputBus);
+    p.sendBus.store (sendBus);
+    p.sendLevel.store (sendLevel);
 }
 
 namespace ProjectIO
@@ -99,6 +144,12 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
         for (int scene = 0; scene < kMaxScenes; ++scene)
             if (engine.getSceneTrackChain (t, scene) != nullptr)
                 engine.setSceneTrackChain (t, scene, nullptr);
+    }
+    engine.setNumSongTracks (0);
+    for (int st = 0; st < kMaxSongTracks; ++st)
+    {
+        SongTrackSettings {}.apply (engine.songTrackParams (st));
+        if (engine.getSongTrackChain (st) != nullptr) engine.setSongTrackChain (st, nullptr);
     }
     for (int i = 0; i < kMixerBusCount; ++i)
     {
@@ -755,14 +806,16 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
     root->setProperty ("scenes", sceneList);
     root->setProperty ("clips", clipList);
     root->setProperty ("mixer", mixerToVar (engine, info));
-    if (! info.songItems.empty())
+    if (! info.songItems.empty() || ! info.songTracks.empty())
     {
-        const auto song = SongIO::save (info, audioDir, stamp, engine.getSampleRate(), written, referenced, error);
+        auto song = SongIO::save (info, audioDir, stamp, engine.getSampleRate(), written, referenced, error);
         if (song.isVoid())
         {
             rollback();
             return false;
         }
+        if (auto* object = song.getDynamicObject())
+            object->setProperty ("tracks", songTracksToVar (engine, info));
         root->setProperty ("song", song);
     }
 
@@ -863,6 +916,107 @@ static void loadMixer (Engine& engine, ProjectInfo& info, const juce::var& mixer
             if (pluginHooks().load && value.hasProperty ("plugins"))
                 pluginHooks().load (MixerStripKind::Output, i, value.getProperty ("plugins", {}));
         }
+}
+
+juce::var songTracksToVar (const Engine& engine, const ProjectInfo& info)
+{
+    juce::Array<juce::var> list;
+    for (int i = 0; i < (int) info.songTracks.size() && i < kMaxSongTracks; ++i)
+    {
+        const auto& track = info.songTracks[(size_t) i];
+        const auto s = SongTrackSettings::from (engine.songTrackParams (i));
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("name", track.name);
+        o->setProperty ("colour", track.colour);
+        o->setProperty ("volume", s.volume);
+        o->setProperty ("pan", s.pan);
+        o->setProperty ("mute", s.mute);
+        o->setProperty ("solo", s.solo);
+        o->setProperty ("monitor", s.monitor);
+        o->setProperty ("inputChannel", s.inputChannel);
+        o->setProperty ("stereoInput", s.stereoInput);
+        o->setProperty ("inputTrim", s.inputTrim);
+        o->setProperty ("outputChannel", s.outputChannel);
+        o->setProperty ("outputBus", s.outputBus);
+        o->setProperty ("sendBus", s.sendBus);
+        o->setProperty ("sendLevel", s.sendLevel);
+        o->setProperty ("fx", fxStackToVar (track.fx, engine.getSongTrackChain (i)));
+        list.add (juce::var (o));
+    }
+    return juce::var (list);
+}
+
+SongTrackInfo makeSongTrack (int index, const juce::String& name)
+{
+    SongTrackInfo t;
+    t.name = name;
+    t.colour = index;
+    t.fx = trackChain();   // the whole chain, all off
+    return t;
+}
+
+/** The SONG tracks of the saved `song`; a project saved before SONG tracks gets one per item track
+    index used, named after the LOOPER track the items sat on, with default settings. */
+static void loadSongTracks (ProjectInfo& info, const juce::var& song)
+{
+    info.songTracks.clear();
+    if (const auto* list = song.getProperty ("tracks", {}).getArray())
+    {
+        for (const auto& v : *list)
+        {
+            if ((int) info.songTracks.size() >= kMaxSongTracks)
+                break;
+            const auto index = (int) info.songTracks.size();
+            auto t = makeSongTrack (index, v.getProperty ("name", "Song " + juce::String (index + 1)).toString());
+            t.colour = std::max (0, (int) v.getProperty ("colour", index));
+            if (v.hasProperty ("fx"))
+                t.fx = toTrackChain (fxStackFromVar (v.getProperty ("fx", {}))).chain;
+            auto& s = t.settings;
+            s.volume = mixerValue (v.getProperty ("volume", {}), 1.0f, 0.0f, VolumeLaw::kMaxTrackGain);
+            s.pan = mixerValue (v.getProperty ("pan", {}), 0.0f, -1.0f, 1.0f);
+            s.mute = (bool) v.getProperty ("mute", false);
+            s.solo = (bool) v.getProperty ("solo", false);
+            s.monitor = (bool) v.getProperty ("monitor", true);
+            s.inputChannel = juce::jlimit (0, kMaxDeviceChannels - 1, (int) v.getProperty ("inputChannel", 0));
+            s.stereoInput = (bool) v.getProperty ("stereoInput", false);
+            s.inputTrim = mixerValue (v.getProperty ("inputTrim", {}), 1.0f, 0.0f, 4.0f);
+            s.outputChannel = std::max (0, (int) v.getProperty ("outputChannel", 0));
+            s.outputBus = readBus (v.getProperty ("outputBus", kMixerHardware));
+            s.sendBus = readBus (v.getProperty ("sendBus", kMixerHardware));
+            s.sendLevel = mixerValue (v.getProperty ("sendLevel", {}), 0.5f, 0.0f, 1.0f);
+            info.songTracks.push_back (std::move (t));
+        }
+        return;
+    }
+
+    int used = 0;
+    for (const auto& item : info.songItems)
+        used = std::max (used, item.track + 1);
+    for (int i = 0; i < used && i < kMaxSongTracks; ++i)
+    {
+        const auto& named = info.trackNames[(size_t) i];
+        info.songTracks.push_back (makeSongTrack (i, named.isEmpty() ? "Track " + juce::String (i + 1) : named));
+    }
+}
+
+void installSongTracks (Engine& engine, const ProjectInfo& info)
+{
+    const auto count = std::min ((int) info.songTracks.size(), kMaxSongTracks);
+    for (int st = 0; st < kMaxSongTracks; ++st)
+    {
+        if (st < count)
+        {
+            info.songTracks[(size_t) st].settings.apply (engine.songTrackParams (st));
+            info.applyFxStack (engine, MixerStripKind::SongTrack, st);
+        }
+        else
+        {
+            SongTrackSettings {}.apply (engine.songTrackParams (st));
+            if (engine.getSongTrackChain (st) != nullptr)
+                engine.setSongTrackChain (st, nullptr);
+        }
+    }
+    engine.setNumSongTracks (count);
 }
 
 bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error,
@@ -1028,9 +1182,12 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
 
     {
         juce::StringArray problems;
-        SongIO::load (info, root.getProperty ("song", {}), folder, rate, savedRate, problems);
+        const auto songVar = root.getProperty ("song", {});
+        SongIO::load (info, songVar, folder, rate, savedRate, problems);
         for (const auto& p : problems)
             error += p + "\n";
+        loadSongTracks (info, songVar);
+        installSongTracks (engine, info);
     }
 
     // transport settings last (installs may derive a tempo when no master exists yet). The

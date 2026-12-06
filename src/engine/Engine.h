@@ -394,6 +394,21 @@ public:
     /** A finished take, oldest first (false: none). Message thread. A take that ended on its own
         (transport stop, locate, starvation) arrives here too; `end` says how. */
     bool pollSongRecording (SongRecording& out);
+    /** A board A-D press while the app is in Song mode (TRACKS): the audio thread hands it to the
+        message thread, which punches the song track in / out (Press) or takes its last take back
+        (HoldUndo). `songTrack` is the paged track (A = 4 * page + 1). */
+    struct SongPadEvent
+    {
+        enum class Kind : uint8_t { Press, HoldUndo };
+        Kind kind = Kind::Press;
+        int songTrack = 0;
+    };
+    bool pollSongPad (SongPadEvent& out) noexcept { return songPadEvents.pop (out); }
+    /** How many tracks the board's A-D pages over: the SONG tracks in Song mode, else the LOOPER tracks. */
+    int boardTracks() const noexcept
+    {
+        return appMode() == AppMode::Song ? numSongTracksValue.load() : transportStatus.numTracks.load();
+    }
     /** Where the running take is. Any thread. */
     SongRecordStatus songRecordStatus() const noexcept;
     /** Peaks of the take so far, one per songRecordPeakBinSamples() samples, for drawing the growing
@@ -713,6 +728,7 @@ private:
     void fireFbvHolds() noexcept;
     int monitoredTrack() const noexcept;
     const float* trackInput (int track) const noexcept;
+    const float* songTrackInput (int st) const noexcept;
     void finishLearn (TriggerMode mode) noexcept;
     void applyContinuous (Continuous c, float value01) noexcept;
     void doAction (Action a) noexcept;
@@ -1222,6 +1238,7 @@ private:
     static constexpr int kSongLiveBins = 4096;
     SpscFifo<SongRecChunk*, 32> songRecFree;        // message -> audio: empty chunks
     SpscFifo<SongRecMsg, 64> songRecMsgs;           // audio -> message: start / filled chunks / end
+    SpscFifo<SongPadEvent, 32> songPadEvents;       // audio -> message: board A-D presses in Song mode
     std::array<std::atomic<float>, kSongLiveBins> songRecLiveBins {};   // peak per bin of the running take (ring)
     std::atomic<int64_t> songRecLiveCount { 0 };    // bins completed in the running take
     std::atomic<bool> songRecActive { false }, songRecRequested { false };

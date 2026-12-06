@@ -10,7 +10,34 @@
 
 namespace lm
 {
-enum class MixerStripKind { Track, Bus, Output, Master };
+/** `SongTrack`: a SONG track's strip (docs/SONG-TRACKS.md): its chain and settings are edited
+    like a LOOPER track's, with no scenes, instrument or plugin inserts. */
+enum class MixerStripKind { Track, Bus, Output, Master, SongTrack };
+
+/** A SONG track's settings (the engine's songTrackParams hold the live values). */
+struct SongTrackSettings
+{
+    float volume = 1.0f, pan = 0.0f;
+    bool mute = false, solo = false, monitor = true;
+    int inputChannel = 0;
+    bool stereoInput = false;
+    float inputTrim = 1.0f;
+    int outputChannel = 0, outputBus = kMixerHardware, sendBus = kMixerHardware;
+    float sendLevel = 0.5f;
+
+    static SongTrackSettings from (const TrackParams&);
+    void apply (TrackParams&) const;
+};
+
+/** One SONG track: name, colour (a Palette::track index), its chain, and its settings as last
+    captured (SongModel captures them before it changes the list; the engine holds the live ones). */
+struct SongTrackInfo
+{
+    juce::String name;
+    int colour = 0;
+    FxStackConfig fx;
+    SongTrackSettings settings;
+};
 
 /** Names and other non-audio project data owned by the message thread. */
 struct ProjectInfo
@@ -36,6 +63,8 @@ struct ProjectInfo
     /** The multitrack song (SONG view, SongModel): items with their audio. */
     std::vector<SongItem> songItems;
     int songNextId = 1;
+    /** The SONG tracks (at most kMaxSongTracks); SongItem::track indexes this list. */
+    std::vector<SongTrackInfo> songTracks;
 
     /** Clip entries of the loaded project whose audio could not be imported (locked or
         cloud-only file, unreadable...). Saving keeps them (and never deletes their WAVs) so
@@ -110,6 +139,14 @@ namespace ProjectIO
     /** Message thread. Installs every track's chain (ProjectInfo::trackFx) in the engine, so
         the board and the mixer switch slots on the audio thread from the start. */
     void installTrackChains (Engine&, const ProjectInfo&);
+    /** Message thread. Installs the SONG tracks in the engine (setNumSongTracks, every track's
+        settings and chain; strips beyond the list are reset), the way installTrackChains does for
+        LOOPER tracks. */
+    void installSongTracks (Engine&, const ProjectInfo&);
+    /** A new SONG track named `name` (colour from its place), its chain all off. */
+    SongTrackInfo makeSongTrack (int index, const juce::String& name);
+    /** The SONG tracks as the project saves them (live values from the engine). */
+    juce::var songTracksToVar (const Engine&, const ProjectInfo&);
     /** Message thread: copy every loop of `scene` (its scene effects, its name + " 2") into the
         first empty scene after it, adding a scene at the end when there is none. Returns that
         scene, -1 when there is no room; `copied` = loops copied (one still recording is skipped). */

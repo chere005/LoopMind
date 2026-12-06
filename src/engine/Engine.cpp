@@ -2581,10 +2581,11 @@ void Engine::launchBoardScene (int s) noexcept
 void Engine::pageSwitches (int step) noexcept
 {
     auto value = boardSwitches();
-    const auto page = switchPage (value, numTracks, numScenes);
+    const auto tracks = boardTracks();
+    const auto page = switchPage (value, tracks, numScenes);
     auto next = value;
     (value.scenes ? next.scenePage : next.trackPage) = page + step;
-    (value.scenes ? next.scenePage : next.trackPage) = switchPage (next, numTracks, numScenes);
+    (value.scenes ? next.scenePage : next.trackPage) = switchPage (next, tracks, numScenes);
     setBoardSwitches (next);
 }
 
@@ -3188,7 +3189,9 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         // A-D follow the TRACKS / SCENES mode and its page: A = track (or scene) 4 * page + 1
         const auto abIndex = modeAtPress == BoardMode::Loop ? switchIndex (slot, hit.target) : -1;
         const auto switches = boardSwitches();
-        const auto abBase = 4 * switchPage (switches, numTracks, numScenes);
+        const auto abBase = 4 * switchPage (switches, boardTracks(), numScenes);
+        // Song mode: the TRACKS switches belong to the SONG tracks (the message thread punches them)
+        const bool songPads = appMode() == AppMode::Song && abIndex >= 0 && ! switches.scenes;
         auto hold = dismissTuner || slot == BoardSlot::None ? Action::Count : hit.mapping.holdFor (modeAtPress);
         int holdTrack = hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4 ? (int) hold - (int) Action::UndoTrack1 : -1;
         if (abIndex >= 0 && holdTrack >= 0)
@@ -3266,7 +3269,7 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         {
             // A-D (or a switch mapped to Cycle + UndoLive) whose hold undoes: remember the loop as it was, in case
             // this press starts an overdub that the hold must take back
-            const bool watch = holdTrack >= 0 && holdTrack < numTracks && hit.mapping.supportsHold();
+            const bool watch = ! songPads && holdTrack >= 0 && holdTrack < numTracks && hit.mapping.supportsHold();
             if (slot != BoardSlot::None)
                 switchTrack[(size_t) slot] = holdTrack;
             Slot before;
@@ -3278,7 +3281,9 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
                 muteBefore = { holdTrack, clock + (int64_t) std::llround (kHoldSeconds * sampleRate) + maxBlock,
                                tracks[index].mute.load (std::memory_order_relaxed), muteAt[index], muteTo[index] };
             }
-            if (abIndex >= 0)
+            if (songPads)
+                songPadEvents.push ({ SongPadEvent::Kind::Press, abBase + abIndex });
+            else if (abIndex >= 0)
                 cycleTrack (abBase + abIndex);
             else if (hit.target.getAction() == Action::StompSwitch)
                 toggleStomp (modeAtPress, slot);
@@ -3308,6 +3313,11 @@ void Engine::fireFbvHolds() noexcept
     {
         if (action >= Action::UndoTrack1 && action <= Action::UndoTrack4)
         {
+            if (appMode() == AppMode::Song && pressTrack >= 0)
+            {
+                songPadEvents.push ({ SongPadEvent::Kind::HoldUndo, pressTrack });   // a paged A-D hold: that SONG track's last take
+                return;
+            }
             // the track the press acted on (A-D paged), else the action's own track
             undoOrClear (pressTrack >= 0 ? pressTrack : (int) action - (int) Action::UndoTrack1, scene);
             return;
@@ -4925,6 +4935,15 @@ const float* Engine::trackInput (int track) const noexcept
     return params.stereoInput.load (std::memory_order_relaxed) ? inPtr (channel + 1) : nullptr;
 }
 
+const float* Engine::songTrackInput (int st) const noexcept
+{
+    const auto& params = songTracks[(size_t) st];
+    const auto channel = params.inputChannel.load (std::memory_order_relaxed);
+    if (const auto* left = inPtr (channel))
+        return left;
+    return params.stereoInput.load (std::memory_order_relaxed) ? inPtr (channel + 1) : nullptr;
+}
+
 int Engine::monitoredTrack() const noexcept
 {
     const auto monitorsInput = [this] (int track)
@@ -4961,11 +4980,14 @@ void Engine::render (int offset, int numSamples) noexcept
     const bool tuning = (tunerRevision & 1u) != 0;
     const auto monitorTarget = tuning ? 0.0f : inputMonitorTarget.load (std::memory_order_relaxed);
     const auto liveMonitorLift = juce::Decibels::decibelsToGain (config.liveMonitorLiftDb, -100.0f);
-    const auto* tunerInput = tuning ? trackInput (monitoredTrack()) : nullptr;
+    // Song mode: the selected SONG track is the live one (the tuner and the volume pedal follow its input)
+    const int songLive = appMode() == AppMode::Song && selectedSongTrack() < numSongTracksValue.load (std::memory_order_relaxed)
+                           ? selectedSongTrack() : -1;
+    const auto* tunerInput = tuning ? (songLive >= 0 ? songTrackInput (songLive) : trackInput (monitoredTrack())) : nullptr;
     {
         // the volume pedal swells the live track: its input channel(s), or its instrument
-        const auto& live = tracks[(size_t) selTrack];
-        const bool instrumentLive = liveInstrument (selTrack) != nullptr;
+        const auto& live = songLive >= 0 ? songTracks[(size_t) songLive] : tracks[(size_t) selTrack];
+        const bool instrumentLive = songLive < 0 && liveInstrument (selTrack) != nullptr;
         pedalChannel = instrumentLive ? -1 : live.inputChannel.load (std::memory_order_relaxed);
         pedalChannel2 = ! instrumentLive && live.stereoInput.load (std::memory_order_relaxed) ? pedalChannel + 1 : -1;
     }

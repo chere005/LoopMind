@@ -89,9 +89,11 @@ struct SongView::MemberStrip : juce::Component
         const auto* it = song.find (id);
         if (it == nullptr)
             return;
+        // a stack member shows the LOOPER track it was copied from (its colour and name)
         const auto source = it->sourceTrack >= 0 ? it->sourceTrack : it->track;
-        name = it->name.isNotEmpty() ? it->name : SongNames::track (project, source);
-        colour = Palette::track (source);
+        name = it->name.isNotEmpty() ? it->name
+             : it->sourceTrack >= 0 ? SongNames::track (project, source) : SongNames::songTrack (project, it->track);
+        colour = it->sourceTrack >= 0 ? Palette::track (source) : songTrackColour (project, it->track);
         if (! volume.isMouseButtonDown())
             volume.setValue (VolumeLaw::gainToFader (it->gain), juce::dontSendNotification);
         if (! pan.isMouseButtonDown())
@@ -733,7 +735,7 @@ void SongView::resized()
 //==============================================================================
 juce::String SongView::trackName (int track) const
 {
-    return SongNames::track (project, track);
+    return SongNames::songTrack (project, track);
 }
 
 juce::String SongView::itemName (const SongItem& i) const

@@ -8,6 +8,12 @@
 
 namespace lm
 {
+/** The colour of SONG track `st` (its Palette::track index in the project). */
+inline juce::Colour songTrackColour (const ProjectInfo& info, int st)
+{
+    return Palette::track (st >= 0 && (size_t) st < info.songTracks.size() ? info.songTracks[(size_t) st].colour : std::max (0, st));
+}
+
 /** The pan knob look (ring, arc from the centre, pointer) shared by the SONG view's stack rows. */
 juce::LookAndFeel& sharedPanKnobLookAndFeel();
 

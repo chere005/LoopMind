@@ -637,7 +637,7 @@ void StemEditor::paint (juce::Graphics& g)
     auto title = titleArea.withTrimmedLeft (16);
     const auto name = SongNames::item (project, *it);
     const auto trackLine = juce::String ("Track ") + juce::String (it->track + 1)
-                           + (SongNames::track (project, it->track) != name ? juce::String::fromUTF8 (" \xc2\xb7 ") + SongNames::track (project, it->track) : juce::String());
+                           + (SongNames::songTrack (project, it->track) != name ? juce::String::fromUTF8 (" \xc2\xb7 ") + SongNames::songTrack (project, it->track) : juce::String());
     g.setFont (uiFont (Type::label, true));
     const auto nameW = std::min (title.getWidth(), juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), name) + 10);
     g.setColour (Palette::text);

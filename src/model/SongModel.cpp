@@ -77,21 +77,56 @@ int64_t SongModel::snap (int64_t sample, bool beats) const noexcept
     return n * grid;
 }
 
-int SongModel::addClip (int track, int scene, int toTrack, int64_t start, int64_t length)
+juce::String SongModel::trackName (int track) const
 {
-    if (toTrack < 0 || toTrack >= kMaxTracks)
+    return SongNames::songTrack (info, track);
+}
+
+SongModel::Print SongModel::printLoop (int track, int scene, const ClipSnapshot& snap, bool& missedPlugins) const
+{
+    Print out;
+    out.take = std::make_shared<SongTake>();
+    const auto& params = engine.trackParams (track);
+    const bool replay = params.replayFx.load() && ! snap.audio->legacyPrintedFx;
+    std::vector<float> wetL, wetR;
+    if (replay && engine.renderReplayPrint (track, scene, info.trackFxForScene (track, scene), wetL, wetR))
+    {
+        // as it sounds in the LOOPER: through the track's replay effects (the print carries its layer gain)
+        out.take->channels = { std::move (wetL), std::move (wetR) };
+        out.printed = true;
+        out.gain = 1.0f;
+    }
+    else
+    {
+        if (replay)
+            missedPlugins = true;   // plugin inserts: the loop comes in dry
+        out.take->channels.resize ((size_t) juce::jlimit (1, 2, snap.channels));
+        for (int c = 0; c < out.take->numChannels(); ++c)
+        {
+            const auto* src = snap.audio->channel (std::min (c, snap.audio->numChannels - 1));
+            out.take->channels[(size_t) c].assign (src, src + snap.length);
+        }
+        out.gain = 1.0f / (float) std::max (1, snap.layerCount);   // as the loop plays (its layers averaged)
+    }
+    out.gain *= VolumeLaw::clampTrackGain (params.volume.load());   // at its loop level
+    return out;
+}
+
+int SongModel::addClip (int track, int scene, int toTrack, int64_t start, int64_t length, bool* missedPlugins)
+{
+    if (missedPlugins != nullptr)
+        *missedPlugins = false;
+    if (toTrack < 0 || toTrack >= kMaxSongTracks)
         return 0;
     ClipSnapshot snap;
     if (! engine.readClip (track, scene, snap) || snap.length <= 0 || snap.audio == nullptr)
         return 0;
-    auto take = std::make_shared<SongTake>();
-    take->channels.resize ((size_t) juce::jlimit (1, 2, snap.channels));
-    for (int c = 0; c < take->numChannels(); ++c)
-    {
-        const auto* src = snap.audio->channel (std::min (c, snap.audio->numChannels - 1));
-        take->channels[(size_t) c].assign (src, src + snap.length);
-    }
+    bool missed = false;
+    const auto print = printLoop (track, scene, snap, missed);
+    if (missedPlugins != nullptr)
+        *missedPlugins = missed;
     remember();
+    coverTrack (toTrack);
     SongItem item;
     item.id = nextId();
     item.track = toTrack;
@@ -99,16 +134,20 @@ int SongModel::addClip (int track, int scene, int toTrack, int64_t start, int64_
     item.length = length > 0 ? length : snap.length;
     item.sourceScene = scene;
     item.sourceTrack = track;
-    item.gain = 1.0f / (float) std::max (1, snap.layerCount);   // as the loop plays (its layers averaged)
-    item.take = take;
+    item.gain = print.gain;
+    item.pan = juce::jlimit (-1.0f, 1.0f, engine.trackParams (track).pan.load());
+    item.printed = print.printed;
+    item.take = print.take;
     info.songItems.push_back (item);
     changed();
     return item.id;
 }
 
-std::vector<int> SongModel::addScene (int scene, int64_t start)
+std::vector<int> SongModel::addScene (int scene, int64_t start, bool* missedPlugins)
 {
     std::vector<int> ids;
+    if (missedPlugins != nullptr)
+        *missedPlugins = false;
     const auto nt = engine.transport().numTracks.load();
     int64_t longest = 0;
     for (int t = 0; t < nt; ++t)
@@ -121,8 +160,17 @@ std::vector<int> SongModel::addScene (int scene, int64_t start)
         return ids;
     beginGesture();
     for (int t = 0; t < nt; ++t)
-        if (const auto id = addClip (t, scene, t, start, longest); id != 0)
+    {
+        ClipSnapshot snap;
+        if (! engine.readClip (t, scene, snap) || snap.length <= 0)
+            continue;
+        coverTrack (t, SongNames::track (info, t));   // a SONG track for each LOOPER track, named after it
+        bool missed = false;
+        if (const auto id = addClip (t, scene, t, start, longest, &missed); id != 0)
             ids.push_back (id);
+        if (missed && missedPlugins != nullptr)
+            *missedPlugins = true;
+    }
     endGesture();
     return ids;
 }
@@ -132,7 +180,7 @@ std::vector<int> SongModel::addSceneStack (int scene, int toTrack, int64_t start
     std::vector<int> ids;
     if (missedPlugins != nullptr)
         *missedPlugins = false;
-    if (toTrack < 0 || toTrack >= kMaxTracks)
+    if (toTrack < 0 || toTrack >= kMaxSongTracks)
         return ids;
     const auto nt = engine.transport().numTracks.load();
     const auto longest = sceneLength (scene);
@@ -147,26 +195,10 @@ std::vector<int> SongModel::addSceneStack (int scene, int toTrack, int64_t start
         if (! engine.readClip (t, scene, snap) || snap.length <= 0 || snap.audio == nullptr)
             continue;
         const auto& params = engine.trackParams (t);
-        auto take = std::make_shared<SongTake>();
-        float gain = 1.0f;   // a print carries the layer gain; a dry copy plays it like addClip
-        const bool replay = params.replayFx.load() && ! snap.audio->legacyPrintedFx;
-        std::vector<float> wetL, wetR;
-        if (replay && engine.renderReplayPrint (t, scene, info.trackFxForScene (t, scene), wetL, wetR))
-        {
-            take->channels = { std::move (wetL), std::move (wetR) };
-        }
-        else
-        {
-            if (replay && missedPlugins != nullptr)
-                *missedPlugins = true;   // plugin inserts: the loop comes in dry
-            take->channels.resize ((size_t) juce::jlimit (1, 2, snap.channels));
-            for (int c = 0; c < take->numChannels(); ++c)
-            {
-                const auto* src = snap.audio->channel (std::min (c, snap.audio->numChannels - 1));
-                take->channels[(size_t) c].assign (src, src + snap.length);
-            }
-            gain = 1.0f / (float) std::max (1, snap.layerCount);
-        }
+        bool missed = false;
+        const auto print = printLoop (t, scene, snap, missed);
+        if (missed && missedPlugins != nullptr)
+            *missedPlugins = true;
 
         SongItem item;
         item.track = toTrack;
@@ -177,15 +209,16 @@ std::vector<int> SongModel::addSceneStack (int scene, int toTrack, int64_t start
         item.stack = stackId;
         item.printed = true;
         // it starts as the scene sounded: its source track's level and pan (muted if muted)
-        item.gain = gain * VolumeLaw::clampTrackGain (params.volume.load());
+        item.gain = print.gain;
         item.pan = juce::jlimit (-1.0f, 1.0f, params.pan.load());
         item.muted = params.mute.load();
-        item.take = take;
+        item.take = print.take;
         made.push_back (std::move (item));
     }
     if (made.empty())
         return ids;
     remember();
+    coverTrack (toTrack);
     for (auto& item : made)
     {
         item.id = nextId();
@@ -200,10 +233,11 @@ int SongModel::insert (SongItem item)
 {
     if (item.take == nullptr || item.take->length() <= 0)
         return 0;
-    item.track = juce::jlimit (0, kMaxTracks - 1, item.track);
+    item.track = juce::jlimit (0, kMaxSongTracks - 1, item.track);
     item.start = std::max<int64_t> (0, item.start);
     item.length = std::max<int64_t> (1, item.length);
     remember();
+    coverTrack (item.track);
     item.id = nextId();
     info.songItems.push_back (item);
     changed();
@@ -253,7 +287,7 @@ bool SongModel::update (const SongItem& changedItem)
             next.take = item.take;   // an item never changes its audio here
             next.start = std::max<int64_t> (0, next.start);
             next.length = std::max<int64_t> (1, next.length);
-            next.track = juce::jlimit (0, kMaxTracks - 1, next.track);
+            next.track = juce::jlimit (0, kMaxSongTracks - 1, next.track);
             next.fadeIn = juce::jlimit<int64_t> (0, next.length, next.fadeIn);
             next.fadeOut = juce::jlimit<int64_t> (0, next.length - next.fadeIn, next.fadeOut);
             next.gain = juce::jlimit (0.0f, 4.0f, next.gain);
@@ -289,7 +323,7 @@ int SongModel::duplicate (int id, int64_t start, int track, int stack)
     remember();
     copy.id = nextId();
     copy.start = std::max<int64_t> (0, start);
-    if (track >= 0 && track < kMaxTracks)
+    if (track >= 0 && track < kMaxSongTracks)
         copy.track = track;
     if (stack >= 0)
         copy.stack = stack;
@@ -396,11 +430,17 @@ void SongModel::clear()
     changed();
 }
 
+SongModel::Snapshot SongModel::snapshot()
+{
+    captureTracks();
+    return { info.songItems, info.songTracks };
+}
+
 void SongModel::beginGesture()
 {
     if (gestureDepth++ == 0)
     {
-        undoStack.push_back (info.songItems);
+        undoStack.push_back (snapshot());
         if (undoStack.size() > kMaxUndo)
             undoStack.erase (undoStack.begin());
         redoStack.clear();
@@ -410,16 +450,19 @@ void SongModel::beginGesture()
 void SongModel::endGesture()
 {
     if (gestureDepth > 0 && --gestureDepth == 0 && ! undoStack.empty()
-        && undoStack.back().size() == info.songItems.size())
+        && undoStack.back().items.size() == info.songItems.size()
+        && undoStack.back().tracks.size() == info.songTracks.size())
     {
         // nothing changed during the gesture: no undo step
         bool same = true;
         for (size_t i = 0; i < info.songItems.size() && same; ++i)
         {
-            const auto& a = undoStack.back()[i];
+            const auto& a = undoStack.back().items[i];
             const auto& b = info.songItems[i];
             same = a.id == b.id && sameEdit (a, b);
         }
+        for (size_t i = 0; i < info.songTracks.size() && same; ++i)
+            same = undoStack.back().tracks[i].name == info.songTracks[i].name;
         if (same)
             undoStack.pop_back();
     }
@@ -429,19 +472,35 @@ void SongModel::remember()
 {
     if (gestureDepth > 0)
         return;
-    undoStack.push_back (info.songItems);
+    undoStack.push_back (snapshot());
     if (undoStack.size() > kMaxUndo)
         undoStack.erase (undoStack.begin());
     redoStack.clear();
+}
+
+void SongModel::restore (Snapshot&& s)
+{
+    bool structure = s.tracks.size() != info.songTracks.size();
+    for (size_t i = 0; i < s.tracks.size() && ! structure; ++i)
+        structure = s.tracks[i].name != info.songTracks[i].name || s.tracks[i].colour != info.songTracks[i].colour;
+    info.songItems = std::move (s.items);
+    if (structure)
+    {
+        info.songTracks = std::move (s.tracks);
+        ProjectIO::installSongTracks (engine, info);
+        selected = std::clamp (selected, 0, std::max (0, numTracks() - 1));
+        engine.setSelectedSongTrack (selected);
+    }
 }
 
 bool SongModel::undo()
 {
     if (undoStack.empty())
         return false;
-    redoStack.push_back (info.songItems);
-    info.songItems = undoStack.back();
+    redoStack.push_back (snapshot());
+    auto s = std::move (undoStack.back());
     undoStack.pop_back();
+    restore (std::move (s));
     changed();
     return true;
 }
@@ -450,11 +509,157 @@ bool SongModel::redo()
 {
     if (redoStack.empty())
         return false;
-    undoStack.push_back (info.songItems);
-    info.songItems = redoStack.back();
+    undoStack.push_back (snapshot());
+    auto s = std::move (redoStack.back());
     redoStack.pop_back();
+    restore (std::move (s));
     changed();
     return true;
+}
+
+//==============================================================================
+void SongModel::captureTracks()
+{
+    for (size_t i = 0; i < info.songTracks.size() && i < (size_t) kMaxSongTracks; ++i)
+        info.songTracks[i].settings = SongTrackSettings::from (engine.songTrackParams ((int) i));
+}
+
+void SongModel::installTracks()
+{
+    ProjectIO::installSongTracks (engine, info);
+    selected = std::clamp (selected, 0, std::max (0, numTracks() - 1));
+    engine.setSelectedSongTrack (selected);
+}
+
+bool SongModel::coverTrack (int track, const juce::String& hint)
+{
+    if (track < 0 || track >= kMaxSongTracks)
+        return false;
+    if (track < numTracks())
+        return true;
+    captureTracks();
+    while (numTracks() <= track)
+    {
+        const auto index = numTracks();
+        info.songTracks.push_back (ProjectIO::makeSongTrack (index, index == track && hint.isNotEmpty() ? hint
+                                                                                                           : "Song " + juce::String (index + 1)));
+    }
+    installTracks();
+    return true;
+}
+
+int SongModel::addTrack (const juce::String& name)
+{
+    if (numTracks() >= kMaxSongTracks)
+        return -1;
+    remember();
+    captureTracks();
+    const auto index = numTracks();
+    auto track = ProjectIO::makeSongTrack (index, name.isNotEmpty() ? name : "Song " + juce::String (index + 1));
+    // it starts on the input of the last SONG track, else the live LOOPER track's
+    track.settings = index > 0 ? info.songTracks.back().settings : SongTrackSettings::from (engine.trackParams (engine.transport().selectedTrack.load()));
+    track.settings.mute = track.settings.solo = false;
+    track.settings.volume = 1.0f;
+    track.settings.pan = 0.0f;
+    track.settings.monitor = true;
+    info.songTracks.push_back (std::move (track));
+    selected = index;
+    installTracks();
+    changed();
+    return index;
+}
+
+bool SongModel::removeTrack (int track)
+{
+    if (track < 0 || track >= numTracks())
+        return false;
+    if (const auto status = engine.songRecordStatus(); status.active || status.requested)
+    {
+        if (onMessage)
+            onMessage ("Stop recording before deleting a track");
+        return false;
+    }
+    remember();
+    captureTracks();
+    std::erase_if (info.songItems, [track] (const SongItem& i) { return i.track == track; });
+    for (auto& item : info.songItems)
+        if (item.track > track)
+            --item.track;
+    info.songTracks.erase (info.songTracks.begin() + track);
+    if (selected > track || (selected == track && selected >= numTracks()))
+        --selected;
+    installTracks();
+    changed();
+    return true;
+}
+
+bool SongModel::renameTrack (int track, const juce::String& name)
+{
+    if (track < 0 || track >= numTracks() || info.songTracks[(size_t) track].name == name)
+        return false;
+    remember();
+    info.songTracks[(size_t) track].name = name;
+    changed();
+    return true;
+}
+
+void SongModel::selectTrack (int track)
+{
+    selected = std::clamp (track, 0, std::max (0, numTracks() - 1));
+    engine.setSelectedSongTrack (selected);
+}
+
+void SongModel::serviceRecording()
+{
+    SongRecording rec;
+    while (engine.pollSongRecording (rec))
+    {
+        const bool discard = discardTrack >= 0 && discardTrack == rec.songTrack;
+        if (discard)
+            discardTrack = -1;
+        if (rec.take != nullptr && rec.take->length() > 0 && ! discard && rec.songTrack >= 0 && rec.songTrack < numTracks())
+        {
+            SongItem item;
+            item.track = rec.songTrack;
+            item.start = rec.start;
+            item.length = rec.take->length();
+            item.take = rec.take;
+            if (const auto id = insert (item); id != 0)
+                lastTake = { rec.songTrack, id, undoStack.size() };
+        }
+        if (! onMessage || discard)
+            continue;
+        switch (rec.end)
+        {
+            case SongRecordEnd::Starved:
+                onMessage ("Recording stopped: out of record buffers (what was recorded is kept)");
+                break;
+            case SongRecordEnd::Cancelled:
+                if (rec.take == nullptr)
+                    onMessage ("Nothing was recorded");
+                break;
+            case SongRecordEnd::TransportStopped:
+                onMessage ("Recording ended: the song stopped");
+                break;
+            case SongRecordEnd::Located:
+                onMessage ("Recording ended: the playhead moved");
+                break;
+            case SongRecordEnd::Punched:
+                break;
+        }
+    }
+}
+
+bool SongModel::undoLastTake (int track)
+{
+    const auto take = lastTake;
+    if (take.track != track)
+        return false;
+    lastTake = {};
+    if (find (take.itemId) == nullptr || undoStack.empty() || undoStack.size() != take.depth
+         || ! redoStack.empty())
+        return false;
+    return undo();
 }
 
 void SongModel::projectLoaded()
@@ -462,6 +667,10 @@ void SongModel::projectLoaded()
     undoStack.clear();
     redoStack.clear();
     gestureDepth = 0;
+    lastTake = {};
+    discardTrack = -1;
+    selected = 0;
+    engine.setSelectedSongTrack (0);
     publish();
     notify();
 }
@@ -514,11 +723,7 @@ void SongModel::rescale (double ratio)
 
 void SongModel::publish()
 {
-    // Phase 1 stand-in (Phase 2 owns the song track list): a strip runs for every track an item uses.
-    int needed = engine.getNumSongTracks();
-    for (const auto& item : info.songItems)
-        needed = std::max (needed, item.track + 1);
-    engine.setNumSongTracks (needed);
+    engine.setNumSongTracks (numTracks());
     engine.song().publish (SongSnapshot::build (info.songItems));
 }
 
@@ -555,20 +760,27 @@ juce::String track (const ProjectInfo& info, int t)
     return n.isEmpty() ? "Track " + juce::String (t + 1) : n;
 }
 
+juce::String songTrack (const ProjectInfo& info, int st)
+{
+    if (st >= 0 && (size_t) st < info.songTracks.size() && info.songTracks[(size_t) st].name.isNotEmpty())
+        return info.songTracks[(size_t) st].name;
+    return "Song " + juce::String (std::max (0, st) + 1);
+}
+
 juce::String item (const ProjectInfo& info, const SongItem& i)
 {
     if (i.name.isNotEmpty())
         return i.name;
     if (i.sourceScene >= 0 && i.sourceScene < kMaxScenes)
     {
-        // a stack member sits on the lane's track but belongs to the track it was copied from
-        const auto own = i.stack != 0 && i.sourceTrack >= 0 && i.sourceTrack < kMaxTracks ? i.sourceTrack : i.track;
+        // an item is named after the LOOPER track it was copied from
+        const auto own = i.sourceTrack >= 0 && i.sourceTrack < kMaxTracks ? i.sourceTrack : i.track;
         const auto& clip = info.clipNames[(size_t) own][(size_t) i.sourceScene];
         if (clip.isNotEmpty())
             return clip;
         return track (info, own) + juce::String::fromUTF8 (" \xc2\xb7 ") + info.sceneNames[(size_t) i.sourceScene];
     }
-    return track (info, i.track);
+    return songTrack (info, i.track);
 }
 } // namespace SongNames
 

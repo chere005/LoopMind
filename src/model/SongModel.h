@@ -5,6 +5,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace lm
@@ -23,6 +24,30 @@ public:
     const SongItem* find (int id) const noexcept;
     int64_t end() const noexcept;
 
+    // ---- SONG tracks (ProjectInfo::songTracks, installed in the engine). Track edits are undo steps
+    //      like item edits (removing a track also removes its items, in the same step).
+    int numTracks() const noexcept { return (int) info.songTracks.size(); }
+    /** The track's name ("Song N" when unnamed). */
+    juce::String trackName (int track) const;
+    /** Append a SONG track (its chain all off; it starts on the input of the last song track, else
+        the live LOOPER track's) and select it. Returns its index, -1 at kMaxSongTracks. */
+    int addTrack (const juce::String& name = {});
+    /** Remove a track with its items (later tracks move up). False when `track` does not exist. */
+    bool removeTrack (int track);
+    bool renameTrack (int track, const juce::String& name);
+    /** The track Record punches in on and the live input is monitored through in Song mode. */
+    int selectedTrack() const noexcept { return selected; }
+    void selectTrack (int track);
+
+    /** Finished song recordings from the engine (Engine::pollSongRecording): each take becomes an item
+        on its song track at its punch-in position (one undo step). Call from the message timer.
+        Starved / Cancelled / Located ends are reported through onMessage. */
+    void serviceRecording();
+    /** Take the last recorded item of `track` back (Ctrl+Z for it): only while it is still the last edit. */
+    bool undoLastTake (int track);
+    /** The next take that arrives for `track` is thrown away (a footswitch hold cancelled it). */
+    void discardNextTake (int track) { discardTrack = track; }
+
     /** One bar at the current tempo / time signature, in samples (2 s when there is no tempo). */
     int64_t barSamples() const noexcept;
     /** One beat in samples. */
@@ -35,10 +60,14 @@ public:
 
     // ---- edits (each is one undo step unless inside begin/endGesture). They return false
     //      (and change nothing) when the input is unusable.
-    /** Copy loop (track, scene) to `toTrack` at `start`; `length` 0 = one pass of the loop. */
-    int addClip (int track, int scene, int toTrack, int64_t start, int64_t length = 0);
-    /** Every loop of `scene` onto its own track at `start`, as long as the scene's longest loop. */
-    std::vector<int> addScene (int scene, int64_t start);
+    /** Copy loop (track, scene) to SONG track `toTrack` at `start`; `length` 0 = one pass of the loop.
+        The copy is printed through its LOOPER track's replay effects at its level (dry, with
+        `missedPlugins` set, when that track has plugin inserts). A `toTrack` past the last SONG track
+        adds tracks up to it. */
+    int addClip (int track, int scene, int toTrack, int64_t start, int64_t length = 0, bool* missedPlugins = nullptr);
+    /** Every loop of `scene` onto the SONG track of the same number (added when missing, named after
+        the LOOPER track) at `start`, as long as the scene's longest loop, each printed like addClip. */
+    std::vector<int> addScene (int scene, int64_t start, bool* missedPlugins = nullptr);
     /** Every loop of `scene` onto ONE track (`toTrack`) at `start` as a stack: each loop is a
         member item printed through its own track's replay effects (so the lane's rack leaves
         it alone), at its source track's level, pan and mute, as long as the scene's longest
@@ -93,23 +122,50 @@ public:
     /** Send the current items to the engine. */
     void publish();
 
+    std::function<void (const juce::String&)> onMessage;   // a short status message (a toast)
     std::function<void()> onChanged;   // any change (the views repaint, the project is unsaved)
     /** More watchers of any change (the EDIT view). Returns an id for removeListener. */
     int addListener (std::function<void()>);
     void removeListener (int id);
 
 private:
+    /** One undo step: the items and, when the step changed the track list, the tracks as they were. */
+    struct Snapshot
+    {
+        std::vector<SongItem> items;
+        std::vector<SongTrackInfo> tracks;   // settings as they were when the step was recorded
+    };
+    Snapshot snapshot();
+    /** Back to `s`: the items always; the track list (names, chains, settings) only when its
+        structure differs, so an item undo never undoes a fader move. */
+    void restore (Snapshot&&);
     void remember();
     void changed();
     void notify();
     int nextId() { return info.songNextId++; }
+    /** Make sure SONG track `track` exists (adds tracks up to it, named `hint` when given). */
+    bool coverTrack (int track, const juce::String& hint = {});
+    /** Write the engine's live settings of every SONG track into ProjectInfo (before the list changes). */
+    void captureTracks();
+    void installTracks();
+    struct Print
+    {
+        std::shared_ptr<SongTake> take;
+        float gain = 1.0f;
+        bool printed = false;
+    };
+    /** Loop (track, scene) as a take: through its replay effects when the track plays them, else a dry copy. */
+    Print printLoop (int track, int scene, const ClipSnapshot&, bool& missedPlugins) const;
 
     Engine& engine;
     ProjectInfo& info;
     std::vector<std::pair<int, std::function<void()>>> listeners;
     int nextListener = 1;
-    std::vector<std::vector<SongItem>> undoStack, redoStack;
+    std::vector<Snapshot> undoStack, redoStack;
     int gestureDepth = 0;
+    int selected = 0;
+    int discardTrack = -1;
+    struct LastTake { int track = -1, itemId = 0; size_t depth = 0; } lastTake;
     static constexpr size_t kMaxUndo = 200;
 };
 
@@ -118,6 +174,8 @@ namespace SongNames
     /** The track's name ("Track 3" when unnamed), and an item's: its clip name, else track and
         scene, else the track's name. One rule for the SONG and EDIT views. */
     juce::String track (const ProjectInfo&, int track);
+    /** SONG track `st`'s name ("Song N" when unnamed). */
+    juce::String songTrack (const ProjectInfo&, int st);
     juce::String item (const ProjectInfo&, const SongItem&);
 }
 
