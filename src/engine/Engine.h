@@ -322,6 +322,8 @@ public:
     const MixerBusParams& busParams (int bus) const noexcept { return buses[(size_t) bus]; }
     MixerOutputParams& outputParams (int pair) noexcept { return outputPairs[(size_t) pair]; }
     const MixerOutputParams& outputParams (int pair) const noexcept { return outputPairs[(size_t) pair]; }
+    MixerStreamParams& streamParams() noexcept { return stream; }
+    const MixerStreamParams& streamParams() const noexcept { return stream; }
     int getBusOutputBus (int bus) const noexcept;
     /** Select hardware or a downstream bus. Rejects any route that would form a cycle. */
     bool setBusOutputBus (int bus, int destination) noexcept;
@@ -702,6 +704,8 @@ private:
     void renderBuses (int offset, int numSamples) noexcept;
     void renderOutputEffects (int offset, int numSamples) noexcept;
     void renderOutputFaders (int offset, int numSamples) noexcept;
+    void captureStream (int offset, int numSamples) noexcept;
+    void mixStream (int offset, int numSamples) noexcept;
     void publishMixerMeters (int numSamples) noexcept;
     void computeMonitorOwners() noexcept;
     bool metronomeFollowsRecording() const noexcept;
@@ -829,6 +833,7 @@ private:
     std::array<TrackParams, kMaxTracks> tracks {};
     std::array<MixerBusParams, kMixerBusCount> buses {};
     std::array<MixerOutputParams, kMixerOutputCount> outputPairs {};
+    MixerStreamParams stream;
     struct TrackMix
     {
         int bus = kMixerHardware;
@@ -989,6 +994,10 @@ private:
     std::array<StereoBuffer, kMixerBusCount> groupBuffers {};
     std::array<bool, kMixerBusCount> groupHasSignal {};
     std::array<float, kChunk> scratchSendLeft {}, scratchSendRight {}, scratchMissingOutput {};
+    std::array<float, kChunk> scratchStreamLeft {}, scratchStreamRight {};
+    Smoothed streamSm { 0.0f };
+    int streamDestination = -1;   // the pair the copy went to last chunk (a new one fades in)
+    bool streamCaptured = false;
     std::array<float, kChunk> scratchFeedback {}, scratchMaster {}, scratchMonitor {}, scratchPedal {};
     int pedalChannel = -1, pedalChannel2 = -1;   // input channels the volume pedal scales (this chunk)
     struct StereoPeaks
@@ -1004,6 +1013,7 @@ private:
     std::array<StereoPeaks, kMaxTracks> inputPeaks {}, trackPeaks {};
     std::array<StereoPeaks, kMixerBusCount> groupPeaks {};
     std::array<StereoPeaks, kMixerOutputCount> outputPeaks {};
+    StereoPeaks streamPeaks {};
 
     // ---- status
     std::array<std::array<SlotStatus, kMaxScenes>, kMaxTracks> status {};

@@ -63,7 +63,7 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | FbvOneMode | built-in LoopMind profile maps CC20–36 with no saved mappings and yields to learned bindings; A cycles rec/play/overdub/play; holding A undoes (even after its press started an overdub) then clears; a new live track inherits the previous live track's FX; STOMP applies preset 1 to the live track only; FUNCTION 2 stop/play all, its hold switches A–D between TRACKS and SCENES without stopping anything; FUNCTION 1 adds a live empty track with the live track's chain and records nothing, says so at 16 tracks, and its hold undoes; SCENES: A–D launch a scene at the playing scene's loop end, select an empty one, holds do nothing; HOLD BANK pages A–D (A = track 5) and clamps, tap BANK still steps the FX bank; the A–D mode and page persist in the settings; the pedal through `Engine::pushMidi`: VOL scales the recorded input (heel silent, toe unity, audio taper), WAH switches the chain's wah on and CC35 off, the toe switch never double-toggles, PEDAL 2 is loop volume; pre-fix learned pedal overrides dropped; append-only ids |
 | NoAllocationInCallback | guard self-check + 600-step randomised session |
 | Metronome | sample-accurate beat patterns and subdivisions, sparse multi-output routing, level smoothing, count-in |
-| MixerRouting | input trim, hardware and nested bus routing, sends, output faders, metering and no callback allocations |
+| MixerRouting | input trim, hardware and nested bus routing, sends, output faders, metering, Stream out (copy level, mute, same-pair off, click only when included) and no callback allocations |
 | MixerFxStack | zero-latency effect stacks, bypass, mix, live edits and allocation-free processing |
 | TunerPitch | bass and guitar pitch with overtones, silence and unpitched noise |
 | ProjectRoundTrip | project folder (JSON + 32-bit float WAV) and settings round trip |
@@ -272,6 +272,8 @@ rescans for the FBV every two seconds and reopens it after a replug or sleep.
 ### Mixer and effects
 
 Open **Mixer** (X) to choose each track's input, trim, output or group bus, and post-fader send. Track volume (header slider and mixer fader) is 0 dB in the middle, with up to +12 dB above it to lift a quiet track and silence at the bottom. Double-click a track volume for 0 dB. Projects saved before this keep their levels. The track and mixer input menus group mono, stereo, and S/PDIF choices by the interface's channel names. Group buses sum tracks and can feed another bus or a hardware output pair. Output strips and the master control the hardware mix. The click keeps its own destinations.
+
+**Stream out** (the last strip, or **Stream** in the mixer header) copies one output pair's mix to another pair for Zoom, Discord or a stream. It has its own level, mute and meter, and leaves out the click unless you tick **Include click**. With a Focusrite Scarlett, send it to the S/PDIF pair and, in Focusrite Control, route that playback to Loopback 1/2; the call app then records the Scarlett's Loopback inputs. Stream out saves with the project.
 
 Click **FX** on a track to open its chain. **Live FX** in the mixer controls what you hear while playing. **Replay FX** on the track controls how its raw loops play. Each scene shares the track stack until you give that scene its own stack.
 

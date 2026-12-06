@@ -859,7 +859,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
     std::unique_ptr<juce::Component> panel;
     if (which == "midi")
         panel = std::make_unique<MidiLearnPanel> (engine);
-    else if (which == "mixer")
+    else if (which == "mixer" || which == "mixer-stream")
     {
         auto preview = std::make_unique<MixerPanel> (engine, project, deviceManager);
         juce::BigInteger enabledInputs;
@@ -867,8 +867,15 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         preview->setPreviewChannels ("Scarlett 8i6 USB (rehearsal rack audio interface)",
                                      { "Guitar Hi-Z", "Room microphone", "Bass DI", "Keys left", "Keys right",
                                        "Percussion", "S/PDIF left", "S/PDIF right", "Loopback left", "Loopback right" },
-                                     { "Main left", "Main right", "Phones left", "Phones right" }, enabledInputs);
+                                     { "Main left", "Main right", "Phones left", "Phones right", "S/PDIF left", "S/PDIF right" },
+                                     enabledInputs);
         preview->selectStrip (MixerStripKind::Track, 0);
+        if (which == "mixer-stream")
+        {
+            engine.streamParams().destination.store (2);
+            preview->setSize (860, 820);
+            preview->showStream();
+        }
         panel = std::move (preview);
     }
     else if (which == "metronome")

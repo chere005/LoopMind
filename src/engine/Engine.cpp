@@ -3855,6 +3855,56 @@ void Engine::renderOutputEffects (int off, int n) noexcept
     }
 }
 
+void Engine::captureStream (int off, int n) noexcept
+{
+    constexpr auto relaxed = std::memory_order_relaxed;
+    const auto source = stream.source.load (relaxed);
+    const auto destination = stream.destination.load (relaxed);
+    streamCaptured = false;
+    if (source < 0 || source >= kMixerOutputCount || destination < 0 || destination >= kMixerOutputCount
+        || source == destination)
+        return;
+    const auto* left = outPtr (source * 2);
+    const auto* right = outPtr (source * 2 + 1);
+    if (left == nullptr && right == nullptr)
+        return;
+    for (int i = 0; i < n; ++i)
+    {
+        const auto l = left != nullptr ? left[off + i] : 0.0f;
+        scratchStreamLeft[(size_t) i] = l;
+        scratchStreamRight[(size_t) i] = right != nullptr ? right[off + i] : l;   // a mono pair feeds both sides
+    }
+    streamCaptured = true;
+}
+
+void Engine::mixStream (int off, int n) noexcept
+{
+    const auto destination = stream.destination.load (std::memory_order_relaxed);
+    auto* left = streamCaptured ? outPtr (destination * 2) : nullptr;
+    auto* right = streamCaptured ? outPtr (destination * 2 + 1) : nullptr;
+    if (left == nullptr && right == nullptr)
+    {
+        streamSm.current = 0.0f;   // the next destination fades in
+        streamDestination = -1;
+        return;
+    }
+    if (destination != streamDestination)
+    {
+        streamSm.current = 0.0f;
+        streamDestination = destination;
+    }
+    const auto target = mixerFader (stream);
+    for (int i = 0; i < n; ++i)
+    {
+        const auto gain = streamSm.next (target, smoothCoeff);
+        const auto l = scratchStreamLeft[(size_t) i] * gain;
+        const auto r = scratchStreamRight[(size_t) i] * gain;
+        streamPeaks.observe (l, r);
+        if (left != nullptr) left[off + i] += l;
+        if (right != nullptr) right[off + i] += r;
+    }
+}
+
 void Engine::renderOutputFaders (int off, int n) noexcept
 {
     for (size_t pair = 0; pair < outputPairs.size(); ++pair)
@@ -3899,6 +3949,7 @@ void Engine::publishMixerMeters (int n) noexcept
         groupPeaks[i].publish (buses[i].meter, decay);
     for (size_t i = 0; i < outputPairs.size(); ++i)
         outputPeaks[i].publish (outputPairs[i].meter, decay);
+    streamPeaks.publish (stream.meter, decay);
 }
 
 bool Engine::metronomeFollowsRecording() const noexcept
@@ -4071,7 +4122,11 @@ void Engine::render (int offset, int numSamples) noexcept
 
         // Keep the click out of the output inserts while honoring the hardware fader.
         renderOutputEffects (off, n);
+        const bool clickInStream = stream.includeClick.load (std::memory_order_relaxed);
+        if (! clickInStream) captureStream (off, n);
         renderMetronome (off, n);
+        if (clickInStream) captureStream (off, n);
+        mixStream (off, n);
         renderOutputFaders (off, n);
 
         if (running)
@@ -4140,6 +4195,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     trackPeaks.fill ({});
     groupPeaks.fill ({});
     outputPeaks.fill ({});
+    streamPeaks = {};
 
     if (learnObserving >= 0 && learnEntry.load() != learnObserving)
         learnObserving = -1;

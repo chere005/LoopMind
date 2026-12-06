@@ -320,6 +320,67 @@ public:
             expectEquals (r.out[1][1], 0.0f);
             expectEquals (r.callbackAllocations, 0LL);
         }
+
+        beginTest ("Stream out copies a pair's mix to another pair at its own level, without the click");
+        {
+            Rig r (48000, 0.1);
+            r.engine->audioStopped();
+            r.numIn = 1;
+            r.numOut = 6;
+            r.in.resize (1, std::vector<float> (8192, 0.0f));
+            r.out.resize (6, std::vector<float> (8192, 0.0f));
+            r.engine->setChannelMaps ({ 0 }, { 0, 1, 2, 3, 4, 5 });
+            silenceMonitors (r);
+            r.source = [] (int64_t, int) { return 0.25f; };
+            r.engine->trackParams (0).monitor.store (true);
+            auto& stream = r.engine->streamParams();
+            r.run (16000);
+            expect (std::abs (r.out[0][10]) > 0.1f);
+            expectEquals (r.out[4][10], 0.0f);   // off by default
+
+            stream.destination.store (2);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[4][10], r.out[0][10], 2.0e-6f);
+            expectWithinAbsoluteError (r.out[5][10], r.out[1][10], 2.0e-6f);
+            expect (stream.meter.peakLeft.load() > 0.1f);
+
+            r.engine->outputParams (0).volume.store (0.0f);   // the copy is taken before the source fader
+            stream.volume.store (0.5f);
+            r.run (16000);
+            expectEquals (r.out[0][10], 0.0f);
+            expectWithinAbsoluteError (r.out[4][10], 0.125f, 2.0e-6f);
+            r.engine->outputParams (0).volume.store (1.0f);
+            stream.volume.store (1.0f);
+
+            stream.destination.store (0);   // the same pair as the source: off
+            r.run (16000);
+            expectEquals (r.out[4][10], 0.0f);
+            expectWithinAbsoluteError (r.out[0][10], 0.25f, 2.0e-6f);
+
+            stream.destination.store (2);
+            stream.mute.store (true);
+            r.run (16000);
+            expectEquals (r.out[4][10], 0.0f);
+            stream.mute.store (false);
+
+            silenceMonitors (r);   // only the click is left on pair 1/2
+            r.post (CommandType::SetMetronome, 0, 0, 1);
+            r.post (CommandType::TransportPlay);
+            r.run (2000);
+            const auto clickPeak = [&r] (size_t channel)
+            {
+                float peak = 0.0f;
+                r.onBlock = [&] (int n) { for (int i = 0; i < n; ++i) peak = std::max (peak, std::abs (r.out[channel][(size_t) i])); };
+                r.run (48000);
+                r.onBlock = nullptr;
+                return peak;
+            };
+            expect (clickPeak (0) > 0.01f);
+            expectEquals (clickPeak (4), 0.0f);
+            stream.includeClick.store (true);
+            expect (clickPeak (4) > 0.01f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
     }
 };
 

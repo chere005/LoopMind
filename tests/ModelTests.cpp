@@ -122,6 +122,10 @@ public:
             r.engine->busParams (3).outputChannel.store (2);
             r.engine->outputParams (1).mute.store (true);
             r.engine->setMasterVolume (0.9f);
+            r.engine->streamParams().source.store (1);
+            r.engine->streamParams().destination.store (2);
+            r.engine->streamParams().includeClick.store (true);
+            r.engine->streamParams().volume.store (0.5f);
             r.run (64);
             expect (r.state (1, 2) == ClipState::Stopped);
 
@@ -206,6 +210,10 @@ public:
             expectEquals (r.engine->busParams (3).outputChannel.load(), 2);
             expect (r.engine->outputParams (1).mute.load());
             expectWithinAbsoluteError (r.engine->getMasterVolume(), 0.9f, 1.0e-6f);
+            expectEquals (r.engine->streamParams().source.load(), 1);
+            expectEquals (r.engine->streamParams().destination.load(), 2);
+            expect (r.engine->streamParams().includeClick.load());
+            expectWithinAbsoluteError (r.engine->streamParams().volume.load(), 0.5f, 1.0e-6f);
             // the stacks were saved in an older free layout: they load as the full track chain,
             // each effect on its slot with its on/off and settings, the other slots off
             expect (isTrackChain (loaded.trackFx[1]));

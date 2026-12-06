@@ -580,6 +580,151 @@ private:
     bool selected = false;
 };
 
+/** Stream out: copies one output pair's mix to another pair for a call or stream app. With a
+    Focusrite interface the copy goes to a spare pair (S/PDIF), and Focusrite Control's Loopback mix
+    plays that pair back into the computer. */
+class MixerPanel::StreamStrip final : public juce::Component
+{
+public:
+    explicit StreamStrip (MixerPanel& panel) : owner (panel)
+    {
+        configureLabel (category);
+        configureLabel (name, 17.0f, true);
+        for (auto* label : { &fromLabel, &toLabel, &volumeLabel })
+            configureLabel (*label, 11.0f);
+        configureLabel (hint, 11.0f);
+        hint.setJustificationType (juce::Justification::topLeft);
+        hint.setColour (juce::Label::textColourId, Palette::textQuiet);
+        category.setText ("STREAM OUT", quiet);
+        name.setText ("Stream", quiet);
+        fromLabel.setText ("From", quiet);
+        toLabel.setText ("To", quiet);
+        volumeLabel.setText ("Level", quiet);
+
+        source.setTitle ("Stream source");
+        source.setTooltip ("The output pair whose mix is copied");
+        destination.setTitle ("Stream destination");
+        destination.setTooltip ("The output pair that receives the copy, e.g. a spare pair a loopback or virtual device listens to");
+        source.onChange = [this] { choose (owner.engine.streamParams().source, source.getSelectedId() - 1); };
+        destination.onChange = [this] { choose (owner.engine.streamParams().destination, destination.getSelectedId() - 2); };
+
+        click.setTooltip ("Send the click to the stream too");
+        click.onClick = [this]
+        {
+            owner.engine.streamParams().includeClick.store (click.getToggleState());
+            edited();
+        };
+
+        configureGain (fader, 6.0, true);
+        fader.setTitle ("Stream level");
+        fader.setTooltip ("Level of the copy in dB");
+        fader.onValueChange = [this]
+        {
+            owner.engine.streamParams().volume.store (linearGain (fader.getValue()));
+            edited();
+        };
+        configureToggle (mute, "Mute the stream", Palette::overdubbing);
+        mute.onClick = [this]
+        {
+            owner.engine.streamParams().mute.store (mute.getToggleState());
+            edited();
+        };
+
+        for (auto* c : std::initializer_list<juce::Component*> { &category, &name, &fromLabel, &source, &toLabel, &destination,
+                                                                  &click, &volumeLabel, &fader, &meter, &mute, &hint })
+            addAndMakeVisible (c);
+    }
+
+    void rebuildSelectors()
+    {
+        source.clear (quiet);
+        destination.clear (quiet);
+        destination.addItem ("Off", 1);
+        for (int pair = 0; pair < owner.outputCount(); ++pair)
+        {
+            source.addItem (owner.outputDescription (pair), pair + 1);
+            destination.addItem (owner.outputDescription (pair), pair + 2);
+        }
+        const bool loopback = owner.inputNames.joinIntoString (" ").containsIgnoreCase ("loopback");
+        hint.setText (loopback ? "Focusrite: send to S/PDIF, then route that playback to Loopback 1/2 in Focusrite Control."
+                               : "Send to a pair a loopback or virtual device records.",
+                      quiet);
+        refresh();
+    }
+
+    void refresh()
+    {
+        const auto& params = owner.engine.streamParams();
+        const auto from = params.source.load();
+        const auto to = params.destination.load();
+        source.setSelectedId (from + 1, quiet);
+        destination.setSelectedId (to >= 0 && to < owner.outputCount() ? to + 2 : 1, quiet);
+        click.setToggleState (params.includeClick.load(), quiet);
+        mute.setToggleState (params.mute.load(), quiet);
+        updateSlider (fader, decibels (params.volume.load()));
+        meter.update (params.meter);
+        const bool active = to >= 0 && to != from;
+        name.setText (active ? "Stream" : (to >= 0 ? "Same pair" : "Off"), quiet);
+        name.setColour (juce::Label::textColourId, active ? Palette::text : Palette::textQuiet);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (Palette::panel);
+        g.fillRoundedRectangle (area, 8.0f);
+        g.setColour (Palette::line);
+        g.drawRoundedRectangle (area, 8.0f, 1.0f);
+        g.setColour (Palette::accent);
+        g.fillRoundedRectangle (area.reduced (8.0f, 0.0f).withHeight (3.0f), 1.5f);
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (10, 10);
+        category.setBounds (area.removeFromTop (17));
+        name.setBounds (area.removeFromTop (27));
+        const auto row = [&area] (juce::Label& label, juce::Component& control)
+        {
+            label.setBounds (area.removeFromTop (comboLabelHeight));
+            control.setBounds (area.removeFromTop (comboHeight));
+            area.removeFromTop (comboGap);
+        };
+        row (fromLabel, source);
+        row (toLabel, destination);
+        click.setBounds (area.removeFromTop (26));
+        hint.setBounds (area.removeFromTop (44));
+        area.removeFromTop (4);
+        mute.setBounds (area.removeFromBottom (27));
+        area.removeFromBottom (4);
+        volumeLabel.setBounds (area.removeFromTop (16));
+        fader.setBounds (area.removeFromLeft (80));
+        meter.setBounds (area.withWidth (22).reduced (1, 7).withTrimmedBottom (17));
+    }
+
+private:
+    void choose (std::atomic<int>& target, int pair)
+    {
+        target.store (pair);
+        refresh();
+        edited();
+    }
+
+    void edited()
+    {
+        if (owner.onEdited)
+            owner.onEdited();
+    }
+
+    MixerPanel& owner;
+    juce::Label category, name, fromLabel, toLabel, volumeLabel, hint;
+    juce::ComboBox source, destination;
+    juce::ToggleButton click { "Include click" };
+    juce::Slider fader;
+    juce::TextButton mute { "Mute" };
+    StereoMeter meter { true };
+};
+
 class MixerPanel::FxRow final : public juce::Component
 {
 public:
@@ -1090,7 +1235,7 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     fxViewport.setScrollBarThickness (10);
 
     for (auto* component : std::initializer_list<juce::Component*> {
-             &title, &goToTracks, &goToBuses, &goToOutputs, &routeMessage, &audioInputs, &inputDevice, &inputCount,
+             &title, &goToTracks, &goToBuses, &goToOutputs, &goToStream, &routeMessage, &audioInputs, &inputDevice, &inputCount,
              &stripViewport, &fxViewport, &fxTitle, &fxTarget, &addFx, &presets })
         addAndMakeVisible (component);
     for (auto* component : std::initializer_list<juce::Component*> {
@@ -1137,6 +1282,8 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     goToTracks.onClick = [jumpTo] { jumpTo (MixerStripKind::Track); };
     goToBuses.onClick = [jumpTo] { jumpTo (MixerStripKind::Bus); };
     goToOutputs.onClick = [jumpTo] { jumpTo (MixerStripKind::Output); };
+    goToStream.setTooltip ("Stream out: send the mix to a call or streaming app");
+    goToStream.onClick = [this] { showStream(); };
     audioInputs.setTooltip ("Open audio settings and choose which input channels are active");
     audioInputs.onClick = [this] { if (onAudioSettings) onAudioSettings(); };
     const auto bindTrackToggle = [this] (juce::ToggleButton& toggle, std::atomic<bool> TrackParams::* setting,
@@ -1160,6 +1307,9 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
 
     master = std::make_unique<Strip> (*this, MixerStripKind::Master, 0);
     addAndMakeVisible (*master);
+    streamStrip = std::make_unique<StreamStrip> (*this);
+    stripBank.addAndMakeVisible (*streamStrip);
+    streamStrip->rebuildSelectors();
 
     for (int row = 0; row < kMaxFxSlots; ++row)
     {
@@ -1259,6 +1409,7 @@ void MixerPanel::resized()
     goToTracks.setBounds (header.removeFromLeft (77).reduced (2, 8));
     goToBuses.setBounds (header.removeFromLeft (109).reduced (2, 8));
     goToOutputs.setBounds (header.removeFromLeft (85).reduced (2, 8));
+    goToStream.setBounds (header.removeFromLeft (80).reduced (2, 8));
     header.removeFromLeft (8);
     routeMessage.setBounds (header);
     auto inputStatus = area.removeFromTop (27).withTrimmedBottom (4);
@@ -1319,6 +1470,7 @@ void MixerPanel::timerCallback()
     refresh (buses, MixerStripKind::Bus, kMixerBusCount);
     refresh (outputs, MixerStripKind::Output, outputCount());
     master->refresh (selectedKind == MixerStripKind::Master);
+    streamStrip->refresh();
     syncLiveFx (true);
     if (selectedKind == MixerStripKind::Track)
     {
@@ -1399,6 +1551,12 @@ void MixerPanel::syncStrips()
         selectStrip (MixerStripKind::Master, 0);
 }
 
+void MixerPanel::showStream()
+{
+    streamStrip->refresh();
+    stripViewport.setViewPosition (streamStrip->getX(), 0);
+}
+
 void MixerPanel::refreshSelectors()
 {
     knownBusNames.clear();
@@ -1407,6 +1565,8 @@ void MixerPanel::refreshSelectors()
     for (auto* strips : { &tracks, &buses })
         for (auto& strip : *strips)
             strip->rebuildSelectors();
+    if (streamStrip != nullptr)
+        streamStrip->rebuildSelectors();
 }
 
 void MixerPanel::layoutStrips()
@@ -1432,6 +1592,12 @@ void MixerPanel::layoutStrips()
     layout (tracks, visibleTracks);
     layout (buses, kMixerBusCount);
     layout (outputs, outputCount());
+    if (streamStrip != nullptr)
+    {
+        x += 4;
+        streamStrip->setBounds (x, 0, stripWidth, height);
+        x += stripWidth + stripGap;
+    }
     stripBank.setSize (x, height);
 }
 

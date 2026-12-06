@@ -116,6 +116,14 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
         if (engine.getOutputChain (i) != nullptr) engine.setOutputChain (i, nullptr);
     }
     engine.setMasterVolume (1.0f);
+    {
+        auto& stream = engine.streamParams();
+        stream.source.store (0);
+        stream.destination.store (-1);
+        stream.includeClick.store (false);
+        stream.volume.store (1.0f);
+        stream.mute.store (false);
+    }
     if (pluginHooks().load)
     {
         for (int t = 0; t < kMaxTracks; ++t)
@@ -527,6 +535,16 @@ static juce::var mixerToVar (const Engine& engine, const ProjectInfo& info)
 {
     auto* mixer = new juce::DynamicObject();
     mixer->setProperty ("masterVolume", engine.getMasterVolume());
+    {
+        const auto& params = engine.streamParams();
+        auto* stream = new juce::DynamicObject();
+        stream->setProperty ("source", params.source.load());
+        stream->setProperty ("destination", params.destination.load());
+        stream->setProperty ("includeClick", params.includeClick.load());
+        stream->setProperty ("volume", params.volume.load());
+        stream->setProperty ("mute", params.mute.load());
+        mixer->setProperty ("stream", juce::var (stream));
+    }
     juce::Array<juce::var> buses, outputs;
     for (int i = 0; i < kMixerBusCount; ++i)
     {
@@ -792,6 +810,15 @@ static int readBus (const juce::var& value)
 static void loadMixer (Engine& engine, ProjectInfo& info, const juce::var& mixer)
 {
     engine.setMasterVolume (mixerValue (mixer.getProperty ("masterVolume", {}), 1.0f, 0.0f, 1.0f));
+    {
+        const auto value = mixer.getProperty ("stream", {});
+        auto& params = engine.streamParams();
+        params.source.store (juce::jlimit (0, kMixerOutputCount - 1, (int) value.getProperty ("source", 0)));
+        params.destination.store (juce::jlimit (-1, kMixerOutputCount - 1, (int) value.getProperty ("destination", -1)));
+        params.includeClick.store ((bool) value.getProperty ("includeClick", false));
+        params.volume.store (mixerValue (value.getProperty ("volume", {}), 1.0f, 0.0f, 2.0f));
+        params.mute.store ((bool) value.getProperty ("mute", false));
+    }
     const auto busValues = mixer.getProperty ("buses", {});
     if (const auto* buses = busValues.getArray())
         for (int i = 0; i < kMixerBusCount && i < buses->size(); ++i)

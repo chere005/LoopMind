@@ -34,6 +34,8 @@ public:
 
     /** Re-read the edited stack after something else changed the project (preset recall). */
     void refreshFromProject();
+    /** Scroll the strips to the Stream out strip. */
+    void showStream();
 
     std::function<void()> onEdited;
     std::function<void()> onAudioSettings;
@@ -46,6 +48,7 @@ public:
 
 private:
     class Strip;
+    class StreamStrip;
     class FxRow;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
@@ -77,7 +80,7 @@ private:
     ProjectInfo& project;
     juce::AudioDeviceManager& deviceManager;
     juce::Label title { {}, "Mixer" }, routeMessage, inputDevice, inputCount;
-    juce::TextButton goToTracks { "Tracks" }, goToBuses { "Group buses" }, goToOutputs { "Outputs" };
+    juce::TextButton goToTracks { "Tracks" }, goToBuses { "Group buses" }, goToOutputs { "Outputs" }, goToStream { "Stream" };
     juce::TextButton audioInputs { "Audio Inputs" };
     juce::Component stripBank, fxList;
     juce::Viewport stripViewport, fxViewport;
@@ -90,6 +93,7 @@ private:
     juce::ToggleButton replayMoves { "Replay captured moves" };
     std::vector<std::unique_ptr<Strip>> tracks, buses, outputs;
     std::unique_ptr<Strip> master;
+    std::unique_ptr<StreamStrip> streamStrip;
     std::vector<std::unique_ptr<FxRow>> fxRows;
     std::unique_ptr<PluginStripView> pluginView;
 
