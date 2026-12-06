@@ -93,6 +93,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     engine.setPressMode (settings.pressMode);
     engine.setMuteTiming (settings.muteTiming);
     engine.setSceneSwitch (settings.sceneSwitch);
+    grid.refreshSceneSwitch();
     engine.setStompAssignments (settings.boardStomps);
     {
         Command c;
@@ -832,6 +833,7 @@ void MainComponent::showSettings()
     panel->onSceneSwitchChanged = [this] (SceneSwitch value)
     {
         settings.sceneSwitch = value;
+        grid.refreshSceneSwitch();
         saveSettings();
     };
     panel->onMaxClipSecondsChanged = [this] (double s)

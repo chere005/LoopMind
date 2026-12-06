@@ -116,7 +116,7 @@ In Free mode every scene keeps its own loop length L. The transport bar shows it
 - Projects saved before this give each scene with clips the length of its shortest clip.
 - Right-click a scene header and choose **Duplicate scene** to copy its loops, names and scene effects into the next empty scene (one is added when none is left).
 - **Clear scene...** (same menu) clears every loop in the scene after a confirmation.
-- **Scene switch** (same menu, or Settings): **At the end of the loop** (default) lets the playing scene finish its loop before the launched one takes over; **Immediately** switches on the press. The choice is saved.
+- **Scene switch** (the dropdown next to **+ Scene**, the scene menu, or Settings): **At the end of the loop** (default) lets the playing scene finish its loop before the launched one takes over; **Immediately** switches on the press. The choice is saved.
 
 ### Audio setup
 

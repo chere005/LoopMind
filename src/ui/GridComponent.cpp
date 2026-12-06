@@ -79,6 +79,11 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     }
     addTrack.setVisible (true);
     addScene.setVisible (true);
+    sceneSwitchButton.setWantsKeyboardFocus (false);
+    sceneSwitchButton.setTooltip ("Scene switch: when a launched scene takes over - at the end of the playing scene's loop, or immediately");
+    sceneSwitchButton.onClick = [this] { showSceneSwitchMenu(); };
+    addAndMakeVisible (sceneSwitchButton);
+    refreshSceneSwitch();
     addTrack.setTooltip ("Add a track (right-click a track: remove the last one)");
     addScene.setTooltip ("Add a scene (right-click a scene: remove the last one)");
     removeTrack.setTooltip ("Remove last track");
@@ -342,8 +347,10 @@ void GridComponent::resized()
     }
 
     auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (4, 7);
-    addTrack.setBounds (corner.removeFromLeft (corner.getWidth() / 2).reduced (2, 0));
-    addScene.setBounds (corner.reduced (2, 0));
+    const auto third = corner.getWidth() / 3;
+    addTrack.setBounds (corner.removeFromLeft (third).reduced (2, 0));
+    addScene.setBounds (corner.removeFromLeft (third).reduced (2, 0));
+    sceneSwitchButton.setBounds (corner.reduced (2, 0));
 }
 
 void GridComponent::paint (juce::Graphics& g)
@@ -897,9 +904,7 @@ void GridComponent::showSceneMenu (int scene)
             clearScene (scene);
         else if (result == 6 || result == 7)
         {
-            const auto value = result == 7 ? SceneSwitch::Immediate : SceneSwitch::LoopEnd;
-            engine.setSceneSwitch (value);
-            if (onSceneSwitchChanged) onSceneSwitchChanged (value);
+            setSceneSwitch (result == 7 ? SceneSwitch::Immediate : SceneSwitch::LoopEnd);
         }
         else if (result == 2)
             renameDialog ("Rename scene", project.sceneNames[(size_t) scene], [this, scene] (juce::String n)
@@ -907,6 +912,34 @@ void GridComponent::showSceneMenu (int scene)
                 if (n.isNotEmpty()) project.sceneNames[(size_t) scene] = n;
                 if (onProjectEdited) onProjectEdited();
             });
+    });
+}
+
+void GridComponent::refreshSceneSwitch()
+{
+    const bool immediate = engine.sceneSwitch() == SceneSwitch::Immediate;
+    sceneSwitchButton.setButtonText (juce::String::fromUTF8 (immediate ? "Instant \xe2\x96\xbe" : "At end \xe2\x96\xbe"));
+}
+
+void GridComponent::setSceneSwitch (SceneSwitch value)
+{
+    engine.setSceneSwitch (value);
+    refreshSceneSwitch();
+    if (onSceneSwitchChanged) onSceneSwitchChanged (value);
+}
+
+void GridComponent::showSceneSwitchMenu()
+{
+    juce::PopupMenu m;
+    m.addSectionHeader ("Scene switch");
+    const auto now = engine.sceneSwitch();
+    m.addItem (1, "At the end of the loop", true, now == SceneSwitch::LoopEnd);
+    m.addItem (2, "Immediately", true, now == SceneSwitch::Immediate);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&sceneSwitchButton),
+                     [safe = juce::Component::SafePointer<GridComponent> (this)] (int result)
+    {
+        if (safe != nullptr && result > 0)
+            safe->setSceneSwitch (result == 2 ? SceneSwitch::Immediate : SceneSwitch::LoopEnd);
     });
 }
 

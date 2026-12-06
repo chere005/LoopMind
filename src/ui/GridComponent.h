@@ -51,6 +51,8 @@ public:
     std::function<void (int)> onEditTrackFx;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (SceneSwitch)> onSceneSwitchChanged;   // the scene menu changed it (saved in the settings)
+    /** Show the engine's scene switch setting on the dropdown (call after Settings changed it). */
+    void refreshSceneSwitch();
     std::function<void (int channel, bool stereo)> onTrackInputChosen;
 
 private:
@@ -93,6 +95,9 @@ private:
     std::array<std::unique_ptr<TrackHeader>, kMaxTracks> headers;
     std::array<std::array<Wave, kMaxScenes>, kMaxTracks> waves {};
     juce::TextButton addTrack { "+ Track" }, addScene { "+ Scene" }, removeTrack { "-Track" }, removeScene { "-Scene" };
+    juce::TextButton sceneSwitchButton;   // dropdown next to + Scene: when a launched scene takes over
+    void showSceneSwitchMenu();
+    void setSceneSwitch (SceneSwitch value);
     std::unique_ptr<juce::FileChooser> chooser;
 
     int numTracks = 0, numScenes = 0;
