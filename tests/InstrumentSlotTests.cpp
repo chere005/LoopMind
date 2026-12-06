@@ -1,5 +1,5 @@
 // The instrument slot (an instrument is chosen like an effect, not as the input) and the
-// main area's panes (LOOPER / KEYS / PEDALBOARD in any combination).
+// main area's panes (LOOPER / KEYS / PEDALBOARD / SONG / EDIT in any combination).
 
 #include "TestRig.h"
 #include "instruments/Instrument.h"
@@ -430,6 +430,89 @@ public:
             const auto squeezed = paneSplitPixels (300, 0.5, 300, 300);   // too small: shared
             expectEquals (squeezed, 150);
             expectEquals (paneSplitPixels (0, 0.5, 10, 10), 0);
+        }
+
+        beginTest ("Song and Edit: old settings leave them hidden, new ones round-trip with weights");
+        {
+            // settings written before Song / Edit: three names, splits, no weights
+            auto* old = new juce::DynamicObject();
+            old->setProperty ("visible", juce::Array<juce::var> { "looper", "keys" });
+            old->setProperty ("arrangement", "row");
+            old->setProperty ("mainSplit", 0.4);
+            old->setProperty ("stackSplit", 0.75);
+            const auto loaded = PaneLayout::fromVar (juce::var (old));
+            expect (loaded.isVisible (Pane::Looper) && loaded.isVisible (Pane::Keys));
+            expect (! loaded.isVisible (Pane::Song) && ! loaded.isVisible (Pane::Edit) && ! loaded.isVisible (Pane::Pedalboard));
+            expect (loaded.arrangement == PaneArrangement::Row);
+            expectWithinAbsoluteError (loaded.mainSplit, 0.4, 1.0e-9);
+            expectWithinAbsoluteError (loaded.stackSplit, 0.75, 1.0e-9);
+            expectWithinAbsoluteError (loaded.weights[(size_t) Pane::Pedalboard], 1.5, 1.0e-9);   // derived from stackSplit
+            expectWithinAbsoluteError (loaded.weights[(size_t) Pane::Keys], 0.5, 1.0e-9);
+            expectWithinAbsoluteError (loaded.weights[(size_t) Pane::Edit], 1.0, 1.0e-9);
+            expectEquals (juce::String (paneName (Pane::Song)), juce::String ("SONG"));
+            expectEquals (juce::String (paneName (Pane::Edit)), juce::String ("EDIT"));
+
+            PaneLayout layout;
+            layout.visible = { true, false, true, true, true };
+            layout.arrangement = PaneArrangement::Stack;
+            layout.setSplits (0.3, 0.6);
+            layout.setPairSplit (Pane::Keys, Pane::Edit, 0.7);
+            layout.setPairSplit (Pane::Looper, Pane::Song, 0.35);
+            const auto saved = layout.toVar();
+            expectEquals (saved.getProperty ("visible", {}).size(), 4);
+            const auto back = PaneLayout::fromVar (saved);
+            expect (back == layout);
+            expect (back.isVisible (Pane::Song) && back.isVisible (Pane::Edit));
+            expectWithinAbsoluteError (back.weights[(size_t) Pane::Looper] / back.weights[(size_t) Pane::Song], 0.35 / 0.65, 1.0e-4);
+
+            // equal shares again
+            layout.resetPair (Pane::Looper, Pane::Song);
+            expectWithinAbsoluteError (layout.weights[(size_t) Pane::Looper], layout.weights[(size_t) Pane::Song], 1.0e-9);
+            layout.centreAll();
+            expect (layout.weights == PaneLayout().weights);
+        }
+
+        beginTest ("hiding the last visible pane is refused, Song and Edit included");
+        {
+            PaneLayout layout;
+            layout.showOnly (Pane::Song);
+            expect (! layout.toggle (Pane::Song));
+            expect (layout.isVisible (Pane::Song) && layout.visibleCount() == 1);
+            expect (layout.toggle (Pane::Edit));
+            expect (layout.toggle (Pane::Song));
+            expect (! layout.toggle (Pane::Edit));
+            expect (layout.isVisible (Pane::Edit));
+        }
+
+        beginTest ("the board mode follows Looper / Pedalboard only, never Song or Edit");
+        {
+            PaneLayout layout;
+            layout.visible = { true, false, false, true, true };   // Looper + Song + Edit
+            layout.boardModeChanged (BoardMode::Pedalboard);
+            expect (layout.isVisible (Pane::Pedalboard) && ! layout.isVisible (Pane::Looper));
+            expect (layout.isVisible (Pane::Song) && layout.isVisible (Pane::Edit));
+            layout.boardModeChanged (BoardMode::Loop);
+            expect (layout.isVisible (Pane::Looper) && ! layout.isVisible (Pane::Pedalboard));
+            layout.visible = { false, false, false, true, true };   // neither board pane: nothing moves
+            layout.boardModeChanged (BoardMode::Pedalboard);
+            expect (! layout.isVisible (Pane::Looper) && ! layout.isVisible (Pane::Pedalboard));
+            expect (layout.isVisible (Pane::Song) && layout.isVisible (Pane::Edit));
+        }
+
+        beginTest ("a run of panes shares its length by weight and keeps minimums");
+        {
+            const auto equal = paneRunPixels (900, { 1.0, 1.0, 1.0 }, { 100, 100, 100 });
+            expectEquals (equal[0] + equal[1] + equal[2], 900);
+            expectEquals (equal[0], 300);
+            const auto weighted = paneRunPixels (800, { 2.0, 1.0, 1.0 }, { 100, 100, 100 });
+            expectEquals (weighted[0], 400);
+            const auto held = paneRunPixels (1000, { 8.0, 1.0, 1.0 }, { 100, 300, 100 });   // the small ones are held at their minimum
+            expectEquals (held[1], 300);
+            expectEquals (held[0] + held[1] + held[2], 1000);
+            const auto cramped = paneRunPixels (300, { 1.0, 1.0, 1.0 }, { 200, 200, 200 });   // no room: in proportion
+            expectEquals (cramped[0] + cramped[1] + cramped[2], 300);
+            expectEquals (cramped[0], 100);
+            expectEquals (paneRunPixels (500, { 1.0, 1.0 }, { 100, 100 })[0], 250);
         }
     }
 };

@@ -69,7 +69,7 @@ public:
     {
         setRepaintsOnMouseActivity (true);
         setTitle ("Pane divider");
-        setTooltip ("Drag to resize the views; double-click to centre");
+        setTooltip ("Drag to resize the views; double-click to share the space equally");
     }
 
     void setHorizontal (bool h)
@@ -120,7 +120,7 @@ PaneArea::PaneArea()
         holder = std::make_unique<Holder>();
         addChildComponent (*holder);
     }
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < kMaxDividers; ++i)
     {
         dividers[(size_t) i] = std::make_unique<Divider> (*this, i);
         addChildComponent (*dividers[(size_t) i]);
@@ -158,80 +158,112 @@ void PaneArea::paint (juce::Graphics& g)
     g.fillAll (Palette::background);
 }
 
+juce::Point<int> PaneArea::groupMinimum (const std::vector<Pane>& panes, bool horizontal) const
+{
+    juce::Point<int> total;
+    for (size_t i = 0; i < panes.size(); ++i)
+    {
+        const auto m = splitMinimums[(size_t) panes[i]];
+        const auto gap = i == 0 ? 0 : kDividerSize;
+        total = horizontal ? juce::Point<int> (total.x + m.x + gap, juce::jmax (total.y, m.y))
+                           : juce::Point<int> (juce::jmax (total.x, m.x), total.y + m.y + gap);
+    }
+    return total;
+}
+
+// one run of panes along x or y, a divider between each neighbouring pair
+void PaneArea::layoutGroup (juce::Rectangle<int> area, const std::vector<Pane>& panes, bool horizontal, int& dividerIndex)
+{
+    if (panes.empty())
+        return;
+    const auto count = (int) panes.size();
+    std::vector<double> weights;
+    std::vector<int> minimums;
+    for (auto p : panes)
+    {
+        weights.push_back (layout.weights[(size_t) p]);
+        const auto m = splitMinimums[(size_t) p];
+        minimums.push_back (horizontal ? m.x : m.y);
+    }
+    const auto total = (horizontal ? area.getWidth() : area.getHeight()) - kDividerSize * (count - 1);
+    const auto sizes = paneRunPixels (total, weights, minimums);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto size = sizes[(size_t) i];
+        const auto pane = horizontal ? area.removeFromLeft (size) : area.removeFromTop (size);
+        holders[(size_t) panes[(size_t) i]]->setBounds (pane);
+        if (i + 1 == count)
+            break;
+        auto& link = links[(size_t) dividerIndex];
+        auto& divider = *dividers[(size_t) dividerIndex++];
+        const auto bar = horizontal ? area.removeFromLeft (kDividerSize) : area.removeFromTop (kDividerSize);
+        link = { panes[(size_t) i], panes[(size_t) i + 1], pane.getUnion (bar).getUnion (horizontal ? area.withWidth (sizes[(size_t) i + 1])
+                                                                                                    : area.withHeight (sizes[(size_t) i + 1])), horizontal };
+        divider.setHorizontal (horizontal);
+        divider.setBounds (bar);
+        divider.setVisible (true);
+    }
+}
+
 void PaneArea::resized()
 {
-    const bool looper = layout.isVisible (Pane::Looper);
-    const bool keys = layout.isVisible (Pane::Keys);
-    const bool pedalboard = layout.isVisible (Pane::Pedalboard);
     for (auto& divider : dividers)
         divider->setVisible (false);
+    for (auto& holder : holders)
+        holder->setBounds ({});
 
-    // Columns: the Looper left, Pedalboard over Keys right; Row: all side by side; Stack: all stacked
-    const bool firstHorizontal = layout.arrangement != PaneArrangement::Stack;
-    const bool secondHorizontal = layout.arrangement == PaneArrangement::Row;
-    const auto minimum = [this] (Pane p) { return splitMinimums[(size_t) p]; };
+    // Columns: main group left, tool group right (tools stacked); Row: all side by side; Stack: all stacked
+    const bool outerHorizontal = layout.arrangement != PaneArrangement::Stack;
+    const bool mainHorizontal = layout.arrangement != PaneArrangement::Stack;
+    const bool toolHorizontal = layout.arrangement == PaneArrangement::Row;
 
-    const auto split = [this] (juce::Rectangle<int> area, int which, bool horizontal, double fraction,
-                               juce::Point<int> minFirst, juce::Point<int> minSecond,
-                               juce::Rectangle<int>& first, juce::Rectangle<int>& second)
+    std::vector<Pane> mainPanes, toolPanes;
+    for (auto p : PaneLayout::kMainGroup)
+        if (layout.isVisible (p)) mainPanes.push_back (p);
+    for (auto p : PaneLayout::kToolGroup)
+        if (layout.isVisible (p)) toolPanes.push_back (p);
+
+    int next = 0;
+    auto area = getLocalBounds();
+    if (! mainPanes.empty() && ! toolPanes.empty())
     {
-        groups[(size_t) which] = area;
-        groupHorizontal[(size_t) which] = horizontal;
-        const auto total = (horizontal ? area.getWidth() : area.getHeight()) - kDividerSize;
-        const auto size = paneSplitPixels (total, fraction, horizontal ? minFirst.x : minFirst.y,
-                                           horizontal ? minSecond.x : minSecond.y);
-        first = horizontal ? area.removeFromLeft (size) : area.removeFromTop (size);
-        auto& divider = *dividers[(size_t) which];
-        divider.setHorizontal (horizontal);
-        divider.setBounds (horizontal ? area.removeFromLeft (kDividerSize) : area.removeFromTop (kDividerSize));
+        const auto mainMin = groupMinimum (mainPanes, mainHorizontal), toolMin = groupMinimum (toolPanes, toolHorizontal);
+        const auto total = (outerHorizontal ? area.getWidth() : area.getHeight()) - kDividerSize;
+        const auto size = paneSplitPixels (total, layout.mainSplit, outerHorizontal ? mainMin.x : mainMin.y,
+                                           outerHorizontal ? toolMin.x : toolMin.y);
+        const auto whole = area;
+        const auto first = outerHorizontal ? area.removeFromLeft (size) : area.removeFromTop (size);
+        const auto bar = outerHorizontal ? area.removeFromLeft (kDividerSize) : area.removeFromTop (kDividerSize);
+        links[(size_t) next] = { mainPanes.back(), Pane::Count, whole, outerHorizontal };
+        auto& divider = *dividers[(size_t) next++];
+        divider.setHorizontal (outerHorizontal);
+        divider.setBounds (bar);
         divider.setVisible (true);
-        second = area;
-    };
-
-    juce::Rectangle<int> looperArea, rest = getLocalBounds(), keysArea, pedalArea;
-    if (looper && (keys || pedalboard))
-    {
-        juce::Point<int> restMinimum;
-        if (keys && pedalboard)
-        {
-            const auto a = minimum (Pane::Pedalboard), b = minimum (Pane::Keys);
-            restMinimum = secondHorizontal ? juce::Point<int> (a.x + b.x + kDividerSize, juce::jmax (a.y, b.y))
-                                           : juce::Point<int> (juce::jmax (a.x, b.x), a.y + b.y + kDividerSize);
-        }
-        else
-            restMinimum = minimum (keys ? Pane::Keys : Pane::Pedalboard);
-        split (getLocalBounds(), 0, firstHorizontal, layout.mainSplit, minimum (Pane::Looper), restMinimum, looperArea, rest);
+        layoutGroup (first, mainPanes, mainHorizontal, next);
+        layoutGroup (area, toolPanes, toolHorizontal, next);
     }
-    else if (looper)
-        looperArea = getLocalBounds();
-
-    if (keys && pedalboard)
-        split (rest, 1, secondHorizontal, layout.stackSplit, minimum (Pane::Pedalboard), minimum (Pane::Keys), pedalArea, keysArea);
-    else if (keys)
-        keysArea = rest;
-    else if (pedalboard)
-        pedalArea = rest;
-
-    holders[(size_t) Pane::Looper]->setBounds (looperArea);
-    holders[(size_t) Pane::Keys]->setBounds (keysArea);
-    holders[(size_t) Pane::Pedalboard]->setBounds (pedalArea);
+    else if (! mainPanes.empty())
+        layoutGroup (area, mainPanes, mainHorizontal, next);
+    else
+        layoutGroup (area, toolPanes, toolHorizontal, next);
 }
 
 void PaneArea::dragDivider (int which, juce::Point<int> at, bool reset)
 {
-    if (which < 0 || which > 1)
+    if (which < 0 || which >= kMaxDividers)
         return;
-    const auto group = groups[(size_t) which];
-    const bool horizontal = groupHorizontal[(size_t) which];
-    const auto extent = (horizontal ? group.getWidth() : group.getHeight()) - kDividerSize;
-    if (extent <= 0)
+    const auto link = links[(size_t) which];
+    const auto extent = (link.horizontal ? link.region.getWidth() : link.region.getHeight()) - kDividerSize;
+    if (extent <= 0 || link.a >= Pane::Count)
         return;
-    const auto offset = (horizontal ? at.x - group.getX() : at.y - group.getY()) - kDividerSize / 2;
-    const auto fraction = reset ? (which == 0 ? PaneLayout().mainSplit : 0.5) : (double) offset / (double) extent;
-    if (which == 0)
-        layout.setSplits (fraction, layout.stackSplit);
+    const auto offset = (link.horizontal ? at.x - link.region.getX() : at.y - link.region.getY()) - kDividerSize / 2;
+    const auto fraction = (double) offset / (double) extent;
+    if (link.b == Pane::Count)
+        layout.setMainSplit (reset ? PaneLayout().mainSplit : fraction);
+    else if (reset)
+        layout.resetPair (link.a, link.b);
     else
-        layout.setSplits (layout.mainSplit, fraction);
+        layout.setPairSplit (link.a, link.b, fraction);
     resized();
     if (onLayoutChanged) onLayoutChanged();
 }

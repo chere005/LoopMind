@@ -12,6 +12,8 @@ const char* paneName (Pane p) noexcept
         case Pane::Looper:     return "LOOPER";
         case Pane::Keys:       return "KEYS";
         case Pane::Pedalboard: return "PEDALBOARD";
+        case Pane::Song:       return "SONG";
+        case Pane::Edit:       return "EDIT";
         case Pane::Count:      break;
     }
     return "";
@@ -38,6 +40,8 @@ const char* paneId (Pane p) noexcept
         case Pane::Looper:     return "looper";
         case Pane::Keys:       return "keys";
         case Pane::Pedalboard: return "pedalboard";
+        case Pane::Song:       return "song";
+        case Pane::Edit:       return "edit";
         case Pane::Count:      break;
     }
     return "";
@@ -60,6 +64,13 @@ double clampSplit (double v, double fallback) noexcept
     if (! std::isfinite (v))
         return fallback;
     return std::clamp (v, PaneLayout::kMinSplit, PaneLayout::kMaxSplit);
+}
+
+double clampWeight (double v) noexcept
+{
+    if (! std::isfinite (v))
+        return 1.0;
+    return std::round (std::clamp (v, 0.05, 20.0) * 1.0e6) / 1.0e6;   // short, so it saves and reads back exactly
 }
 } // namespace
 
@@ -95,6 +106,28 @@ void PaneLayout::setSplits (double main, double stack) noexcept
 {
     mainSplit = clampSplit (main, mainSplit);
     stackSplit = clampSplit (stack, stackSplit);
+    weights[(size_t) Pane::Pedalboard] = clampWeight (2.0 * stackSplit);
+    weights[(size_t) Pane::Keys] = clampWeight (2.0 - 2.0 * stackSplit);
+}
+
+void PaneLayout::setPairSplit (Pane a, Pane b, double fraction) noexcept
+{
+    if (a >= Pane::Count || b >= Pane::Count || a == b || ! std::isfinite (fraction))
+        return;
+    auto& wa = weights[(size_t) a];
+    auto& wb = weights[(size_t) b];
+    const auto total = wa + wb;
+    const auto f = std::clamp (fraction, kMinSplit, kMaxSplit);
+    wa = clampWeight (total * f);
+    wb = clampWeight (total * (1.0 - f));
+    if ((a == Pane::Pedalboard && b == Pane::Keys) || (a == Pane::Keys && b == Pane::Pedalboard))
+        stackSplit = clampSplit (weights[(size_t) Pane::Pedalboard] / (weights[(size_t) Pane::Pedalboard] + weights[(size_t) Pane::Keys]), stackSplit);
+}
+
+void PaneLayout::centreAll() noexcept
+{
+    weights.fill (1.0);
+    setSplits (PaneLayout().mainSplit, PaneLayout().stackSplit);
 }
 
 void PaneLayout::boardModeChanged (BoardMode now)
@@ -117,6 +150,10 @@ juce::var PaneLayout::toVar() const
     o->setProperty ("arrangement", juce::String (arrangementId (arrangement)));
     o->setProperty ("mainSplit", mainSplit);
     o->setProperty ("stackSplit", stackSplit);
+    auto* w = new juce::DynamicObject();
+    for (int p = 0; p < kPaneCount; ++p)
+        w->setProperty (paneId ((Pane) p), weights[(size_t) p]);
+    o->setProperty ("weights", juce::var (w));
     return juce::var (o);
 }
 
@@ -149,6 +186,14 @@ PaneLayout PaneLayout::fromVar (const juce::var& v, BoardMode legacyMode)
         return value.isDouble() || value.isInt() || value.isInt64() ? (double) value : fallback;
     };
     layout.setSplits (number ("mainSplit", layout.mainSplit), number ("stackSplit", layout.stackSplit));
+    // per-pane weights; settings without them derive Pedalboard / Keys from stackSplit (done above)
+    if (const auto saved = v.getProperty ("weights", {}); saved.isObject())
+        for (int p = 0; p < kPaneCount; ++p)
+        {
+            const auto value = saved.getProperty (paneId ((Pane) p), {});
+            if (value.isDouble() || value.isInt() || value.isInt64())
+                layout.weights[(size_t) p] = clampWeight ((double) value);
+        }
     return layout;
 }
 
@@ -167,6 +212,71 @@ int paneSplitPixels (int total, double fraction, int minFirst, int minSecond) no
         return sum > 0 ? (int) ((int64_t) total * minFirst / sum) : total / 2;
     }
     return std::clamp (wanted, minFirst, total - minSecond);
+}
+
+std::vector<int> paneRunPixels (int total, const std::vector<double>& weights, const std::vector<int>& minimums)
+{
+    const auto n = std::min (weights.size(), minimums.size());
+    total = std::max (0, total);
+    if (n == 0)
+        return {};
+    if (n == 1)
+        return { total };
+    std::vector<double> w (n);
+    std::vector<int> m (n);
+    double sumWeight = 0.0;
+    int sumMin = 0;
+    for (size_t i = 0; i < n; ++i)
+    {
+        w[i] = std::isfinite (weights[i]) && weights[i] > 0.0 ? weights[i] : 1.0;
+        m[i] = std::max (0, minimums[i]);
+        sumWeight += w[i];
+        sumMin += m[i];
+    }
+    if (n == 2)
+    {
+        const auto first = paneSplitPixels (total, w[0] / sumWeight, m[0], m[1]);
+        return { first, total - first };
+    }
+
+    std::vector<double> size (n, 0.0);
+    if (sumMin > total)
+    {
+        for (size_t i = 0; i < n; ++i)
+            size[i] = (double) total * (sumMin > 0 ? (double) m[i] / sumMin : 1.0 / (double) n);
+    }
+    else
+    {
+        // panes below their minimum are held there; the rest share what is left by weight
+        std::vector<bool> held (n, false);
+        for (bool again = true; again;)
+        {
+            again = false;
+            double left = total, freeWeight = 0.0;
+            for (size_t i = 0; i < n; ++i)
+                if (held[i]) left -= m[i]; else freeWeight += w[i];
+            for (size_t i = 0; i < n; ++i)
+            {
+                size[i] = held[i] ? (double) m[i] : left * w[i] / freeWeight;
+                if (! held[i] && size[i] < m[i])
+                {
+                    held[i] = true;
+                    again = true;
+                }
+            }
+        }
+    }
+    std::vector<int> out (n);
+    double edge = 0.0;
+    int used = 0;
+    for (size_t i = 0; i + 1 < n; ++i)
+    {
+        edge += size[i];
+        out[i] = (int) std::lround (edge) - used;
+        used += out[i];
+    }
+    out[n - 1] = total - used;
+    return out;
 }
 
 const char* footerBoardName (FooterBoard f) noexcept

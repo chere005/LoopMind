@@ -17,10 +17,11 @@ public:
     void resized() override { if (onResized) onResized(); }
 };
 
-/** The main area: the Looper, Keys and Pedalboard panes, any combination, with draggable
-    dividers (PaneLayout says which are up, how they are arranged and where the dividers sit).
+/** The main area: the Looper, Song, Pedalboard, Keys and Edit panes, any combination, in two
+    groups (main: Looper, Song; tools: Pedalboard, Keys, Edit) with a draggable divider between
+    every adjacent pair (PaneLayout says which are up, how they are arranged and the weights).
     A pane with a minimum content size scrolls when it is given less; dividers keep every pane
-    at a usable size when the window has room. Double-click a divider to centre it. */
+    at a usable size when the window has room. Double-click a divider to share its two sides equally. */
 class PaneArea : public juce::Component
 {
 public:
@@ -43,14 +44,22 @@ public:
 private:
     class Holder;
     class Divider;
+    static constexpr int kMaxDividers = kPaneCount - 1;
+    /** What a divider separates: panes a | b, or (b == Count) the main group from the tools. */
+    struct Link
+    {
+        Pane a = Pane::Count, b = Pane::Count;
+        juce::Rectangle<int> region;   // both sides and the divider
+        bool horizontal = true;        // the split runs along x
+    };
     void dragDivider (int which, juce::Point<int> inArea, bool reset);
+    juce::Point<int> groupMinimum (const std::vector<Pane>&, bool horizontal) const;
+    void layoutGroup (juce::Rectangle<int> area, const std::vector<Pane>&, bool horizontal, int& dividerIndex);
 
     PaneLayout layout;
     std::array<std::unique_ptr<Holder>, (size_t) kPaneCount> holders;
-    std::array<std::unique_ptr<Divider>, 2> dividers;
+    std::array<std::unique_ptr<Divider>, (size_t) kMaxDividers> dividers;
     std::array<juce::Point<int>, (size_t) kPaneCount> splitMinimums {};
-    // where each divider's group lies (for drags): the split runs along x (horizontal) or y
-    std::array<juce::Rectangle<int>, 2> groups;
-    std::array<bool, 2> groupHorizontal { true, false };
+    std::array<Link, (size_t) kMaxDividers> links;
 };
 } // namespace lm

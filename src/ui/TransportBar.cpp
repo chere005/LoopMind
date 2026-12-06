@@ -2,6 +2,8 @@
 #include "PerformanceLabels.h"
 #include "LoopMindAssets.h"
 
+#include <array>
+
 namespace lm
 {
 namespace
@@ -120,16 +122,19 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     // do) is separate: Tab, FUNCTION 2 or the board strip's mode badge; a bar marks its view.
     looperView.setTooltip ("Show / hide the Looper: tracks and scenes (F6). The bar under it: the board is in LOOPER mode (Tab switches)");
     keysView.setTooltip ("Show / hide Keys: your MIDI keyboard and the instrument picker (F8)");
+    songView.setTooltip ("Show / hide the Song: the multitrack timeline; drag loops from the Looper into it (F9)");
+    editView.setTooltip ("Show / hide Edit: one song item at full size (F10)");
     pedalboardView.setTooltip ("Show / hide the Pedalboard: every footswitch as a stompbox on the live track (F7). "
                                "The bar under it: the board is in PEDALBOARD mode (Tab switches)");
     layoutButton.setTitle ("Layout");
     layoutButton.setTooltip ("Layout: how the views share the screen: Looper beside Pedalboard / Keys, all side by side, "
                              "all stacked, or one view (F5 cycles)");
+    // main group (LOOPER SONG) then the tools (KEYS PEDALBOARD EDIT), one joined strip
     looperView.setConnectedEdges (juce::Button::ConnectedOnRight);
-    keysView.setConnectedEdges (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
-    pedalboardView.setConnectedEdges (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
+    for (auto* view : { &songView, &keysView, &pedalboardView, &editView })
+        view->setConnectedEdges (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
     layoutButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
-    for (auto* view : { &looperView, &keysView, &pedalboardView })
+    for (auto* view : { &looperView, &songView, &keysView, &pedalboardView, &editView })
     {
         view->setClickingTogglesState (false);
         view->setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.35f));
@@ -137,12 +142,14 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     looperView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Looper); };
     keysView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Keys); };
     pedalboardView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Pedalboard); };
+    songView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Song); };
+    editView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Edit); };
     layoutButton.onClick = [this] { if (onLayoutMenu) onLayoutMenu (layoutButton); };
 
     for (juce::Component* child : std::initializer_list<juce::Component*> {
              &brand, &play, &record, &tempo, &tap, &timeSig, &metronome, &modeButton, &sceneLoop, &position,
              &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel,
-             &looperView, &pedalboardView, &keysView, &layoutButton })
+             &looperView, &songView, &keysView, &pedalboardView, &editView, &layoutButton })
     {
         addAndMakeVisible (child);
         child->setWantsKeyboardFocus (false);
@@ -160,7 +167,7 @@ juce::PopupMenu TransportBar::appMenu() const
     menu.addItem (menuItem (3, "Save", "Ctrl+S"));
     menu.addItem (menuItem (4, juce::String::fromUTF8 ("Save as\xe2\x80\xa6"), "Ctrl+Shift+S"));
     menu.addSectionHeader ("Setup");
-    menu.addItem (menuItem (5, "Mixer", "F9 / X"));
+    menu.addItem (menuItem (5, "Mixer", "X"));
     menu.addItem (menuItem (6, juce::String::fromUTF8 ("Audio settings\xe2\x80\xa6"), "Ctrl+,"));
     menu.addItem (menuItem (7, juce::String::fromUTF8 ("MIDI / FBV Shortboard\xe2\x80\xa6")));
     menu.addItem (menuItem (8, juce::String::fromUTF8 ("Plugins\xe2\x80\xa6")));
@@ -407,6 +414,8 @@ void TransportBar::setPanes (const PaneLayout& panes)
     looperView.setToggleState (panes.isVisible (Pane::Looper), juce::dontSendNotification);
     keysView.setToggleState (panes.isVisible (Pane::Keys), juce::dontSendNotification);
     pedalboardView.setToggleState (panes.isVisible (Pane::Pedalboard), juce::dontSendNotification);
+    songView.setToggleState (panes.isVisible (Pane::Song), juce::dontSendNotification);
+    editView.setToggleState (panes.isVisible (Pane::Edit), juce::dontSendNotification);
     repaint();
 }
 
@@ -457,14 +466,34 @@ void TransportBar::resized()
     // one row: the menu and transport on the left, the views on the right, status between
     auto row = getLocalBounds().reduced (12, 9);
 
-    // LOOPER | KEYS | PEDALBOARD (+ the Layout chevron): they keep their room on a narrow
-    // window (the status and the scene's loop line give way first)
+    // LOOPER | SONG | KEYS | PEDALBOARD | EDIT (+ the Layout chevron): they keep their room on a
+    // narrow window (the status and the scene's loop line give way first); when the full labels
+    // do not fit they shorten (the tooltips keep the full names)
     {
-        auto views = row.removeFromRight (juce::jlimit (280, 400, row.getWidth() - 1080));
+        auto views = row.removeFromRight (juce::jlimit (310, 540, row.getWidth() - 960));
         layoutButton.setBounds (views.removeFromRight (34));
-        looperView.setBounds (views.removeFromLeft (views.getWidth() * 30 / 100));
-        keysView.setBounds (views.removeFromLeft (views.getWidth() * 30 / 70));
-        pedalboardView.setBounds (views);
+        const std::array<juce::TextButton*, 5> buttons { &looperView, &songView, &keysView, &pedalboardView, &editView };
+        const char* full[] { "LOOPER", "SONG", "KEYS", "PEDALBOARD", "EDIT" };
+        const char* shortened[] { "LOOP", "SONG", "KEYS", "PEDAL", "EDIT" };
+        const auto font = getLookAndFeel().getTextButtonFont (looperView, views.getHeight());
+        const auto textWidth = [&font] (const char* const* labels, int i) { return juce::GlyphArrangement::getStringWidthInt (font, labels[i]) + 26; };
+        int fullTotal = 0;
+        for (int i = 0; i < 5; ++i)
+            fullTotal += textWidth (full, i);
+        const auto* labels = fullTotal <= views.getWidth() ? full : shortened;
+        int total = 0;
+        for (int i = 0; i < 5; ++i)
+            total += textWidth (labels, i);
+        const auto width = views.getWidth();
+        int given = 0, used = 0;
+        for (int i = 0; i < 5; ++i)
+        {
+            buttons[(size_t) i]->setButtonText (labels[i]);
+            used += textWidth (labels, i);
+            const auto edge = i == 4 ? width : width * used / total;   // spare room shared in proportion
+            buttons[(size_t) i]->setBounds (views.removeFromLeft (edge - given));
+            given = edge;
+        }
         row.removeFromRight (10);
     }
 

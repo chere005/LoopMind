@@ -51,7 +51,7 @@ private:
     juce::TextButton brand;
     juce::TextButton play, record { "Record Loop" }, tap { "Tap" }, metronome { "Start Click" }, timeSig;
     MenuButton modeButton { "Free", MenuButton::Glyph::Chevron };
-    juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" }, keysView { "KEYS" };
+    juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" }, keysView { "KEYS" }, songView { "SONG" }, editView { "EDIT" };
     MenuButton layoutButton { {}, MenuButton::Glyph::Chevron };
     PaneLayout shownPanes;
     BoardMode markedMode = BoardMode::Loop;

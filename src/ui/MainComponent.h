@@ -9,12 +9,15 @@
 #include "TunerOverlay.h"
 #include "FbvBoard.h"
 #include "KeysBoard.h"
+#include "SongView.h"
+#include "StemEditor.h"
 #include "PluginWindows.h"
 #include "../engine/Engine.h"
 #include "../midi/MidiInputRouter.h"
 #include "../model/AppSettings.h"
 #include "../model/FxPresets.h"
 #include "../model/Project.h"
+#include "../model/SongModel.h"
 #include "../audio/AudioSetup.h"
 #include "../update/AppUpdates.h"
 
@@ -79,7 +82,7 @@ private:
         on screen follows it (PaneLayout::boardModeChanged); other panes stay. */
     void setBoardMode (BoardMode);
     void showModeView();
-    /** The panes (LOOPER / KEYS / PEDALBOARD, any combination): the top bar's toggles, F6 / F8 / F7. */
+    /** The panes (LOOPER / SONG / KEYS / PEDALBOARD / EDIT, any combination): the top bar's toggles, F6 / F9 / F8 / F7 / F10. */
     void togglePane (Pane);
     void setPanes (const PaneLayout&);
     void showLayoutMenu (juce::Component& target);
@@ -112,6 +115,7 @@ private:
     std::unique_ptr<PluginLibrary> pluginLibrary;
     Engine engine;
     ProjectInfo project;
+    SongModel song { engine, project };   // the multitrack song (SONG / EDIT views)
     juce::AudioDeviceManager deviceManager;
     MidiInputRouter midiRouter { deviceManager, engine };
     LoopMindLookAndFeel lookAndFeel;
@@ -126,8 +130,10 @@ private:
     FbvBoardOverlay board { engine, boardController };
     TunerOverlay tuner { engine };
     KeysOverlay keys { engine, project };
+    SongView songView { engine, project, song };
+    StemEditor stemEditor { engine, project, song };
     PaneSlot looperPane;   // the grid's viewport and the track inspector
-    PaneArea panes;        // Looper, Keys, Pedalboard with draggable dividers
+    PaneArea panes;        // Looper, Song | Pedalboard, Keys, Edit with draggable dividers
     uint32_t keyboardConfigSeen = 0;
     std::map<uint32_t, juce::String> keyboardKeys;   // device id -> device group key (settings)
     int keyboardScanTicks = 0;

@@ -178,6 +178,9 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     panes.setContent (Pane::Looper, looperPane, {}, { 420, 240 });
     panes.setContent (Pane::Pedalboard, pedalboard, { 600, 280 }, { 600, 240 });
     panes.setContent (Pane::Keys, keys, { 600, 400 }, { 600, 240 });
+    panes.setContent (Pane::Song, songView, {}, { 480, 240 });
+    panes.setContent (Pane::Edit, stemEditor, { 600, 260 }, { 480, 200 });
+    song.onChanged = [this] { mixerEdited = true; };
     panes.onLayoutChanged = [this]
     {
         settings.panes = panes.getLayout();
@@ -462,8 +465,11 @@ void MainComponent::convertClipsAfterRateChange()
     pendingRateFrom = 0.0;
     juce::String err;
     if (ProjectIO::resampleSession (engine, from, err))
+    {
+        song.rescale (engine.getSampleRate() / from);
         showError ("Sample rate changed: clips converted from " + juce::String (from / 1000.0, 1) + " to "
                    + juce::String (engine.getSampleRate() / 1000.0, 1) + " kHz");
+    }
     else
         showError ("Sample rate change: " + err);
 }
@@ -471,6 +477,7 @@ void MainComponent::convertClipsAfterRateChange()
 void MainComponent::timerCallback()
 {
     engine.service();
+    engine.song().collectGarbage();
     convertClipsAfterRateChange();
     handleUiRequests();
     if (updates != nullptr)
@@ -596,7 +603,6 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
     if (code == juce::KeyPress::escapeKey && tuner.isVisible()) { postAction (Action::DismissTuner); return true; }
     if (code == juce::KeyPress::escapeKey && board.isVisible()) { board.setVisible (false); return true; }
-    if (code == juce::KeyPress::F9Key) { showMixer(); return true; }
     if (ch == 'X' && ! mods.isAnyModifierKeyDown())
     {
         if (dynamic_cast<juce::TextInputTarget*> (getCurrentlyFocusedComponent()) != nullptr)
@@ -616,6 +622,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (code == juce::KeyPress::F8Key) { togglePane (Pane::Keys); return true; }
     if (code == juce::KeyPress::F6Key) { togglePane (Pane::Looper); return true; }
     if (code == juce::KeyPress::F7Key) { togglePane (Pane::Pedalboard); return true; }
+    if (code == juce::KeyPress::F9Key) { togglePane (Pane::Song); return true; }
+    if (code == juce::KeyPress::F10Key) { togglePane (Pane::Edit); return true; }
     if (code == juce::KeyPress::F5Key) { cycleArrangement(); return true; }
     if (code == juce::KeyPress::spaceKey)       { postAction (Action::Cycle); return true; }
     if (code == juce::KeyPress::escapeKey)      { postAction (Action::StopAll); return true; }
@@ -991,7 +999,7 @@ void MainComponent::showLayoutMenu (juce::Component& target)
         if (result >= 10 && result < 10 + (int) PaneArrangement::Count)
             l.arrangement = (PaneArrangement) (result - 10);
         else if (result == 20)
-            l.setSplits (PaneLayout().mainSplit, PaneLayout().stackSplit);
+            l.centreAll();
         else if (result >= 30 && result < 30 + kPaneCount)
             l.showOnly ((Pane) (result - 30));
         else if (result == 40)
@@ -1072,6 +1080,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& which)
         engine.post (clear);
         ProjectIO::resetMixer (engine);
         project = ProjectInfo();
+        song.projectLoaded();
         ProjectIO::installTrackChains (engine, project);   // every track: the whole chain, all off
         boardController.projectChanged();
         boardController.loadStartupSound (true);
@@ -1300,6 +1309,7 @@ void MainComponent::newProject()
         for (int i = 0; i < kMetronomeRouteCount; ++i)   // the app's click destinations, not a project's
             engine.postMetronomeRoute (i, settings.metronomeRoutes[(size_t) i]);
         project = ProjectInfo();
+        song.projectLoaded();
         ProjectIO::installTrackChains (engine, project);   // every track: the whole chain, all off
         boardController.projectChanged();
         boardController.loadStartupSound (true);   // the reset is applied at the next block
@@ -1341,6 +1351,7 @@ void MainComponent::openProject()
         else
         {
             freshTracksFollowInput = false;   // the project's tracks keep their saved inputs
+            song.projectLoaded();
             boardController.projectChanged();
             selectMixerTrack (0);
             mixerEdited = false;
