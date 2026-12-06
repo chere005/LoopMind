@@ -172,7 +172,7 @@ public:
 
         if (kind != MixerStripKind::Master)
         {
-            configureToggle (mute, "Mute", Palette::overdubbing);
+            configureToggle (mute, "Mute", Palette::muted);
             mute.onClick = [this] { setMuted (mute.getToggleState()); };
             fx.setTooltip ("Open this strip's serial effects stack");
             fx.onClick = [this] { owner.selectStrip (kind, index); };

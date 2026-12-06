@@ -19,6 +19,7 @@ namespace Palette
     inline const juce::Colour playing      { 0xff3ddc97 };
     inline const juce::Colour overdubbing  { 0xffffb547 };
     inline const juce::Colour stopped      { 0xff7d8597 };
+    inline const juce::Colour muted        { 0xffa98bff };   // a track muted (M, a press): its loop runs on silently
     inline const juce::Colour selected     { 0xfff7f8fb };
     inline const juce::Colour accent       { 0xff5b8cff };
 

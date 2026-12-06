@@ -57,7 +57,9 @@ struct Command
                             // expected/gen = the clip the edit was built from, flag = first command of an apply
         RegionScene,        // scene, i64 = new scene loop length, value = its bpm (after the session's RegionEdits)
         RegionRevert,       // put the session's clips back as they were and forget the edit (Cancel)
-        SetSceneMaster      // scene, track = the clip that set the scene's loop (-1 = unknown)
+        SetSceneMaster,     // scene, track = the clip that set the scene's loop (-1 = unknown)
+        Overdub             // track, scene: a playing clip starts an overdub layer, an overdubbing one plays
+                            // (the clip menu: a track press mutes in the default press mode)
     };
 
     Type type = Type::None;

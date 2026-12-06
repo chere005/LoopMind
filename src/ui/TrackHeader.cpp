@@ -75,7 +75,7 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex)
 
     styleToggle (monitor, Palette::accent);
     styleToggle (replayFx, Palette::accent);
-    styleToggle (mute, Palette::overdubbing);
+    styleToggle (mute, Palette::muted);
     styleToggle (solo, Palette::stopped.darker (0.45f));
     monitor.setTooltip ("Hear the live input through LoopMind. The mixer's Live FX switch controls its effects.");
     fx.setComponentID ("compact-control");

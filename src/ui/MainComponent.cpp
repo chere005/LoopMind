@@ -85,6 +85,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     engine.mapping().fromVar (settings.midiMappings);
     engine.setBoardSwitches ({ settings.boardSwitchScenes, settings.boardTrackPage, settings.boardScenePage });
     engine.setBoardMode (settings.boardMode);
+    engine.setPressMode (settings.pressMode);
+    engine.setMuteTiming (settings.muteTiming);
     engine.setStompAssignments (settings.boardStomps);
     {
         Command c;
@@ -469,6 +471,11 @@ void MainComponent::timerCallback()
         settings.boardMode = engine.fbv().mode();
         saveSettings();
     }
+    if (const auto press = engine.pressMode(); ! snapshotMode && press != settings.pressMode)
+    {
+        settings.pressMode = press;   // hold BANK DOWN or the board strip's Press switch
+        saveSettings();
+    }
     if (const auto switches = engine.boardSwitches();
         ! snapshotMode && (switches.scenes != settings.boardSwitchScenes || switches.trackPage != settings.boardTrackPage
                            || switches.scenePage != settings.boardScenePage))
@@ -691,6 +698,11 @@ void MainComponent::showSettings()
         c.value = fb;
         engine.post (c);
         settings.feedback = fb;
+    };
+    panel->onMuteTimingChanged = [this] (MuteTiming timing)
+    {
+        settings.muteTiming = timing;
+        saveSettings();
     };
     panel->onMaxClipSecondsChanged = [this] (double s)
     {

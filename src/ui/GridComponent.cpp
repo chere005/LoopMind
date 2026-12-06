@@ -19,7 +19,7 @@ namespace
         return Palette::cellEmpty;
     }
 
-    juce::String stateLabel (ClipState s, Pending p, const SlotStatus& st)
+    juce::String stateLabel (ClipState s, Pending p, const SlotStatus& st, bool muted, uint8_t mutePending)
     {
         if (st.waitingForBuffers.load()) return "NO BUFFER YET";
         if (st.undoPending.load())       return "UNDO...";
@@ -31,7 +31,10 @@ namespace
             case ClipState::Empty:       return "";
             case ClipState::ArmedRecord: return "ARMED";
             case ClipState::Recording:   return "REC";
-            case ClipState::Playing:     return "PLAY";
+            case ClipState::Playing:
+                if (mutePending == 1) return "MUTING...";
+                if (mutePending == 2) return "UNMUTING...";
+                return muted ? "MUTED" : "PLAY";
             case ClipState::Overdubbing: return "DUB";
             case ClipState::Stopped:     return "STOP";
         }
@@ -417,7 +420,9 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
     auto r = cellBounds (t, s).reduced (4.0f);
     const bool empty = state == ClipState::Empty;
     const bool selected = t == ts.selectedTrack.load() && s == ts.selectedScene.load();
-    const auto colour = stateColour (state);
+    // a playing loop on a muted track (M, a press) runs on silently: MUTED
+    const bool muted = engine.trackParams (t).mute.load();
+    const auto colour = state == ClipState::Playing && muted ? Palette::muted : stateColour (state);
     g.setColour (empty ? Palette::cellEmpty : Palette::cellEmpty.interpolatedWith (colour, 0.12f));
     g.fillRoundedRectangle (r, 8.0f);
     g.setColour (empty ? Palette::line : colour.withAlpha (pending != Pending::None && blinkOn ? 0.9f : 0.48f));
@@ -435,7 +440,8 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
         auto status = contents.removeFromTop (21.0f);
         g.setColour (colour.brighter (0.15f));
         g.setFont (uiFont (15.0f, true));
-        g.drawFittedText (stateLabel (state, pending, st), status.toNearestInt(), juce::Justification::centredLeft, 1);
+        g.drawFittedText (stateLabel (state, pending, st, muted, ts.mutePending[(size_t) t].load()), status.toNearestInt(),
+                          juce::Justification::centredLeft, 1);
 
         auto details = contents.removeFromBottom (32.0f);
         const auto ring = details.removeFromRight (20.0f).withSizeKeepingCentre (16.0f, 16.0f);
@@ -626,6 +632,12 @@ void GridComponent::showCellMenu (Cell c)
 
     juce::PopupMenu m;
     m.addSectionHeader (project.trackNames[(size_t) c.track] + " / " + project.sceneNames[(size_t) c.scene]);
+    // a press mutes the loop (press mode MUTE): another layer is recorded from here
+    if (state == ClipState::Overdubbing)
+        m.addItem (9, "Finish overdub");
+    else
+        m.addItem (9, "Overdub (record another layer)...", state == ClipState::Playing);
+    m.addSeparator();
     m.addItem (1, "Clear", state != ClipState::Empty);
     m.addItem (2, "Duplicate", hasClip);
     m.addItem (3, "Halve length", hasClip && state != ClipState::Overdubbing);
@@ -706,6 +718,7 @@ void GridComponent::showCellMenu (Cell c)
                 break;
             }
             case 8: openRegionEditor (c); return;   // marks the project edited once it changes the loop
+            case 9: post (Command::Type::Overdub, c.track, c.scene); break;
             default: break;
         }
         if (result != 0 && onProjectEdited)

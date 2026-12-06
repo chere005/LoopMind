@@ -373,7 +373,10 @@ bool MidiMapping::isMapped (const uint8_t* data, int size) const noexcept
     return slot != BoardSlot::None && factoryEntry (slot).valid;
 }
 
-static constexpr const char* kProfileId = "loopmind-5";
+static constexpr const char* kProfileId = "loopmind-6";
+// loopmind-5 and older: BANK DOWN had no LOOPER hold. Left on its built-in page-down tap, it
+// gains the hold that switches the track press between MUTE and OVERDUB (TogglePressMode).
+static constexpr const char* kBeforePressModeProfileId = "loopmind-5";
 // loopmind-4 (LoopMind 1.0.2-1.1.0): the first PEDALBOARD layout (FUNCTION 1 records, hold
 // undo; HOLD FUNCTION 2 stops / plays all; TAP the delay time). Learned entries still on those
 // built-in PEDALBOARD actions move to the Logic layout (FUNCTION 1 / TAP stompboxes, HOLD
@@ -526,6 +529,7 @@ void MidiMapping::fromVar (const juce::var& v)
     const bool beforeSwitchModes = ! legacy && (beforePedalFix || profile == kBeforeSwitchModesProfileId);
     const bool beforeTwoModes = ! legacy && (beforeSwitchModes || profile == kBeforeTwoModesProfileId);
     const bool beforeLogicLayout = ! legacy && ! beforeTwoModes && profile == kBeforeLogicLayoutProfileId;
+    const bool beforePressMode = beforeLogicLayout || (! legacy && ! beforeTwoModes && profile == kBeforePressModeProfileId);
     const auto savedTarget = [beforeTwoModes] (BoardSlot slot, BoardMode mode)
     {
         return beforeTwoModes ? oneModeTarget (slot, mode) : defaultBoardTarget (slot, mode);
@@ -612,6 +616,10 @@ void MidiMapping::fromVar (const juce::var& v)
                  && e.target == oneModeTarget (e.boardSlot, BoardMode::Loop))
                 e.loopHold = oneModeHold (e.boardSlot, BoardMode::Loop);
         }
+
+        if (beforePressMode && e.boardSlot == BoardSlot::BankDown && e.loopHold == Action::Count
+             && e.target == defaultBoardTarget (BoardSlot::BankDown, BoardMode::Loop))
+            e.loopHold = defaultBoardHold (BoardSlot::BankDown, BoardMode::Loop);
 
         if (beforeTwoModes && e.boardSlot != BoardSlot::None)
         {

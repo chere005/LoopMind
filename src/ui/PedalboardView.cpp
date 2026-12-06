@@ -589,7 +589,7 @@ void PedalboardView::paintFunction2 (juce::Graphics& g) const
     const auto& ts = engine.transport();
     juce::String holdText;
     if (hold == Action::Cycle)
-        holdText = "hold: " + juce::String (loopCommandLabel (engine.slotStatus (ts.selectedTrack.load(), ts.selectedScene.load()))).toLowerCase();
+        holdText = "hold: " + juce::String (loopCommandLabel (engine, ts.selectedTrack.load(), ts.selectedScene.load())).toLowerCase();
     else
         holdText = holdNote (hold);
     g.setColour (Palette::textDim);

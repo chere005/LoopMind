@@ -1265,61 +1265,385 @@ public:
             expectEquals (allocguard::count() - before, 2LL);
         }
 
-        beginTest ("randomised session never allocates in process()");
-        bool destroyed = false;
-        Rig r;
-        r.sizes = { 1, 17, 64, 128, 333, 512, 1024, 4096 };
-        auto& map = r.engine->mapping();
-        map.bind (Target::action (Action::Cycle), { MidiBinding::Type::CC, 1, 20, TriggerMode::Press });
-        map.bind (Target::action (Action::Undo), { MidiBinding::Type::CC, 1, 21, TriggerMode::AnyChange });
-        map.bind (Target::continuous (Continuous::Expression), { MidiBinding::Type::CC, 1, 7, TriggerMode::Press });
-
-        juce::Random rng (1234);
-        juce::MidiBuffer timed;
-
-        for (int step = 0; step < 600; ++step)
+        for (const auto pressMode : { PressMode::Overdub, PressMode::Mute })
         {
-            const auto t = rng.nextInt (4);
-            const auto s = rng.nextInt (4);
-            switch (rng.nextInt (22))
+            beginTest (juce::String ("randomised session never allocates in process(), press mode ")
+                       + (pressMode == PressMode::Mute ? "MUTE" : "OVERDUB"));
+            bool destroyed = false;
+            Rig r;
+            r.engine->setPressMode (pressMode);
+            r.sizes = { 1, 17, 64, 128, 333, 512, 1024, 4096 };
+            auto& map = r.engine->mapping();
+            map.bind (Target::action (Action::Cycle), { MidiBinding::Type::CC, 1, 20, TriggerMode::Press });
+            map.bind (Target::action (Action::Undo), { MidiBinding::Type::CC, 1, 21, TriggerMode::AnyChange });
+            map.bind (Target::continuous (Continuous::Expression), { MidiBinding::Type::CC, 1, 7, TriggerMode::Press });
+
+            juce::Random rng (1234);
+            juce::MidiBuffer timed;
+
+            for (int step = 0; step < 600; ++step)
             {
-                case 0: case 1: case 2: r.cycle (t, s); break;
-                case 3: r.post (Command::Type::LaunchScene, 0, s); break;
-                case 4: r.post (Command::Type::StopTrack, t, s); break;
-                case 5: r.post (Command::Type::Undo, t, s); break;
-                case 6: r.post (Command::Type::Redo, t, s); break;
-                case 7: r.post (Command::Type::Select, t, s); break;
-                case 8: r.engine->postAction ((Action) rng.nextInt (kNumActions)); break;
-                case 9: if (rng.nextInt (4) == 0) r.post (Command::Type::Clear, t, s); break;
-                case 10: r.post (Command::Type::Halve, t, s); break;
-                case 11: pushCC (*r.engine, 20, 127); pushCC (*r.engine, 20, 0); break;
-                case 12: pushCC (*r.engine, 7, rng.nextInt (128)); break;
-                case 13: r.post (Command::Type::SetQuantize, 0, 0, rng.nextInt (4)); break;
-                case 14: r.engine->doubleClipLength (t, s); break;
-                case 15: r.engine->duplicateClip (t, s); break;
-                case 16: r.engine->moveClip (t, s, rng.nextInt (4), rng.nextInt (4)); break;
-                case 17: r.engine->setTrackChain (t, rng.nextBool() ? std::make_unique<TestChain> (rng.nextInt (64), 1.0f, &destroyed) : nullptr); break;
-                case 18: r.post (Command::Type::SetDeviceLatency, 0, 0, rng.nextInt (200), 0.0, rng.nextInt (200)); break;
-                case 19: r.post (Command::Type::SetMode, 0, 0, rng.nextInt (2)); break;
-                case 20: if (rng.nextInt (10) == 0) r.post (Command::Type::StopAll); break;
-                case 21: r.engine->beginLearn (map.prepareEntry (Target::action (Action::TapTempo), BoardSlot::None)); pushCC (*r.engine, 50 + rng.nextInt (5), 127); break;
-                default: break;
+                const auto t = rng.nextInt (4);
+                const auto s = rng.nextInt (4);
+                switch (rng.nextInt (22))
+                {
+                    case 0: case 1: case 2: r.cycle (t, s); break;
+                    case 3: r.post (Command::Type::LaunchScene, 0, s); break;
+                    case 4: r.post (Command::Type::StopTrack, t, s); break;
+                    case 5: r.post (Command::Type::Undo, t, s); break;
+                    case 6: r.post (Command::Type::Redo, t, s); break;
+                    case 7: r.post (Command::Type::Select, t, s); break;
+                    case 8: r.engine->postAction ((Action) rng.nextInt (kNumActions)); break;
+                    case 9: if (rng.nextInt (4) == 0) r.post (Command::Type::Clear, t, s); break;
+                    case 10: r.post (Command::Type::Halve, t, s); break;
+                    case 11: pushCC (*r.engine, 20, 127); pushCC (*r.engine, 20, 0); break;
+                    case 12: pushCC (*r.engine, 7, rng.nextInt (128)); break;
+                    case 13: r.post (Command::Type::SetQuantize, 0, 0, rng.nextInt (4)); break;
+                    case 14: r.engine->doubleClipLength (t, s); break;
+                    case 15: r.engine->duplicateClip (t, s); break;
+                    case 16: r.engine->moveClip (t, s, rng.nextInt (4), rng.nextInt (4)); break;
+                    case 17: r.engine->setTrackChain (t, rng.nextBool() ? std::make_unique<TestChain> (rng.nextInt (64), 1.0f, &destroyed) : nullptr); break;
+                    case 18: r.post (Command::Type::SetDeviceLatency, 0, 0, rng.nextInt (200), 0.0, rng.nextInt (200)); break;
+                    case 19: r.post (Command::Type::SetMode, 0, 0, rng.nextInt (2)); break;
+                    case 20: if (rng.nextInt (10) == 0) r.post (Command::Type::StopAll); break;
+                    case 21: r.engine->beginLearn (map.prepareEntry (Target::action (Action::TapTempo), BoardSlot::None)); pushCC (*r.engine, 50 + rng.nextInt (5), 127); break;
+                    default: break;
+                }
+                if (pressMode == PressMode::Mute && rng.nextInt (8) == 0)
+                {
+                    // press to mute: the menu's overdub, the timing setting, the mixer's M
+                    r.post (Command::Type::Overdub, t, s);
+                    r.engine->setMuteTiming ((MuteTiming) rng.nextInt (3));
+                    r.engine->trackParams (t).mute.store (rng.nextBool());
+                }
+
+                if (rng.nextInt (5) == 0)
+                {
+                    timed.clear();
+                    timed.addEvent (juce::MidiMessage::controllerEvent (1, 20, 127), rng.nextInt (64));
+                    timed.addEvent (juce::MidiMessage::controllerEvent (1, 7, rng.nextInt (128)), rng.nextInt (64));
+                    r.block (64, &timed);
+                }
+                r.run (1 + rng.nextInt (6000));
             }
 
-            if (rng.nextInt (5) == 0)
-            {
-                timed.clear();
-                timed.addEvent (juce::MidiMessage::controllerEvent (1, 20, 127), rng.nextInt (64));
-                timed.addEvent (juce::MidiMessage::controllerEvent (1, 7, rng.nextInt (128)), rng.nextInt (64));
-                r.block (64, &timed);
-            }
-            r.run (1 + rng.nextInt (6000));
+            expectEquals (r.callbackAllocations, 0LL);
         }
-
-        expectEquals (r.callbackAllocations, 0LL);
     }
 };
 
+//==============================================================================
+/** Press to mute (the default press mode): a press on a playing loop mutes its track with a
+    10 ms fade while the loop runs on in phase; the next press brings it back where it would be. */
+class PressToMuteTest : public juce::UnitTest
+{
+public:
+    PressToMuteTest() : juce::UnitTest ("PressToMute", kCategory) {}
+
+    /** One output sample and the transport position it played at. */
+    struct Heard { int64_t pos; float value; };
+
+    static std::vector<Heard> listen (Rig& r, int64_t samples)
+    {
+        std::vector<Heard> heard;
+        while (samples > 0)
+        {
+            const auto n = (int) std::min<int64_t> (samples, r.nextSize());
+            const auto start = r.pos();
+            r.block (n);
+            for (int i = 0; i < n; ++i)
+                heard.push_back ({ start + i, r.out[0][(size_t) i] });
+            samples -= n;
+        }
+        return heard;
+    }
+
+    static void quiet (Rig& r)
+    {
+        for (int t = 0; t < kMaxTracks; ++t)
+            r.engine->trackParams (t).monitor.store (false);   // only loops reach the output
+    }
+
+    /** A clip of `len` samples (value = base + index % 97) on (t, s), launched now in Tempo mode at 120 BPM. */
+    static std::vector<float> launchClip (Rig& r, int t, int s, int64_t len, float base)
+    {
+        std::vector<float> clip ((size_t) len);
+        for (int64_t i = 0; i < len; ++i)
+            clip[(size_t) i] = base + (float) (i % 97);
+        const float* data[1] = { clip.data() };
+        r.engine->installClip (t, s, data, 1, len);
+        r.run (64);
+        r.post (Command::Type::Launch, t, s);
+        r.run (64);
+        return clip;
+    }
+
+    void runTest() override
+    {
+        constexpr double sr = 48000.0;
+        const auto fade = (int64_t) std::llround (Engine::kMuteFadeSeconds * sr);   // 480 samples
+
+        beginTest ("the engine and a fresh settings file start in MUTE, Instant");
+        {
+            Engine engine;
+            expect (engine.pressMode() == PressMode::Mute);
+            expect (engine.muteTiming() == MuteTiming::Instant);
+        }
+
+        beginTest ("record, play, then a press mutes: silent within 10 ms while the playhead runs on");
+        Rig r;
+        r.engine->setPressMode (PressMode::Mute);
+        quiet (r);
+        r.sizes = { 64, 37, 128 };
+        const int64_t n = 4800;
+        recordMaster (r, n);
+        expect (r.state (0, 0) == ClipState::Playing);
+        const auto clip = r.copyClip (0, 0);
+        const auto anchor = r.anchor (0, 0);
+        const auto loopValue = [&] (int64_t p) { auto w = (p - anchor) % n; if (w < 0) w += n; return clip[(size_t) w]; };
+        {
+            const auto heard = listen (r, 300);
+            int wrong = 0;
+            for (const auto& h : heard)
+                wrong += h.value != loopValue (h.pos);
+            expectEquals (wrong, 0);   // the loop plays sample-exactly before the press
+        }
+
+        r.cycle (0, 0);
+        const auto pressedAt = r.pos();
+        auto heard = listen (r, 3 * n);
+        expect (r.engine->trackParams (0).mute.load());
+        expect (r.state (0, 0) == ClipState::Playing);         // still playing: only silent
+        expectEquals ((juce::int64) r.anchor (0, 0), (juce::int64) anchor);
+        expectEquals ((juce::int64) r.pos(), (juce::int64) (pressedAt + 3 * n));   // the playhead keeps advancing
+        {
+            int loud = 0, louderThanLoop = 0;
+            for (const auto& h : heard)
+            {
+                const auto since = h.pos - pressedAt;
+                if (since >= fade && h.value != 0.0f) ++loud;
+                if (std::abs (h.value) > std::abs (loopValue (h.pos)) + 1.0e-3f) ++louderThanLoop;
+            }
+            expectEquals (loud, 0);
+            expectEquals (louderThanLoop, 0);
+            expect (std::abs (heard[(size_t) (fade / 2)].value) < 0.6f * std::abs (loopValue (heard[(size_t) (fade / 2)].pos)));
+        }
+
+        beginTest ("the next press unmutes in phase: after the fade every sample is the unmuted loop at that position");
+        r.cycle (0, 0);
+        const auto unmutedAt = r.pos();
+        heard = listen (r, 2 * n);
+        expect (! r.engine->trackParams (0).mute.load());
+        {
+            int wrong = 0, louderThanLoop = 0;
+            for (const auto& h : heard)
+            {
+                if (h.pos - unmutedAt >= fade && h.value != loopValue (h.pos)) ++wrong;
+                if (std::abs (h.value) > std::abs (loopValue (h.pos)) + 1.0e-3f) ++louderThanLoop;
+            }
+            expectEquals (wrong, 0);
+            expectEquals (louderThanLoop, 0);
+            expect (heard.front().value != loopValue (heard.front().pos));   // it faded in, no step
+        }
+
+        beginTest ("the mixer's M and the press share one mute");
+        r.engine->trackParams (0).mute.store (true);    // M in the mixer / track header
+        r.run (fade + 64);
+        expect (listen (r, 64).back().value == 0.0f);
+        r.cycle (0, 0);                                  // the press sees M: it unmutes
+        r.run (fade + 64);
+        expect (! r.engine->trackParams (0).mute.load());
+        {
+            const auto h = listen (r, 64).back();
+            expectEquals (h.value, loopValue (h.pos));
+        }
+        r.cycle (0, 0);                                  // the press mutes: M shows it
+        r.run (8);
+        expect (r.engine->trackParams (0).mute.load());
+        r.engine->trackParams (0).mute.store (false);   // M off brings it back
+        r.run (fade + 64);
+        {
+            const auto h = listen (r, 64).back();
+            expectEquals (h.value, loopValue (h.pos));
+        }
+
+        beginTest ("a press never starts an overdub; the clip menu's Overdub does, and a press finishes it");
+        for (int i = 0; i < 6; ++i)
+        {
+            r.cycle (0, 0);
+            r.run (500);
+            expect (r.state (0, 0) == ClipState::Playing);
+        }
+        expectEquals (r.slot (0, 0).layerCount.load(), 1);
+        expect (! r.engine->trackParams (0).mute.load());   // six presses: unmuted again
+        r.post (Command::Type::Overdub, 0, 0);
+        r.run (64);
+        expect (r.state (0, 0) == ClipState::Overdubbing);
+        r.run (1000);
+        r.cycle (0, 0);
+        r.run (64);
+        expect (r.state (0, 0) == ClipState::Playing);
+        expectEquals (r.slot (0, 0).layerCount.load(), 2);
+        expect (! r.engine->trackParams (0).mute.load());   // finishing the overdub mutes nothing
+        r.post (Command::Type::Overdub, 0, 0);
+        r.run (64);
+        r.post (Command::Type::Overdub, 0, 0);   // the menu's "Finish overdub"
+        r.run (64);
+        expect (r.state (0, 0) == ClipState::Playing);
+        expectEquals (r.slot (0, 0).layerCount.load(), 3);
+        expectEquals (r.callbackAllocations, 0LL);
+
+        beginTest ("Next beat / Next bar: the change lands on the grid; a second press before it calls it off");
+        {
+            Rig g;
+            g.engine->setPressMode (PressMode::Mute);
+            quiet (g);
+            g.sizes = { 100, 64, 333 };
+            g.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            g.post (Command::Type::SetTempo, 0, 0, 0, 120.0);
+            g.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            const int64_t len = 96000;   // one bar at 120 BPM
+            const auto loop = launchClip (g, 0, 0, len, 1.0f);
+            const auto a = g.anchor (0, 0);
+            const auto value = [&] (int64_t p) { auto w = (p - a) % len; if (w < 0) w += len; return loop[(size_t) w]; };
+            const auto& ts = g.engine->transport();
+            const TempoGrid grid { sr, ts.bpm.load(), ts.numerator.load(), ts.denominator.load(), ts.origin.load() };
+            expectWithinAbsoluteError (grid.beatLength(), 24000.0, 1.0e-6);
+
+            g.runTo (a + 10000);
+            g.engine->setMuteTiming (MuteTiming::NextBar);
+            g.cycle (0, 0);
+            g.run (64);
+            const auto bar = grid.ceilToGrid (a + 10000, grid.barLength());
+            expectEquals ((int) ts.mutePending[0].load(), 1);
+            expect (! g.engine->trackParams (0).mute.load());
+            auto h = listen (g, bar - g.pos() + 2 * fade);
+            int early = 0, late = 0;
+            for (const auto& x : h)
+            {
+                if (x.pos < bar && x.value != value (x.pos)) ++early;     // full level up to the bar
+                if (x.pos >= bar + fade && x.value != 0.0f) ++late;       // silent 10 ms after it
+            }
+            expectEquals (early, 0);
+            expectEquals (late, 0);
+            expect (g.engine->trackParams (0).mute.load());
+            expectEquals ((int) ts.mutePending[0].load(), 0);
+
+            g.engine->setMuteTiming (MuteTiming::NextBeat);
+            g.runTo (bar + 30000);
+            g.cycle (0, 0);
+            g.run (64);
+            const auto beat = grid.ceilToGrid (bar + 30000, grid.beatLength());
+            expectEquals ((juce::int64) beat, (juce::int64) (bar + 48000));
+            expectEquals ((int) ts.mutePending[0].load(), 2);
+            h = listen (g, beat - g.pos() + 2 * fade);
+            early = late = 0;
+            for (const auto& x : h)
+            {
+                if (x.pos < beat && x.value != 0.0f) ++early;               // silent up to the beat
+                if (x.pos >= beat + fade && x.value != value (x.pos)) ++late; // in phase after it
+            }
+            expectEquals (early, 0);
+            expectEquals (late, 0);
+            expect (! g.engine->trackParams (0).mute.load());
+
+            g.runTo (beat + 1000);
+            g.cycle (0, 0);   // mute at the next beat...
+            g.run (64);
+            g.cycle (0, 0);   // ...called off before it
+            g.run (64);
+            expectEquals ((int) ts.mutePending[0].load(), 0);
+            g.runTo (beat + 2 * 24000 + 1000);
+            expect (! g.engine->trackParams (0).mute.load());
+            expectEquals (g.callbackAllocations, 0LL);
+        }
+
+        beginTest ("solo still works, and mute wins over solo");
+        {
+            Rig m;
+            m.engine->setPressMode (PressMode::Mute);
+            quiet (m);
+            m.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            m.post (Command::Type::SetTempo, 0, 0, 0, 120.0);
+            m.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            std::vector<float> ones (4800, 1.0f), tens (4800, 10.0f);
+            const float* p1[1] = { ones.data() };
+            const float* p10[1] = { tens.data() };
+            m.engine->installClip (0, 0, p1, 1, 4800);
+            m.engine->installClip (1, 0, p10, 1, 4800);
+            m.run (64);
+            m.post (Command::Type::LaunchScene, 0, 0);
+            const auto settle = [&m] { m.run (48000); return listen (m, 1).front().value; };
+            expectEquals (settle(), 11.0f);
+            m.cycle (0, 0);                                   // press: track 1 muted
+            expectEquals (settle(), 10.0f);
+            m.engine->trackParams (1).solo.store (true);
+            expectEquals (settle(), 10.0f);
+            m.cycle (0, 0);                                   // unmuted, but track 2 is soloed
+            expectEquals (settle(), 10.0f);
+            m.engine->trackParams (1).solo.store (false);
+            expectEquals (settle(), 11.0f);
+            m.engine->trackParams (1).solo.store (true);
+            m.cycle (1, 0);                                   // the soloed track muted by a press
+            expectEquals (settle(), 0.0f);
+            expectEquals (m.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a stopped clip: a press launches it in sync on the launch quantisation (and unmutes its track)");
+        {
+            Rig q;
+            q.engine->setPressMode (PressMode::Mute);
+            quiet (q);
+            q.sizes = { 128, 50 };
+            q.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            q.post (Command::Type::SetTempo, 0, 0, 0, 120.0);
+            q.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            const int64_t len = 96000;   // one bar
+            q.engine->trackParams (1).outputChannel.store (2);   // track 2 only keeps time
+            std::vector<float> loop ((size_t) len), other ((size_t) len, 5.0f);
+            for (int64_t i = 0; i < len; ++i)
+                loop[(size_t) i] = 1.0f + (float) (i % 97);
+            const float* p0[1] = { loop.data() };
+            const float* p1[1] = { other.data() };
+            q.engine->installClip (0, 0, p0, 1, len);
+            q.engine->installClip (1, 0, p1, 1, len);
+            q.run (64);
+            q.post (Command::Type::LaunchScene, 0, 0);
+            q.run (64);
+            expectEquals ((juce::int64) q.anchor (0, 0), (juce::int64) q.anchor (1, 0));
+            q.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Bar);
+            q.cycle (0, 0);                                     // muted...
+            q.run (64);
+            q.post (Command::Type::StopTrack, 0, 0);            // ...then stopped at the bar
+            q.runTo (q.anchor (1, 0) + len + 1000);
+            expect (q.state (0, 0) == ClipState::Stopped);
+            expect (q.state (1, 0) == ClipState::Playing);
+
+            const auto& ts = q.engine->transport();
+            const TempoGrid grid { sr, ts.bpm.load(), ts.numerator.load(), ts.denominator.load(), ts.origin.load() };
+            const auto pressAt = q.pos();
+            q.cycle (0, 0);                                     // press: queued for the next bar
+            q.run (64);
+            expect (q.slot (0, 0).getPending() == Pending::Play);
+            expect (q.engine->trackParams (0).mute.load());      // still muted until it starts
+            const auto next = grid.ceilToGrid (pressAt, grid.barLength());
+            expectEquals ((juce::int64) next, (juce::int64) (q.anchor (1, 0) + 2 * len));   // track 2's loop start
+            q.runTo (next + 10);
+            expect (q.state (0, 0) == ClipState::Playing);
+            expectEquals ((juce::int64) q.anchor (0, 0), (juce::int64) next);
+            expect (! q.engine->trackParams (0).mute.load());
+            q.run (fade);
+            const auto h = listen (q, 512);
+            int wrong = 0;
+            for (const auto& x : h)
+                wrong += x.value != loop[(size_t) ((x.pos - q.anchor (1, 0)) % len)];   // in phase with track 2
+            expectEquals (wrong, 0);
+            expectEquals (q.callbackAllocations, 0LL);
+        }
+    }
+};
+
+static PressToMuteTest pressToMuteTest;
 static RecordLengthFreeModeTest recordLengthFreeModeTest;
 static RecordLengthTempoModeTest recordLengthTempoModeTest;
 static QuantizedStartAcrossBlocksTest quantizedStartAcrossBlocksTest;

@@ -182,6 +182,9 @@ struct TransportStatus
     std::atomic<float> inputPedalGain { 1.0f };     // volume pedal on the live input (target)
     std::atomic<bool> wahLatched { false };         // bank 4 DELAY: wah on without the toe switch
 
+    // a track press's mute / unmute waiting for its beat or bar (0 = none, 1 = mute, 2 = unmute)
+    std::array<std::atomic<uint8_t>, kMaxTracks> mutePending {};
+
     // loop-region editor
     std::array<std::atomic<int>, kMaxScenes> sceneMasterTrack {}; // track whose loop set the scene's L (-1 = unknown)
     std::atomic<uint64_t> regionSession { 0 };      // session of the undoable region edit (0 = none)
@@ -455,7 +458,7 @@ public:
     /** Message thread (BoardController): how many banks there are (wraps at this). */
     void setBoardBankCount (int banks) noexcept { boardBankCount.store (std::max (1, banks)); }
     int getBoardBankCount() const noexcept { return boardBankCount.load(); }
-    /** Board A-D: TRACKS (record / play / overdub a track) or SCENES (launch a scene), each
+    /** Board A-D: TRACKS (record / play / mute a track) or SCENES (launch a scene), each
         mode with its own page of four (A = 4 * page + 1). HOLD FUNCTION 2 switches the mode,
         HOLD BANK pages. The audio thread changes it; the message thread restores and saves it. */
     struct BoardSwitches
@@ -484,6 +487,19 @@ public:
         const auto action = target.getAction();
         return action >= Action::CycleTrack1 && action <= Action::CycleTrack4 ? (int) action - (int) Action::CycleTrack1 : -1;
     }
+
+    /** A track press on a playing loop: MUTE (default: mute / unmute the track, the loop keeps
+        running in phase) or OVERDUB (the 1.1.0 cycle). HOLD BANK DOWN in LOOPER
+        (Action::TogglePressMode) and the screen switch flip it; the message thread restores and
+        saves it. Any thread. */
+    PressMode pressMode() const noexcept { return (PressMode) pressModeState.load (std::memory_order_relaxed); }
+    void setPressMode (PressMode value) noexcept { pressModeState.store ((uint8_t) value, std::memory_order_relaxed); }
+    /** When a press's mute / unmute lands (settings). Any thread. */
+    MuteTiming muteTiming() const noexcept { return (MuteTiming) muteTimingState.load (std::memory_order_relaxed); }
+    void setMuteTiming (MuteTiming value) noexcept { muteTimingState.store ((uint8_t) value, std::memory_order_relaxed); }
+    /** A track's mute (TrackParams::mute: the mixer's M, the track header, a press) fades the
+        track's loops over this long; the loops keep running in phase. */
+    static constexpr double kMuteFadeSeconds = 0.010;
 
     /** The volume pedal's current gain on the live input (target, before smoothing). */
     float getInputPedalGain() const noexcept { return inputPedalTarget.load(); }
@@ -614,6 +630,10 @@ private:
     void applyContinuous (Continuous c, float value01) noexcept;
     void doAction (Action a) noexcept;
 
+    /** THE press cycle, shared by every control that presses a clip (A-D, Space / the record
+        button = Action::Cycle on the live track, number keys, board keys, a grid click, a
+        PEDALBOARD hold that records the live track): record -> close and play -> mute / unmute
+        (press mode MUTE) or overdub / play (OVERDUB); a stopped clip launches in sync. */
     void cycle (int t, int s) noexcept;
     void requestRecord (int t, int s) noexcept;
     void startRecord (int t, int s) noexcept;
@@ -636,6 +656,11 @@ private:
     void playStopAll() noexcept;
     void beginTentativeDub (int t, int s, const Slot& before) noexcept;
     bool restoreTentativeDub (int t, int s) noexcept;
+    // press to mute: a track's mute, now or on the grid (muteAt), faded by muteGain
+    void pressMute (int t) noexcept;
+    void scheduleMute (int t, bool muted, int64_t at) noexcept;
+    void cancelPendingMutes() noexcept;
+    void startOverdubCommand (int t, int s) noexcept;
     void installUndo (const Command& c) noexcept;
     void requestWrap (int t, int s) noexcept;
     void installWrap (const Command& c) noexcept;
@@ -848,7 +873,7 @@ private:
     MidiBinding suppressControl;
     int64_t suppressUntil = -1;  // clock until which a held switch's release is swallowed
 
-    /** A/B/C/D press on a playing loop starts an overdub at once (no added latency), but
+    /** In press mode OVERDUB an A/B/C/D press on a playing loop starts an overdub at once (no added latency), but
         holding the same switch means "undo the last layer". The press's overdub would
         overwrite the undo copy of that last layer, so while the hold is still possible
         (kHoldSeconds after the press) every sample the overdub changes is saved first; the
@@ -866,6 +891,25 @@ private:
         Slot before;                  // the slot's fields before the press
     };
     TentativeDub tentative;
+    /** The same for a press that muted / unmuted a playing loop: a hold within kHoldSeconds puts
+        the track's mute back as it was before the press, then undoes. */
+    struct TentativeMute
+    {
+        int track = -1;               // -1 = none
+        int64_t until = 0;
+        bool muted = false;           // TrackParams::mute before the press
+        int64_t at = -1;              // its pending change before the press (muteAt / muteTo)
+        bool to = false;
+    };
+    TentativeMute tentativeMute;
+    bool restoreTentativeMute (int t) noexcept;
+
+    std::atomic<uint8_t> pressModeState { (uint8_t) PressMode::Mute };
+    std::atomic<uint8_t> muteTimingState { (uint8_t) MuteTiming::Instant };
+    std::array<int64_t, kMaxTracks> muteAt = [] { std::array<int64_t, kMaxTracks> a {}; a.fill (-1); return a; }();   // transport position of a pending press mute, or -1
+    std::array<bool, kMaxTracks> muteTo {};          // what it sets TrackParams::mute to
+    std::array<Ramp, kMaxTracks> muteGain = [] { std::array<Ramp, kMaxTracks> a {}; for (auto& r : a) r.current = 1.0f; return a; }();   // 1 = audible, 0 = muted (linear, kMuteFadeSeconds)
+    float muteStep = 0.002f;
     std::vector<int64_t> tentativeIndex;
     std::vector<float> tentativeAudio0, tentativeAudio1, tentativeUndo0, tentativeUndo1;
 

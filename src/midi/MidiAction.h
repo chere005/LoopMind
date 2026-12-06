@@ -7,7 +7,7 @@ namespace lm
 /** Discrete footswitch / keyboard actions. Persisted by id string, not by value. */
 enum class Action : uint8_t
 {
-    Cycle,              // Rec/Play/Overdub cycle on the selected slot
+    Cycle,              // Rec / Play / Mute (or Overdub) cycle on the selected slot
     StopTrack,          // stop the selected track
     StopAll,
     Undo,
@@ -71,6 +71,8 @@ enum class Action : uint8_t
     AimPedalWhammy,     // the Whammy on and the pedal sweeps it (the wah off); again: released
     AimPedalGain,       // Drive 1's drive amount; again: released
     AimPedalDelayTime,  // the delay time, 100-800 ms; again: released
+    // ---- press to mute, append only
+    TogglePressMode,    // a track press on a playing loop: MUTE <-> OVERDUB
     Count
 };
 
@@ -151,7 +153,7 @@ inline const char* actionName (Action a)
 {
     switch (a)
     {
-        case Action::Cycle:           return "Rec / Play / Overdub (selected)";
+        case Action::Cycle:           return "Rec / Play / Mute (selected)";
         case Action::StopTrack:       return "Stop selected track";
         case Action::StopAll:         return "Stop all";
         case Action::Undo:            return "Undo layer";
@@ -212,6 +214,7 @@ inline const char* actionName (Action a)
         case Action::AimPedalWhammy: return "Pedal: Whammy on / off";
         case Action::AimPedalGain: return "Pedal: Drive 1 gain";
         case Action::AimPedalDelayTime: return "Pedal: delay time";
+        case Action::TogglePressMode: return "Track press: mute / overdub";
         case Action::Count:           break;
     }
     return "?";
@@ -282,6 +285,7 @@ inline const char* actionId (Action a)
         case Action::AimPedalWhammy: return "aimPedalWhammy";
         case Action::AimPedalGain: return "aimPedalGain";
         case Action::AimPedalDelayTime: return "aimPedalDelayTime";
+        case Action::TogglePressMode: return "togglePressMode";
         case Action::Count:           break;
     }
     return "";

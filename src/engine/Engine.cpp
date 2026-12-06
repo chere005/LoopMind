@@ -273,6 +273,8 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     maxBlock = std::max (1, maxBlockSize);
     smoothCoeff = (float) (1.0 - std::exp (-1.0 / (0.015 * sampleRate))); // ~15 ms one-pole
     monitorStep = (float) (1.0 / (kMonitorFadeSeconds * sampleRate));     // ~8 ms linear crossfade
+    muteStep = (float) (1.0 / (kMuteFadeSeconds * sampleRate));           // 10 ms linear mute fade
+    tentativeMute = {};
     metronome.prepare (sampleRate);
     ticksPerSecond = (double) juce::Time::getHighResolutionTicksPerSecond();
     load.overloads.store (0);
@@ -310,6 +312,7 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
         panRSm[(size_t) t].current = vol * std::min (1.0f, 1.0f + pan);
         inputTrimSm[(size_t) t].current = mixerGain (tp.inputTrim.load(), 4.0f);
         sendSm[(size_t) t].current = mixerGain (tp.sendLevel.load(), 1.0f);
+        muteGain[(size_t) t].current = tp.mute.load() ? 0.0f : 1.0f;
     }
     for (size_t i = 0; i < buses.size(); ++i)
         busGainSm[i].current = mixerFader (buses[i]);
@@ -1481,10 +1484,18 @@ int64_t Engine::cursorIndex (const Slot& c, LoopCursor& cur, int64_t p) noexcept
 //==============================================================================
 void Engine::cycle (int t, int s) noexcept
 {
+    // The one-switch cycle: empty -> record -> close and play -> mute <-> unmute (press mode
+    // MUTE) or overdub <-> play (OVERDUB). A press that records or launches a loop on a muted
+    // track unmutes it when that loop starts, so the new loop is heard.
     auto& c = slot (t, s);
+    const bool overdubMode = pressMode() == PressMode::Overdub;
     switch (c.state)
     {
-        case ClipState::Empty:       requestRecord (t, s); break;
+        case ClipState::Empty:
+            requestRecord (t, s);
+            if (! overdubMode && (tracks[(size_t) t].mute.load (std::memory_order_relaxed) || muteAt[(size_t) t] >= 0))
+                scheduleMute (t, false, c.state == ClipState::ArmedRecord && c.pending != Pending::None ? c.fireAt : pos);
+            break;
         case ClipState::ArmedRecord: c.state = ClipState::Empty; c.pending = Pending::None; c.needsBuffers = false; break;
         case ClipState::Recording:
             if (c.pending != Pending::EndRecord || c.pendingAuto)
@@ -1493,12 +1504,82 @@ void Engine::cycle (int t, int s) noexcept
         case ClipState::Playing:
             if (c.pending == Pending::Stop)
                 c.pending = Pending::None;
-            else
+            else if (overdubMode)
                 startOverdub (c);
+            else
+                pressMute (t);
             break;
-        case ClipState::Overdubbing: endOverdub (c); break;
-        case ClipState::Stopped:     requestPlay (t, s); break;
+        case ClipState::Overdubbing: endOverdub (c); break;   // (an overdub started from the clip menu)
+        case ClipState::Stopped:
+            requestPlay (t, s);
+            if (! overdubMode && (tracks[(size_t) t].mute.load (std::memory_order_relaxed) || muteAt[(size_t) t] >= 0))
+                scheduleMute (t, false, c.pending == Pending::Play ? c.fireAt : pos);
+            break;
     }
+}
+
+void Engine::scheduleMute (int t, bool muted, int64_t at) noexcept
+{
+    const auto index = (size_t) t;
+    if (! running || stopping || at <= pos)
+    {
+        tracks[index].mute.store (muted, std::memory_order_relaxed);
+        muteAt[index] = -1;
+        return;
+    }
+    muteAt[index] = at;
+    muteTo[index] = muted;
+}
+
+void Engine::pressMute (int t) noexcept
+{
+    const auto index = (size_t) t;
+    if (muteAt[index] >= 0)
+    {
+        muteAt[index] = -1;   // pressed again before its beat / bar: the change is called off
+        return;
+    }
+    const bool muted = ! tracks[index].mute.load (std::memory_order_relaxed);
+    auto at = pos;
+    if (const auto timing = muteTiming(); timing != MuteTiming::Instant && running && ! stopping)
+    {
+        const auto g = grid();
+        const auto unit = timing == MuteTiming::NextBeat ? g.beatLength() : g.barLength();
+        at = g.ceilToGrid (pos, unit);
+    }
+    scheduleMute (t, muted, at);
+}
+
+void Engine::cancelPendingMutes() noexcept
+{
+    muteAt.fill (-1);
+}
+
+void Engine::startOverdubCommand (int t, int s) noexcept
+{
+    auto& c = slot (t, s);
+    if (c.state == ClipState::Playing)
+    {
+        if (c.pending == Pending::Stop)
+            c.pending = Pending::None;
+        startOverdub (c);
+    }
+    else if (c.state == ClipState::Overdubbing)
+    {
+        endOverdub (c);
+    }
+}
+
+bool Engine::restoreTentativeMute (int t) noexcept
+{
+    const auto saved = tentativeMute;
+    tentativeMute.track = -1;
+    if (saved.track != t || t < 0 || clock > saved.until)
+        return false;
+    tracks[(size_t) t].mute.store (saved.muted, std::memory_order_relaxed);
+    muteAt[(size_t) t] = saved.at;
+    muteTo[(size_t) t] = saved.to;
+    return true;
 }
 
 void Engine::requestRecord (int t, int s) noexcept
@@ -1883,6 +1964,7 @@ void Engine::stopTrack (int t) noexcept
 
 void Engine::stopAll() noexcept
 {
+    cancelPendingMutes();   // like every pending launch / stop: nothing lands after Stop all
     for (int t = 0; t < kMaxTracks; ++t)
     {
         for (int s = 0; s < kMaxScenes; ++s)
@@ -2009,8 +2091,9 @@ void Engine::undoOrClear (int t, int s) noexcept
     if (t < 0 || t >= numTracks || s < 0 || s >= numScenes)
         return;
 
-    // the press of this very hold may have started an overdub: take it back first
+    // the press of this very hold may have started an overdub or muted the loop: take it back first
     restoreTentativeDub (t, s);
+    restoreTentativeMute (t);
 
     auto& c = slot (t, s);
     switch (c.state)
@@ -2790,6 +2873,9 @@ void Engine::doAction (Action a) noexcept
             uiRequests.push (request);
             break;
         }
+        case Action::TogglePressMode:
+            setPressMode (pressMode() == PressMode::Mute ? PressMode::Overdub : PressMode::Mute);
+            break;
         case Action::Count: break;
     }
 }
@@ -2990,6 +3076,8 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             // released before the hold: an overdub this press started is kept
             if (slot != BoardSlot::None && tentative.track >= 0 && tentative.track == switchTrack[(size_t) slot])
                 tentative.slot = nullptr;
+            if (slot != BoardSlot::None && tentativeMute.track >= 0 && tentativeMute.track == switchTrack[(size_t) slot])
+                tentativeMute.track = -1;   // and a mute it made stays
             if (tap == Action::StompSwitch)
                 toggleStomp (fbvPerformance.mode(), slot);   // a stompbox whose hold steps the preset
             else if (tap != Action::Count)
@@ -3083,8 +3171,14 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             if (slot != BoardSlot::None)
                 switchTrack[(size_t) slot] = holdTrack;
             Slot before;
+            TentativeMute muteBefore;
             if (watch)
+            {
                 before = this->slot (holdTrack, selScene);
+                const auto index = (size_t) holdTrack;
+                muteBefore = { holdTrack, clock + (int64_t) std::llround (kHoldSeconds * sampleRate) + maxBlock,
+                               tracks[index].mute.load (std::memory_order_relaxed), muteAt[index], muteTo[index] };
+            }
             if (abIndex >= 0)
                 cycleTrack (abBase + abIndex);
             else if (hit.target.getAction() == Action::StompSwitch)
@@ -3092,7 +3186,14 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             else
                 doAction (hit.target.getAction());
             if (watch)
+            {
                 beginTentativeDub (holdTrack, selScene, before);
+                const auto index = (size_t) holdTrack;
+                // the press muted / unmuted (or scheduled it): a hold puts the mute back
+                if (tracks[index].mute.load (std::memory_order_relaxed) != muteBefore.muted
+                     || muteAt[index] != muteBefore.at || muteTo[index] != muteBefore.to)
+                    tentativeMute = muteBefore;
+            }
         }
     }
 }
@@ -3101,6 +3202,8 @@ void Engine::fireFbvHolds() noexcept
 {
     if (tentative.slot != nullptr && clock > tentative.until)
         tentative.slot = nullptr;   // the hold can no longer come: the overdub stays
+    if (tentativeMute.track >= 0 && clock > tentativeMute.until)
+        tentativeMute.track = -1;
 
     fbvPerformance.fireDue (clock, midiMapping, [this] (Action action, int scene, int pressTrack)
     {
@@ -3140,6 +3243,7 @@ void Engine::handleCommand (const Command& c) noexcept
                 doAction ((Action) c.i64);
             break;
         case Command::Type::Cycle:       if (validSlot) cycle (c.track, c.scene); break;
+        case Command::Type::Overdub:     if (validSlot) startOverdubCommand (c.track, c.scene); break;
         case Command::Type::Launch:      if (validSlot) requestPlay (c.track, c.scene); break;
         case Command::Type::StopTrack:   if (validSlot) stopTrack (c.track); break;
         case Command::Type::StopAll:     stopAll(); break;
@@ -3450,7 +3554,8 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
         auto& mix = trackMix[index];
         mix.bus = params.outputBus.load (std::memory_order_acquire);
         mix.channel = params.outputChannel.load (relaxed);
-        mix.audible = ! params.mute.load (relaxed) && (! anySolo || params.solo.load (relaxed));
+        // mute is a separate 10 ms fade (renderTrack): the loop runs on silently, in phase
+        mix.audible = ! anySolo || params.solo.load (relaxed);
         const auto wasPlaying = mix.playing;
         mix.playing = false;
         if (running && ! stopping)
@@ -3845,9 +3950,20 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         liveR = live[1];
     }
 
+    // the track's mute: a press's change waiting for its beat / bar lands on its sample
+    auto& muteRamp = muteGain[index];
+    const auto pendingMute = running && muteAt[index] >= 0 ? std::max<int64_t> (0, muteAt[index] - pos) : (int64_t) n;
+    auto muteTarget = tp.mute.load (std::memory_order_relaxed) ? 0.0f : 1.0f;
+    if (pendingMute < n)
+    {
+        tp.mute.store (muteTo[index], std::memory_order_relaxed);
+        muteAt[index] = -1;
+    }
     for (int i = 0; i < n; ++i)
     {
-        const auto loopLevel = mix.gain.next (mix.level, smoothCoeff);
+        if (i == pendingMute)
+            muteTarget = tp.mute.load (std::memory_order_relaxed) ? 0.0f : 1.0f;
+        const auto loopLevel = mix.gain.next (mix.level, smoothCoeff) * muteRamp.next (muteTarget, muteStep);
         const auto gl = smL.next (targetL, smoothCoeff);
         const auto gr = smR.next (targetR, smoothCoeff);
         const auto ml = monitorSilent ? 0.0f : monL.next (monTargetL, monitorStep) * level[i];
@@ -4535,6 +4651,8 @@ void Engine::publish() noexcept
     ts.denominator.store (denominator, rl);
     ts.origin.store (origin, rl);
     ts.masterLength.store (masterLength, rl);
+    for (size_t t = 0; t < muteAt.size(); ++t)
+        ts.mutePending[t].store (muteAt[t] < 0 ? 0 : muteTo[t] ? 1 : 2, rl);
     ts.selectedTrack.store (selTrack, rl);
     ts.selectedScene.store (selScene, rl);
     ts.numTracks.store (numTracks, rl);

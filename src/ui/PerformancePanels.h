@@ -17,7 +17,7 @@ public:
     BoardStrip (Engine&, const BoardController&);
     void paint (juce::Graphics&) override;
     void resized() override;
-    void refresh() { repaint(); }
+    void refresh();
 
     std::function<void()> onBoard, onTuner, onKeys;
 
@@ -26,6 +26,9 @@ private:
     const BoardController& controller;
     FbvBoardDiagram diagram;
     juce::TextButton board { "Board" }, tuner { "Tuner" }, keys { "Keys" };
+    // what a track press does to a playing loop (Engine::pressMode, hold BANK DOWN)
+    juce::Label pressLabel { {}, "Press:" };
+    juce::TextButton pressMute { "MUTE" }, pressOverdub { "OVERDUB" };
     juce::Rectangle<int> headline;
 };
 
