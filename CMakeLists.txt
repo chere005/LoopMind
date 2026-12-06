@@ -235,16 +235,16 @@ endif()
 # (plugins/<name>/CMakeLists.txt; also buildable alone with `cmake -S plugins/<name>`).
 # Here they are only built beside the app.
 #   Stack:      stack-v<x.y.z>
-#   Pedalboard: pedalboard-v<x.y.z>   (add it here like Stack: an option, then add_subdirectory)
+#   Pedalboard: pedalboard-v<x.y.z>
 # ---------------------------------------------------------------------------
 option(LOOPMIND_BUILD_STACK "Build the LoopMind Stack AU / VST3 plugin (plugins/stack)" ON)
 if(LOOPMIND_BUILD_STACK)
     add_subdirectory(plugins/stack)
 endif()
-# option(LOOPMIND_BUILD_PEDALBOARD "Build the LoopMind Pedalboard plugin (plugins/pedalboard)" ON)
-# if(LOOPMIND_BUILD_PEDALBOARD)
-#     add_subdirectory(plugins/pedalboard)
-# endif()
+option(LOOPMIND_BUILD_PEDALBOARD "Build the LoopMind Pedalboard AU / VST3 plugin (plugins/pedalboard)" ON)
+if(LOOPMIND_BUILD_PEDALBOARD)
+    add_subdirectory(plugins/pedalboard)
+endif()
 
 # ---------------------------------------------------------------------------
 # Offline engine tests
@@ -261,7 +261,12 @@ if(LOOPMIND_BUILD_TESTS)
         ${LOOPMIND_STEM_SOURCES}
         src/audio/AudioSetup.cpp
         plugins/stack/src/StackGroup.cpp
+        plugins/pedalboard/src/PedalboardChain.cpp
+        plugins/pedalboard/src/PedalboardState.cpp
+        plugins/pedalboard/src/PedalboardCore.cpp
+        plugins/pedalboard/src/PedalboardLive.cpp
         tests/StackTests.cpp
+        tests/PedalboardPluginTests.cpp
         tests/AudioSetupTests.cpp
         tests/PluginTests.cpp
         tests/UpdateTests.cpp
@@ -291,7 +296,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/SongTrackModelTests.cpp
         tests/SongCaptureTests.cpp
         tests/StemTests.cpp)
-    target_include_directories(LoopMindTests PRIVATE src tests plugins/stack/src)
+    target_include_directories(LoopMindTests PRIVATE src tests plugins/stack/src plugins/pedalboard/src)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
         LOOPMIND_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(LoopMindTests
@@ -387,7 +392,11 @@ if(LOOPMIND_BUILD_TESTS)
         LooperRecordFromSettings
         LooperPresets
         PedalboardLayout
-        StackPlugin)
+        StackPlugin
+        PedalboardMapping
+        PedalboardPresets
+        PedalboardLive
+        PedalboardRealtime)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()
