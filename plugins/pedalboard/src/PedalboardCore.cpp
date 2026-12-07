@@ -317,6 +317,16 @@ void PedalboardCore::routeMidi (const juce::MidiBuffer& host, PedalboardLive& li
         handleMidi (direct.data, direct.size);
 }
 
+void PedalboardCore::idle (PedalboardLive::Handle& handle, int64_t elapsedSamples) noexcept
+{
+    adoptPending();
+    runCommands();
+    clock += std::max<int64_t> (0, elapsedSamples);
+    RawMidi direct;
+    while (handle.inbox.pop (direct))
+        handleMidi (direct.data, direct.size);
+}
+
 void PedalboardCore::release (BoardSlot slot) noexcept
 {
     if (slot == BoardSlot::None || (int) slot >= kNumBoardSlots || ! down[(size_t) slot])

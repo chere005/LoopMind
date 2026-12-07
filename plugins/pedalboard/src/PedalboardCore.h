@@ -75,6 +75,11 @@ public:
         which are board controls; one that is makes `handle` the live instance) and then what the FBV's
         direct port left in the instance's inbox. */
     void routeMidi (const juce::MidiBuffer& host, PedalboardLive& live, PedalboardLive::Handle& handle) noexcept;
+    /** The control step without audio, for while the host sends no blocks (a stopped transport, or a host
+        such as Audacity that runs effects only on playback): adopts a new chain, runs the editor's commands,
+        handles what the FBV's direct port left in `handle`'s inbox and advances the hold clock by
+        `elapsedSamples`. The caller makes sure it never runs at the same time as process(). */
+    void idle (PedalboardLive::Handle& handle, int64_t elapsedSamples) noexcept;
     /** Is it from a control this board maps (so it may make the instance live)? */
     bool isMapped (const uint8_t* data, int size) const noexcept { return mapping.isMapped (data, size); }
 
