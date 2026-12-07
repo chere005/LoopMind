@@ -299,6 +299,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/SongTrackTests.cpp
         tests/SongTrackModelTests.cpp
         tests/SongCaptureTests.cpp
+        tests/AppModeFocusTests.cpp
         tests/StemTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests plugins/stack/src plugins/pedalboard/src)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
@@ -398,6 +399,7 @@ if(LOOPMIND_BUILD_TESTS)
         PluginInstrumentMidi
         InstrumentSlot
         PaneLayout
+        AppModeFocus
         FooterBoard
         LooperRecordFromSettings
         LooperPresets

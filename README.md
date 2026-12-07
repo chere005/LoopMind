@@ -117,7 +117,7 @@ Use the arrow below **4/4** for recording presets. The Tempo presets (**4/4 Stra
 
 #### Loop lengths, per scene
 
-In Free mode every scene keeps its own loop length L. The transport bar shows it ("Loop 4.25 s · 113 BPM", or "free — first loop sets length" for an empty scene), and so does each scene header.
+In Free mode every scene keeps its own loop length L. The top bar shows it when there is room ("Loop 4.25 s · 113 BPM", or "free — first loop sets length" for an empty scene), and so does each scene header.
 
 - The first loop in an empty scene is free length. It sets L and the scene's BPM (a bar count that lands between about 70 and 160 BPM). The click follows the scene that is playing.
 - Any later take in that scene starts immediately and is phase-locked: what you play at loop position p is stored at p (the part of the first pass before your press stays silent).
@@ -445,10 +445,12 @@ track: pressing a track switch moves the pedal to that track.
 
 The **Song** view has its own tracks, separate from the LOOPER tracks: up to 16, each with a name (double-click to rename), colour, input, **MON**, **M**, **S**, volume, pan, an **FX** button (that track's own 16-slot effects chain in the mixer's rack editor, every slot off to start) and, on the selected track, a red record dot. Click a header to select the track; **+ Track** at the end of the lanes adds one, and right-click a lane for **Rename track** and **Delete track** (its items go with it, in one undo step). Nothing is shared with the LOOPER tracks' effects.
 
-**LOOP | SONG switch** (top bar, **F12**, remembered between runs) decides what Play, Record, the space bar and the board's A-D act on. Choosing SONG in the view tabs only shows the view; the switch changes the mode (and shows the Song view if it was hidden).
+**Loop or Song mode** decides what Play, Record, the space bar and the board's A-D act on. The mode follows where you work: click anywhere in the Looper and it is Loop mode, click anywhere in the Song and it is Song mode. Dragging a loop, scene or scene stack from the Looper onto the Song, dropping audio files on the Song, or selecting a SONG track (or pressing its record dot) switch to Song mode too. **F12** switches by hand (the mode is remembered between runs; choosing SONG in the view tabs only shows the view, F12 also shows it if it was hidden). The mode never changes while something records: with a loop recording or armed, or a song take running or requested, a click in the other pane leaves the mode alone. The **Record** button says which mode is on (*Record Loop* / *Record Song*), and when the Looper and the Song are both on screen the active one has a coloured edge (green for Loop, red for Song).
 
-- **LOOP**: everything as before.
-- **SONG**: Play, Stop and space (or P) run the song. **Record** (the button, which reads *Record Song* / *Stop Recording*, and the **R** key) punches in on the selected SONG track at the playhead (the song starts if stopped) and punches out on the next press. The take is recorded dry through the track's input and lands as an item at the punch-in point, one undo step; while it runs the Song view draws it growing in red. **Loops that play in the LOOPER during the take are captured too**: each scene gets its own SONG track (named after the scene) holding a stack of that scene's loops, written at the sample each loop started and ended, with the loop's own volume, pan and mute; the same undo removes the audio and every stack. Pressing Esc stops the song. The Free / Tempo readouts, count-in and Mute Loop are hidden. The live input is heard through the selected SONG track's chain (its MON switch), and the volume pedal and tuner follow that track's input.
+The Song view's header holds only Snap (Bar / Beat / Off), **Stop at end** and zoom. Play, the position and the tempo are the top bar's, in both modes: in Song mode its counter shows the song position, and **Home** goes back to the start of the song.
+
+- **Loop mode**: everything as before.
+- **Song mode**: Play, Stop and space (or P) run the song. **Record** (the button, which reads *Record Song* / *Stop Recording*, and the **R** key) punches in on the selected SONG track at the playhead (the song starts if stopped) and punches out on the next press. The take is recorded dry through the track's input and lands as an item at the punch-in point, one undo step; while it runs the Song view draws it growing in red. **Loops that play in the LOOPER during the take are captured too**: each scene gets its own SONG track (named after the scene) holding a stack of that scene's loops, written at the sample each loop started and ended, with the loop's own volume, pan and mute; the same undo removes the audio and every stack. Pressing Esc stops the song. The Free / Tempo readouts, count-in and Mute Loop are hidden. The live input is heard through the selected SONG track's chain (its MON switch), and the volume pedal and tuner follow that track's input.
 - **FBV in SONG mode** (LOOPER board mode, TRACKS): A-D are SONG tracks 1-4 of the page (BANK pages by four). Press = select that track and punch in, press again = punch out, hold = undo that track's last take. An empty D adds a track and records on it. PEDALBOARD mode is unchanged.
 - **Mixer** in SONG mode shows the SONG track strips (name, input, volume, pan, mute, solo, meters, output / send, FX) instead of the LOOPER strips; buses and outputs are as before.
 
@@ -462,7 +464,9 @@ Open **Mixer** (X; X again closes it) to choose each track's input, trim, output
 
 **Stream out** (the last strip, or **Stream** in the mixer header) copies one output pair's mix to another pair for Zoom, Discord or a stream. It has its own level, mute and meter, and leaves out the click unless you tick **Include click**. With a Focusrite Scarlett, send it to the S/PDIF pair and, in Focusrite Control, route that playback to Loopback 1/2; the call app then records the Scarlett's Loopback inputs. Stream out saves with the project.
 
-**Transport bar: IN and OUT.** **IN** (the live input's meter over its monitoring level) and **OUT** (the master level, 0 dB in the middle, up to +12 dB, double-click for 0 dB) sit beside the click. OUT is the same level as the mixer's **Master** strip and as fader 9 of an Oxygen keyboard: moving any of them moves the others, and it is saved with the project (older projects keep their level; they could not go above 0 dB).
+**Top bar.** Three groups. Centre, on the bar's own middle: **Play**, **Record** (its label shows the mode, *Record Loop* or *Record Song*), the position counter, the tempo (type it or use + / -) and the meter. Left: the **LoopMind** menu, then **Free / Tempo** (and the count-in) in Loop mode, then **Start Click**, with the CPU and MIDI lines when there is room. Right: IN and OUT, then the view tabs. A narrow window moves the centre group off-centre, then hides IN and OUT, rather than let anything overlap.
+
+**Transport bar: IN and OUT.** **IN** (the live input's meter over its monitoring level) and **OUT** (the master level, 0 dB in the middle, up to +12 dB, double-click for 0 dB) sit at the right of the top bar, before the view tabs (a narrow window hides them). OUT is the same level as the mixer's **Master** strip and as fader 9 of an Oxygen keyboard: moving any of them moves the others, and it is saved with the project (older projects keep their level; they could not go above 0 dB).
 
 Click **FX** on a track to open its chain. **Live FX** in the mixer controls what you hear while playing. **Replay FX** on the track controls how its raw loops play. Each scene shares the track stack until you give that scene its own stack.
 
@@ -609,9 +613,10 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | ↑ ↓ | previous / next track |
 | ← → | previous / next scene |
 | Enter | launch selected scene |
+| Home | Song mode: back to the start of the song |
 | Tab | switch the board mode LOOPER / PEDALBOARD (a single Looper / Pedalboard view follows) |
 | B | show / hide the FBV board |
-| F12 | switch LOOP / SONG mode (Play, Record, space and the board's A-D act on the Looper or on the SONG tracks) |
+| F12 | switch Loop / Song mode by hand (Play, Record, space and the board's A-D act on the Looper or on the SONG tracks; clicking into a pane does the same) |
 | F6 / F8 / F7 / F10 / F11 | show / hide the Looper / Keys / Pedalboard / Song / Edit view (any combination) |
 | F5 | arrange the views: Looper | Song beside Pedalboard / Keys / Edit, all side by side, all stacked |
 | C | start or mute the click |

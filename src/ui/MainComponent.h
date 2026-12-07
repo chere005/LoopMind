@@ -14,6 +14,7 @@
 #include "PluginWindows.h"
 #include "../engine/Engine.h"
 #include "../midi/MidiInputRouter.h"
+#include "../model/AppModeFocus.h"
 #include "../model/AppSettings.h"
 #include "../model/FxPresets.h"
 #include "../model/Project.h"
@@ -87,9 +88,12 @@ private:
         on screen follows it (PaneLayout::boardModeChanged); other panes stay. */
     void setBoardMode (BoardMode);
     void showModeView();
-    /** LOOP | SONG (F12, the top bar's switch): what Play, Record, space and the board's A-D act on.
+    /** LOOP | SONG (F12, and followWork): what Play, Record, space and the board's A-D act on.
         Switching to SONG shows the SONG pane when it is hidden. */
     void setAppMode (bool songMode, bool announce = true);
+    /** The mode follows the work: a click in a pane, a drop on the Song, a SONG track selected
+        (AppModeFocus.h). Never while anything records; silent; the edge and the Record label show it. */
+    void followWork (WorkFocus);
     /** Song mode's Record (button, R, the board's A-D): punch in on SONG track `track` (-1: the selected one),
         or punch out when a take runs. Adds a track when there is none. */
     void songRecordToggle (int track = -1);

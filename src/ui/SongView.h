@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../engine/Engine.h"
+#include "../model/AppModeFocus.h"
 #include "../model/Project.h"
 #include "../model/SongLayout.h"
 #include "../model/SongModel.h"
@@ -18,7 +19,7 @@
 
 namespace lm
 {
-/** The SONG pane: a multitrack timeline. Header (play, position, snap, zoom), bar / beat
+/** The SONG pane: a multitrack timeline. Header (snap, stop at end, zoom; Play and the position are the top bar's), bar / beat
     ruler, one lane per track with the track's items. Loops and scenes are dragged in from the
     LOOPER (loopDragOver / loopDrop: {kind: "clip", track, scene} / {kind: "scene", scene}); every edit
     goes through SongModel, a mouse drag being one undo step. Message thread only. */
@@ -33,6 +34,9 @@ public:
 
     /** Double-click / "Edit..." on an item. */
     std::function<void (int itemId)> onEditItem;
+    /** The user works in the Song by a route that is not a click inside it: a SONG track was selected,
+        audio files or a loop were dropped on it. The mode follows (MainComponent). */
+    std::function<void (WorkFocus)> onWorking;
     /** A short status message (a toast, never a dialog). */
     std::function<void (const juce::String&)> onMessage;
 
@@ -42,8 +46,10 @@ public:
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
                           const juce::BigInteger& activeInputs);
 
-    /** Play / stop the song transport (Space in the SONG view; Play and Space in Song mode). */
+    /** Play / stop the song transport (Space in the SONG view; the top bar's Play and Space in Song mode). */
     void togglePlay();
+    /** Back to the start of the song, and of the view (Home). */
+    void rewind() { locate (0); scrollTo (0); }
     /** The song changed (any edit, undo, load): prune the selection and repaint. */
     void songChanged();
     /** Move the song's playhead (also shown at once while stopped). */
@@ -165,7 +171,6 @@ private:
     const SongLayout::Peaks& peaksFor (const std::shared_ptr<const SongTake>&);
     juce::String itemName (const SongItem&) const;
     juce::String trackName (int track) const;
-    juce::String positionText() const;
 
     // editing
     SongLayout::Snap snapMode() const noexcept { return snap; }
@@ -202,7 +207,7 @@ private:
     ProjectInfo& project;
     SongModel& song;
 
-    juce::TextButton play { "Play" }, start { "Start" }, snapBar { "Bar" }, snapBeat { "Beat" }, snapOff { "Off" },
+    juce::TextButton snapBar { "Bar" }, snapBeat { "Beat" }, snapOff { "Off" },
         zoomOut { "-" }, zoomIn { "+" }, stopAtEnd { "Stop at end" };
     juce::ScrollBar hbar { false }, vbar { true };
     juce::Component headerHost;   // clipped to the name column; the headers scroll inside it
@@ -211,7 +216,7 @@ private:
     int shownTracks = 0, headerTick = 0;
 
     // layout (set by resized)
-    juce::Rectangle<int> panel, laneArea, rulerArea, nameArea, readoutArea, snapLabelArea;
+    juce::Rectangle<int> panel, laneArea, rulerArea, nameArea, snapLabelArea;
     int timeLeft = 0, timeRight = 0, laneHeight = 64, scrollY = 0, headerHeight = 38;
     static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 108, kBar = 12, kSubRow = 34, kAddRow = 40;
 
@@ -252,7 +257,6 @@ private:
     int hoverId = 0;
     bool recordingShown = false;
     int64_t shownPosition = 0, pendingLocate = -1;
-    bool wasPlaying = false;
     int shownPlayX = -1000;
 };
 } // namespace lm

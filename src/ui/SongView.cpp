@@ -271,7 +271,7 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     setTitle ("Song");
     setWantsKeyboardFocus (true);
 
-    for (auto* b : { &play, &start, &snapBar, &snapBeat, &snapOff, &zoomOut, &zoomIn, &stopAtEnd })
+    for (auto* b : { &snapBar, &snapBeat, &snapOff, &zoomOut, &zoomIn, &stopAtEnd })
     {
         b->setWantsKeyboardFocus (false);   // the space bar and Delete stay with the timeline
         addAndMakeVisible (*b);
@@ -288,8 +288,6 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     styleToggle (stopAtEnd);
     stopAtEnd.setToggleState (true, juce::dontSendNotification);
 
-    play.setTooltip ("Play / stop the song (Space)");
-    start.setTooltip ("Back to the start (Home)");
     snapBar.setTooltip ("Snap moves and trims to bar lines");
     snapBeat.setTooltip ("Snap moves and trims to beats");
     snapOff.setTooltip ("No snapping");
@@ -297,8 +295,6 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     zoomIn.setTooltip ("Zoom in (Cmd + scroll, or pinch)");
     stopAtEnd.setTooltip ("On: the song stops at the end of its last item. Off: it keeps running past it.");
 
-    play.onClick = [this] { togglePlay(); };
-    start.onClick = [this] { locate (0); scrollTo (0); };
     snapBar.onClick = [this] { snap = SongLayout::Snap::Bar; };
     snapBeat.onClick = [this] { snap = SongLayout::Snap::Beat; };
     snapOff.onClick = [this] { snap = SongLayout::Snap::Off; };
@@ -315,7 +311,7 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
         h->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
         h->onEditFx = [this, t] { song.selectTrack (t); if (onEditSongTrackFx) onEditSongTrackFx (t); };
         h->onRename = [this, t] (const juce::String& newName) { song.renameTrack (t, newName); };
-        h->onSelect = [this, t] { song.selectTrack (t); repaintHeaders(); };
+        h->onSelect = [this, t] { song.selectTrack (t); repaintHeaders(); if (onWorking) onWorking (WorkFocus::SongTrackSelect); };
         h->onDelete = [this, t] { deleteTrack (t); };
         h->isSelected = [this, t] { return song.selectedTrack() == t; };
         headerHost.addChildComponent (*h);
@@ -703,34 +699,22 @@ void SongView::followPlayhead (int64_t pos)
 //==============================================================================
 void SongView::layoutHeader (juce::Rectangle<int> inner)
 {
-    const bool wide = inner.getWidth() >= 700;
+    // one row: snap and stop-at-end on the left, zoom on the right (Play, Start and the position
+    // live in the top bar)
     const int rowH = 28;
-    headerHeight = (wide ? 1 : 2) * (rowH + 6) + 4;
+    headerHeight = rowH + 6 + 4;
 
-    auto row1 = inner.removeFromTop (rowH);
-    play.setBounds (row1.removeFromLeft (64));
-    row1.removeFromLeft (4);
-    start.setBounds (row1.removeFromLeft (58));
-    row1.removeFromLeft (10);
-    readoutArea = row1.removeFromLeft (190);
-    zoomIn.setBounds (row1.removeFromRight (30));
-    row1.removeFromRight (4);
-    zoomOut.setBounds (row1.removeFromRight (30));
+    auto row = inner.removeFromTop (rowH);
+    zoomIn.setBounds (row.removeFromRight (30));
+    row.removeFromRight (4);
+    zoomOut.setBounds (row.removeFromRight (30));
 
-    juce::Rectangle<int> row2 = row1;
-    if (! wide)
-    {
-        inner.removeFromTop (6);
-        row2 = inner.removeFromTop (rowH);
-    }
-    else
-        row2.removeFromLeft (10);
-    snapLabelArea = row2.removeFromLeft (40);
-    snapBar.setBounds (row2.removeFromLeft (44));
-    snapBeat.setBounds (row2.removeFromLeft (48));
-    snapOff.setBounds (row2.removeFromLeft (44));
-    row2.removeFromLeft (14);
-    stopAtEnd.setBounds (row2.removeFromLeft (104));
+    snapLabelArea = row.removeFromLeft (40);
+    snapBar.setBounds (row.removeFromLeft (44));
+    snapBeat.setBounds (row.removeFromLeft (48));
+    snapOff.setBounds (row.removeFromLeft (44));
+    row.removeFromLeft (14);
+    stopAtEnd.setBounds (row.removeFromLeft (104));
 }
 
 void SongView::resized()
@@ -786,12 +770,6 @@ juce::String SongView::itemName (const SongItem& i) const
     return SongNames::item (project, i);
 }
 
-juce::String SongView::positionText() const
-{
-    const auto [bar, beat] = SongLayout::barBeat (shownPosition, song.barSamples(), song.beatSamples());
-    return juce::String (bar).paddedLeft ('0', 3) + "." + juce::String (beat) + "    " + clock (shownPosition, engine.getSampleRate());
-}
-
 const SongLayout::Peaks& SongView::peaksFor (const std::shared_ptr<const SongTake>& take)
 {
     auto& entry = peakCache[take.get()];
@@ -812,9 +790,6 @@ void SongView::paint (juce::Graphics& g)
     g.setColour (Palette::line);
     g.drawRoundedRectangle (r.reduced (0.5f), 10.0f, 1.0f);
 
-    g.setColour (Palette::text);
-    g.setFont (monoFont (Type::body));
-    g.drawText (positionText(), readoutArea, juce::Justification::centredLeft, false);
     g.setColour (Palette::textDim);
     g.setFont (uiFont (Type::caption, true));
     g.drawText ("Snap", snapLabelArea, juce::Justification::centredLeft, false);
@@ -1357,17 +1332,11 @@ void SongView::timerCallback()
         else
             pos = pendingLocate;   // the audio thread has not taken the locate yet
     }
-    if (playing != wasPlaying)
-    {
-        wasPlaying = playing;
-        play.setButtonText (playing ? "Stop" : "Play");
-    }
     if (pos == shownPosition)
         return;
     shownPosition = pos;
     if (playing && ! drag.scrub)
         followPlayhead (pos);
-    repaint (readoutArea);
     const auto x = (int) std::lround (xOf (pos));
     repaint (juce::Rectangle<int> (std::min (x, shownPlayX) - 8, rulerArea.getY(), std::abs (x - shownPlayX) + 18, laneArea.getBottom() - rulerArea.getY()));
 }
@@ -2048,7 +2017,7 @@ bool SongView::keyPressed (const juce::KeyPress& key)
         return false;
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { deleteSelection(); return true; }
     if (code == juce::KeyPress::spaceKey) { togglePlay(); return true; }
-    if (code == juce::KeyPress::homeKey) { locate (0); scrollTo (0); return true; }
+    if (code == juce::KeyPress::homeKey) { rewind(); return true; }
     if (code == 'S' && ! mods.isShiftDown()) { splitAtPlayhead(); return true; }
     return false;
 }
@@ -2147,6 +2116,7 @@ bool SongView::loopDrop (const juce::var& what, juce::Point<int> screenPos)
     ghosts.clear();
     if (ok)
     {
+        if (onWorking) onWorking (WorkFocus::DropOnSong);
         std::vector<int> ids;
         bool missed = false;
         if (kind == "clip")
@@ -2359,6 +2329,7 @@ void SongView::filesDropped (const juce::StringArray& dropped, int x, int y)
             files.add (f);
     if (files.isEmpty())
         return;
+    if (onWorking) onWorking (WorkFocus::FilesOnSong);
     const auto lane = laneArea.contains (x, y) ? laneAtY (y, false) : -1;
     const auto mouse = x < timeLeft ? viewStart : sampleAt ((double) x);
     const auto at = SongLayout::placeDrop (lane, song.selectedTrack(), numTracks(), mouse, song.barSamples(), song.beatSamples(), snap);

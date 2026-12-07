@@ -119,6 +119,7 @@ PaneArea::PaneArea()
     {
         holder = std::make_unique<Holder>();
         addChildComponent (*holder);
+        holder->addMouseListener (this, true);   // every child counts
     }
     for (int i = 0; i < kMaxDividers; ++i)
     {
@@ -156,6 +157,38 @@ void PaneArea::setLayout (const PaneLayout& l)
 void PaneArea::paint (juce::Graphics& g)
 {
     g.fillAll (Palette::background);
+}
+
+void PaneArea::setActiveEdge (Pane pane, juce::Colour colour)
+{
+    if (pane == activeEdge && colour == edgeColour)
+        return;
+    activeEdge = pane;
+    edgeColour = colour;
+    repaint();
+}
+
+void PaneArea::paintOverChildren (juce::Graphics& g)
+{
+    if (activeEdge >= Pane::Count || ! layout.isVisible (Pane::Looper) || ! layout.isVisible (Pane::Song))
+        return;
+    const auto bounds = holders[(size_t) activeEdge]->getBounds().toFloat();
+    if (bounds.isEmpty())
+        return;
+    g.setColour (edgeColour);
+    g.drawRoundedRectangle (bounds.reduced (1.0f), 8.0f, 2.0f);
+}
+
+void PaneArea::mouseDown (const juce::MouseEvent& e)
+{
+    if (! onPaneMouseDown)
+        return;
+    for (int p = 0; p < kPaneCount; ++p)
+        if (holders[(size_t) p].get() == e.originalComponent || holders[(size_t) p]->isParentOf (e.originalComponent))
+        {
+            onPaneMouseDown ((Pane) p);
+            return;
+        }
 }
 
 juce::Point<int> PaneArea::groupMinimum (const std::vector<Pane>& panes, bool horizontal) const

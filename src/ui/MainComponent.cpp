@@ -135,7 +135,12 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     songView.onEditSongTrackFx = [this] (int songTrack) { showMixerSongTrack (songTrack); };
     songView.onProjectEdited = [this] { mixerEdited = true; };
     song.onMessage = [this] (const juce::String& m) { showError (m); };
-    transportBar.onAppMode = [this] (bool songMode) { setAppMode (songMode); };
+    panes.onPaneMouseDown = [this] (Pane pane)
+    {
+        if (pane == Pane::Looper) followWork (WorkFocus::LooperPane);
+        else if (pane == Pane::Song) followWork (WorkFocus::SongPane);
+    };
+    songView.onWorking = [this] (WorkFocus focus) { followWork (focus); };
     transportBar.onSongPlay = [this] { songView.togglePlay(); };
     transportBar.onSongRecord = [this] { songRecordToggle(); };
     grid.onLoopDragBegin = [this] (const juce::Image& i) { loopDragBegin (i); };
@@ -254,6 +259,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     addChildComponent (toast);
     shownMode = engine.fbv().mode();   // the board mode saved last time; the panes as saved
     setPanes (settings.panes);
+    panes.setActiveEdge (Pane::Looper, Palette::playing);
     if (settings.songMode)
         setAppMode (true, false);
 
@@ -714,6 +720,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (code == juce::KeyPress::F5Key) { cycleArrangement(); return true; }
     if (engine.appMode() == AppMode::Song)
     {
+        if (code == juce::KeyPress::homeKey)                { songView.rewind(); return true; }
         // Song mode: the song transport; R punches in / out on the selected SONG track
         if (code == juce::KeyPress::spaceKey || ch == 'P') { songView.togglePlay(); return true; }
         if (code == juce::KeyPress::escapeKey)              { engine.song().stop(); return true; }
@@ -1110,8 +1117,31 @@ void MainComponent::setAppMode (bool songMode, bool announce)
     if (announce)
         showError (songMode ? "SONG mode: Play, Record and the board's A-D act on the SONG tracks"
                             : "LOOP mode: Play, Record and the board's A-D act on the Looper");
+    panes.setActiveEdge (songMode ? Pane::Song : Pane::Looper, songMode ? Palette::recording : Palette::playing);
     songView.repaint();
     boardStrip.refresh();
+}
+
+void MainComponent::followWork (WorkFocus focus)
+{
+    AppModeState state;
+    state.songMode = engine.appMode() == AppMode::Song;
+    const auto take = engine.songRecordStatus();
+    state.songTakeRunning = take.active;
+    state.songTakeRequested = take.requested;
+    const auto& ts = engine.transport();
+    state.loopRecording = ts.countingIn.load();
+    for (int t = 0; t < kMaxTracks; ++t)
+        for (int s = 0; s < kMaxScenes; ++s)
+        {
+            const auto& slot = engine.slotStatus (t, s);
+            const auto clip = slot.getState();
+            state.loopArmed = state.loopArmed || clip == ClipState::ArmedRecord;
+            state.loopRecording = state.loopRecording || clip == ClipState::Recording || clip == ClipState::Overdubbing
+                                  || slot.capturing.load();
+        }
+    if (const bool song = songModeAfter (state, focus); song != state.songMode)
+        setAppMode (song, false);   // never with a take running: songModeAfter refuses, so nothing is stopped
 }
 
 void MainComponent::songRecordToggle (int track)
@@ -1413,11 +1443,11 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         resized();
         return createComponentSnapshot (getLocalBounds());
     }
-    if (which == "song-mode" || which == "loop-mode")
+    if (which == "song-mode" || which == "loop-mode" || which == "song-mode-both")
     {
         // song-mode: the SONG pane with three SONG tracks (a recorded-looking take, a printed
-        // loop, an empty selected one), switch on SONG. loop-mode: LOOPER + SONG, switch on LOOP.
-        const bool songMode = which == "song-mode";
+        // loop, an empty selected one), Song mode. loop-mode: LOOPER + SONG, Loop mode. song-mode-both: LOOPER + SONG, Song mode (the pane edge).
+        const bool songMode = which != "loop-mode";
         ProjectIO::installTrackChains (engine, project);
         boardController.projectChanged();
         boardController.loadStartupSound (true);
@@ -1453,7 +1483,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         PaneLayout layout;
         layout.visible.fill (false);
         layout.visible[(size_t) Pane::Song] = true;
-        if (! songMode)
+        if (which != "song-mode")
             layout.visible[(size_t) Pane::Looper] = true;
         setPanes (layout);
         setAppMode (songMode, false);

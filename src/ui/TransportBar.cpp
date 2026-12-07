@@ -79,21 +79,6 @@ TransportBar::TransportBar (Engine& e) : engine (e)
         engine.postAction (Action::Cycle);
     };
 
-    // LOOP | SONG: what Play, Record, space and the board's A-D act on (F12)
-    loopModeButton.setButtonText ("Loop");
-    songModeButton.setButtonText ("Song");
-    loopModeButton.setTooltip ("MODE Loop: Play and Record run the Looper (F12 switches)");
-    songModeButton.setTooltip ("MODE Song: Play and Record run the Song and record on the selected SONG track; the live input is heard through that track (F12 switches)");
-    loopModeButton.setConnectedEdges (juce::Button::ConnectedOnRight);
-    songModeButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
-    for (auto* b : { &loopModeButton, &songModeButton })
-    {
-        b->setClickingTogglesState (false);
-        b->setColour (juce::TextButton::buttonOnColourId, Palette::playing.darker (0.45f));
-    }
-    loopModeButton.setToggleState (true, juce::dontSendNotification);
-    loopModeButton.onClick = [this] { if (onAppMode) onAppMode (false); };
-    songModeButton.onClick = [this] { if (onAppMode) onAppMode (true); };
     record.setColour (juce::TextButton::buttonColourId, Palette::recording.darker (0.73f));
     record.setTooltip (juce::String::fromUTF8 ("Record, close, then mute / unmute the loop in the selected cell (Space or A–D on the FBV). "
                                                "Press mode OVERDUB: overdub instead of mute; the clip's right-click menu always overdubs"));
@@ -205,7 +190,6 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     for (juce::Component* child : std::initializer_list<juce::Component*> {
              &brand, &play, &record, &tempo, &timeSig, &countIn, &metronome, &modeButton, &sceneLoop, &position,
              &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel, &masterVolume, &masterVolumeLabel,
-             &loopModeButton, &songModeButton,
              &looperView, &songView, &keysView, &pedalboardView, &editView, &layoutButton })
     {
         addAndMakeVisible (child);
@@ -389,7 +373,7 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
         const bool recording = status.active || status.requested;
         record.setButtonText (recording ? "Stop Recording" : "Record Song");
         record.setColour (juce::TextButton::buttonColourId, recording ? Palette::recording.darker (0.2f) : Palette::recording.darker (0.73f));
-        record.setTooltip ("Punch in on the selected SONG track at the playhead (the song starts if stopped), press again to punch out (R)");
+        record.setTooltip ("Punch in on the selected SONG track at the playhead (the song starts if stopped), press again to punch out (R). The mode follows where you work; F12 toggles Loop / Song");
     }
     else
     {
@@ -398,11 +382,6 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
         record.setTooltip (juce::String::fromUTF8 ("Record, close, then mute / unmute the loop in the selected cell (Space or A–D on the FBV). "
                                                    "Press mode OVERDUB: overdub instead of mute; the clip's right-click menu always overdubs"));
     }
-    loopModeButton.setToggleState (! songMode, juce::dontSendNotification);
-    songModeButton.setToggleState (songMode, juce::dontSendNotification);
-    // the active half is filled with what Record does: green-blue in Loop, record red in Song
-    for (auto* b : { &loopModeButton, &songModeButton })
-        b->setColour (juce::TextButton::buttonOnColourId, songMode ? Palette::recording.darker (0.25f) : Palette::playing.darker (0.45f));
     if (songMode != songShown)
     {
         songShown = songMode;
@@ -521,10 +500,6 @@ void TransportBar::paint (juce::Graphics& g)
     g.setColour (Palette::line);
     g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
 
-    g.setColour (Palette::textQuiet);
-    g.setFont (uiFont (Type::caption, true));
-    g.drawText ("MODE", modeCaption, juce::Justification::centred);
-
     const auto meter = meterBounds.toFloat();
     const auto db = 20.0f * std::log10 (juce::jmax (1.0e-4f, meterLevel));
     const auto fraction = juce::jlimit (0.0f, 1.0f, 1.0f + db / 60.0f);
@@ -592,14 +567,35 @@ void TransportBar::paintOverChildren (juce::Graphics& g)
 
 void TransportBar::resized()
 {
-    // one row: the menu and transport on the left, the views on the right, status between
+    // three groups in one row. Left: the menu, Free / count-in (Loop mode) and the click. Centre,
+    // on the bar's own middle: Play, Record, the position, the tempo and the meter. Right: IN / OUT
+    // and the views. The status lines (CPU, the scene's loop) take the room between the groups.
+    // A narrow window shifts the centre group off-centre, then drops IN / OUT, never overlaps.
     auto row = getLocalBounds().reduced (12, 9);
+    const bool tight = getWidth() < 1200;
+    const int gap = 12, viewsMin = 310;
 
-    // LOOPER | SONG | KEYS | PEDALBOARD | EDIT (+ the Layout chevron): they keep their room on a
-    // narrow window (the status and the scene's loop line give way first); when the full labels
-    // do not fit they shorten (the tooltips keep the full names)
+    const int brandW = tight ? 60 : 84, freeW = tight ? 74 : 80, countW = tight ? 68 : 86, clickW = tight ? 68 : 98;
+    const int playW = 40, recordW = tight ? 84 : 106, positionW = tight ? 66 : 82, tempoW = tight ? 82 : 86, meterW = tight ? 50 : 46;
+    const int centreW = playW + 2 + recordW + positionW + tempoW + meterW;
+    const int liveW = tight ? 94 : 88, outW = tight ? 100 : 94, ioW = liveW + 4 + outW;
+    // the left group is measured as in Loop mode, so the centre does not move when the mode does
+    const bool tempoMode = engine.transport().mode.load() != (int) LoopMode::Free;
+    const int leftW = brandW + 8 + freeW + 4 + (tempoMode ? countW : 0) + clickW;
+
+    const int left = row.getX(), right = row.getRight();
+    const int leftLimit = left + leftW + gap;
+    const auto largestX = [&] (bool io) { return right - gap - (viewsMin + 10 + (io ? ioW + 8 : 0)) - centreW; };
+    const bool showIo = largestX (true) >= leftLimit;
+    const int x = juce::jmax (leftLimit, juce::jmin ((getWidth() - centreW) / 2, largestX (showIo)));
+
+    // right: IN / OUT, then LOOPER | SONG | KEYS | PEDALBOARD | EDIT (+ the Layout chevron); the
+    // full labels shorten when they do not fit (the tooltips keep the full names)
+    const int centreEnd = x + centreW;
+    const int viewsW = juce::jlimit (viewsMin, juce::jmax (viewsMin, juce::jmin (540, row.getWidth() - 966)),
+                                     right - (centreEnd + gap) - (showIo ? ioW + 8 : 0) - 10);
+    auto views = row.withLeft (right - viewsW);
     {
-        auto views = row.removeFromRight (juce::jlimit (310, 540, row.getWidth() - 966));
         layoutButton.setBounds (views.removeFromRight (34));
         const std::array<juce::TextButton*, 5> buttons { &looperView, &songView, &keysView, &pedalboardView, &editView };
         const char* full[] { "LOOPER", "SONG", "KEYS", "PEDALBOARD", "EDIT" };
@@ -623,66 +619,80 @@ void TransportBar::resized()
             buttons[(size_t) i]->setBounds (views.removeFromLeft (edge - given));
             given = edge;
         }
-        row.removeFromRight (10);
     }
+    const int viewsLeft = right - viewsW;
 
-    // a narrow window: the brand and Record give some room to the click and the count-in
-    const bool tight = getWidth() < 1200;
-    brand.setBounds (row.removeFromLeft (tight ? 60 : 84));
-    row.removeFromLeft (8);
+    // IN: the live input, its meter over its monitoring level; OUT: the master level
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &inputMonitor, &inputMonitorLabel, &masterVolume, &masterVolumeLabel })
+        c->setVisible (showIo);
+    if (showIo)
     {
-        auto modeSwitch = row.removeFromLeft (tight ? 114 : 100);
-        modeCaption = modeSwitch.removeFromTop (11);
-        modeSwitch = modeSwitch.withTrimmedTop (1).withSizeKeepingCentre (modeSwitch.getWidth(), juce::jmin (modeSwitch.getHeight(), 26));
-        loopModeButton.setBounds (modeSwitch.removeFromLeft (modeSwitch.getWidth() / 2));
-        songModeButton.setBounds (modeSwitch);
-        row.removeFromLeft (tight ? 4 : 10);
-    }
-    play.setBounds (row.removeFromLeft (40));
-    row.removeFromLeft (2);
-    record.setBounds (row.removeFromLeft (tight ? 84 : 106).reduced (2, 0));
-    position.setBounds (row.removeFromLeft (tight ? 66 : 82).withTrimmedBottom (9));
-    tempo.setBounds (row.removeFromLeft (tight ? 82 : 86).reduced (2, 3));
-    timeSig.setBounds (row.removeFromLeft (tight ? 50 : 46).reduced (2, 0));
-    row.removeFromLeft (6);
-    if (! songShown)
-    {
-        modeButton.setBounds (row.removeFromLeft (tight ? 74 : 80).reduced (1, 0));
-        row.removeFromLeft (4);
-        if (countIn.isVisible())
-            countIn.setBounds (row.removeFromLeft (tight ? 68 : 86).reduced (1, 0));
-    }
-    metronome.setBounds (row.removeFromLeft (tight ? 68 : 98).reduced (2, 0));
-    row.removeFromLeft (8);
-
-    // the live input: its meter over its monitoring level
-    {
-        auto live = row.removeFromLeft (tight ? 94 : 88);
+        auto io = row.withX (viewsLeft - 10 - ioW).withWidth (ioW);
+        auto live = io.removeFromLeft (liveW);
         inputMonitorLabel.setBounds (live.removeFromLeft (24));
         auto meter = live.withSizeKeepingCentre (live.getWidth(), 30);
         meterBounds = meter.removeFromTop (6).reduced (3, 1);
         inputMonitor.setBounds (meter);
-    }
-    row.removeFromLeft (4);
-
-    // the master level beside it: OUT
-    {
-        // the same slider length as IN's (its label is wider)
-        auto out = row.removeFromLeft (tight ? 100 : 94);
-        masterVolumeLabel.setBounds (out.removeFromLeft (30));
-        auto slider = out.withSizeKeepingCentre (out.getWidth(), 30);
+        io.removeFromLeft (4);
+        masterVolumeLabel.setBounds (io.removeFromLeft (30));
+        auto slider = io.withSizeKeepingCentre (io.getWidth(), 30);
         slider.removeFromTop (6);
         masterVolume.setBounds (slider);
     }
-    row.removeFromLeft (6);
+    else
+    {
+        meterBounds = {};
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &inputMonitor, &inputMonitorLabel, &masterVolume, &masterVolumeLabel })
+            c->setBounds ({});
+    }
+    const int rightEdge = (showIo ? viewsLeft - 10 - ioW : viewsLeft) - gap;
 
-    // what the recording menu has set (the scene's loop), then CPU over MIDI and the device
-    // (messages pop up under the bar: MainComponent)
-    const auto lineWidth = row.getWidth() - 240;
-    sceneLoop.setVisible (! songShown && lineWidth >= 160);
+    // left group
+    {
+        auto l = row.withWidth (leftW);
+        brand.setBounds (l.removeFromLeft (brandW));
+        l.removeFromLeft (8);
+        if (! songShown)
+        {
+            modeButton.setBounds (l.removeFromLeft (freeW).reduced (1, 0));
+            l.removeFromLeft (4);
+            if (countIn.isVisible())
+                countIn.setBounds (l.removeFromLeft (countW).reduced (1, 0));
+        }
+        metronome.setBounds (l.removeFromLeft (clickW).reduced (2, 0));
+    }
+
+    // centre group
+    {
+        auto c = row.withX (x).withWidth (centreW);
+        play.setBounds (c.removeFromLeft (playW));
+        c.removeFromLeft (2);
+        record.setBounds (c.removeFromLeft (recordW).reduced (2, 0));
+        position.setBounds (c.removeFromLeft (positionW).withTrimmedBottom (9));
+        tempo.setBounds (c.removeFromLeft (tempoW).reduced (2, 3));
+        timeSig.setBounds (c.removeFromLeft (meterW).reduced (2, 0));
+    }
+
+    // the status lines in the room between the groups: CPU over MIDI and the device (messages pop
+    // up under the bar: MainComponent), preferably beside the menu; the scene's loop right of the centre
+    constexpr int statusMin = 140, statusMax = 340, sceneMin = 160, sceneMax = 300;
+    auto leftRoom = row.withX (left + leftW).withRight (x - gap);
+    auto rightRoom = row.withX (centreEnd + gap).withRight (rightEdge);
+    leftRoom.setWidth (juce::jmax (0, leftRoom.getWidth()));
+    rightRoom.setWidth (juce::jmax (0, rightRoom.getWidth()));
+    const bool statusLeft = leftRoom.getWidth() >= statusMin;
+    if (statusLeft)
+        statusArea = leftRoom.removeFromLeft (juce::jmin (statusMax, leftRoom.getWidth())).withTrimmedLeft (6);
+    else if (rightRoom.getWidth() >= statusMin)
+    {
+        statusArea = rightRoom.removeFromRight (juce::jmin (statusMax, rightRoom.getWidth()));
+        rightRoom.removeFromRight (8);
+    }
+    else
+        statusArea = {};
+    sceneLoop.setVisible (! songShown && rightRoom.getWidth() >= sceneMin);
     if (sceneLoop.isVisible())
-        sceneLoop.setBounds (row.removeFromLeft (juce::jmin (300, lineWidth)));
-    statusArea = row.withTrimmedLeft (juce::jmax (0, row.getWidth() - 440));
+        sceneLoop.setBounds (rightRoom.removeFromLeft (juce::jmin (sceneMax, rightRoom.getWidth())));
     layoutStatus();
 }
 

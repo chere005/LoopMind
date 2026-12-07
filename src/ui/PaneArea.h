@@ -35,13 +35,21 @@ public:
     void setLayout (const PaneLayout&);
     const PaneLayout& getLayout() const noexcept { return layout; }
 
+    /** Mouse-down anywhere inside a pane's content, children included (the click itself is untouched). */
+    std::function<void (Pane)> onPaneMouseDown;
+    /** The pane that gets a coloured edge (the main pane of the current app mode), or Pane::Count for none.
+        It is only drawn while both main panes (Looper and Song) are visible. */
+    void setActiveEdge (Pane pane, juce::Colour colour);
+
     /** A divider was dragged (the layout's splits changed): save it. */
     std::function<void()> onLayoutChanged;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
 
 private:
+    void mouseDown (const juce::MouseEvent&) override;   // from every pane's content (listener on the holders)
     class Holder;
     class Divider;
     static constexpr int kMaxDividers = kPaneCount - 1;
@@ -57,6 +65,8 @@ private:
     void layoutGroup (juce::Rectangle<int> area, const std::vector<Pane>&, bool horizontal, int& dividerIndex);
 
     PaneLayout layout;
+    Pane activeEdge = Pane::Count;
+    juce::Colour edgeColour;
     std::array<std::unique_ptr<Holder>, (size_t) kPaneCount> holders;
     std::array<std::unique_ptr<Divider>, (size_t) kMaxDividers> dividers;
     std::array<juce::Point<int>, (size_t) kPaneCount> splitMinimums {};

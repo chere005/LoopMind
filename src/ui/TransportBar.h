@@ -8,10 +8,13 @@
 
 namespace lm
 {
-/** The top bar, one row: the LoopMind menu (project files, Mixer, Audio settings, MIDI / FBV,
-    Plugins, Metronome, About), transport, tempo, the recording mode (its menu holds the first
-    loop length, quantize, count-in and the recording presets), the click, the live input, CPU
-    and status, and the LOOPER | KEYS | PEDALBOARD view toggles. */
+/** The top bar, one row in three groups. Left: the LoopMind menu (project files, Mixer, Audio
+    settings, MIDI / FBV, Plugins, Metronome, About), the recording mode (its menu holds the first
+    loop length, quantize, count-in and the recording presets) and the click. Centre, on the bar's
+    middle: Play, Record, the position, the tempo and the meter. Right: the live input and master
+    level, then the view toggles. CPU and the scene's loop sit in the room between. The app mode
+    (Loop / Song) has no switch here: it follows the work (AppModeFocus.h), F12 toggles it, and
+    the Record label shows it. */
 class TransportBar : public juce::Component
 {
 public:
@@ -34,8 +37,6 @@ public:
     std::function<void (Pane)> onPaneToggle;
     /** The Layout button: the arrangement menu. */
     std::function<void (juce::Component&)> onLayoutMenu;
-    /** The LOOP | SONG switch: `true` = Song mode. */
-    std::function<void (bool song)> onAppMode;
     /** Song mode: Play / Stop runs the song transport, Record punches in / out on the selected SONG track. */
     std::function<void()> onSongPlay, onSongRecord;
     /** The panes on screen (the toggles light up) and the board mode (marked under its view). */
@@ -60,7 +61,6 @@ private:
     /** Tempo mode only: the count-in before a recording (click: on / off, right-click: bars). */
     juce::TextButton countIn { "No count" };
     int lastCountIn = 1;   // the bars a click turns the count-in back on to
-    juce::TextButton loopModeButton { "LOOP" }, songModeButton { "SONG" };
     bool songShown = false;
     juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" }, keysView { "KEYS" }, songView { "SONG" }, editView { "EDIT" };
     MenuButton layoutButton { {}, MenuButton::Glyph::Chevron };
@@ -77,7 +77,7 @@ private:
     juce::String cpuFull, cpuShort;   // CPU text by room: with the peak, or just the average
     /** CPU over MIDI and the device: whole texts only, the least important hidden when they do not fit. */
     void layoutStatus();
-    juce::Rectangle<int> meterBounds, modeCaption;
+    juce::Rectangle<int> meterBounds;
     float meterLevel = 0.0f;
     float loadShown = 0.0f;
     uint32_t overloadsSeen = 0;
