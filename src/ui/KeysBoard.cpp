@@ -1022,7 +1022,11 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
         const auto index = deviceBox.getSelectedItemIndex();
         if (index >= 0 && index < (int) shownDevices.size())
             if (const auto p = engine.keyboardHub().profileOf (shownDevices[(size_t) index]); p >= 0)
+            {
                 diagram.setProfile (p);
+                if (onKeyboardPlayed)   // picked: remembered like a keyboard just played
+                    onKeyboardPlayed (deviceBox.getItemText (index));
+            }
         timerCallback();
     };
     layoutBox.setTooltip ("The controller model (chosen from the MIDI device name; pick another if it is wrong)");
@@ -1190,7 +1194,12 @@ void KeysOverlay::timerCallback()
             shownIndex = (int) i;
     if (shownIndex < 0 && ! devices.empty())
     {
+        // the keyboard picked or played last; else the first one LoopMind has a layout for
+        // (an Oxygen over an audio interface's MIDI port); else the first
         shownIndex = 0;
+        for (int i = (int) names.size(); --i >= 0;)
+            if (hub.getLayout (hub.profileOf (devices[(size_t) i])) != KeyboardLayouts::kGeneric)
+                shownIndex = i;
         const auto preferred = preferredKeyboard ? preferredKeyboard() : juce::String();
         for (int i = 0; i < names.size(); ++i)
             if (preferred.isNotEmpty() && names[i] == preferred)
