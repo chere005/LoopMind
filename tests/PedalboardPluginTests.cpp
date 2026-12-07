@@ -423,6 +423,30 @@ public:
             expectEquals (c.core.effectState (TrackSlot::Delay), 0);
         }
 
+        beginTest ("with no blocks (a stopped host), idle() answers the direct port and the editor");
+        {
+            PedalboardLive live;
+            Instance a (live);
+            const auto press = cc (FbvLoopMindProfile::ccFor (BoardSlot::Delay), 127);
+            const auto release = cc (FbvLoopMindProfile::ccFor (BoardSlot::Delay), 0);
+            live.deliverDirect (press.bytes, 3);
+            live.deliverDirect (release.bytes, 3);
+            a.core.idle (*a.handle, 0);
+            expectEquals (a.core.effectState (TrackSlot::Delay), 1);
+            a.core.pressSlot (BoardSlot::Delay);   // a click on the tile
+            a.core.idle (*a.handle, 0);
+            expectEquals (a.core.effectState (TrackSlot::Delay), 0);
+            // the hold clock moves with the elapsed time: HOLD BANK UP steps the preset
+            const auto up = cc (FbvLoopMindProfile::ccFor (BoardSlot::BankUp), 127);
+            const auto upOff = cc (FbvLoopMindProfile::ccFor (BoardSlot::BankUp), 0);
+            live.deliverDirect (up.bytes, 3);
+            a.core.idle (*a.handle, 0);
+            a.core.idle (*a.handle, 48000 * 2);
+            live.deliverDirect (upOff.bytes, 3);
+            a.core.idle (*a.handle, 0);
+            expectEquals (a.core.takePresetRequest().step, 1);
+        }
+
         beginTest ("host MIDI at a non-live instance plays it and makes it live");
         {
             PedalboardLive live;

@@ -73,6 +73,14 @@ void PedalboardProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::
     juce::ScopedNoDenormals noDenormals;
     const auto n = buffer.getNumSamples();
     const auto channels = std::min (getTotalNumOutputChannels(), buffer.getNumChannels());
+    lastBlockMs.store (juce::Time::getMillisecondCounterHiRes(), std::memory_order_relaxed);
+
+    // the board's control step is ours for this block, unless idleTick is in it right now (the instant a
+    // stopped host starts playing): then this one block plays dry rather than wait
+    int expected = kCoreFree;
+    if (! coreOwner.compare_exchange_strong (expected, kCoreAudio, std::memory_order_acquire))
+        return;
+    struct Release { std::atomic<int>& owner; ~Release() { owner.store (kCoreFree, std::memory_order_release); } } release { coreOwner };
 
     // host MIDI: the app's mapping decides what is a board control; one that is makes this the live instance
     core.routeMidi (midi, PedalboardLive::shared(), *liveHandle);
@@ -279,8 +287,29 @@ void PedalboardProcessor::resetMapping()
     rev.fetch_add (1);
 }
 
+void PedalboardProcessor::idleTick()
+{
+    // Without blocks nothing would answer the FBV's direct port or the editor's clicks until playback:
+    // while the host has sent none for a while, run the control step here instead.
+    constexpr double kIdleAfterMs = 150.0;
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (now - lastBlockMs.load (std::memory_order_relaxed) < kIdleAfterMs)
+    {
+        lastIdleMs = 0.0;
+        return;
+    }
+    int expected = kCoreFree;
+    if (! coreOwner.compare_exchange_strong (expected, kCoreIdle, std::memory_order_acquire))
+        return;
+    const auto elapsedMs = lastIdleMs > 0.0 ? now - lastIdleMs : 0.0;
+    core.idle (*liveHandle, (int64_t) std::llround (elapsedMs * sampleRate / 1000.0));
+    coreOwner.store (kCoreFree, std::memory_order_release);
+    lastIdleMs = now;
+}
+
 void PedalboardProcessor::timerCallback()
 {
+    idleTick();
     core.collectGarbage();
     updateLatency();
     const auto request = core.takePresetRequest();

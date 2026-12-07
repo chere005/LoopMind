@@ -92,6 +92,15 @@ private:
     double sampleRate = 48000.0;
     int blockSize = 512;
     int reportedLatency = 0;
+
+    /* Who runs the board's control step: 0 nobody, 1 the audio thread (a block), 2 the message thread
+       (idleTick, while the host sends no blocks: a stopped transport, or Audacity, which runs effects only
+       on playback). Taken with a compare-exchange: the audio thread never waits. */
+    enum : int { kCoreFree = 0, kCoreAudio = 1, kCoreIdle = 2 };
+    std::atomic<int> coreOwner { kCoreFree };
+    std::atomic<double> lastBlockMs { 0.0 };   // when the host last sent a block
+    double lastIdleMs = 0.0;                   // message thread: the previous idle tick (0 = none yet)
+    void idleTick();
     std::atomic<uint32_t> rev { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PedalboardProcessor)
