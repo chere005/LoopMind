@@ -113,6 +113,14 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
     {
         const auto id = input.getSelectedId();
         if (id <= 0 || ! input.isItemEnabled (id)) return;
+        if (id == kInstrumentInputId)
+        {
+            if (! song && engine.getTrackInstrument (track) == nullptr)
+                chooseInstrument (InstrumentUi::lastPreset ? InstrumentUi::lastPreset() : InstrumentPresets::defaultIndex());
+            else
+                refreshInputSelection();
+            return;
+        }
         if (! song && engine.getTrackInstrument (track) != nullptr)
         {
             refreshInputSelection();   // read-only while the instrument slot is in use
@@ -237,8 +245,21 @@ void TrackHeader::setChannelNames (const juce::StringArray& inputs, const juce::
 
 void TrackHeader::rebuildInputCombo()
 {
-    // audio inputs only: an instrument is chosen in the track's instrument slot (FX panel, Keys)
+    // the audio inputs, then (LOOPER) an instrument in place of an input; the instrument
+    // itself lives in the track's instrument slot (FX panel, Keys)
     populateInputSelector (input, inputNames, activeInputChannels);
+    if (! song)
+    {
+        // starting with an instrument instead of an input: pick it where the input is picked
+        input.addSeparator();
+        input.addItem ("Instrument (keys play this track)", kInstrumentInputId);
+    }
+}
+
+juce::String TrackHeader::lastPresetName()
+{
+    const auto last = InstrumentUi::lastPreset ? InstrumentUi::lastPreset() : InstrumentPresets::defaultIndex();
+    return InstrumentPresets::get (last).name;
 }
 
 void TrackHeader::chooseInstrument (int preset)
@@ -251,6 +272,18 @@ void TrackHeader::chooseInstrument (int preset)
     }
     refresh();
     if (onEdited) onEdited();
+    if (wasAudio && preset >= 0)
+    {
+        // the keys play the selected instrument track: select it, ready to play and arm
+        Command c;
+        c.type = Command::Type::Select;
+        c.track = track;
+        c.scene = engine.transport().selectedScene.load();
+        engine.post (c);
+        if (InstrumentUi::showMessage)
+            InstrumentUi::showMessage ("Track " + juce::String (track + 1) + " is now an instrument track - play the keyboard, "
+                                       "arm it to record (right-click: Back to an audio input)");
+    }
     if (wasAudio && preset >= 0 && preset < InstrumentUi::kPluginItemOffset)
         showInstrumentPanel();
 }
@@ -462,20 +495,28 @@ juce::PopupMenu TrackHeader::trackMenu()
     menu.addSubMenu (instrument != nullptr ? juce::String ("Input (instrument track)") : "Input: " + input.getText().replace ("  ", " "),
                      inputs, instrument == nullptr && inputs.getNumItems() > 0);
     menu.addSubMenu ("Output: " + output.getText(), outputs, outputs.getNumItems() > 0);
+
+    // this track: an instrument in place of its input (or the instrument it plays), then
+    // new tracks, so "make this one an instrument" is never mistaken for "add one"
     menu.addSeparator();
-    menu.addItem (1, "Duplicate track (same FX and settings, no clips)", canAdd);
+    juce::PopupMenu change, add;
+    InstrumentUi::addPresetItems (change, kChangeBase, instrument != nullptr && ! instrument->isPlugin() ? instrument->getPresetIndex() : -1);
     if (instrument != nullptr)
     {
         menu.addItem (3, "Instrument sound and knobs...");
+        menu.addSubMenu ("Change instrument", change);
         menu.addItem (4, "Back to an audio input");
     }
-    juce::PopupMenu change, add;
-    InstrumentUi::addPresetItems (change, kChangeBase, instrument != nullptr && ! instrument->isPlugin() ? instrument->getPresetIndex() : -1);
-    menu.addSubMenu (instrument != nullptr ? "Change instrument" : "Play an instrument on this track", change);
-    const auto last = InstrumentUi::lastPreset ? InstrumentUi::lastPreset() : InstrumentPresets::defaultIndex();
-    menu.addItem (5, "New instrument track (" + juce::String (InstrumentPresets::get (last).name) + ")", canAdd);
+    else
+    {
+        menu.addItem (kMakeInstrumentItem, "Make this an instrument track (" + lastPresetName() + ")");
+        menu.addSubMenu ("Make this an instrument track with...", change);
+    }
+    menu.addSeparator();
+    menu.addItem (1, "Duplicate track (same FX and settings, no clips)", canAdd);
+    menu.addItem (5, "Add a new instrument track (" + lastPresetName() + ")", canAdd);
     InstrumentUi::addPresetItems (add, kAddBase);
-    menu.addSubMenu ("New instrument track with...", add, canAdd);
+    menu.addSubMenu ("Add a new instrument track with...", add, canAdd);
     menu.addSeparator();
     menu.addItem (7, "Remove the last track (when empty)", engine.transport().numTracks.load() > 1);
     return menu;
@@ -505,6 +546,8 @@ void TrackHeader::trackMenuChosen (int result, int last)
         showInstrumentPanel();
     if (result == 4)
         chooseInstrument (InstrumentTracks::kNoInstrument);
+    if (result == kMakeInstrumentItem)
+        chooseInstrument (last);
     if (result == 6)
     {
         auto& replay = params().replayFx;

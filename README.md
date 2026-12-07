@@ -464,8 +464,13 @@ with an **Instrument** slot (None, the built-in sounds by category, your plugin 
 with **On / Off**, ◀ / ▶ for the previous / next sound, the instrument's five knobs and
 **Edit** (a plugin's own editor; for a built-in sound its panel, with which keyboard plays
 it). Choosing a sound makes the track an instrument track; **None** returns it to the audio
-input it had. The track's input selector lists audio inputs only and shows
-**Instrument: <name>** while the slot is in use. Instrument tracks record, overdub, loop and
+input it had, with the effects it had (its amp and cab), if it was switched this session.
+To start with an instrument, switch the track in place: its input selector ends with
+**Instrument (keys play this track)**, and right-clicking the track offers **Make this an
+instrument track** (the last sound chosen) or **Make this an instrument track with...**. The
+track is selected and its instrument panel opens; **Back to an audio input** undoes it.
+**Add a new instrument track** in the same menu adds another track instead. While the slot
+is in use the input selector shows **Instrument: <name>**. Instrument tracks record, overdub, loop and
 take effects like audio tracks (a new one starts with the track chain's EQ on and no amp or
 cab). Velocity, sustain pedal, pitch bend and mod wheel work. Click the track's
 **♪ ... ▸ sound** line for the instrument panel: preset, five knobs, and which keyboard plays

@@ -124,6 +124,17 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
             return false;
         clearInstrument (engine, track);
         info.trackMidiInputs[(size_t) track].clear();
+        // the FX it had as an audio track (the guitar's amp / cab), when it became an
+        // instrument track in place this session
+        if (auto& stash = info.audioFxBeforeInstrument[(size_t) track])
+        {
+            info.trackFx[(size_t) track] = std::move (stash->track);
+            info.sceneTrackFx[(size_t) track] = std::move (stash->scenes);
+            stash.reset();
+            info.applyFxStack (engine, MixerStripKind::Track, track);
+            for (int scene = 0; scene < kMaxScenes; ++scene)
+                info.applyFxStack (engine, MixerStripKind::Track, track, scene);
+        }
         // back to the audio input it had (an input lost along the way: the first one)
         if (params.inputChannel.load() < 0 || params.inputChannel.load() >= kMaxDeviceChannels)
             params.inputChannel.store (0);
@@ -132,6 +143,9 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
     presetIndex = juce::jlimit (0, InstrumentPresets::count() - 1, presetIndex);
     const bool changed = current == nullptr || current->isPlugin() || current->getPresetIndex() != presetIndex
                          || ! params.instrumentOn.load();
+    if (current == nullptr)   // an audio track becoming an instrument track: keep its FX to go back to
+        info.audioFxBeforeInstrument[(size_t) track] = ProjectInfo::AudioFxStash { info.trackFx[(size_t) track],
+                                                                                   info.sceneTrackFx[(size_t) track] };
     setInstrument (engine, info, track, presetIndex, nullptr, current == nullptr);
     params.instrumentOn.store (true);
     if (current == nullptr)
@@ -206,6 +220,7 @@ bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int
     tp.solo.store (false);
     info.trackNames[(size_t) target] = preset.engine == InstrumentEngine::Pads ? juce::String ("Pads") : juce::String (preset.name);
     info.clipNames[(size_t) target] = {};
+    info.audioFxBeforeInstrument[(size_t) target].reset();
     engine.setTrackMidiInput (target, 0);
     setInstrument (engine, info, target, presetIndex, nullptr, true);
 
