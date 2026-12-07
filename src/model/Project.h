@@ -109,6 +109,14 @@ namespace ProjectIO
         Every track's record input becomes `newTrackInput` (the remembered input choice). */
     void resetMixer (Engine&, TrackInput newTrackInput = {});
 
+    /** A clip's or song take's "file" value is valid only as audio/<name>.wav: <name> non-empty,
+        no '/', '\\', ':', "..", leading '.' or control characters. Load, Save As and the save's
+        cleanup use nothing else, so a hand-edited or received project can never make LoopMind
+        read, write or delete outside its own audio folder. */
+    bool isProjectAudioPath (const juce::String& rel);
+    /** `folder`/rel when isProjectAudioPath (rel) and it resolves inside folder/audio, else {}. */
+    juce::File projectAudioFile (const juce::File& folder, const juce::String& rel);
+
     /** Writes `file` (never deletes first) and verifies it by reading the header back. */
     bool writeWav (const juce::File& file, const float* const* data, int numChannels,
                    int64_t length, double sampleRate, juce::String& error);

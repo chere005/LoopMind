@@ -218,6 +218,76 @@ public:
             folder.deleteRecursively();
         }
 
+        beginTest ("a project's file paths never reach outside its audio folder: load, save and Save As");
+        {
+            expect (ProjectIO::isProjectAudioPath ("audio/t1_s1_x.wav"));
+            for (auto bad : { "", "audio/", "audio/.wav", "audio/../victim.wav", "audio/a/../../v.wav", "audio/sub/x.wav",
+                              "audio/..\\v.wav", "audio/C:v.wav", "/etc/v.wav", "../audio/v.wav", "audio/v.aiff", "audio/.hidden.wav" })
+                expect (! ProjectIO::isProjectAudioPath (bad), bad);
+
+            const auto base = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                  .getChildFile ("LoopMindPathTest-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt()));
+            const auto folder = base.getChildFile ("proj");
+            const auto inFolder = folder.getChildFile ("victim.wav");   // audio/../victim.wav
+            const auto outside = base.getChildFile ("outside.wav");     // audio/../../outside.wav
+            const auto takeVictim = base.getChildFile ("take.wav");     // audio/../../take.wav
+            {
+                Rig r;
+                putClip (r, 0, 0, 1200, -1.0f);
+                ProjectInfo info;
+                SongModel song (*r.engine, info);
+                song.addClip (0, 0, 3, 2400, 3600);
+                juce::String error;
+                expect (ProjectIO::save (*r.engine, info, folder, error), error);
+            }
+            // real WAVs, so an unchecked load would read them in and the next save would delete them
+            std::vector<float> ramp (800, 0.25f);
+            const float* ptrs[] { ramp.data() };
+            juce::String werr;
+            for (const auto& f : { inFolder, outside, takeVictim })
+                expect (ProjectIO::writeWav (f, ptrs, 1, 800, 48000.0, werr), werr);
+
+            const auto projectFile = folder.getChildFile (ProjectIO::kProjectFileName);
+            auto root = juce::JSON::parse (projectFile.loadFileAsString());
+            auto* clips = root.getProperty ("clips", {}).getArray();
+            expect (clips != nullptr && clips->size() == 1);
+            auto extra = juce::JSON::parse (juce::JSON::toString ((*clips)[0]));
+            extra.getDynamicObject()->setProperty ("scene", 1);
+            extra.getDynamicObject()->setProperty ("file", "audio/../victim.wav");
+            (*clips)[0].getDynamicObject()->setProperty ("file", "audio/../../outside.wav");
+            clips->add (extra);
+            auto* takes = root.getProperty ("song", {}).getProperty ("takes", {}).getArray();
+            expect (takes != nullptr && takes->size() == 1);
+            (*takes)[0].getDynamicObject()->setProperty ("file", "audio/../../take.wav");
+            expect (projectFile.replaceWithText (juce::JSON::toString (root)));
+
+            {
+                Rig r;
+                ProjectInfo info;
+                juce::String error;
+                ProjectIO::load (*r.engine, info, folder, error);
+                expect (error.contains ("is not a file in the project's audio folder"), error);
+                expectEquals (info.unloadedClips.size(), 2, "both crafted clips are kept unloaded, not read");
+                r.block (16);
+                r.engine->service();
+                expect (r.engine->slotStatus (0, 0).getState() == ClipState::Empty, "the outside file was never read in");
+
+                error.clear();
+                expect (ProjectIO::save (*r.engine, info, folder, error), error);
+                expect (inFolder.existsAsFile(), "a save never deletes outside audio/");
+                expect (outside.existsAsFile(), "a save never deletes outside the project");
+                expect (takeVictim.existsAsFile(), "a song take path never deletes outside the project");
+
+                const auto other = base.getChildFile ("sub").getChildFile ("proj2");
+                info.folder = folder;
+                expect (ProjectIO::save (*r.engine, info, other, error), error);
+                expect (! base.getChildFile ("sub").getChildFile ("outside.wav").existsAsFile(), "Save As copies nothing out of the new folder");
+                expect (! other.getChildFile ("victim.wav").existsAsFile());
+                expect (outside.existsAsFile() && inFolder.existsAsFile() && takeVictim.existsAsFile());
+            }
+            base.deleteRecursively();
+        }
+
         beginTest ("snapping lands on bar or beat lines, never below zero, and Off leaves the sample");
         {
             using SongLayout::Snap;

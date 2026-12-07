@@ -207,6 +207,27 @@ static juce::String clipFileName (int t, int s, const juce::String& stamp)
     return "t" + juce::String (t + 1) + "_s" + juce::String (s + 1) + "_" + stamp + ".wav";
 }
 
+bool isProjectAudioPath (const juce::String& rel)
+{
+    if (! rel.startsWith ("audio/") || ! rel.endsWith (".wav"))
+        return false;
+    const auto name = rel.substring (6);
+    if (name.length() <= 4 || name.startsWithChar ('.') || name.contains ("..") || name.containsAnyOf ("/\\:"))
+        return false;
+    for (auto p = name.getCharPointer(); ! p.isEmpty(); ++p)
+        if (*p < 0x20 || *p == 0x7f)
+            return false;
+    return true;
+}
+
+juce::File projectAudioFile (const juce::File& folder, const juce::String& rel)
+{
+    if (! isProjectAudioPath (rel))
+        return {};
+    const auto file = folder.getChildFile (rel);
+    return file.isAChildOf (folder.getChildFile ("audio")) ? file : juce::File();
+}
+
 bool isSupportedAudioFile (const juce::File& f)
 {
     return f.hasFileExtension ("wav;wave;aif;aiff;flac;ogg");
@@ -751,9 +772,9 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
 
         if (info.folder != juce::File() && info.folder != folder)
         {
-            const auto src = info.folder.getChildFile (rel);
-            const auto dst = folder.getChildFile (rel);
-            if (src.existsAsFile() && ! dst.existsAsFile())
+            const auto src = projectAudioFile (info.folder, rel);   // never a path out of either folder
+            const auto dst = projectAudioFile (folder, rel);
+            if (src != juce::File() && dst != juce::File() && src.existsAsFile() && ! dst.existsAsFile())
             {
                 dst.getParentDirectory().createDirectory();
                 if (src.copyFileTo (dst))
@@ -817,9 +838,12 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
 
     // 4. only now: remove the WAVs the previous save used and this one does not. Files no
     //    project file ever referenced, and clips that failed to load, are never touched.
+    //    Only audio/<name>.wav inside this folder: a hand-edited or received project file can
+    //    name anything, and a path out of the folder must never be deleted.
     for (const auto& rel : previouslyReferenced)
-        if (! referenced.contains (rel) && ! preserved.contains (rel) && rel.startsWith ("audio/"))
-            folder.getChildFile (rel).deleteFile();
+        if (! referenced.contains (rel) && ! preserved.contains (rel))
+            if (const auto file = projectAudioFile (folder, rel); file != juce::File())
+                file.deleteFile();
 
     return true;
 }
@@ -1113,7 +1137,8 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
                 continue;
 
             info.clipNames[(size_t) t][(size_t) s] = c.getProperty ("name", "").toString();
-            const auto audioFile = folder.getChildFile (c.getProperty ("file", "").toString());
+            const auto rel = c.getProperty ("file", "").toString();
+            const auto audioFile = projectAudioFile (folder, rel);   // {} for any path but audio/<name>.wav
             const auto savedLength = (int64_t) (juce::int64) c.getProperty ("length", (juce::int64) 0);
             const auto savedExact = (double) c.getProperty ("exactLength", (double) savedLength);
             const auto layers = (int) c.getProperty ("layers", 1);
@@ -1130,7 +1155,11 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
 
             juce::String err;
             std::vector<std::vector<float>> data;
-            bool ok = readAudio (audioFile, rate, data, err, opt);
+            bool ok = audioFile != juce::File();
+            if (! ok)
+                err = "Clip file " + rel.quoted() + " is not a file in the project's audio folder";
+            else
+                ok = readAudio (audioFile, rate, data, err, opt);
             if (ok)
             {
                 const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };

@@ -1002,7 +1002,13 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
     if (const auto* list = song.getProperty ("takes", {}).getArray())
         for (const auto& t : *list)
         {
-            const auto file = folder.getChildFile (t.getProperty ("file", "").toString());
+            const auto rel = t.getProperty ("file", "").toString();
+            const auto file = ProjectIO::projectAudioFile (folder, rel);
+            if (file == juce::File())
+            {
+                problems.add ("Song audio " + rel.quoted() + " is not a file in the project's audio folder");
+                continue;
+            }
             std::vector<std::vector<float>> data;
             juce::String err;
             if (! ProjectIO::readAudio (file, rate, data, err) || data.empty() || data[0].empty())
