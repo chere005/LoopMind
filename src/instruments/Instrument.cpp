@@ -21,9 +21,9 @@ constexpr const char* kLadder = "Ladder synths";
 constexpr const char* kPads = "Pads";
 
 const InstrumentPresetInfo kPresets[] {
-    { "grand",         "Concert Grand",    kKeys,   E::Piano,  0, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.5f, 0.5f, 0.5f, 0.25f }, 12.5f },
-    { "grand-bright",  "Bright Grand",     kKeys,   E::Piano,  1, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.6f, 0.45f, 0.5f, 0.2f }, 13.0f },
-    { "grand-mellow",  "Mellow Grand",     kKeys,   E::Piano,  2, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.35f, 0.6f, 0.55f, 0.35f }, 11.5f },
+    { "grand",         "Concert Grand",    kKeys,   E::Piano,  0, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.5f, 0.5f, 0.5f, 0.25f }, 15.5f },
+    { "grand-bright",  "Bright Grand",     kKeys,   E::Piano,  1, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.6f, 0.45f, 0.5f, 0.2f }, 16.5f },
+    { "grand-mellow",  "Mellow Grand",     kKeys,   E::Piano,  2, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.35f, 0.6f, 0.55f, 0.35f }, 14.0f },
     { "ep-tine",       "Tine EP",          kKeys,   E::FmKeys, 0, { "Tone", "Bark", "Tremolo", "Release", "Space" },        { 0.5f, 0.35f, 0.0f, 0.5f, 0.2f }, -7.5f },
     { "ep-suitcase",   "Suitcase EP",      kKeys,   E::FmKeys, 1, { "Tone", "Bark", "Tremolo", "Release", "Space" },        { 0.5f, 0.55f, 0.45f, 0.5f, 0.2f }, -7.0f },
     { "ep-reed",       "Reed EP",          kKeys,   E::FmKeys, 2, { "Tone", "Bark", "Tremolo", "Release", "Space" },        { 0.5f, 0.45f, 0.3f, 0.5f, 0.2f }, -9.0f },
