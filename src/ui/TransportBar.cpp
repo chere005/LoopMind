@@ -667,7 +667,8 @@ void TransportBar::resized()
 
     // the master level beside it: OUT
     {
-        auto out = row.removeFromLeft (tight ? 80 : 84);
+        // the same slider length as IN's (its label is wider)
+        auto out = row.removeFromLeft (tight ? 100 : 94);
         masterVolumeLabel.setBounds (out.removeFromLeft (30));
         auto slider = out.withSizeKeepingCentre (out.getWidth(), 30);
         slider.removeFromTop (6);
