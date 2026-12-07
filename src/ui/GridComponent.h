@@ -81,6 +81,11 @@ private:
     void clearScene (int scene);
     /** Copy every loop of `scene` (and its scene effects, its name + " 2") into the next empty scene. */
     void duplicateScene (int scene);
+    /** Mix every loop of `scene` down to one (SceneMerge): `asNewScene` puts it in the next empty scene and
+        leaves `scene` as it is, otherwise (after a confirmation) it replaces the scene's loops. The effects
+        and the mix render on the import thread; the clip is installed back here. */
+    void mergeScene (int scene, bool asNewScene);
+    void runMerge (int scene, bool asNewScene);
 
     // guarded clip placement (never overwrite an occupied slot silently)
     enum class Occupancy { Empty, Occupied, Busy };
@@ -96,6 +101,8 @@ private:
     std::array<std::array<Wave, kMaxScenes>, kMaxTracks> waves {};
     juce::TextButton addTrack { "+ Track" }, addScene { "+ Scene" }, removeTrack { "-Track" }, removeScene { "-Scene" };
     juce::TextButton sceneSwitchButton;   // dropdown next to + Scene: when a launched scene takes over
+    juce::TextButton oneLoopButton { "1 Loop" };   // next to them: duplicate the selected scene as one merged loop
+    bool merging = false;   // a merge is rendering
     void showSceneSwitchMenu();
     void setSceneSwitch (SceneSwitch value);
     std::unique_ptr<juce::FileChooser> chooser;

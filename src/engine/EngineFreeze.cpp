@@ -450,17 +450,24 @@ void Engine::serviceFreeze()
     }
 }
 
-bool Engine::renderReplayPrint (int track, int scene, const FxStackConfig& stack,
-                                std::vector<float>& outLeft, std::vector<float>& outRight)
+struct Engine::ReplayPrint
+{
+    FreezeJob job;
+    double preRollSeconds = 10.0;
+};
+
+std::shared_ptr<Engine::ReplayPrint> Engine::beginReplayPrint (int track, int scene, const FxStackConfig& stack)
 {
     if (track < 0 || track >= kMaxTracks || getReplayInserts (track) != nullptr)
-        return false;
+        return nullptr;
     ClipSnapshot snap;
     if (! readClip (track, scene, snap) || snap.audio == nullptr || snap.length <= 0)
-        return false;
+        return nullptr;
     const auto rate = sampleRateAtomic.load() > 0.0 ? sampleRateAtomic.load() : 48000.0;
 
-    FreezeJob job;
+    auto print = std::make_shared<ReplayPrint>();
+    print->preRollSeconds = config.freezePreRollSeconds;
+    auto& job = print->job;
     auto& r = job.request;
     r.track = track;
     r.scene = scene;
@@ -485,15 +492,27 @@ bool Engine::renderReplayPrint (int track, int scene, const FxStackConfig& stack
         job.points.assign (automation.points.begin(), automation.points.begin() + count);
         r.automated = count > 0;
     }
+    r.audio = nullptr;   // the copies above are all the render needs: never touch the live buffer again
+    return print;
+}
 
+bool Engine::finishReplayPrint (const ReplayPrint& print, std::vector<float>& outLeft, std::vector<float>& outRight)
+{
     MixerFxPlayback rack;
-    rack.prepare (rate, kChunk);
-    std::unique_ptr<FrozenLoop> wet (renderFreeze (rack, job, config.freezePreRollSeconds));
+    rack.prepare (print.job.request.rate, kChunk);
+    std::unique_ptr<FrozenLoop> wet (renderFreeze (rack, print.job, print.preRollSeconds));
     if (wet == nullptr)
         return false;
     outLeft = std::move (wet->left);
     outRight = std::move (wet->right);
     return true;
+}
+
+bool Engine::renderReplayPrint (int track, int scene, const FxStackConfig& stack,
+                                std::vector<float>& outLeft, std::vector<float>& outRight)
+{
+    const auto print = beginReplayPrint (track, scene, stack);
+    return print != nullptr && finishReplayPrint (*print, outLeft, outRight);
 }
 
 void Engine::freeAllFrozen()

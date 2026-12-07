@@ -153,6 +153,9 @@ namespace ProjectIO
         first empty scene after it, adding a scene at the end when there is none. Returns that
         scene, -1 when there is no room; `copied` = loops copied (one still recording is skipped). */
     int duplicateScene (Engine&, ProjectInfo&, int scene, int& copied);
+    /** Message thread: the scene a copy of `scene` goes to: the first empty one after it, else a new
+        one at the end (its grid change is posted here). -1 when `scene` is not valid or no room is left. */
+    int duplicateTargetScene (Engine&, int scene);
     FxStackConfig fxStackFromJson (const juce::var&);
 
     /** The stack a track's live chain uses in `scene`, with the live bypass and wah moves. */

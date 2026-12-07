@@ -1,5 +1,6 @@
 #include "GridComponent.h"
 #include "LoopMindLookAndFeel.h"
+#include "../model/SceneMerge.h"
 
 namespace lm
 {
@@ -83,6 +84,11 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     sceneSwitchButton.setTooltip ("Scene switch: when a launched scene takes over - at the end of the playing scene's loop, or immediately");
     sceneSwitchButton.onClick = [this] { showSceneSwitchMenu(); };
     addAndMakeVisible (sceneSwitchButton);
+    oneLoopButton.setWantsKeyboardFocus (false);
+    oneLoopButton.setTooltip ("Duplicate the selected scene as one loop: every track mixed down into the next empty scene, "
+                              "the scene itself untouched (right-click a scene header for more)");
+    oneLoopButton.onClick = [this] { mergeScene (engine.transport().selectedScene.load(), true); };
+    addAndMakeVisible (oneLoopButton);
     refreshSceneSwitch();
     addTrack.setTooltip ("Add a track (right-click a track: remove the last one)");
     addScene.setTooltip ("Add a scene (right-click a scene: remove the last one)");
@@ -346,11 +352,15 @@ void GridComponent::resized()
         h.setBounds (0, sceneRowHeight + (int) ((float) t * cellH), headerWidth, (int) cellH);
     }
 
-    auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (4, 7);
-    const auto third = corner.getWidth() / 3;
-    addTrack.setBounds (corner.removeFromLeft (third).reduced (2, 0));
-    addScene.setBounds (corner.removeFromLeft (third).reduced (2, 0));
-    sceneSwitchButton.setBounds (corner.reduced (2, 0));
+    // the corner keeps its size: two rows hold + Track, + Scene, the scene switch and the one-loop duplicate
+    auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (4, 4);
+    auto top = corner.removeFromTop (corner.getHeight() / 2);
+    corner.removeFromTop (2);
+    top = top.withTrimmedBottom (1);
+    addTrack.setBounds (top.removeFromLeft (top.getWidth() / 2).reduced (2, 0));
+    addScene.setBounds (top.reduced (2, 0));
+    sceneSwitchButton.setBounds (corner.removeFromLeft (corner.getWidth() / 2).reduced (2, 0));
+    oneLoopButton.setBounds (corner.reduced (2, 0));
 }
 
 void GridComponent::paint (juce::Graphics& g)
@@ -881,6 +891,8 @@ void GridComponent::showSceneMenu (int scene)
     m.addItem (2, "Rename scene...");
     m.addItem (4, "Duplicate scene", ! columnIsEmpty (scene));
     m.addItem (5, "Clear scene...", ! columnIsEmpty (scene));
+    m.addItem (8, "Merge scene to one loop...", ! merging && SceneMerge::loopCount (engine, scene) >= 2);
+    m.addItem (9, "Duplicate scene as one loop", ! merging && ! columnIsEmpty (scene));
     m.addSeparator();
     {
         juce::PopupMenu timing;
@@ -902,6 +914,10 @@ void GridComponent::showSceneMenu (int scene)
             duplicateScene (scene);
         else if (result == 5)
             clearScene (scene);
+        else if (result == 8)
+            mergeScene (scene, false);
+        else if (result == 9)
+            mergeScene (scene, true);
         else if (result == 6 || result == 7)
         {
             setSceneSwitch (result == 7 ? SceneSwitch::Immediate : SceneSwitch::LoopEnd);
@@ -962,6 +978,77 @@ void GridComponent::clearScene (int scene)
             safe->project.clipNames[(size_t) t][(size_t) scene] = {};
         }
         if (safe->onProjectEdited) safe->onProjectEdited();
+    });
+}
+
+void GridComponent::mergeScene (int scene, bool asNewScene)
+{
+    if (merging)
+    {
+        if (onError) onError ("A merge is still rendering.");
+        return;
+    }
+    if (asNewScene)
+    {
+        runMerge (scene, true);
+        return;
+    }
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                      .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                      .withTitle ("Merge scene to one loop?")
+                                      .withMessage ("Mix every loop in " + project.sceneNames[(size_t) scene]
+                                                    + " down to one loop on its first track, as the scene sounds now (levels, pan, mutes and "
+                                                      "replay effects), and remove the other tracks' loops from the scene? "
+                                                      "This cannot be undone. \"Duplicate scene as one loop\" keeps the original.")
+                                      .withButton ("Merge")
+                                      .withButton ("Cancel")
+                                      .withAssociatedComponent (this),
+                                  [safe = juce::Component::SafePointer<GridComponent> (this), scene] (int result)
+    {
+        if (result == 1 && safe != nullptr)
+            safe->runMerge (scene, false);
+    });
+}
+
+void GridComponent::runMerge (int scene, bool asNewScene)
+{
+    juce::String error;
+    auto prepared = SceneMerge::prepare (engine, project, scene, ! asNewScene, error);
+    if (prepared == nullptr)
+    {
+        if (onError) onError (error);
+        return;
+    }
+    const std::shared_ptr<SceneMerge::Prepared> job (std::move (prepared));
+    merging = true;
+    repaint();
+    juce::Component::SafePointer<GridComponent> safe (this);
+    importPool.addJob ([safe, job, asNewScene]
+    {
+        SceneMerge::render (*job);
+        juce::MessageManager::callAsync ([safe, job, asNewScene]
+        {
+            auto* self = safe.getComponent();
+            if (self == nullptr)
+                return;
+            self->merging = false;
+            juce::String err;
+            int landed = -1;
+            if (! SceneMerge::commit (self->engine, self->project, *job, asNewScene, landed, err))
+            {
+                if (self->onError) self->onError (err);
+                return;
+            }
+            auto note = juce::String (asNewScene ? "Duplicated " : "Merged ") + self->project.sceneNames[(size_t) job->scene]
+                        + " as one loop on " + self->project.trackNames[(size_t) job->targetTrack]
+                        + (asNewScene ? " in " + self->project.sceneNames[(size_t) landed] : juce::String())
+                        + (job->targetResets ? "; its fader and pan went back to 0 dB, centre" : "")
+                        + (job->targetMuted && asNewScene ? "; that track is muted, so the loop is silent until it is unmuted" : "")
+                        + (job->pluginsDry ? "; a track with replay plug-ins came in without them" : "") + ".";
+            if (self->onError) self->onError (note);
+            if (self->onProjectEdited) self->onProjectEdited();
+            self->repaint();
+        });
     });
 }
 

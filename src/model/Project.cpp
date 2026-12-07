@@ -842,7 +842,7 @@ static int readBus (const juce::var& value)
 
 static void loadMixer (Engine& engine, ProjectInfo& info, const juce::var& mixer)
 {
-    engine.setMasterVolume (mixerValue (mixer.getProperty ("masterVolume", {}), 1.0f, 0.0f, 1.0f));
+    engine.setMasterVolume (mixerValue (mixer.getProperty ("masterVolume", {}), 1.0f, 0.0f, VolumeLaw::kMaxTrackGain));
     {
         const auto value = mixer.getProperty ("stream", {});
         auto& params = engine.streamParams();
@@ -1219,6 +1219,9 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             engine.post (c);
         }
 
+    // a project saved with several monitoring tracks on one input (the old default was every track)
+    // keeps one: the first track, which is the selected one once the load has reset the selection
+    engine.enforceMonitorRule (nt, 0);
     return error.isEmpty();
 }
 
@@ -1292,9 +1295,8 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
     return ok;
 }
 
-int duplicateScene (Engine& engine, ProjectInfo& info, int scene, int& copied)
+int duplicateTargetScene (Engine& engine, int scene)
 {
-    copied = 0;
     const auto& ts = engine.transport();
     const auto numTracks = ts.numTracks.load(), numScenes = ts.numScenes.load();
     if (scene < 0 || scene >= numScenes)
@@ -1306,21 +1308,26 @@ int duplicateScene (Engine& engine, ProjectInfo& info, int scene, int& copied)
                 return false;
         return true;
     };
-    int target = -1;
-    for (int s = scene + 1; s < numScenes && target < 0; ++s)
+    for (int s = scene + 1; s < numScenes; ++s)
         if (empty (s))
-            target = s;
+            return s;
+    if (numScenes >= kMaxScenes)
+        return -1;
+    Command grow;   // applied before the copies: commands keep their order
+    grow.type = Command::Type::SetGridSize;
+    grow.track = numTracks;
+    grow.scene = numScenes + 1;
+    engine.post (grow);
+    return numScenes;
+}
+
+int duplicateScene (Engine& engine, ProjectInfo& info, int scene, int& copied)
+{
+    copied = 0;
+    const auto numTracks = engine.transport().numTracks.load();
+    const auto target = duplicateTargetScene (engine, scene);
     if (target < 0)
-    {
-        if (numScenes >= kMaxScenes)
-            return -1;
-        target = numScenes;
-        Command grow;   // applied before the copies: commands keep their order
-        grow.type = Command::Type::SetGridSize;
-        grow.track = numTracks;
-        grow.scene = numScenes + 1;
-        engine.post (grow);
-    }
+        return -1;
     for (int t = 0; t < numTracks; ++t)
     {
         if (engine.slotStatus (t, scene).getState() == ClipState::Empty)
