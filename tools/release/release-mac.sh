@@ -177,7 +177,7 @@ if [ -f "$KEY" ] && [ -x "$TOOL" ]; then
       && say "merging into the published feed" || say "no published feed: starting a new latest.json"
   fi
   for ZIP in $ZIPS; do
-    ARCH=$(basename "$ZIP" .app.zip | sed 's/.*_//')
+    ARCH=$(basename "$ZIP" .app.zip | sed 's/^LoopMind_[^_]*_//')   # aarch64 | x86_64 (x86_64 has its own _)
     "$TOOL" sign --key "$KEY" --file "$ZIP" --version "$VERSION" >/dev/null
     "$TOOL" verify --file "$ZIP" --sig "$ZIP.minisig" --version "$VERSION"
     "$TOOL" feed --feed "$FEED" --platform "darwin-$ARCH" --version "$VERSION" \
