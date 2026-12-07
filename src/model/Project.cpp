@@ -1460,6 +1460,7 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     const auto sourceName = info.trackNames[s].isEmpty() ? "Track " + juce::String (source + 1) : info.trackNames[s];
     info.trackNames[t] = sourceName + " copy";
     info.clipNames[t] = {};
+    info.audioFxBeforeInstrument[t] = info.audioFxBeforeInstrument[s];   // a copy goes back to the same audio FX
     info.trackFx[t] = withLiveSettings (info.trackFx[s], engine.getTrackChain (source));
     for (size_t scene = 0; scene < (size_t) kMaxScenes; ++scene)
     {

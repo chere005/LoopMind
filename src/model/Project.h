@@ -56,6 +56,15 @@ struct ProjectInfo
         fixed order, switched on and off. A scene override is a full chain as well. */
     std::array<FxStackConfig, kMaxTracks> trackFx;
     std::array<std::array<std::optional<FxStackConfig>, kMaxScenes>, kMaxTracks> sceneTrackFx;
+    /** The FX an audio track had when it became an instrument track in place
+        (InstrumentTracks::chooseSlot): "Back to an audio input" puts them back. This session
+        only (not saved); a new or duplicated track starts without one. */
+    struct AudioFxStash
+    {
+        FxStackConfig track;
+        std::array<std::optional<FxStackConfig>, kMaxScenes> scenes;
+    };
+    std::array<std::optional<AudioFxStash>, kMaxTracks> audioFxBeforeInstrument;
     std::array<FxStackConfig, kMixerBusCount> busFx;
     std::array<FxStackConfig, kMixerOutputCount> outputFx;
     /** Instrument tracks: the keyboard (MIDI device group) that plays the track; empty = all. */

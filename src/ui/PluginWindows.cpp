@@ -546,13 +546,15 @@ PluginHost::PluginHost (Engine& e, ProjectInfo& p, PluginLibrary& l, BoardContro
         if (choice < 0 || choice >= instrumentChoices.size())
             return false;
         const bool wasAudio = eng.getTrackInstrument (track) == nullptr;
-        if (wasAudio)   // an audio track becomes an instrument track: the instrument FX chain first
-            InstrumentTracks::setInstrument (eng, info, track, InstrumentPresets::defaultIndex(), nullptr, true);
+        // an audio track becomes an instrument track: the instrument FX chain first (its own FX
+        // are kept, for "Back to an audio input" or a plugin that fails to load)
+        if (wasAudio)
+            InstrumentTracks::chooseSlot (eng, info, track, InstrumentPresets::defaultIndex());
         juce::String error;
         if (! rack.choosePluginInstrument (track, instrumentChoices.getReference (choice), error))
         {
             if (wasAudio)
-                InstrumentTracks::clearInstrument (eng, track);
+                InstrumentTracks::chooseSlot (eng, info, track, InstrumentTracks::kNoInstrument);
             if (onMessage) onMessage (error);
             return false;
         }

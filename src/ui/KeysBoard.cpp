@@ -627,7 +627,7 @@ void KeysDiagram::paintKeyboard (juce::Graphics& g, double now, float unit)
     g.setFont (uiFont (std::max (Type::minimumUi, Type::body * unit), true));
     const auto title = keysInstrument != nullptr
                            ? "KEYS PLAY: " + trackLabel (project, focus) + "  -  " + juce::String::fromUTF8 (keysInstrument->displayName())
-                           : juce::String ("KEYS: no instrument track (right-click a track: New instrument track)");
+                           : juce::String ("KEYS: no instrument track (a track's input: Instrument, or right-click it: Make this an instrument track)");
     if (l.style == KeyboardStyle::MiniLab)
         drawFitted (g, title, rel (body, 0.62f, 0.575f, 0.36f, 0.06f).toNearestInt(), juce::Justification::centredRight, 1);
     else

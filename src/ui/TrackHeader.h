@@ -57,6 +57,12 @@ public:
 
 private:
     static constexpr int kInputBase = 1000, kOutputBase = 1500, kChangeBase = 2000, kAddBase = 3000;
+    /** The input selector's last item: this track plays the last instrument chosen instead
+        (in place, no new track). Above every input channel id. */
+    static constexpr int kInstrumentInputId = 400;
+    /** The track menu's "Make this an instrument track (<last>)": the same, in place. */
+    static constexpr int kMakeInstrumentItem = 10;
+    static juce::String lastPresetName();
     void showTrackMenu (juce::Component* target);
     void trackMenuChosen (int result, int lastPreset);
     void chooseInstrument (int preset);

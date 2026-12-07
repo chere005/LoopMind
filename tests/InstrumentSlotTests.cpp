@@ -57,8 +57,12 @@ public:
             params.inputChannel.store (3);
             params.stereoInput.store (true);
             info.trackFx[1] = defaultTrackChainForTest();
+            info.trackFx[1][(size_t) TrackSlot::Amp].bypassed = false;   // the guitar's chain
+            info.sceneTrackFx[1][2] = info.trackFx[1];
+            const auto audioFx = info.trackFx[1];
 
             expect (InstrumentTracks::chooseSlot (*r.engine, info, 1, presetIndex ("ep-tine")));
+            expect (! info.sceneTrackFx[1][2].has_value(), "an instrument track starts without scene FX");
             auto* instrument = r.engine->getTrackInstrument (1);
             expect (instrument != nullptr && instrument->getPresetIndex() == presetIndex ("ep-tine"));
             expect (InstrumentTracks::isSlotOn (*r.engine, 1));
@@ -80,6 +84,9 @@ public:
             expect (params.stereoInput.load());
             expect (info.trackMidiInputs[1].isEmpty());
             expect (InstrumentTracks::describe (*r.engine, 1).isEmpty());
+            expect (info.trackFx[1] == audioFx, "back to audio in place: the effects it had (amp / cab) return");
+            expect (info.sceneTrackFx[1][2].has_value() && *info.sceneTrackFx[1][2] == audioFx, "and its scene FX");
+            expect (! info.audioFxBeforeInstrument[1].has_value());
             expect (! InstrumentTracks::chooseSlot (*r.engine, info, 1, InstrumentTracks::kNoInstrument), "already audio");
             expect (InstrumentTracks::toVar (*r.engine, info, 1).isVoid(), "an audio track saves no instrument");
         }
