@@ -86,6 +86,10 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | DriveLevels | Drive 1 and Drive 2 on a DI guitar: each alone about +0.5 dB, matched within 0.5 dB, both on louder than one (loudness of all four combinations) |
 | Whammy | +1 oct on a 220 Hz sine lands within 10 cents of 440 Hz; −1 oct and +5th on their intervals; heel down is the dry input, sample for sample |
 | BoardBanks | the internal FX banks (reached through user mappings) wrap over banks 1–4, and saved user presets add banks 5+; an effects switch flips its chain slot in place (same chain object); Drive 2 alone; TAP sets only the delay time; Whammy takes the pedal while on; the wah latch |
+| MonitorLevels | a monitored keys track at defaults is about as loud as the monitored guitar, the track fader scales it (also above 0 dB), the guitar's live input does not follow the fader |
+| MonitorRule | one monitoring track per input on every route (MON button, board and keyboard mappings, auto-monitor on select, input menus, SONG tracks, project load); instruments keep monitoring beside the guitar |
+| MergeScene | merge a scene to one loop: sums with level / pan / mute, the length rules, others cleared, duplicate leaves the original, replay effects not applied twice |
+| MasterVolume | master level round trip (engine, transport OUT, mixer Master, fader 9, project file, up to +12 dB) |
 | SceneLoops | each scene's first loop sets its own length and BPM; the click follows the active scene; launching a scene waits for the playing scene's boundary; scene loops save, and older projects take each scene's shortest clip |
 | DeviceSettings | every device change (inputs, rate, buffer) saves once it settles; a restart restores exactly that rate, buffer and input mask; a change made by the driver is saved too; a fallback device never replaces the chosen one |
 | AkCabs | every bundled AK-SPKRS IR loads at 44.1/48/96 kHz, finite, at most 2048 taps, no pre-delay, normalised; 0 latency and allocation-free crossfaded switching; presets using them round-trip through preset and project files; old cabinet ids still load; a second cab in an old project is reported |
@@ -120,6 +124,9 @@ In Free mode every scene keeps its own loop length L. The transport bar shows it
 - Projects saved before this give each scene with clips the length of its shortest clip.
 - Right-click a scene header and choose **Duplicate scene** to copy its loops, names and scene effects into the next empty scene (one is added when none is left).
 - **Clear scene...** (same menu) clears every loop in the scene after a confirmation.
+- **Merge scene to one loop...** (same menu, a scene with two or more loops) mixes the whole scene down to one loop after a confirmation. The loop sounds as the scene did: each track's loop at its level and pan, muted tracks (and tracks a solo silences) left out, each through its track's **replay** effects for that scene, summed. It goes onto the first track that has a loop in the scene, replacing that loop, and the other tracks' loops are removed. It is not undoable; use the duplicate below to keep the original.
+- **Duplicate scene as one loop** (same menu, or the **1 Loop** button under **+ Scene**, which acts on the selected scene) does the same mix into the next empty scene (one is added when there is none), named like the scene plus "merged", and leaves the original scene as it is.
+- The merged loop follows the scene's own length rules: it is as long as the scene's longest loop, and shorter loops repeat inside it on their own period, so it plays exactly like the scene did (in Free mode the new scene keeps the original's loop length and tempo; in Tempo mode the bar grid applies as ever). Because the replay effects are already in the mix, the loop is marked as printed and its track's replay rack does not run over it again (the track's level and pan still apply; the mix is made against them). A track with replay plug-in inserts comes in without them, with a message. The rendering runs off the audio thread, and the loop returns to the grid when it is done. Not mixed in: group-bus, output-pair and send routing (the merged loop uses its track's routing), and live effects.
 - **Scene switch** (the dropdown next to **+ Scene**, the scene menu, or Settings): **At the end of the loop** (default) lets the playing scene finish its loop before the launched one takes over; **Immediately** switches on the press. The choice is saved.
 
 ### Audio setup
@@ -131,6 +138,19 @@ In Free mode every scene keeps its own loop length L. The transport bar shows it
 2. **Monitoring**: software monitoring is **on** by default, so your guitar (Hi-Z
    instrument input) is heard through the track's input FX chain. Turn **Direct Monitor
    off in Focusrite Control**, otherwise you hear the dry signal as well.
+   **One track monitors each input.** Turning **MON** on for a track (header or mixer)
+   turns it off on every other track that records the same input (the same channel and
+   the same mono / stereo pair); a track on another input, or an instrument track (it has
+   no audio input), keeps its MON on and is heard alongside the guitar. Selecting a track
+   moves the monitor to it from the track that held its input, so you hear what you play
+   through the selected track's live effects. A track moved to an input nobody monitors
+   starts monitoring it. A project saved with several monitoring tracks on one input opens
+   with one kept: the first (the selected track is the first on load). The same rule applies
+   to the SONG tracks' MON switches. The IN slider and the keyboard's IN knob set how loud
+   the monitored input is; they are not a track's MON.
+   A monitored **instrument** follows its track's fader and pan (up to +12 dB): the guitar
+   keeps the IN slider as its level. Each built-in instrument carries a level trim so that
+   a velocity-100 chord is about as loud as the monitored guitar at its default settings.
 3. Pick a mono input or stereo pair in the track header or Mixer. LoopMind remembers
    the input you picked last (across restarts): new tracks (+Track, the board's B-D)
    and the project LoopMind opens with start on it. A duplicate keeps its source's
@@ -413,6 +433,8 @@ Drop audio files (wav, aif, aiff, flac, ogg, mp3, m4a; up to 20 minutes each) on
 Open **Mixer** (X; X again closes it) to choose each track's input, trim, output or group bus, and post-fader send. Track volume (header slider and mixer fader) is 0 dB in the middle, with up to +12 dB above it to lift a quiet track and silence at the bottom. Double-click a track volume for 0 dB. Projects saved before this keep their levels. The track and mixer input menus group mono, stereo, and S/PDIF choices by the interface's channel names. Group buses sum tracks and can feed another bus or a hardware output pair. Output strips and the master control the hardware mix. The click keeps its own destinations.
 
 **Stream out** (the last strip, or **Stream** in the mixer header) copies one output pair's mix to another pair for Zoom, Discord or a stream. It has its own level, mute and meter, and leaves out the click unless you tick **Include click**. With a Focusrite Scarlett, send it to the S/PDIF pair and, in Focusrite Control, route that playback to Loopback 1/2; the call app then records the Scarlett's Loopback inputs. Stream out saves with the project.
+
+**Transport bar: IN and OUT.** **IN** (the live input's meter over its monitoring level) and **OUT** (the master level, 0 dB in the middle, up to +12 dB, double-click for 0 dB) sit beside the click. OUT is the same level as the mixer's **Master** strip and as fader 9 of an Oxygen keyboard: moving any of them moves the others, and it is saved with the project (older projects keep their level; they could not go above 0 dB).
 
 Click **FX** on a track to open its chain. **Live FX** in the mixer controls what you hear while playing. **Replay FX** on the track controls how its raw loops play. Each scene shares the track stack until you give that scene its own stack.
 

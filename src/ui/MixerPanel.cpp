@@ -158,19 +158,21 @@ public:
         configureGain (fader, kind == MixerStripKind::Bus || kind == MixerStripKind::Output ? 6.0 : 0.0, true);
         fader.setTitle ("Fader level");
         fader.setTooltip ("Fader level in dB");
-        if (trackLike())
+        if (trackLike() || kind == MixerStripKind::Master)
         {
-            // 0 dB in the middle of the travel, +12 dB of headroom above it (VolumeLaw.h)
+            // 0 dB in the middle of the travel, +12 dB of headroom above it (VolumeLaw.h); the master
+            // is the transport bar's OUT slider and fader 9 as well
             configureTrackVolumeSlider (fader);
-            fader.setTooltip ("Track level: 0 dB in the middle, up to +12 dB. Double-click for 0 dB.");
+            fader.setTooltip (kind == MixerStripKind::Master ? "Master level: 0 dB in the middle, up to +12 dB. Double-click for 0 dB."
+                                                             : "Track level: 0 dB in the middle, up to +12 dB. Double-click for 0 dB.");
         }
         addAndMakeVisible (fader);
         addAndMakeVisible (volumeLabel);
         addAndMakeVisible (outputMeter);
         fader.onValueChange = [this]
         {
-            setVolume (trackLike() ? VolumeLaw::faderToGain (fader.getValue())
-                                   : linearGain (fader.getValue()));
+            setVolume (trackLike() || kind == MixerStripKind::Master ? VolumeLaw::faderToGain (fader.getValue())
+                                                                    : linearGain (fader.getValue()));
         };
 
         if (kind != MixerStripKind::Master)
@@ -294,7 +296,9 @@ public:
                     right = std::max (right, meter.peakRight.load (std::memory_order_relaxed));
                 }
                 outputMeter.update (left, right);
-                updateSlider (fader, decibels (owner.engine.getMasterVolume()));
+                if (const auto position = VolumeLaw::gainToFader (owner.engine.getMasterVolume());
+                    ! fader.isMouseButtonDown (true) && std::abs (fader.getValue() - position) >= 1.0e-4)
+                    fader.setValue (position, quiet);
                 break;
             }
         }
@@ -398,8 +402,13 @@ private:
                 return;
             auto& params = trackParamsOf();
             const bool changed = params.inputChannel.load() != channel || params.stereoInput.load() != stereo;
-            params.inputChannel.store (channel);
-            params.stereoInput.store (stereo);
+            if (changed)
+            {
+                if (kind == MixerStripKind::SongTrack)
+                    owner.engine.setSongTrackInput (index, channel, stereo);
+                else
+                    owner.engine.setTrackInput (index, channel, stereo);
+            }
             if (changed && kind == MixerStripKind::Track && owner.onTrackInputChosen)
                 owner.onTrackInputChosen (channel, stereo);
             edited();
@@ -455,7 +464,10 @@ private:
         configureToggle (monitor, "Live input monitoring", Palette::accent);
         monitor.onClick = [this]
         {
-            trackParamsOf().monitor.store (monitor.getToggleState());
+            if (kind == MixerStripKind::SongTrack)
+                owner.engine.setSongTrackMonitor (index, monitor.getToggleState());
+            else
+                owner.engine.setTrackMonitor (index, monitor.getToggleState());
             edited();
         };
 

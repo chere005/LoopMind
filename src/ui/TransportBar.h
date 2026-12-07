@@ -28,6 +28,8 @@ public:
 
     std::function<void()> onNew, onOpen, onSave, onSaveAs, onSettings, onMidi, onMixer, onMetronome, onAbout, onPlugins;
     std::function<void (float)> onInputMonitorLevelChanged;
+    /** The OUT slider moved the master level (the project is edited: it is saved with it). */
+    std::function<void()> onMasterVolumeChanged;
     /** A view toggle (LOOPER | KEYS | PEDALBOARD) was clicked: show or hide that pane. */
     std::function<void (Pane)> onPaneToggle;
     /** The Layout button: the arrangement menu. */
@@ -67,6 +69,9 @@ private:
     juce::Slider tempo { juce::Slider::IncDecButtons, juce::Slider::TextBoxLeft };
     juce::Slider inputMonitor { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Label inputMonitorLabel { {}, "IN" };
+    /** The master level, kept in step with the mixer's Master strip and fader 9 (the engine holds it). */
+    juce::Slider masterVolume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
+    juce::Label masterVolumeLabel { {}, "OUT" };
     juce::Label position, cpu, latency, midi, sceneLoop;
     juce::Rectangle<int> statusArea;
     juce::String cpuFull, cpuShort;   // CPU text by room: with the peak, or just the average

@@ -1,5 +1,6 @@
 #include "TransportBar.h"
 #include "PerformanceLabels.h"
+#include "VolumeSlider.h"
 #include "LoopMindAssets.h"
 
 #include <array>
@@ -133,6 +134,20 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     inputMonitorLabel.setColour (juce::Label::textColourId, Palette::textDim);
     inputMonitorLabel.setTooltip (inputMonitor.getTooltip());
 
+    // OUT: the master level, the track fader's law (0 dB in the middle, up to +12 dB, double-click for 0 dB)
+    configureTrackVolumeSlider (masterVolume);
+    masterVolume.setPopupDisplayEnabled (true, false, nullptr);
+    masterVolume.setTooltip ("Master output level: 0 dB in the middle, up to +12 dB (double-click for 0 dB). "
+                             "The same level as the mixer's Master strip and fader 9");
+    masterVolume.onValueChange = [this]
+    {
+        engine.setMasterVolume (VolumeLaw::faderToGain (masterVolume.getValue()));
+        if (onMasterVolumeChanged) onMasterVolumeChanged();
+    };
+    masterVolumeLabel.setFont (uiFont (Type::caption, true));
+    masterVolumeLabel.setColour (juce::Label::textColourId, Palette::textDim);
+    masterVolumeLabel.setTooltip (masterVolume.getTooltip());
+
     // Free / Tempo, with the first loop length (Free), quantize and count-in (Tempo) and the
     // recording presets in its menu; the line beside it says what is set
     modeButton.setTooltip ("Free: the first loop sets the tempo. Tempo: whole bars at the set tempo. "
@@ -189,7 +204,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
 
     for (juce::Component* child : std::initializer_list<juce::Component*> {
              &brand, &play, &record, &tempo, &timeSig, &countIn, &metronome, &modeButton, &sceneLoop, &position,
-             &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel,
+             &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel, &masterVolume, &masterVolumeLabel,
              &loopModeButton, &songModeButton,
              &looperView, &songView, &keysView, &pedalboardView, &editView, &layoutButton })
     {
@@ -413,6 +428,9 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     metronome.setToggleState (running && ts.metronomeOn.load(), juce::dontSendNotification);
     if (! inputMonitor.isMouseButtonDown())
         inputMonitor.setValue (engine.getInputMonitorLevel(), juce::dontSendNotification);
+    if (const auto outPosition = VolumeLaw::gainToFader (engine.getMasterVolume());
+        ! masterVolume.isMouseButtonDown() && std::abs (masterVolume.getValue() - outPosition) > 1.0e-4)
+        masterVolume.setValue (outPosition, juce::dontSendNotification);
     const bool free = ts.mode.load() == (int) LoopMode::Free;
     modeButton.setButtonText (free ? "Free" : "Tempo");
     // what the recording menu has set: Free mode, the scene's loop; Tempo mode, quantize and count-in
@@ -581,7 +599,7 @@ void TransportBar::resized()
     // narrow window (the status and the scene's loop line give way first); when the full labels
     // do not fit they shorten (the tooltips keep the full names)
     {
-        auto views = row.removeFromRight (juce::jlimit (310, 540, row.getWidth() - 960));
+        auto views = row.removeFromRight (juce::jlimit (310, 540, row.getWidth() - 966));
         layoutButton.setBounds (views.removeFromRight (34));
         const std::array<juce::TextButton*, 5> buttons { &looperView, &songView, &keysView, &pedalboardView, &editView };
         const char* full[] { "LOOPER", "SONG", "KEYS", "PEDALBOARD", "EDIT" };
@@ -610,10 +628,10 @@ void TransportBar::resized()
 
     // a narrow window: the brand and Record give some room to the click and the count-in
     const bool tight = getWidth() < 1200;
-    brand.setBounds (row.removeFromLeft (tight ? 60 : 134));
+    brand.setBounds (row.removeFromLeft (tight ? 60 : 84));
     row.removeFromLeft (8);
     {
-        auto modeSwitch = row.removeFromLeft (tight ? 114 : 116);
+        auto modeSwitch = row.removeFromLeft (tight ? 114 : 100);
         modeCaption = modeSwitch.removeFromTop (11);
         modeSwitch = modeSwitch.withTrimmedTop (1).withSizeKeepingCentre (modeSwitch.getWidth(), juce::jmin (modeSwitch.getHeight(), 26));
         loopModeButton.setBounds (modeSwitch.removeFromLeft (modeSwitch.getWidth() / 2));
@@ -622,30 +640,40 @@ void TransportBar::resized()
     }
     play.setBounds (row.removeFromLeft (40));
     row.removeFromLeft (2);
-    record.setBounds (row.removeFromLeft (tight ? 84 : 112).reduced (2, 0));
-    position.setBounds (row.removeFromLeft (tight ? 66 : 90).withTrimmedBottom (9));
-    tempo.setBounds (row.removeFromLeft (tight ? 82 : 88).reduced (2, 3));
-    timeSig.setBounds (row.removeFromLeft (tight ? 50 : 50).reduced (2, 0));
+    record.setBounds (row.removeFromLeft (tight ? 84 : 106).reduced (2, 0));
+    position.setBounds (row.removeFromLeft (tight ? 66 : 82).withTrimmedBottom (9));
+    tempo.setBounds (row.removeFromLeft (tight ? 82 : 86).reduced (2, 3));
+    timeSig.setBounds (row.removeFromLeft (tight ? 50 : 46).reduced (2, 0));
     row.removeFromLeft (6);
     if (! songShown)
     {
-        modeButton.setBounds (row.removeFromLeft (tight ? 74 : 92).reduced (1, 0));
+        modeButton.setBounds (row.removeFromLeft (tight ? 74 : 80).reduced (1, 0));
         row.removeFromLeft (4);
         if (countIn.isVisible())
             countIn.setBounds (row.removeFromLeft (tight ? 68 : 86).reduced (1, 0));
     }
-    metronome.setBounds (row.removeFromLeft (tight ? 68 : 106).reduced (2, 0));
+    metronome.setBounds (row.removeFromLeft (tight ? 68 : 98).reduced (2, 0));
     row.removeFromLeft (8);
 
     // the live input: its meter over its monitoring level
     {
-        auto live = row.removeFromLeft (94);
+        auto live = row.removeFromLeft (tight ? 94 : 88);
         inputMonitorLabel.setBounds (live.removeFromLeft (24));
         auto meter = live.withSizeKeepingCentre (live.getWidth(), 30);
         meterBounds = meter.removeFromTop (6).reduced (3, 1);
         inputMonitor.setBounds (meter);
     }
-    row.removeFromLeft (8);
+    row.removeFromLeft (4);
+
+    // the master level beside it: OUT
+    {
+        auto out = row.removeFromLeft (tight ? 80 : 84);
+        masterVolumeLabel.setBounds (out.removeFromLeft (30));
+        auto slider = out.withSizeKeepingCentre (out.getWidth(), 30);
+        slider.removeFromTop (6);
+        masterVolume.setBounds (slider);
+    }
+    row.removeFromLeft (6);
 
     // what the recording menu has set (the scene's loop), then CPU over MIDI and the device
     // (messages pop up under the bar: MainComponent)

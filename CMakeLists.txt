@@ -72,6 +72,7 @@ set(LOOPMIND_CORE_SOURCES
     src/model/InstrumentTracks.cpp
     src/model/PaneLayout.cpp
     src/model/SongModel.cpp
+    src/model/SceneMerge.cpp
     src/instruments/Instrument.cpp
     src/instruments/PianoInstrument.cpp
     src/instruments/FmKeysInstrument.cpp
@@ -284,6 +285,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/PresetTests.cpp
         tests/ModelTests.cpp
         tests/VolumeInputTests.cpp
+        tests/MonitorTests.cpp
         tests/PitchTests.cpp
         tests/PedalboardTests.cpp
         tests/InstrumentTests.cpp
@@ -345,6 +347,10 @@ if(LOOPMIND_BUILD_TESTS)
         PresetTone
         NamModel
         TrackVolumeAndInput
+        MonitorLevels
+        MonitorRule
+        MergeScene
+        MasterVolume
         AkCabs
         PedalboardFx
         DriveLevels

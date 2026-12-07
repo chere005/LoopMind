@@ -496,6 +496,21 @@ edited in the mixer and captured by FX automation like the others.
   When the device opens or changes, unused tracks follow it, and so do the app-open
   project's tracks with no clips until an input is picked or a project is opened.
 
+## Merging a scene (SceneMerge)
+
+`src/model/SceneMerge.{h,cpp}`: the scene menu's "Merge scene to one loop" and "Duplicate scene as one loop". Three steps so the slow one runs on a worker: `prepare` (message thread: reads and copies each audible loop, its replay stack for that scene as an `Engine::ReplayPrint`, the gains), `render` (any thread: `Engine::finishReplayPrint` per loop, then the sum), `commit` (message thread: re-checks each loop's `gen`, installs, clears, names, mute / solo). Nothing runs on the audio thread but the engine's own queued `Install` / `Clear` / `Launch` / `SetSceneLoop`.
+
+- Length = the scene's longest loop (its exact period is kept); a shorter loop is added again every `exactLength` samples. Free mode: the new scene is given the original's L and BPM back with `SetSceneLoop` (install alone would set L to the merged clip's length).
+- Level and pan: each loop is scaled by its track's level and balance relative to the target track's (the first track with a loop), because the clip plays on that track and its fader and pan apply again. A target whose fader or pan is below 0.05 (about -26 dB on a side) cannot be divided out: in place it goes back to 0 dB, centre; a duplicate lets the level through as it is. A muted target (or one a solo silences) is unmuted (and soloed when a solo is active) in place, so the merged loop is heard; the duplicate only says so.
+- Replay effects: every loop is printed through its own replay stack (what the SONG view prints for a dragged-in loop) and the result is installed with `legacyPrintedFx`, the flag an older printed take carries, so the target track's replay rack is skipped for it. The alternative, printing the target dry and leaving its rack on, would run that rack over a mix of the other tracks. Overdubs on the merged clip are heard without replay effects, as on any printed take.
+- Not undoable: LoopMind has no scene-level undo (Clear scene and clip moves are not undoable either) and a clip's undo buffer holds overdub layers only; the in-place merge asks first and the duplicate keeps the original.
+
+## Monitoring (one track per input)
+
+`Engine::setTrackMonitor` / `setSongTrackMonitor` (a track's MON on turns it off on every other track with the same `inputChannel` and `stereoInput`; instrument tracks never conflict), `setTrackInput` (the input menus: a free input starts monitoring, a monitored one is not taken over) and `enforceMonitorRule` (called by `service()` and at the end of a project load: the selected track keeps an input, else the lowest track). `service()` also moves MON to a newly selected track from the track that holds its input. The audio thread's `computeMonitorOwners` stays as the safety net (each channel is heard once). UI and board code never store the flag directly (a test greps for it).
+
+A monitored instrument is scaled by its track's volume and pan in `renderTrack` (smoothed, up to +12 dB; mute and solo still affect only the loops); the guitar's live input is not. Presets carry `trimDb`, applied before the instrument's output knee, so a velocity-100 triad lands near the monitored guitar (the pianos are peak-limited and stay a few dB under). The master level uses the track law (`VolumeLaw`, 0 dB in the middle, +12 dB at the top) in the transport bar's OUT slider, the mixer's Master strip, fader 9, and the project file.
+
 ## Instrument tracks and keyboards
 
 - A track's source is an audio input or a built-in `Instrument` (src/instruments). The

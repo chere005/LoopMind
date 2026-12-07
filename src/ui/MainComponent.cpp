@@ -120,6 +120,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     transportBar.onMetronome = [this] { showMetronome(); };
     transportBar.onAbout = [this] { showAbout(); };
     transportBar.onInputMonitorLevelChanged = [this] (float v) { settings.inputMonitorLevel = v; };
+    transportBar.onMasterVolumeChanged = [this] { mixerEdited = true; };
     transportBar.onPaneToggle = [this] (Pane p) { togglePane (p); };
     transportBar.onLayoutMenu = [this] (juce::Component& target) { showLayoutMenu (target); };
     addAndMakeVisible (transportBar);

@@ -21,37 +21,37 @@ constexpr const char* kLadder = "Ladder synths";
 constexpr const char* kPads = "Pads";
 
 const InstrumentPresetInfo kPresets[] {
-    { "grand",         "Concert Grand",    kKeys,   E::Piano,  0, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.5f, 0.5f, 0.5f, 0.25f } },
-    { "grand-bright",  "Bright Grand",     kKeys,   E::Piano,  1, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.6f, 0.45f, 0.5f, 0.2f } },
-    { "grand-mellow",  "Mellow Grand",     kKeys,   E::Piano,  2, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.35f, 0.6f, 0.55f, 0.35f } },
-    { "ep-tine",       "Tine EP",          kKeys,   E::FmKeys, 0, { "Tone", "Bark", "Tremolo", "Release", "Space" },        { 0.5f, 0.35f, 0.0f, 0.5f, 0.2f } },
-    { "ep-suitcase",   "Suitcase EP",      kKeys,   E::FmKeys, 1, { "Tone", "Bark", "Tremolo", "Release", "Space" },        { 0.5f, 0.55f, 0.45f, 0.5f, 0.2f } },
-    { "ep-reed",       "Reed EP",          kKeys,   E::FmKeys, 2, { "Tone", "Bark", "Tremolo", "Release", "Space" },        { 0.5f, 0.45f, 0.3f, 0.5f, 0.2f } },
-    { "organ-jazz",    "Jazz Organ",       kKeys,   E::Organ,  0, { "Drawbars", "Percussion", "Click", "Drive", "Leslie" }, { 0.5f, 0.7f, 0.4f, 0.1f, 0.3f } },
-    { "organ-rock",    "Rock Organ",       kKeys,   E::Organ,  1, { "Drawbars", "Percussion", "Click", "Drive", "Leslie" }, { 0.5f, 0.0f, 0.5f, 0.55f, 0.3f } },
-    { "organ-full",    "Full Organ",       kKeys,   E::Organ,  2, { "Drawbars", "Percussion", "Click", "Drive", "Leslie" }, { 0.6f, 0.0f, 0.3f, 0.25f, 0.75f } },
-    { "pad-analog",    "Analog Pad",       kSynths, E::Synth,  0, { "Tone", "Attack", "Release", "Motion", "Space" },       { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f } },
-    { "strings",       "String Ensemble",  kSynths, E::Synth,  1, { "Tone", "Attack", "Release", "Ensemble", "Space" },     { 0.5f, 0.5f, 0.5f, 0.6f, 0.45f } },
-    { "lead-super",    "Super Lead",       kSynths, E::Synth,  2, { "Tone", "Attack", "Glide", "Detune", "Space" },         { 0.55f, 0.0f, 0.4f, 0.5f, 0.25f } },
-    { "lead-poly",     "Poly Lead",        kSynths, E::Synth,  3, { "Tone", "Attack", "Release", "Detune", "Space" },       { 0.5f, 0.0f, 0.4f, 0.4f, 0.25f } },
-    { "bass-sub",      "Sub Bass",         kSynths, E::Synth,  4, { "Tone", "Attack", "Release", "Drive", "Space" },        { 0.5f, 0.0f, 0.3f, 0.2f, 0.0f } },
-    { "bass-analog",   "Analog Bass",      kSynths, E::Synth,  5, { "Tone", "Attack", "Release", "Resonance", "Space" },    { 0.5f, 0.0f, 0.3f, 0.45f, 0.0f } },
-    { "pluck",         "Pluck Keys",       kSynths, E::Synth,  6, { "Tone", "Attack", "Release", "Decay", "Space" },        { 0.5f, 0.0f, 0.45f, 0.5f, 0.35f } },
-    { "bell-fm",       "FM Bell",          kSynths, E::FmKeys, 3, { "Tone", "Decay", "Shimmer", "Release", "Space" },       { 0.5f, 0.5f, 0.3f, 0.5f, 0.4f } },
+    { "grand",         "Concert Grand",    kKeys,   E::Piano,  0, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.5f, 0.5f, 0.5f, 0.25f }, 12.5f },
+    { "grand-bright",  "Bright Grand",     kKeys,   E::Piano,  1, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.6f, 0.45f, 0.5f, 0.2f }, 13.0f },
+    { "grand-mellow",  "Mellow Grand",     kKeys,   E::Piano,  2, { "Tone", "Hammer", "Resonance", "Release", "Room" },     { 0.5f, 0.35f, 0.6f, 0.55f, 0.35f }, 11.5f },
+    { "ep-tine",       "Tine EP",          kKeys,   E::FmKeys, 0, { "Tone", "Bark", "Tremolo", "Release", "Space" },        { 0.5f, 0.35f, 0.0f, 0.5f, 0.2f }, -7.5f },
+    { "ep-suitcase",   "Suitcase EP",      kKeys,   E::FmKeys, 1, { "Tone", "Bark", "Tremolo", "Release", "Space" },        { 0.5f, 0.55f, 0.45f, 0.5f, 0.2f }, -7.0f },
+    { "ep-reed",       "Reed EP",          kKeys,   E::FmKeys, 2, { "Tone", "Bark", "Tremolo", "Release", "Space" },        { 0.5f, 0.45f, 0.3f, 0.5f, 0.2f }, -9.0f },
+    { "organ-jazz",    "Jazz Organ",       kKeys,   E::Organ,  0, { "Drawbars", "Percussion", "Click", "Drive", "Leslie" }, { 0.5f, 0.7f, 0.4f, 0.1f, 0.3f }, -0.5f },
+    { "organ-rock",    "Rock Organ",       kKeys,   E::Organ,  1, { "Drawbars", "Percussion", "Click", "Drive", "Leslie" }, { 0.5f, 0.0f, 0.5f, 0.55f, 0.3f }, -3.5f },
+    { "organ-full",    "Full Organ",       kKeys,   E::Organ,  2, { "Drawbars", "Percussion", "Click", "Drive", "Leslie" }, { 0.6f, 0.0f, 0.3f, 0.25f, 0.75f }, 2.0f },
+    { "pad-analog",    "Analog Pad",       kSynths, E::Synth,  0, { "Tone", "Attack", "Release", "Motion", "Space" },       { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f }, 9.0f },
+    { "strings",       "String Ensemble",  kSynths, E::Synth,  1, { "Tone", "Attack", "Release", "Ensemble", "Space" },     { 0.5f, 0.5f, 0.5f, 0.6f, 0.45f }, 9.5f },
+    { "lead-super",    "Super Lead",       kSynths, E::Synth,  2, { "Tone", "Attack", "Glide", "Detune", "Space" },         { 0.55f, 0.0f, 0.4f, 0.5f, 0.25f }, 14.0f },
+    { "lead-poly",     "Poly Lead",        kSynths, E::Synth,  3, { "Tone", "Attack", "Release", "Detune", "Space" },       { 0.5f, 0.0f, 0.4f, 0.4f, 0.25f }, 10.5f },
+    { "bass-sub",      "Sub Bass",         kSynths, E::Synth,  4, { "Tone", "Attack", "Release", "Drive", "Space" },        { 0.5f, 0.0f, 0.3f, 0.2f, 0.0f }, 11.0f },
+    { "bass-analog",   "Analog Bass",      kSynths, E::Synth,  5, { "Tone", "Attack", "Release", "Resonance", "Space" },    { 0.5f, 0.0f, 0.3f, 0.45f, 0.0f }, 14.0f },
+    { "pluck",         "Pluck Keys",       kSynths, E::Synth,  6, { "Tone", "Attack", "Release", "Decay", "Space" },        { 0.5f, 0.0f, 0.45f, 0.5f, 0.35f }, 14.0f },
+    { "bell-fm",       "FM Bell",          kSynths, E::FmKeys, 3, { "Tone", "Decay", "Shimmer", "Release", "Space" },       { 0.5f, 0.5f, 0.3f, 0.5f, 0.4f }, -7.0f },
     // '70s-style three-oscillator ladder mono synth (original design, no trademarked names)
-    { "ladder-bass",   "Ladder Bass",      kLadder, E::Synth,  7, { "Cutoff", "Resonance", "Env amount", "Glide", "Drive" }, { 0.5f, 0.32f, 0.55f, 0.15f, 0.35f } },
-    { "ladder-lead",   "Mono Lead '70s",   kLadder, E::Synth,  8, { "Cutoff", "Resonance", "Env amount", "Glide", "Drive" }, { 0.5f, 0.41f, 0.42f, 0.35f, 0.3f } },
-    { "ladder-scream", "Sync Scream Lead", kLadder, E::Synth,  9, { "Cutoff", "Resonance", "Env amount", "Glide", "Drive" }, { 0.5f, 0.6f, 0.35f, 0.3f, 0.55f } },
-    { "ladder-brass",  "Ladder Brass",     kLadder, E::Synth, 10, { "Cutoff", "Resonance", "Env amount", "Glide", "Drive" }, { 0.5f, 0.18f, 0.5f, 0.0f, 0.25f } },
-    { "ladder-pad",    "Wobble Pad",       kLadder, E::Synth, 11, { "Cutoff", "Resonance", "Env amount", "Glide", "Drive" }, { 0.5f, 0.5f, 0.17f, 0.0f, 0.2f } },
+    { "ladder-bass",   "Ladder Bass",      kLadder, E::Synth,  7, { "Cutoff", "Resonance", "Env amount", "Glide", "Drive" }, { 0.5f, 0.32f, 0.55f, 0.15f, 0.35f }, 13.0f },
+    { "ladder-lead",   "Mono Lead '70s",   kLadder, E::Synth,  8, { "Cutoff", "Resonance", "Env amount", "Glide", "Drive" }, { 0.5f, 0.41f, 0.42f, 0.35f, 0.3f }, 8.5f },
+    { "ladder-scream", "Sync Scream Lead", kLadder, E::Synth,  9, { "Cutoff", "Resonance", "Env amount", "Glide", "Drive" }, { 0.5f, 0.6f, 0.35f, 0.3f, 0.55f }, 11.5f },
+    { "ladder-brass",  "Ladder Brass",     kLadder, E::Synth, 10, { "Cutoff", "Resonance", "Env amount", "Glide", "Drive" }, { 0.5f, 0.18f, 0.5f, 0.0f, 0.25f }, 8.0f },
+    { "ladder-pad",    "Wobble Pad",       kLadder, E::Synth, 11, { "Cutoff", "Resonance", "Env amount", "Glide", "Drive" }, { 0.5f, 0.5f, 0.17f, 0.0f, 0.2f }, 12.0f },
     // pads banks (one engine: switching banks never swaps the instrument)
-    { "pads-analog",   "Analog Kit",       kPads,   E::Pads,   0, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.1f } },
-    { "pads-acoustic", "Acoustic Kit",     kPads,   E::Pads,   1, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.2f } },
-    { "pads-electro",  "Electro Kit",      kPads,   E::Pads,   2, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.1f } },
-    { "pads-bass",     "Pad Bass Notes",   kPads,   E::Pads,   3, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.0f } },
-    { "pads-stabs",    "Pad Chord Stabs",  kPads,   E::Pads,   4, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.25f } },
+    { "pads-analog",   "Analog Kit",       kPads,   E::Pads,   0, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.1f }, 0.0f },
+    { "pads-acoustic", "Acoustic Kit",     kPads,   E::Pads,   1, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.2f }, 0.0f },
+    { "pads-electro",  "Electro Kit",      kPads,   E::Pads,   2, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.1f }, 0.0f },
+    { "pads-bass",     "Pad Bass Notes",   kPads,   E::Pads,   3, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.0f }, 0.0f },
+    { "pads-stabs",    "Pad Chord Stabs",  kPads,   E::Pads,   4, { "Tone", "Tune", "Decay", "-", "Room" },             { 0.5f, 0.5f, 0.5f, 0.5f, 0.25f }, 0.0f },
     // the keyboard's own pads instrument: hardware pad bank A = drum kit, bank B = heavy mono synth bass
-    { "pads-drums-bass", "Drums + Heavy Bass", kPads, E::Pads, 5, { "Drum tone", "Bass cutoff", "Bass drive", "Decay", "Room" }, { 0.5f, 0.5f, 0.55f, 0.5f, 0.12f } },
+    { "pads-drums-bass", "Drums + Heavy Bass", kPads, E::Pads, 5, { "Drum tone", "Bass cutoff", "Bass drive", "Decay", "Room" }, { 0.5f, 0.5f, 0.55f, 0.5f, 0.12f }, 0.0f },
 };
 constexpr int kNumPresets = (int) (sizeof (kPresets) / sizeof (kPresets[0]));
 } // namespace
@@ -160,6 +160,7 @@ void Instrument::process (float* const* channels, int numChannels, int numSample
         return;
     float* left = channels[0];
     float* right = numChannels > 1 && channels[1] != nullptr ? channels[1] : nullptr;
+    const auto trim = std::pow (10.0f, preset().trimDb / 20.0f);
 
     // engines render at most 512 samples at a time (their scratch size)
     constexpr int kMaxRender = 512;
@@ -170,6 +171,12 @@ void Instrument::process (float* const* channels, int numChannels, int numSample
         float* l = left + done;
         float* r = right != nullptr ? right + done : monoRight.data();
         renderBlock (l, r, n);
+        if (trim != 1.0f)
+            for (int i = 0; i < n; ++i)
+            {
+                l[i] *= trim;
+                r[i] *= trim;
+            }
 
         // NaN / Inf guard: a broken state is reset rather than sent to the speakers
         float sum = 0.0f;
