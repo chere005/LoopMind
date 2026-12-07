@@ -5,7 +5,7 @@
 # Or as part of the repo build (top-level option LOOPMIND_BUILD_STACK, default ON).
 cmake_minimum_required(VERSION 3.22)
 
-project(LoopMindStack VERSION 1.0.0 LANGUAGES C CXX)
+project(LoopMindStack VERSION 1.1.0 LANGUAGES C CXX)
 
 if(PROJECT_IS_TOP_LEVEL)
     set(CMAKE_CXX_STANDARD 20)

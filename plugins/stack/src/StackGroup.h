@@ -23,6 +23,23 @@ struct StackValues
     bool limiterOn = true;
 };
 
+/** The editor's host notice. Shown only while `linkedCount` is 1 (this instance is alone in its
+    group). A host known to run plugins out of process (AUHostingService) gets a statement; any
+    other host the plugin cannot name gets a hint, because some hosts (Audacity) are unknown but
+    run every plugin in one process and link fine. A known in-process host gets no notice. */
+inline juce::String stackHostNotice (const juce::String& hostPath, bool hostUnknown, int linkedCount)
+{
+    if (linkedCount != 1)
+        return {};
+    if (hostPath.containsIgnoreCase ("AUHostingService"))
+        return "Only this instance is linked. This host runs plugins in separate processes (AUHostingService), "
+               "so Stack instances cannot link: set each instance by hand.";
+    if (hostUnknown)
+        return "Only this instance is linked. If other LoopMind Stack instances don't show up, your host may run "
+               "each plugin in its own process; then each one works alone.";
+    return {};
+}
+
 /** One group of linked Stack instances. All state is atomic: the audio thread never locks. */
 class StackGroup
 {

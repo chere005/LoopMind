@@ -11,7 +11,7 @@ const auto kDim = juce::Colour (0xff8a909c);
 const auto kAccent = juce::Colour (0xff4cc2a8);
 const auto kDot = juce::String (juce::CharPointer_UTF8 ("\xc2\xb7"));
 
-constexpr int kWidth = 420, kHeight = 370;
+constexpr int kWidth = 420, kHeight = 384;
 constexpr int kMeterTop = 224, kMeterRow = 18;
 
 float dbOf (float gain) noexcept
@@ -104,14 +104,9 @@ void StackEditor::syncControls()
 
 juce::String StackEditor::noticeText() const
 {
-    const auto path = juce::PluginHostType::getHostPath();
-    if (path.containsIgnoreCase ("AUHostingService"))
-        return "Only this instance is linked. This host runs plugins in separate processes (AUHostingService), "
-               "so Stack instances cannot link: set each instance by hand.";
-    if (juce::PluginHostType().type == juce::PluginHostType::UnknownHost || path.containsIgnoreCase ("AUHostingServiceXPC"))
-        return "Only this instance is linked. If other tracks use Stack, this host runs plugins in separate "
-               "processes: set each instance by hand.";
-    return {};
+    return stackHostNotice (juce::PluginHostType::getHostPath(),
+                            juce::PluginHostType().type == juce::PluginHostType::UnknownHost,
+                            owner.group().totalCount());
 }
 
 void StackEditor::timerCallback()
@@ -203,7 +198,7 @@ void StackEditor::paint (juce::Graphics& g)
     {
         g.setColour (kAccent);
         g.setFont (juce::FontOptions (11.0f));
-        g.drawFittedText (noticeText(), 12, y + 4, kWidth - 24, 30, juce::Justification::topLeft, 2);
+        g.drawFittedText (noticeText(), 12, y + 4, kWidth - 24, 42, juce::Justification::topLeft, 3);
     }
     g.setColour (kDim);
     g.setFont (juce::FontOptions (11.0f));

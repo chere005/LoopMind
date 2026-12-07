@@ -220,6 +220,23 @@ public:
             expect (! stackSettingsFromXml (other, out));
         }
 
+        beginTest ("Host notice shows only while the instance is alone");
+        {
+            const juce::String logic ("/Applications/Logic Pro.app"), hosting ("/System/Library/AUHostingServiceXPC_arm64");
+            // unknown host (Audacity): a hint, only when alone
+            const auto hint = stackHostNotice ("C:\\Audacity\\audacity.exe", true, 1);
+            expect (hint.startsWith ("Only this instance is linked."));
+            expect (hint.contains ("may run each plugin in its own process"));
+            expect (! hint.contains ("runs plugins in separate processes"));
+            expect (stackHostNotice ("C:\\Audacity\\audacity.exe", true, 2).isEmpty());
+            expect (stackHostNotice ("C:\\Audacity\\audacity.exe", true, 0).isEmpty());
+            // known out-of-process host: the statement, also only when alone
+            expect (stackHostNotice (hosting, false, 1).contains ("runs plugins in separate processes"));
+            expect (stackHostNotice (hosting, false, 3).isEmpty());
+            // known in-process host: nothing
+            expect (stackHostNotice (logic, false, 1).isEmpty());
+        }
+
         beginTest ("Processing and meter publishing allocate nothing");
         {
             auto& g = StackGroups::get (4);
