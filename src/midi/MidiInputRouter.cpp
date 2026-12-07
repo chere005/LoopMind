@@ -20,9 +20,18 @@ void MidiInputRouter::start (const juce::StringArray& wantedNames, bool enableAl
     wanted = wantedNames;
     known = knownNames;
     if (known.isEmpty())
-        // first run with hot-plug tracking: what is plugged in now keeps the user's choice
+    {
+        // first run with hot-plug tracking: what is plugged in now keeps the user's choice,
+        // except a keyboard LoopMind has a layout for (Oxygen 49, MiniLab 37...): settings
+        // from before the tracking may never have listed it, and it is what plays the keys
         for (const auto& d : juce::MidiInput::getAvailableDevices())
+        {
             known.addIfNotAlreadyThere (d.name);
+            if (! wanted.isEmpty() && ! MidiDevices::isBoard (d.name)
+                && KeyboardLayouts::forDeviceName (MidiDevices::groupKey (d.name)) != KeyboardLayouts::kGeneric)
+                wanted.addIfNotAlreadyThere (d.name);
+        }
+    }
 
     if (wanted.isEmpty() && enableAllIfEmpty)
         for (const auto& d : juce::MidiInput::getAvailableDevices())
