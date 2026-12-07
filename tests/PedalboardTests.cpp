@@ -433,7 +433,7 @@ public:
             expectEquals (controller.effectState (1, 1), 1);
         }
 
-        beginTest ("TAP sets the delay time only; the chain's delay stays off until switched on");
+        beginTest ("the tap delay action (FBV TAP before 2.5.0) sets the delay time only; the chain's delay stays off until switched on");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
@@ -443,9 +443,9 @@ public:
             controller.loadStartupSound();
             rig.block (1);
             const auto tempo = engine.transport().bpm.load();
-            press (rig, 32);
+            post (rig, Action::TapDelay);
             rig.run (498);
-            press (rig, 32);                 // 500 ms apart at 1 kHz
+            post (rig, Action::TapDelay);                 // 500 ms apart at 1 kHz
             controller.update();
             rig.block (1);
             auto delay = liveSlot (engine, project, FxType::Delay);
@@ -461,9 +461,9 @@ public:
             post (rig, Action::RecallPreset3);                 // bank 2 switch 3: on
             controller.update();
             rig.run (100);
-            press (rig, 32);
+            post (rig, Action::TapDelay);
             rig.run (248);
-            press (rig, 32);                 // 250 ms
+            post (rig, Action::TapDelay);                 // 250 ms
             delay = liveSlot (engine, project, FxType::Delay);
             expect (delay.has_value() && ! delay->bypassed);
             if (delay)
