@@ -183,6 +183,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         resized();
     };
     addAndMakeVisible (boardStrip);
+    transportBar.boardMenu = [this] { return boardStrip.boardMenu(); };
+    transportBar.onBoardMenu = [this] (int item) { boardStrip.boardMenuChosen (item); };
     boardController.onStatus = [this] (const juce::String& m) { showError (m); };
     boardController.onFxChanged = [this]
     {
@@ -1566,7 +1568,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             if (token == "row") layout.arrangement = PaneArrangement::Row;
             if (token == "stack") layout.arrangement = PaneArrangement::Stack;
             if (token == "fullfooter") settings.footerBoard = FooterBoard::Full;
-            if (token == "compactfooter") settings.footerBoard = FooterBoard::Compact;
+            if (token == "compactfooter") settings.footerBoard = FooterBoard::Hidden;
             if (token == "message") showError ("One view stays on screen: show another view before hiding LOOPER");
             if (token == "tempo")   // Tempo mode with a one-bar count-in (the Count button shows)
             {
@@ -2111,11 +2113,8 @@ void MainComponent::layoutGrid()
 
 void MainComponent::updateFooter()
 {
-    if (const auto compact = footerBoardCompact (settings.footerBoard, panes.getLayout()); compact != boardStrip.isCompact())
-    {
-        boardStrip.setCompact (compact);
+    if (const auto hidden = footerBoardHidden (settings.footerBoard, panes.getLayout()); hidden == boardStrip.isVisible())
         resized();
-    }
 }
 
 void MainComponent::layoutToast()
@@ -2133,11 +2132,11 @@ void MainComponent::resized()
     transportBar.setBounds (r.removeFromTop (kTopBarHeight));
     // the board strip is the instructions: big enough to read from the floor
     // (with several views up it keeps its readable minimum, so the views get the room;
-    // compact, one line: the Pedalboard pane already shows every switch)
-    boardStrip.setCompact (footerBoardCompact (settings.footerBoard, panes.getLayout()));
+    // hidden beside the Pedalboard pane, which already shows every switch)
+    boardStrip.setVisible (! footerBoardHidden (settings.footerBoard, panes.getLayout()));
     const auto stripShare = panes.getLayout().visibleCount() > 1 ? 26 : 36;
-    boardStrip.setBounds (r.removeFromBottom (boardStrip.isCompact() ? BoardStrip::kCompactHeight
-                                                                     : juce::jlimit (210, 330, r.getHeight() * stripShare / 100)));
+    if (boardStrip.isVisible())
+        boardStrip.setBounds (r.removeFromBottom (juce::jlimit (210, 330, r.getHeight() * stripShare / 100)));
     panes.setBounds (r);   // Looper / Keys / Pedalboard, as many as are up
     board.setBounds (getLocalBounds());
     tuner.setBounds (getLocalBounds());

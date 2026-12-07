@@ -30,6 +30,9 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
 
     std::function<void()> onNew, onOpen, onSave, onSaveAs, onSettings, onMidi, onMixer, onMetronome, onAbout, onPlugins;
+    /** The LoopMind menu's Board submenu (ids 100 and up) and its pick. */
+    std::function<juce::PopupMenu()> boardMenu;
+    std::function<void (int)> onBoardMenu;
     std::function<void (float)> onInputMonitorLevelChanged;
     /** The OUT slider moved the master level (the project is edited: it is saved with it). */
     std::function<void()> onMasterVolumeChanged;

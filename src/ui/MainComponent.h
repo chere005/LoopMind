@@ -104,7 +104,7 @@ private:
     void showLayoutMenu (juce::Component& target);
     void cycleArrangement();
     void layoutLooperPane();
-    /** The footer board: full, or one line (FooterBoard, the strip's "more" menu). */
+    /** The footer board: shown or hidden (FooterBoard, the LoopMind menu's Board submenu). */
     void updateFooter();
     void layoutToast();
     static constexpr int kTopBarHeight = 62;

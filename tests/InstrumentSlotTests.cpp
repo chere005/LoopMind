@@ -539,25 +539,25 @@ public:
         beginTest ("Auto condenses the footer board while the Pedalboard pane is up");
         {
             PaneLayout layout;   // Looper only
-            expect (! footerBoardCompact (FooterBoard::Auto, layout));
+            expect (! footerBoardHidden (FooterBoard::Auto, layout));
             layout.setVisible (Pane::Keys, true);
-            expect (! footerBoardCompact (FooterBoard::Auto, layout));
+            expect (! footerBoardHidden (FooterBoard::Auto, layout));
             layout.setVisible (Pane::Pedalboard, true);
-            expect (footerBoardCompact (FooterBoard::Auto, layout));
+            expect (footerBoardHidden (FooterBoard::Auto, layout));
             layout.showOnly (Pane::Pedalboard);
-            expect (footerBoardCompact (FooterBoard::Auto, layout));
+            expect (footerBoardHidden (FooterBoard::Auto, layout));
             for (int p = 0; p < kPaneCount; ++p)
             {
                 layout.showOnly ((Pane) p);
-                expect (! footerBoardCompact (FooterBoard::Full, layout));
-                expect (footerBoardCompact (FooterBoard::Compact, layout));
+                expect (! footerBoardHidden (FooterBoard::Full, layout));
+                expect (footerBoardHidden (FooterBoard::Hidden, layout));
             }
         }
 
         beginTest ("the footer choice persists; older settings are Auto; nonsense is Auto");
         {
             const auto file = juce::File::createTempFile (".json");
-            for (const auto choice : { FooterBoard::Auto, FooterBoard::Full, FooterBoard::Compact })
+            for (const auto choice : { FooterBoard::Auto, FooterBoard::Full, FooterBoard::Hidden })
             {
                 AppSettings settings;
                 settings.footerBoard = choice;
@@ -570,7 +570,7 @@ public:
 
             // settings written before the choice existed: no "footerBoard" key
             AppSettings old;
-            old.footerBoard = FooterBoard::Compact;
+            old.footerBoard = FooterBoard::Hidden;
             expect (old.save (file));
             auto json = juce::JSON::parse (file);
             expect (json.isObject());

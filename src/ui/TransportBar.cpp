@@ -214,6 +214,8 @@ juce::PopupMenu TransportBar::appMenu() const
     menu.addItem (menuItem (7, juce::String::fromUTF8 ("MIDI / FBV Shortboard\xe2\x80\xa6")));
     menu.addItem (menuItem (8, juce::String::fromUTF8 ("Plugins\xe2\x80\xa6")));
     menu.addItem (menuItem (9, juce::String::fromUTF8 ("Metronome\xe2\x80\xa6")));
+    if (boardMenu)
+        menu.addSubMenu ("Board", boardMenu());
     menu.addSeparator();
     menu.addItem (menuItem (10, juce::String::fromUTF8 ("About LoopMind, updates\xe2\x80\xa6")));
     return menu;
@@ -231,6 +233,8 @@ void TransportBar::showAppMenu()
                                                  &safe->onAbout };
         if (item >= 1 && item <= (int) std::size (actions) && *actions[item - 1])
             (*actions[item - 1])();
+        else if (item >= 100 && safe->onBoardMenu)
+            safe->onBoardMenu (item);
     });
 }
 

@@ -397,7 +397,7 @@ any CC, Note, Program Change or MMC message, and the drop-downs change what a
 switch does. **Use the LoopMind preset** forgets every learned switch. If the board
 sends one message on several of its four USB ports, the copies are dropped.
 
-Open **Tuner** from the toolbar or hold TAP. The tuner reads the monitored
+Open **Tuner** from the footer board, **LoopMind ▸ Board**, or hold TAP. The tuner reads the monitored
 input before effects and fades down live monitoring while the loops keep
 playing. Press TAP once, **Esc**, or **Close Tuner** to exit.
 

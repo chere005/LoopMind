@@ -10,62 +10,48 @@ BoardStrip::BoardStrip (Engine& e, const BoardController& c) : engine (e), contr
     addAndMakeVisible (diagram);
     tuner.setTooltip ("Open the guitar tuner (or hold TAP)");
     tuner.onClick = [this] { if (onTuner) onTuner(); };
-    // the press mode (MUTE / OVERDUB, also hold BANK DOWN in LOOPER), the full-screen board
-    // and the footer choice
-    more.setTooltip ("Press mode (MUTE / OVERDUB), the board full screen (B), the footer board");
-    more.onClick = [this] { showMoreMenu(); };
-    for (auto* button : std::initializer_list<juce::Button*> { &tuner, &more })
-    {
-        button->setWantsKeyboardFocus (false);
-        button->setMouseClickGrabsKeyboardFocus (false);
-        addAndMakeVisible (button);
-    }
+    tuner.setWantsKeyboardFocus (false);
+    tuner.setMouseClickGrabsKeyboardFocus (false);
+    addAndMakeVisible (tuner);
 }
 
-void BoardStrip::setCompact (bool shouldBeCompact)
+juce::PopupMenu BoardStrip::boardMenu() const
 {
-    if (compact == shouldBeCompact)
-        return;
-    compact = shouldBeCompact;
-    diagram.setVisible (! compact);
-    resized();
-    repaint();
-}
-
-juce::PopupMenu BoardStrip::moreMenu() const
-{
+    // the press mode (MUTE / OVERDUB, also hold BANK DOWN in LOOPER), the full-screen board,
+    // the tuner and the footer choice
     juce::PopupMenu menu;
     const bool mute = engine.pressMode() == PressMode::Mute;
+    const auto item = [] (int id, const juce::String& text, const juce::String& keys = {}, bool ticked = false)
+    {
+        juce::PopupMenu::Item i (text);
+        i.itemID = kBoardMenuBase + id;
+        i.shortcutKeyDescription = keys;
+        i.isTicked = ticked;
+        return i;
+    };
+    menu.addItem (item (3, "Show the board full screen", "B"));
+    menu.addItem (item (4, "Tuner", "hold TAP"));
     menu.addSectionHeader ("A track press on a playing loop (hold BANK DOWN switches)");
-    menu.addItem (1, "MUTE: mute it, the next press unmutes it in phase", true, mute);
-    menu.addItem (2, "OVERDUB: overdub it, the next press plays it", true, ! mute);
-    menu.addSeparator();
-    juce::PopupMenu::Item board ("Show the board full screen");
-    board.itemID = 3;
-    board.shortcutKeyDescription = "B";
-    menu.addItem (board);
+    menu.addItem (item (1, "MUTE: mute it, the next press unmutes it in phase", {}, mute));
+    menu.addItem (item (2, "OVERDUB: overdub it, the next press plays it", {}, ! mute));
     menu.addSectionHeader ("Footer board");
     for (int f = 0; f < (int) FooterBoard::Count; ++f)
-        menu.addItem (10 + f, footerBoardName ((FooterBoard) f), true, footerChoice == (FooterBoard) f);
+        menu.addItem (item (10 + f, footerBoardName ((FooterBoard) f), {}, footerChoice == (FooterBoard) f));
     return menu;
 }
 
-void BoardStrip::showMoreMenu()
+void BoardStrip::boardMenuChosen (int result)
 {
-    moreMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (more),
-                              [safe = juce::Component::SafePointer<BoardStrip> (this)] (int result)
-    {
-        if (safe == nullptr || result == 0)
-            return;
-        if (result == 1 || result == 2)
-            safe->engine.setPressMode (result == 1 ? PressMode::Mute : PressMode::Overdub);
-        if (result == 3 && safe->onBoard)
-            safe->onBoard();
-        if (result >= 10 && result < 10 + (int) FooterBoard::Count && safe->onFooterChoice)
-            safe->onFooterChoice ((FooterBoard) (result - 10));
-        if (safe != nullptr)
-            safe->refresh();
-    });
+    result -= kBoardMenuBase;
+    if (result == 1 || result == 2)
+        engine.setPressMode (result == 1 ? PressMode::Mute : PressMode::Overdub);
+    if (result == 3 && onBoard)
+        onBoard();
+    if (result == 4 && onTuner)
+        onTuner();
+    if (result >= 10 && result < 10 + (int) FooterBoard::Count && onFooterChoice)
+        onFooterChoice ((FooterBoard) (result - 10));
+    refresh();
 }
 
 void BoardStrip::mouseUp (const juce::MouseEvent& e)
@@ -80,34 +66,6 @@ void BoardStrip::refresh()
     repaint();
 }
 
-void BoardStrip::paintPedal (juce::Graphics& g, juce::Rectangle<int> area) const
-{
-    // the expression pedal, as big as the line allows: what it plays now, its value, its position
-    const auto pedal = controller.pedalReadout();
-    const auto colour = pedal.target == "VOL" ? Palette::playing
-                      : pedal.target == "WAH" ? Palette::overdubbing
-                      : pedal.target == "WHAMMY" ? Palette::recording : Palette::selected;
-    const auto body = area.toFloat().reduced (0.0f, 2.0f);
-    g.setColour (Palette::panelLight);
-    g.fillRoundedRectangle (body, 8.0f);
-    g.setColour (colour.withAlpha (0.7f));
-    g.drawRoundedRectangle (body, 8.0f, 1.5f);
-    auto inner = area.reduced (12, 6);
-    auto bar = inner.removeFromBottom (6).toFloat();
-    g.setColour (Palette::background);
-    g.fillRoundedRectangle (bar, 3.0f);
-    g.setColour (colour);
-    g.fillRoundedRectangle (bar.withWidth (bar.getWidth() * juce::jlimit (0.0f, 1.0f, pedal.position)), 3.0f);
-    inner.removeFromBottom (2);
-    g.setColour (Palette::textDim);
-    g.setFont (uiFont (Type::small, true));
-    const auto label = inner.removeFromLeft (58);
-    drawFitted (g, "PEDAL", label, juce::Justification::centredLeft, 1);
-    g.setColour (colour);
-    g.setFont (uiFont (juce::jlimit (16.0f, 30.0f, (float) inner.getHeight() * 0.85f), true));
-    drawFitted (g, juce::String::fromUTF8 ("\xe2\x86\x92 ") + pedal.target + "  " + pedal.value, inner, juce::Justification::centredLeft, 1);
-}
-
 void BoardStrip::paint (juce::Graphics& g)
 {
     g.fillAll (Palette::panel);
@@ -117,7 +75,7 @@ void BoardStrip::paint (juce::Graphics& g)
     // the board mode (tap FUNCTION 2) and, in LOOPER, what A-D act on (hold BANK UP switches
     // tracks / scenes, tap BANK pages), boxed at the right of the headline
     auto line = headline;
-    const auto font = uiFont ((float) headline.getHeight() * (compact ? 0.62f : 0.8f), true);
+    const auto font = uiFont ((float) headline.getHeight() * 0.8f, true);
     auto modeText = boardModeText (engine);
     {
         // never squeezed: a long mode line gives up its trailing parts (LOOPER · A-D: TRACKS 1-4 · MUTE -> LOOPER)
@@ -142,25 +100,14 @@ void BoardStrip::paint (juce::Graphics& g)
     g.setColour (engine.appMode() == AppMode::Song ? Palette::recording : Palette::track (live));
     drawFitted (g, liveHeadline (engine, controller), line, juce::Justification::centredLeft, 1);
 
-    if (compact && ! pedalArea.isEmpty())
-        paintPedal (g, pedalArea);
 }
 
 void BoardStrip::resized()
 {
-    auto r = getLocalBounds().reduced (10, compact ? 8 : 6);
-    auto top = compact ? r : r.removeFromTop (juce::jlimit (30, 46, getHeight() / 7));
-    more.setBounds (top.removeFromRight (compact ? 52 : 56).reduced (0, 3));
-    top.removeFromRight (6);
+    auto r = getLocalBounds().reduced (10, 6);
+    auto top = r.removeFromTop (juce::jlimit (30, 46, getHeight() / 7));
     tuner.setBounds (top.removeFromRight (96).reduced (0, 3));
     top.removeFromRight (10);
-    pedalArea = {};
-    if (compact)
-    {
-        // the pedal readout (the full board draws its pedal)
-        pedalArea = top.removeFromRight (juce::jlimit (200, 300, top.getWidth() / 4));
-        top.removeFromRight (10);
-    }
     headline = top;
     r.removeFromTop (4);
     diagram.setBounds (r);

@@ -286,9 +286,9 @@ const char* footerBoardName (FooterBoard f) noexcept
 {
     switch (f)
     {
-        case FooterBoard::Auto:    return "Auto (one line beside the Pedalboard)";
-        case FooterBoard::Full:    return "Always the full board";
-        case FooterBoard::Compact: return "Always one line";
+        case FooterBoard::Auto:    return "Auto (hidden beside the Pedalboard)";
+        case FooterBoard::Full:    return "Always show it";
+        case FooterBoard::Hidden:  return "Hidden (B shows the board)";
         case FooterBoard::Count:   break;
     }
     return "";
@@ -299,7 +299,7 @@ const char* footerBoardId (FooterBoard f) noexcept
     switch (f)
     {
         case FooterBoard::Full:    return "full";
-        case FooterBoard::Compact: return "compact";
+        case FooterBoard::Hidden:  return "compact";
         case FooterBoard::Auto:
         case FooterBoard::Count:   break;
     }
@@ -314,12 +314,12 @@ FooterBoard footerBoardFromId (const juce::String& id) noexcept
     return FooterBoard::Auto;
 }
 
-bool footerBoardCompact (FooterBoard f, const PaneLayout& layout) noexcept
+bool footerBoardHidden (FooterBoard f, const PaneLayout& layout) noexcept
 {
     switch (f)
     {
         case FooterBoard::Full:    return false;
-        case FooterBoard::Compact: return true;
+        case FooterBoard::Hidden:  return true;
         case FooterBoard::Auto:
         case FooterBoard::Count:   break;
     }
