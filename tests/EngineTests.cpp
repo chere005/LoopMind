@@ -876,7 +876,17 @@ public:
             expectEquals (m.out[0][10], 0.25f);          // track 1 selected, all tracks monitor input 1
             m.post (Command::Type::Select, 2, 0);
             m.block (64);
-            expect (m.out[0][10] > 0.25f && m.out[0][10] < 0.5f);   // ~8 ms crossfade, no click
+            // the handoff (the selected track takes MON from the track that held the input) lands within a
+            // block or two of the select: look for the ~8 ms crossfade over both, no click
+            bool faded = false;
+            for (int b = 0; b < 2; ++b)
+            {
+                for (int i = 0; i < 64; ++i)
+                    faded = faded || (m.out[0][i] > 0.2501f && m.out[0][i] < 0.4999f);
+                if (b == 0)
+                    m.block (64);
+            }
+            expect (faded);
             m.block (512);
             expectEquals (m.out[0][511], 0.5f);          // now heard through track 3's chain only
             m.engine->setTrackInput (1, 1, false);       // the input menu: track 2 moves to a free input and monitors it
