@@ -363,6 +363,7 @@ if(LOOPMIND_BUILD_TESTS)
         InstrumentVoices
         KeyboardRouting
         OxygenMkvMap
+        KeyStepMaps
         InstrumentTrack
         MidiDeviceGroups
         InstrumentCpu

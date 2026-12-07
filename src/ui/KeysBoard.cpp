@@ -106,6 +106,7 @@ ShortLabel shortLabelFor (const Engine& engine, const KeyControlConfig& cfg)
             else if (a == (int) Action::PlayStopAll) s.options = { "Play/Stop", "Play", arrowUp };
             else if (a == (int) Action::StopAll)     s.options = { "Stop", square };
             else if (a == (int) Action::Cycle)       s.options = { "Rec", "R" };
+            else if (a == (int) Action::NextTrackOrNew) s.options = { "Next trk", "Next", "Trk+" };
             else if (a >= 0 && a < (int) Action::Count)
             {
                 const juce::String name (actionName ((Action) a));
@@ -267,6 +268,7 @@ void KeysDiagram::layout()
     shownLayout = engine.keyboardHub().getLayout (profile);
     auto r = getLocalBounds().toFloat().reduced (4.0f);
     const auto aspect = l.style == KeyboardStyle::MiniLab ? 2.2f : 2.5f;
+    const bool keyStep = l.style == KeyboardStyle::KeyStep37 || l.style == KeyboardStyle::KeyStep;
     if (r.getWidth() / std::max (1.0f, r.getHeight()) > aspect)
         r = r.withSizeKeepingCentre (r.getHeight() * aspect, r.getHeight());
     else
@@ -286,6 +288,21 @@ void KeysDiagram::layout()
         faders = rel (body, 0.62f, 0.04f, 0.20f, 0.32f);
         buttons = rel (body, 0.84f, 0.04f, 0.14f, 0.53f);
         buttonRows = 5;   // Main click, Loop, Stop, Play, Rec
+    }
+    else if (l.style == KeyboardStyle::KeyStep37)
+    {
+        // the bank chart: 4 rows (banks A-D, as the unit's MIDI CC button steps them) of 4 knobs
+        displayArea = {};
+        padArea = {};
+        knobs = rel (body, 0.09f, 0.115f, 0.89f, 0.45f);
+    }
+    else if (l.style == KeyboardStyle::KeyStep)
+    {
+        // no knobs: the Record / Play / Stop / Hold buttons on the right, the explanation on the left
+        displayArea = rel (body, 0.025f, 0.07f, 0.50f, 0.47f);
+        padArea = {};
+        buttons = rel (body, 0.56f, 0.08f, 0.42f, 0.47f);
+        buttonRows = 2;
     }
     else
     {
@@ -322,14 +339,15 @@ void KeysDiagram::layout()
         switch (l.controls[(size_t) c].kind)
         {
             case KeyControlKind::Fader:   controlRects[(size_t) c] = cell (faders, i, counts[kind], 1).reduced (2.0f, 0.0f); break;
-            case KeyControlKind::Knob:    controlRects[(size_t) c] = cell (knobs, i, counts[kind], counts[kind] > 4 ? 2 : 1).reduced (3.0f); break;
+            case KeyControlKind::Knob:    controlRects[(size_t) c] = cell (knobs, i, counts[kind], l.style == KeyboardStyle::KeyStep37 ? 4 : (counts[kind] > 4 ? 2 : 1)).reduced (l.style == KeyboardStyle::KeyStep37 ? 2.0f : 3.0f); break;
             case KeyControlKind::Button:  controlRects[(size_t) c] = cell (buttons, i, counts[kind], buttonRows).reduced (2.0f); break;
             case KeyControlKind::Encoder: controlRects[(size_t) c] = cell (encoders, i, counts[kind], 1).reduced (3.0f); break;
         }
     }
 
-    const auto shownPads = std::clamp (l.padsPerBank, 1, 8);
+    const auto shownPads = l.hasPads() ? std::clamp (l.padsPerBank, 1, 8) : 0;
     padRects = {};
+    (void) keyStep;
     const auto padGrid = padArea.withTrimmedTop (padArea.getHeight() * (l.style == KeyboardStyle::MiniLab ? 0.0f : 0.16f));
     for (int p = 0; p < shownPads; ++p)
     {
@@ -379,7 +397,7 @@ void KeysDiagram::planCaptions (float unit)
     // size, never cut to fragments; otherwise the names stay and the captions are in the tooltip and the menu
     const auto& l = engine.keyboardHub().layoutOf (profile);
     captionShown.fill (true);
-    for (int c = 0; c < l.numControls; ++c)
+    for (int c = 0; c < l.numControls && l.style != KeyboardStyle::KeyStep37; ++c)
     {
         const auto cap = captionOf (c, unit);
         const auto text = describeKeyControl (engine, project, c, profile);
@@ -433,7 +451,46 @@ void KeysDiagram::paintControl (juce::Graphics& g, int c, double now, float unit
             drawFitted (g, label, caption.area.toNearestInt(), juce::Justification::centredTop, lines);
     };
 
-    if (lc.kind == KeyControlKind::Knob || lc.kind == KeyControlKind::Encoder)
+    if (hub.layoutOf (profile).style == KeyboardStyle::KeyStep37)
+    {
+        // a bank-chart cell: a small knob (the target's level, the hardware tick while a pickup is pending),
+        // what the knob does, and its name
+        const auto size = std::min (r.getHeight() - 6.0f, r.getWidth() * 0.3f);
+        const auto knob = juce::Rectangle<float> (size, size).withCentre ({ r.getX() + 4.0f + size * 0.5f, r.getCentreY() });
+        g.setColour (Palette::panelLight);
+        g.fillRoundedRectangle (r, 5.0f * unit);
+        g.setColour (lit ? Palette::selected : Palette::line);
+        g.drawRoundedRectangle (r, 5.0f * unit, lit ? 2.0f : 1.0f);
+        g.setColour (Palette::background);
+        g.fillEllipse (knob);
+        const auto pi = juce::MathConstants<float>::pi;
+        if (shown >= 0.0f)
+        {
+            juce::Path arc;
+            arc.addCentredArc (knob.getCentreX(), knob.getCentreY(), size * 0.42f, size * 0.42f, 0.0f,
+                               -pi * 0.75f, -pi * 0.75f + shown * pi * 1.5f, true);
+            g.setColour (Palette::accent);
+            g.strokePath (arc, juce::PathStrokeType (3.0f * unit));
+            if (pickupPending)
+            {
+                const auto angle = -pi * 0.75f + hardware * pi * 1.5f;
+                g.setColour (Palette::overdubbing);
+                g.drawLine ({ knob.getCentre().getPointOnCircumference (size * 0.33f, angle),
+                              knob.getCentre().getPointOnCircumference (size * 0.5f, angle) }, 2.0f * unit);
+            }
+        }
+        const auto text = r.withTrimmedLeft (size + 10.0f).withTrimmedRight (3.0f);
+        const auto nameFont = font (Type::caption);
+        g.setFont (font (Type::small, true));
+        const auto shortLabel = shortLabelFor (engine, cfg);
+        g.setColour (bound ? (shortLabel.tinted ? shortLabel.colour : Palette::text) : Palette::textDim);
+        drawFitted (g, label, text.withHeight (text.getHeight() * 0.55f).toNearestInt(), juce::Justification::bottomLeft, 1);
+        g.setFont (nameFont);
+        g.setColour (Palette::textQuiet);
+        const auto numbers = bound ? juce::String (lc.name) + "  CC " + juce::String ((int) cfg.binding.number) : juce::String (lc.name) + "  (no CC)";
+        drawFitted (g, numbers, text.withTrimmedTop (text.getHeight() * 0.58f).toNearestInt(), juce::Justification::topLeft, 1);
+    }
+    else if (lc.kind == KeyControlKind::Knob || lc.kind == KeyControlKind::Encoder)
     {
         const auto size = knobSize (r, font (Type::caption, true));
         const auto knob = juce::Rectangle<float> (size, size).withCentre ({ r.getCentreX(), r.getY() + size * 0.5f + 2.0f });
@@ -641,6 +698,55 @@ void KeysDiagram::paintKeyboard (juce::Graphics& g, double now, float unit)
         }
 }
 
+void KeysDiagram::paintKeyStepExtras (juce::Graphics& g, float unit)
+{
+    const auto& l = engine.keyboardHub().layoutOf (profile);
+    auto font = [unit] (float size, bool strong = false) { return uiFont (std::max (Type::minimumUi, size * unit), strong); };
+    if (l.style == KeyboardStyle::KeyStep37)
+    {
+        g.setColour (Palette::text);
+        g.setFont (font (Type::body, true));
+        drawFitted (g, "KNOB BANKS: the MIDI CC button steps A-B-C-D; the unit's display shows the active one (LoopMind cannot see it)",
+                    rel (body, 0.025f, 0.02f, 0.95f, 0.05f).toNearestInt(), juce::Justification::centredLeft, 1);
+        const char* bankNames[4] { "A", "B", "C", "D" };
+        g.setFont (font (Type::headline, true));
+        for (int bank = 0; bank < 4; ++bank)
+        {
+            const auto row = rel (body, 0.025f, 0.115f + 0.1125f * (float) bank, 0.055f, 0.1125f);
+            g.setColour (Palette::accent);
+            g.drawText (bankNames[bank], row.toNearestInt(), juce::Justification::centred, false);
+        }
+        g.setFont (font (Type::caption));
+        g.setColour (Palette::textDim);
+        for (int k = 0; k < 4; ++k)
+            g.drawText ("Knob " + juce::String (k + 1), rel (body, 0.09f + 0.2225f * (float) k, 0.07f, 0.2225f, 0.04f).toNearestInt(),
+                        juce::Justification::centred, false);
+    }
+    else if (l.style == KeyboardStyle::KeyStep)
+    {
+        // the box where the knobs would be says why there are none
+        auto box = displayArea.reduced (8.0f * unit, 4.0f * unit);
+        g.setColour (Palette::text);
+        g.setFont (font (Type::body, true));
+        drawFitted (g, "This KeyStep has no assignable knobs", box.removeFromTop (box.getHeight() * 0.16f).toNearestInt(), juce::Justification::centredLeft, 1);
+        g.setColour (Palette::textDim);
+        g.setFont (font (Type::body));
+        drawFitted (g, "Its knobs drive its own sequencer and arpeggiator and send no MIDI. The pitch and mod strips play the instrument. "
+                       "Rec / Play / Stop send MMC (or CC: click one, Learn).\n"
+                       "Hold button: set Hold Switch Function = Sustain, Mode = Gate, Sustain Message CC = 102 in MIDI Control Center; "
+                       "tap = next track (adds one empty track past the last), hold = undo.",
+                    box.toNearestInt(), juce::Justification::topLeft, 9);
+        g.setFont (font (Type::caption, true));
+        g.setColour (Palette::textQuiet);
+        for (int c = 0; c < l.numControls; ++c)
+        {
+            const auto r = controlRects[(size_t) c];
+            g.drawText (l.controls[(size_t) c].name, r.withTop (r.getBottom() - font (Type::caption).getHeight() - 2.0f).toNearestInt(),
+                        juce::Justification::centred, false);
+        }
+    }
+}
+
 void KeysDiagram::paint (juce::Graphics& g)
 {
     const auto now = juce::Time::getMillisecondCounterHiRes();
@@ -676,12 +782,15 @@ void KeysDiagram::paint (juce::Graphics& g)
     }
     g.setColour (Palette::text);
     g.setFont (font (Type::body, true));
-    if (l.style == KeyboardStyle::MiniLab)
+    if (! l.hasPads())
+    {
+    }
+    else if (l.style == KeyboardStyle::MiniLab)
         drawFitted (g, padTitle, rel (body, 0.22f, 0.575f, 0.40f, 0.06f).toNearestInt(), juce::Justification::centredLeft, 1);
     else
         drawFitted (g, padTitle, padArea.withHeight (padArea.getHeight() * 0.16f).toNearestInt(), juce::Justification::centredLeft, 1);
     const auto padColour = padsTrack >= 0 ? Palette::track (padsTrack) : Palette::accent;
-    for (int i = 0; i < perBank; ++i)
+    for (int i = 0; i < (l.hasPads() ? perBank : 0); ++i)
     {
         const auto p = bank * perBank + i;
         const auto r = padRects[(size_t) i];
@@ -710,14 +819,14 @@ void KeysDiagram::paint (juce::Graphics& g)
         if (shown.isNotEmpty() && padText.getHeight() >= g.getCurrentFont().getHeight())   // (a pad shorter than its text shows none)
             drawFitted (g, shown, padText.toNearestInt(), juce::Justification::centredBottom, 2);
     }
-    if (hub.isPadLearning (profile))
+    if (hub.isPadLearning (profile) && l.hasPads())
     {
         g.setColour (Palette::overdubbing);
         g.drawRoundedRectangle (padArea.reduced (2.0f), 8.0f, 2.5f);
     }
 
     // ---- MiniLab-style screen
-    if (! displayArea.isEmpty())
+    if (! displayArea.isEmpty() && l.style == KeyboardStyle::MiniLab)
     {
         g.setColour (juce::Colour (0xff06080b));
         g.fillRoundedRectangle (displayArea, 4.0f * unit);
@@ -737,6 +846,7 @@ void KeysDiagram::paint (juce::Graphics& g)
     // ---- knobs, buttons, faders, encoders
     for (int c = 0; c < l.numControls; ++c)
         paintControl (g, c, now, unit);
+    paintKeyStepExtras (g, unit);
 
     paintKeyboard (g, now, unit);
 
@@ -940,11 +1050,12 @@ int KeysOverlay::padsTrack() const { return findPadsTrack (engine); }
 void KeysOverlay::showToolsMenu()
 {
     const bool hasPads = padsTrack() >= 0;
+    const bool padLayout = engine.keyboardHub().layoutOf (diagram.getProfile()).hasPads();
     juce::PopupMenu menu;
     menu.addSectionHeader ("Pads");
-    menu.addItem (1, "Previous pad sounds (kits, bass notes, chord stabs)", hasPads);
-    menu.addItem (2, "Next pad sounds", hasPads);
-    menu.addItem (3, "Learn pads (hit them in order)");
+    menu.addItem (1, "Previous pad sounds (kits, bass notes, chord stabs)", hasPads && padLayout);
+    menu.addItem (2, "Next pad sounds", hasPads && padLayout);
+    menu.addItem (3, "Learn pads (hit them in order)", padLayout);
     menu.addItem (4, "New pads track", ! hasPads);
     menu.addSectionHeader ("Mapping");
     menu.addItem (5, "Default mapping (this keyboard layout's own assignments)");

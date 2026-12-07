@@ -500,8 +500,17 @@ track 1-8, button 9 play / stop all, transport Stop / Play / Record, Loop = next
 its pads send the keys' own channel 1 notes, so they play as keys until **Pad mode** is
 turned on in the Keys view's pads menu, which makes notes 36-51 play the pads), **MiniLab 37**
 (knobs 1-5 the instrument, faders 1-4 track volumes, main encoder selects the track,
-Shift + main encoder the pad sounds, click records / plays the slot, pads A and B) and
-**Generic**. The layout is chosen from the MIDI device name (pick another in the Keys view);
+Shift + main encoder the pad sounds, click records / plays the slot, pads A and B),
+**KeyStep 37** (Arturia KeyStep 37 mk2; its 4 knobs in 4 banks, stepped by the MIDI CC button, which
+LoopMind cannot see, so the Keys view shows a bank chart: A = track 1-4 volume, B = instrument
+knobs 1-4, C = knob 5, selected-track pan, selected-track volume, master volume, D = track 5-8
+volume; the touch strips play the instrument; from the manual, not measured on a unit),
+**KeyStep** (the original 32-key Arturia KeyStep: no assignable knobs, pitch / mod strips always
+play the instrument; Record / Play / Stop send MMC by default and run Cycle / Play-Stop all /
+Stop all, or Learn them if set to CC in MIDI Control Center; the Hold button: set Hold Switch
+Function = Sustain, Mode = Gate, Sustain Message CC = 102 in MIDI Control Center; tap = next
+track (adds one empty track past the last), hold = undo; CC 64 stays sustain; from the manual,
+not measured on a unit) and **Generic**. The layout is chosen from the MIDI device name (pick another in the Keys view);
 each keyboard keeps its own learned map. Both can be connected at once. The Oxygen 49 MKV map
 is measured; the MiniLab's factory MIDI numbers are best guesses: learn any control that
 does not respond.

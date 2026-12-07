@@ -32,7 +32,7 @@ enum class KeyTarget : uint8_t
 
 struct KeyBinding
 {
-    enum Type : uint8_t { None, CC, Note };
+    enum Type : uint8_t { None, CC, Note, Mmc };   // Mmc: number = MMC command (SysEx F0 7F <dev> 06 <cmd> F7)
     enum Port : uint8_t { MainPort, DawPort };
     static constexpr uint8_t kAnyValue = 0xff;
     uint8_t type = None;
@@ -57,7 +57,7 @@ struct KeyControlConfig
 const char* keyTargetId (KeyTarget) noexcept;
 
 /** How the Keys view draws a controller. */
-enum class KeyboardStyle : uint8_t { Oxygen, MiniLab, Generic };
+enum class KeyboardStyle : uint8_t { Oxygen, MiniLab, KeyStep37, KeyStep, Generic };
 
 struct KeyLayoutControl
 {
@@ -65,6 +65,10 @@ struct KeyLayoutControl
     KeyControlKind kind = KeyControlKind::Knob;
     KeyControlConfig defaults;
     bool underFaders = false;   // a button drawn in the row under the faders
+    /** A momentary button with two actions: a tap (released before KeyboardHub::kHoldMs) fires its target
+        action, a hold fires Undo at the threshold and the release then does nothing. */
+    bool tapHold = false;
+    bool neverSustain = false;  // learning never takes CC 64 (sustain stays the instrument's)
 };
 
 /** One controller model: its controls in drawing order (faders, knobs, encoders, buttons),
@@ -77,6 +81,7 @@ struct KeyboardLayout
     const char* name = "";
     KeyboardStyle style = KeyboardStyle::Generic;
     std::array<const char*, 4> match {};   // lower-case pieces of the MIDI port name
+    std::array<const char*, 4> exclude {}; // ... unless the name holds one of these (another model)
     int keys = 49, lowestNote = 36;
     int numControls = 0;
     std::array<KeyLayoutControl, kMaxKeyControls> controls {};
@@ -97,11 +102,12 @@ struct KeyboardLayout
     const char* notes = "";   // shown in the Keys view (what is a guess, what to set on the hardware)
 
     int find (const char* controlName) const noexcept;
+    bool hasPads() const noexcept { return numPads > 0; }
 };
 
 namespace KeyboardLayouts
 {
-    constexpr int kOxygen49 = 0, kMiniLab37 = 1, kGeneric = 2;
+    constexpr int kOxygen49 = 0, kMiniLab37 = 1, kKeyStep37 = 2, kKeyStep = 3, kGeneric = 4;
     int count() noexcept;
     const KeyboardLayout& get (int index) noexcept;
     int indexOf (const juce::String& id) noexcept;

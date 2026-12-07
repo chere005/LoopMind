@@ -1,4 +1,5 @@
 #include "KeyboardHub.h"
+#include "../midi/MidiMapping.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,18 @@ KeyControlConfig unpack (uint64_t v) noexcept
     k.binding.port = (uint8_t) ((v >> 48) & 0xff);
     return k;
 }
+
+/** The MMC command of F0 7F <dev> 06 <cmd> F7 or of the compact { kCompactMmcStatus, 06, cmd }; 0 if not MMC. */
+int mmcCommandOf (const uint8_t* data, int size) noexcept
+{
+    MidiBinding b;
+    int ignored = 0;
+    return data != nullptr && size >= 3 && (data[0] == 0xf0 || data[0] == kCompactMmcStatus)
+             && MidiBinding::identify (data, size, b, ignored) && b.type == MidiBinding::Type::Mmc ? (int) b.number : 0;
+}
+
+/** Deferred Play counts as Play, Record Exit as Record. */
+int canonicalMmc (int command) noexcept { return command == 0x03 ? 0x02 : (command == 0x07 ? 0x06 : command); }
 
 bool isPerformance (int status, int d1) noexcept
 {
@@ -160,8 +173,18 @@ void KeyboardHub::setLayout (int profile, int layout) noexcept
 void KeyboardHub::push (uint32_t device, const uint8_t* data, int size, int port) noexcept
 {
     // channel voice messages only: realtime clock / start / continue / stop / system reset
-    // (the Oxygen MKV sends them on Play / Stop), sysex and the rest never get queued
-    if (data == nullptr || size <= 0 || size > 3 || (data[0] & 0x80) == 0 || data[0] >= 0xf0)
+    // (the Oxygen MKV sends them on Play / Stop) and the rest never get queued. The one SysEx
+    // that does is MMC (the original KeyStep's Record / Play / Stop), in its compact 3-byte form.
+    uint8_t compact[3] {};
+    if (const auto mmc = mmcCommandOf (data, size); mmc != 0)
+    {
+        compact[0] = kCompactMmcStatus;
+        compact[1] = 0x06;
+        compact[2] = (uint8_t) mmc;
+        data = compact;
+        size = 3;
+    }
+    else if (data == nullptr || size <= 0 || size > 3 || (data[0] & 0x80) == 0 || data[0] >= 0xf0)
         return;
     const auto now = juce::Time::getMillisecondCounter();
     const std::scoped_lock lock (producerLock);
@@ -183,8 +206,23 @@ void KeyboardHub::discardQueued() noexcept
     fifo.finishedRead (ready);
 }
 
+void KeyboardHub::checkHolds (KeyboardHost& host, uint32_t nowMs) noexcept
+{
+    for (auto& pr : profiles)
+    {
+        const auto& layout = KeyboardLayouts::get (pr.layout.load (std::memory_order_relaxed));
+        for (int c = 0; c < layout.numControls; ++c)
+            if (pr.holdDown[(size_t) c] && ! pr.holdFired[(size_t) c] && nowMs - pr.holdStartMs[(size_t) c] >= kHoldMs)
+            {
+                pr.holdFired[(size_t) c] = true;
+                host.action (Action::Undo);   // on the selected track
+            }
+    }
+}
+
 void KeyboardHub::process (KeyboardHost& host) noexcept
 {
+    checkHolds (host, juce::Time::getMillisecondCounter());
     updateFocus (host);
     if (padsRequestPending.load (std::memory_order_acquire) && (padsTrack (host) >= 0 || ++padsRequestBlocks > 400))
         padsRequestPending.store (false, std::memory_order_release);
@@ -285,6 +323,11 @@ void KeyboardHub::updateFocus (const KeyboardHost& host) noexcept
 
 void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* data, int size, int port, uint32_t timeMs) noexcept
 {
+    if (const auto mmc = mmcCommandOf (data, size); mmc != 0)
+    {
+        handleMmc (host, device, mmc, port, timeMs);
+        return;
+    }
     if (data == nullptr || size < 1 || (data[0] & 0x80) == 0 || data[0] >= 0xf0)
         return;   // system / realtime messages (clock, start / stop, reset) do nothing here
     const auto status = data[0] & 0xf0;
@@ -317,6 +360,8 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
         // 1. learning a control: the next CC (or struck key / pad) becomes its binding
         if (const auto lc = pr.learnControl.load (std::memory_order_relaxed); lc >= 0 && lc < numControls)
         {
+            if (status == 0xb0 && size >= 3 && d1 == 64 && layout.controls[(size_t) lc].neverSustain)
+                return;   // sustain stays the instrument's: wait for another CC
             if ((status == 0xb0 && size >= 3) || noteOn)
             {
                 KeyBinding b;
@@ -535,16 +580,49 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
         host.boardMidi (data, size);
 }
 
+void KeyboardHub::handleMmc (KeyboardHost& host, uint32_t device, int command, int port, uint32_t timeMs) noexcept
+{
+    auto* profile = profileFor (device);
+    if (profile == nullptr || port > 1)
+        return;   // MMC only drives controls bound to it, on the main port; it never reaches an instrument
+    auto& pr = *profile;
+    const auto numControls = KeyboardLayouts::get (pr.layout.load (std::memory_order_relaxed)).numControls;
+    if (const auto lc = pr.learnControl.load (std::memory_order_relaxed); lc >= 0 && lc < numControls)
+    {
+        KeyBinding b;
+        b.type = KeyBinding::Mmc;
+        b.number = (uint8_t) command;
+        for (int c = 0; c < kMaxKeyControls; ++c)
+        {
+            auto k = unpack (pr.controls[(size_t) c].load());
+            if (c != lc && k.binding == b)
+            {
+                k.binding = {};
+                pr.controls[(size_t) c].store (pack (k));
+            }
+        }
+        auto k = unpack (pr.controls[(size_t) lc].load());
+        k.binding = b;
+        pr.controls[(size_t) lc].store (pack (k));
+        pr.takeover[(size_t) lc].reset();
+        pr.learnControl.store (-1);
+        configVersion.fetch_add (1);
+        return;
+    }
+    applyControls (host, pr, 0xf0, 1, command, 127, KeyBinding::MainPort, timeMs);
+}
+
 bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, int channel, int number, int value,
                                  uint8_t port, uint32_t timeMs) noexcept
 {
     const auto& layout = KeyboardLayouts::get (pr.layout.load (std::memory_order_relaxed));
-    const auto type = status == 0xb0 ? KeyBinding::CC : KeyBinding::Note;
+    const auto type = status == 0xb0 ? KeyBinding::CC : (status == 0xf0 ? KeyBinding::Mmc : KeyBinding::Note);
     bool consumed = false;
     for (int c = 0; c < layout.numControls; ++c)
     {
         const auto k = unpack (pr.controls[(size_t) c].load (std::memory_order_relaxed));
-        if (k.binding.type != type || k.binding.number != number || k.binding.port != port
+        if (k.binding.type != type || k.binding.port != port
+             || (type == KeyBinding::Mmc ? canonicalMmc (k.binding.number) != canonicalMmc (number) : k.binding.number != number)
              || (k.binding.channel != 0 && k.binding.channel != channel))
             continue;
         const bool valueButton = k.binding.value != KeyBinding::kAnyValue;
@@ -562,6 +640,26 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
             }
             waiting = true;
             pr.pressMs[(size_t) c] = timeMs;
+        }
+        if (layout.controls[(size_t) c].tapHold && k.target == KeyTarget::Action && type != KeyBinding::Mmc)
+        {
+            // momentary tap / hold button: value > 0 presses, 0 releases. A tap acts on the release,
+            // a hold fires Undo at the threshold (checkHolds) and its release does nothing.
+            pr.controlValues[(size_t) c].store (value, std::memory_order_relaxed);
+            if (value > 0)
+            {
+                pr.controlHits[(size_t) c].fetch_add (1, std::memory_order_relaxed);
+                pr.holdDown[(size_t) c] = true;
+                pr.holdFired[(size_t) c] = false;
+                pr.holdStartMs[(size_t) c] = timeMs;
+            }
+            else
+            {
+                if (pr.holdDown[(size_t) c] && ! pr.holdFired[(size_t) c] && k.param < (int) Action::Count)
+                    host.action ((Action) k.param);
+                pr.holdDown[(size_t) c] = false;
+            }
+            continue;
         }
         pr.controlValues[(size_t) c].store (value, std::memory_order_relaxed);
         pr.controlHits[(size_t) c].fetch_add (1, std::memory_order_relaxed);
@@ -759,7 +857,7 @@ juce::var KeyboardHub::toVar (int profile) const
             o->setProperty ("action", actionId ((Action) k.param));
         else
             o->setProperty ("param", k.param);
-        o->setProperty ("type", k.binding.type == KeyBinding::CC ? "cc" : (k.binding.type == KeyBinding::Note ? "note" : "none"));
+        o->setProperty ("type", k.binding.type == KeyBinding::CC ? "cc" : (k.binding.type == KeyBinding::Note ? "note" : (k.binding.type == KeyBinding::Mmc ? "mmc" : "none")));
         o->setProperty ("channel", (int) k.binding.channel);
         o->setProperty ("number", (int) k.binding.number);
         if (k.binding.value != KeyBinding::kAnyValue)
@@ -819,7 +917,7 @@ void KeyboardHub::fromVar (const juce::var& v, int profile)
                 k.param = juce::jlimit (0, 255, (int) entry.getProperty ("param", 0));
             }
             const auto type = entry.getProperty ("type", "none").toString();
-            k.binding.type = type == "cc" ? KeyBinding::CC : (type == "note" ? KeyBinding::Note : KeyBinding::None);
+            k.binding.type = type == "cc" ? KeyBinding::CC : (type == "note" ? KeyBinding::Note : (type == "mmc" ? KeyBinding::Mmc : KeyBinding::None));
             k.binding.channel = (uint8_t) juce::jlimit (0, 16, (int) entry.getProperty ("channel", 0));
             k.binding.number = (uint8_t) juce::jlimit (0, 127, (int) entry.getProperty ("number", 0));
             k.binding.value = entry.hasProperty ("value") ? (uint8_t) juce::jlimit (0, 127, (int) entry.getProperty ("value", 0))

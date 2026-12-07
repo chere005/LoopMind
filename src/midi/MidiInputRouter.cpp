@@ -45,8 +45,14 @@ void MidiInputRouter::handleIncomingMidiMessage (juce::MidiInput* source, const 
     const bool keyboard = source != nullptr && ! MidiDevices::isBoard (source->getName());
     // keyboards: system messages do nothing (the Oxygen MKV sends clock, start / stop and
     // system reset with its Play / Stop buttons; they must not sync or reset anything)
+    // (MMC SysEx passes: the original KeyStep's Record / Play / Stop are MMC)
     if (keyboard && (m.getRawDataSize() < 1 || m.getRawData()[0] >= 0xf0))
-        return;
+    {
+        MidiBinding mmc;
+        int ignored = 0;
+        if (! (m.getRawData()[0] == 0xf0 && MidiBinding::identify (m.getRawData(), m.getRawDataSize(), mmc, ignored)))
+            return;
+    }
 
     // MIDI device thread (never the audio thread): drop copies of one message delivered on
     // several ports of the same device, so a toggle or cycle fires once

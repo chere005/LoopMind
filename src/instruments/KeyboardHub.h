@@ -88,18 +88,24 @@ public:
     /** A (CC, value) button sends its message twice per press (press and release): the
         second copy within this time is the release, not another press. */
     static constexpr uint32_t kButtonPairMs = 400;
+    /** A tap-and-hold button (KeyLayoutControl::tapHold) held this long fires its hold (Undo): the FBV's
+        hold time, Engine::kHoldSeconds (asserted equal in Engine.cpp). */
+    static constexpr uint32_t kHoldMs = 600;
 
     KeyboardHub();
 
     // ---- MIDI device threads
     /** `port` = the OS port number of the device's port (KeyboardLayouts::portNumber):
         1 = main port. System messages (clock, start / stop, system reset, sysex) are
-        dropped here: they never reach the audio thread. */
+        dropped here: they never reach the audio thread, except MMC (F0 7F <dev> 06 <cmd> F7), kept in
+        the compact form of kCompactMmcStatus for controls bound to it. */
     void push (uint32_t device, const uint8_t* data, int size, int port = 1) noexcept;
 
     // ---- audio thread
     /** Start of a block: update the focus track and apply the queued messages. */
     void process (KeyboardHost&) noexcept;
+    /** Fire the holds whose threshold has passed at `nowMs` (process does it with the real clock). */
+    void checkHolds (KeyboardHost&, uint32_t nowMs) noexcept;
     /** One message. `timeMs` (a millisecond counter) pairs the doubled (CC, value) button
         messages. A message from the layout's DAW port only drives controls bound to that
         port, never an instrument; the layout's other extra ports are ignored. */
@@ -193,6 +199,9 @@ private:
         // (CC, value) buttons: the press waiting for its doubled release message (audio thread)
         std::array<bool, kMaxKeyControls> awaitingRelease {};
         std::array<uint32_t, kMaxKeyControls> pressMs {};
+        // tap-and-hold buttons: down, its hold already fired, press time (audio thread)
+        std::array<bool, kMaxKeyControls> holdDown {}, holdFired {};
+        std::array<uint32_t, kMaxKeyControls> holdStartMs {};
 
         std::array<std::atomic<uint32_t>, kMaxPads> padHits {};
         std::array<std::atomic<uint32_t>, kMaxKeyControls> controlHits {};
@@ -208,6 +217,7 @@ private:
     void updateFocus (const KeyboardHost&) noexcept;
     bool applyControls (KeyboardHost&, Profile&, int status, int channel, int number, int value,
                         uint8_t port, uint32_t timeMs) noexcept;
+    void handleMmc (KeyboardHost&, uint32_t device, int command, int port, uint32_t timeMs) noexcept;
     void sendToMask (KeyboardHost&, uint16_t mask, const uint8_t* data, int size) noexcept;
     uint16_t deviceTracks (const KeyboardHost&, uint32_t device) const noexcept;
 

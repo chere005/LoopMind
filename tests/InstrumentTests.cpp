@@ -972,6 +972,316 @@ public:
 };
 
 //==============================================================================
+/** Arturia KeyStep 37 mk2 and the original KeyStep: port names, CC banks, MMC SysEx, strips, tap / hold. */
+class KeyStepMapsTest : public juce::UnitTest
+{
+public:
+    KeyStepMapsTest() : juce::UnitTest ("KeyStepMaps", kCategory) {}
+
+    static constexpr uint32_t kDev = 77;
+    static void send (KeyboardHub& hub, KeyboardHost& host, uint8_t a, uint8_t b, uint8_t c, uint32_t timeMs = 0)
+    {
+        const uint8_t m[3] { a, b, c };
+        hub.handle (host, kDev, m, 3, 1, timeMs);
+    }
+    static void mmc (KeyboardHub& hub, KeyboardHost& host, uint8_t command, bool viaPush = false)
+    {
+        const uint8_t m[6] { 0xf0, 0x7f, 0x7f, 0x06, command, 0xf7 };
+        if (viaPush)
+        {
+            hub.push (kDev, m, 6, 1);
+            hub.process (host);
+        }
+        else
+            hub.handle (host, kDev, m, 6, 1, 0);
+    }
+    static int control (int layout, const char* name) { return KeyboardLayouts::get (layout).find (name); }
+
+    void runTest() override
+    {
+        using namespace KeyboardLayouts;
+        beginTest ("port names: KeyStep 37 vs the original vs KeyStep Pro; Oxygen and MiniLab unchanged");
+        {
+            expectEquals (forDeviceName ("KeyStep 37"), kKeyStep37);
+            expectEquals (forDeviceName ("Arturia KeyStep 37"), kKeyStep37);
+            expectEquals (forDeviceName ("MIDIIN2 (KeyStep 37 MIDI)"), kKeyStep37);
+            expectEquals (forDeviceName ("keystep37"), kKeyStep37);
+            expectEquals (forDeviceName ("KeyStep"), kKeyStep);
+            expectEquals (forDeviceName ("Arturia KeyStep 32"), kKeyStep);
+            expectEquals (forDeviceName ("Arturia KeyStep"), kKeyStep);
+            expectEquals (forDeviceName ("KeyStep Pro"), kGeneric);
+            expectEquals (forDeviceName ("Arturia KeyStepPro"), kGeneric);
+            expectEquals (forDeviceName ("Oxygen 49"), kOxygen49);
+            expectEquals (forDeviceName ("Minilab37 MIDI"), kMiniLab37);
+            expectEquals (forDeviceName ("Some USB Keyboard"), kGeneric);
+            expect (! get (kKeyStep37).hasPads() && ! get (kKeyStep).hasPads());
+        }
+
+        beginTest ("KeyStep 37: CC to target in each of the 4 banks");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("ladder-bass"));
+            host.instruments[0]->prepare (kRate, 512);
+            hub.attachDevice (kDev, kKeyStep37);
+            hub.process (host);
+            struct Row { const char* name; int cc; KeyTarget target; int param; };
+            static const Row rows[16] {
+                { "A1", 16, KeyTarget::TrackVolume, 0 }, { "A2", 17, KeyTarget::TrackVolume, 1 },
+                { "A3", 18, KeyTarget::TrackVolume, 2 }, { "A4", 19, KeyTarget::TrackVolume, 3 },
+                { "B1", 74, KeyTarget::Macro, 0 }, { "B2", 71, KeyTarget::Macro, 1 },
+                { "B3", 76, KeyTarget::Macro, 2 }, { "B4", 77, KeyTarget::Macro, 3 },
+                { "C1", 73, KeyTarget::Macro, 4 }, { "C2", 75, KeyTarget::SelectedTrackPan, 0 },
+                { "C3", 97, KeyTarget::SelectedTrackVolume, 0 }, { "C4", 72, KeyTarget::MasterVolume, 0 },
+                { "D1", 80, KeyTarget::TrackVolume, 4 }, { "D2", 81, KeyTarget::TrackVolume, 5 },
+                { "D3", 82, KeyTarget::TrackVolume, 6 }, { "D4", 83, KeyTarget::TrackVolume, 7 } };
+            for (const auto& r : rows)
+            {
+                const auto k = hub.getControl (control (kKeyStep37, r.name));
+                expect (k.target == r.target && k.param == r.param, r.name);
+                expectEquals ((int) k.binding.number, r.cc, r.name);
+            }
+            // bank A knob 3 = track 3 volume (soft takeover: picked up at 0, then follows)
+            send (hub, host, 0xb0, 18, 0);
+            send (hub, host, 0xb0, 18, 90);
+            expectWithinAbsoluteError (host.values[2], 90.0f / 127.0f, 1.0e-6f);
+            // bank B knob 1 = the instrument's macro 1
+            auto* bass = host.instruments[0].get();
+            send (hub, host, 0xb0, 74, (uint8_t) std::lround (bass->getMacro (0) * 127.0f));
+            send (hub, host, 0xb0, 74, 127);
+            expectWithinAbsoluteError (bass->getMacro (0), 1.0f, 1.0e-6f);
+            // bank D knob 1 = track 5 volume
+            send (hub, host, 0xb0, 80, 0);
+            send (hub, host, 0xb0, 80, 50);
+            expectWithinAbsoluteError (host.values[4], 50.0f / 127.0f, 1.0e-6f);
+            expectEquals (host.boardMessages, 0);
+        }
+
+        beginTest ("KeyStep 37: touch strips and notes play the instrument; clock / start / stop dropped");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("grand"));
+            host.instruments[0]->prepare (kRate, 512);
+            hub.attachDevice (kDev, kKeyStep37);
+            hub.process (host);
+            send (hub, host, 0x90, 60, 100);
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+            send (hub, host, 0xe0, 0, 100);
+            expectEquals (hub.getPitchBend(), 100 << 7);
+            send (hub, host, 0xb0, 1, 77);
+            expectEquals (hub.getModWheel(), 77);
+            expectEquals (host.boardMessages, 0);
+            expect (host.actions.empty());
+            for (uint8_t rt : { (uint8_t) 0xf8, (uint8_t) 0xfa, (uint8_t) 0xfb, (uint8_t) 0xfc })
+            {
+                hub.handle (host, kDev, &rt, 1, 1, 0);
+                hub.push (kDev, &rt, 1, 1);
+            }
+            hub.process (host);
+            expect (host.actions.empty());
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+        }
+
+        beginTest ("original KeyStep: no knob / fader targets; strips are never re-purposed");
+        {
+            const auto& l = get (kKeyStep);
+            for (int c = 0; c < l.numControls; ++c)
+                expect (l.controls[(size_t) c].kind == KeyControlKind::Button, l.controls[(size_t) c].name);
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("grand"));
+            host.instruments[0]->prepare (kRate, 512);
+            hub.attachDevice (kDev, kKeyStep);
+            hub.process (host);
+            send (hub, host, 0xe0, 0, 100);
+            expectEquals (hub.getPitchBend(), 100 << 7);
+            send (hub, host, 0xb0, 1, 77);
+            expectEquals (hub.getModWheel(), 77);
+            send (hub, host, 0x90, 60, 100);   // sequencer / arpeggiator notes are notes
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+            expect (host.actions.empty());
+            expectEquals (host.boardMessages, 0);
+            for (uint8_t rt : { (uint8_t) 0xf8, (uint8_t) 0xfa, (uint8_t) 0xfb, (uint8_t) 0xfc })
+            {
+                hub.handle (host, kDev, &rt, 1, 1, 0);
+                hub.push (kDev, &rt, 1, 1);
+            }
+            hub.process (host);
+            expect (host.actions.empty());
+        }
+
+        beginTest ("original KeyStep: MMC SysEx reaches the actions, also through the hub queue");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            hub.attachDevice (kDev, kKeyStep);
+            hub.process (host);
+            mmc (hub, host, 0x06);   // Record strobe
+            mmc (hub, host, 0x02);   // Play
+            mmc (hub, host, 0x01);   // Stop
+            mmc (hub, host, 0x03);   // Deferred Play
+            mmc (hub, host, 0x07);   // Record Exit
+            expectEquals ((int) host.actions.size(), 5);
+            if (host.actions.size() == 5)
+            {
+                expect (host.actions[0] == Action::Cycle && host.actions[1] == Action::PlayStopAll && host.actions[2] == Action::StopAll
+                        && host.actions[3] == Action::PlayStopAll && host.actions[4] == Action::Cycle);
+            }
+            host.actions.clear();
+            mmc (hub, host, 0x01, true);   // survives the hub's queue (push -> process)
+            mmc (hub, host, 0x02, true);
+            expect (host.actions.size() == 2 && host.actions[0] == Action::StopAll && host.actions[1] == Action::PlayStopAll);
+            host.actions.clear();
+            mmc (hub, host, 0x09);          // an MMC command no button uses
+            expect (host.actions.empty());
+            expectEquals (host.boardMessages, 0);
+            // the engine path: pushKeyboardMidi -> the same
+            Rig r;
+            r.engine->keyboardHub().attachDevice (kDev, kKeyStep);
+            r.block (64);
+            r.engine->setTrackInstrument (0, createInstrument (presetIndex ("grand")));
+            r.block (64);
+            const uint8_t rec[6] { 0xf0, 0x7f, 0x7f, 0x06, 0x06, 0xf7 };
+            r.engine->pushKeyboardMidi (kDev, rec, 6);
+            r.run (4800);
+            expect (r.state (0, 0) == ClipState::Recording, "Record (MMC) starts the selected slot");
+            const uint8_t stop[6] { 0xf0, 0x7f, 0x7f, 0x06, 0x01, 0xf7 };
+            r.engine->pushKeyboardMidi (kDev, stop, 6);
+            r.run (4800);
+            expect (! r.engine->transport().running.load() || r.state (0, 0) != ClipState::Recording);
+        }
+
+        beginTest ("original KeyStep: CC transport mode by MIDI learn; MMC is re-learnable too");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            hub.attachDevice (kDev, kKeyStep);
+            hub.process (host);
+            const auto play = control (kKeyStep, "Play");
+            hub.beginControlLearn (play);
+            send (hub, host, 0xb0, 118, 127);
+            expectEquals (hub.getControlLearn(), -1);
+            expect (hub.getControl (play).binding.type == KeyBinding::CC && hub.getControl (play).binding.number == 118);
+            send (hub, host, 0xb0, 118, 127);
+            expect (host.actions.size() == 1 && host.actions[0] == Action::PlayStopAll);
+            mmc (hub, host, 0x02);   // no longer bound to MMC
+            expectEquals ((int) host.actions.size(), 1);
+            hub.beginControlLearn (play);
+            mmc (hub, host, 0x03);   // learn from MMC again
+            expect (hub.getControl (play).binding.type == KeyBinding::Mmc);
+            mmc (hub, host, 0x02);
+            expectEquals ((int) host.actions.size(), 2);
+            KeyboardHub restored;
+            restored.fromVar (hub.toVar());
+            expect (restored.getControl (play).binding.type == KeyBinding::Mmc);
+            expect (restored.getControl (control (kKeyStep, "Rec")).binding.type == KeyBinding::Mmc);
+        }
+
+        beginTest ("original KeyStep: Hold = CC 102, tap = next track, hold = undo at 0.6 s, CC 64 stays sustain");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("grand"));
+            host.instruments[0]->prepare (kRate, 512);
+            hub.attachDevice (kDev, kKeyStep);
+            hub.process (host);
+            const auto hold = control (kKeyStep, "Hold");
+            expect (hub.getControl (hold).target == KeyTarget::Action && hub.getControl (hold).param == (int) Action::NextTrackOrNew);
+            expectEquals ((int) hub.getControl (hold).binding.number, 102);
+            // a tap: nothing on the press, next track on the release
+            send (hub, host, 0xb0, 102, 127, 1000);
+            expect (host.actions.empty());
+            hub.checkHolds (host, 1300);
+            expect (host.actions.empty());
+            send (hub, host, 0xb0, 102, 0, 1400);
+            expect (host.actions.size() == 1 && host.actions[0] == Action::NextTrackOrNew);
+            hub.checkHolds (host, 5000);   // nothing pending any more
+            expectEquals ((int) host.actions.size(), 1);
+            host.actions.clear();
+            // a hold: Undo once, at the threshold; the release does nothing
+            send (hub, host, 0xb0, 102, 127, 2000);
+            hub.checkHolds (host, 2599);
+            expect (host.actions.empty());
+            hub.checkHolds (host, 2600);
+            expect (host.actions.size() == 1 && host.actions[0] == Action::Undo);
+            hub.checkHolds (host, 3500);
+            expectEquals ((int) host.actions.size(), 1);
+            send (hub, host, 0xb0, 102, 0, 4000);
+            expectEquals ((int) host.actions.size(), 1);
+            expectEquals (host.boardMessages, 0);
+            // CC 64 is sustain: the instrument, never the button
+            send (hub, host, 0x90, 60, 100);
+            send (hub, host, 0xb0, 64, 127);
+            send (hub, host, 0x80, 60, 0);
+            expectEquals (host.instruments[0]->activeVoices(), 1, "sustained");
+            send (hub, host, 0xb0, 64, 0);
+            expectEquals ((int) host.actions.size(), 1);
+            // learning Hold never takes CC 64; another CC is taken, and 102 goes free
+            host.actions.clear();
+            hub.beginControlLearn (hold);
+            send (hub, host, 0xb0, 64, 127);
+            expectEquals (hub.getControlLearn(), hold);
+            send (hub, host, 0xb0, 85, 127);
+            expectEquals (hub.getControlLearn(), -1);
+            expectEquals ((int) hub.getControl (hold).binding.number, 85);
+            send (hub, host, 0xb0, 85, 127, 6000);
+            send (hub, host, 0xb0, 85, 0, 6100);
+            expect (host.actions.size() == 1 && host.actions[0] == Action::NextTrackOrNew);
+            // re-targetable: its tap follows the chosen action, the hold stays Undo
+            auto k = hub.getControl (hold);
+            k.param = (int) Action::Redo;
+            hub.setControl (hold, k);
+            host.actions.clear();
+            send (hub, host, 0xb0, 85, 127, 7000);
+            send (hub, host, 0xb0, 85, 0, 7100);
+            expect (host.actions.size() == 1 && host.actions[0] == Action::Redo);
+        }
+
+        beginTest ("NextTrackOrNew: next, wrap, at most one new empty track, none while an empty one waits");
+        {
+            Rig r (48000.0, 20.0, 0, 2);
+            r.post (Command::Type::SetQuantize, 0, 0, (int64_t) Quantize::Off);
+            r.block (64);
+            const auto sel = [&] { return r.engine->transport().selectedTrack.load(); };
+            const auto tracks = [&] { return r.engine->transport().numTracks.load(); };
+            expectEquals (sel(), 0);
+            expectEquals (tracks(), 2);
+            r.engine->postAction (Action::NextTrackOrNew);
+            r.run (64);
+            expectEquals (sel(), 1);
+            r.engine->postAction (Action::NextTrackOrNew);   // the last track is empty: wraps, adds nothing
+            r.run (64);
+            expectEquals (sel(), 0);
+            expectEquals (tracks(), 2);
+            // record something on the last track: past it, one new empty track
+            r.engine->postAction (Action::CycleTrack2);   // selects track 2 and records
+            r.run (4800);
+            r.engine->postAction (Action::CycleTrack2);
+            r.run (4800);
+            expect (r.state (1, 0) != ClipState::Empty);
+            expectEquals (sel(), 1);
+            r.engine->postAction (Action::NextTrackOrNew);
+            r.run (64);
+            expectEquals (tracks(), 3);
+            expectEquals (sel(), 2);
+            r.engine->postAction (Action::NextTrackOrNew);   // empty last track: wraps to 1, no second new track
+            r.run (64);
+            expectEquals (tracks(), 3);
+            expectEquals (sel(), 0);
+            r.engine->postAction (Action::NextTrackOrNew);
+            r.engine->postAction (Action::NextTrackOrNew);
+            r.run (64);
+            expectEquals (sel(), 2);
+            r.engine->postAction (Action::NextTrackOrNew);
+            r.run (64);
+            expectEquals (tracks(), 3);
+            expectEquals (sel(), 0);
+        }
+    }
+};
+
+//==============================================================================
 class InstrumentTrackTest : public juce::UnitTest
 {
 public:
@@ -1156,6 +1466,7 @@ InstrumentSoundsTest instrumentSoundsTest;
 InstrumentVoicesTest instrumentVoicesTest;
 KeyboardRoutingTest keyboardRoutingTest;
 OxygenMkvMapTest oxygenMkvMapTest;
+KeyStepMapsTest keyStepMapsTest;
 InstrumentTrackTest instrumentTrackTest;
 MidiDeviceGroupsTest midiDeviceGroupsTest;
 InstrumentCpuTest instrumentCpuTest;

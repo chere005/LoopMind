@@ -816,6 +816,7 @@ private:
     void setSceneFromClip (int scene, const Slot& c) noexcept;
     void setSceneLoop (int scene, int64_t length, double sceneTempo) noexcept;
     bool sceneHasClips (int scene) const noexcept;
+    bool trackHasClips (int track) const noexcept;   // any scene of the track holds a clip (audio thread)
     // loop-region editor (one undoable edit, possibly spanning every clip of a scene)
     struct RegionEntry
     {

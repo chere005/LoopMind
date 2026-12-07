@@ -48,6 +48,7 @@ private:
     void planCaptions (float unit);
     void paintControl (juce::Graphics&, int control, double now, float unit);
     void paintKeyboard (juce::Graphics&, double now, float unit);
+    void paintKeyStepExtras (juce::Graphics&, float unit);
 
     Engine& engine;
     ProjectInfo& project;

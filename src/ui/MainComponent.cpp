@@ -1300,7 +1300,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
 {
     // keys-oxygen / keys-minilab: the Keys view with that controller attached and a few
     // knobs / faders moved on the hardware (some away from the sound's value, so the pickup ticks show)
-    const bool keysDemo = requested == "keys-oxygen" || requested == "keys-minilab";
+    const bool keysDemo = requested == "keys-oxygen" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
     const auto which = keysDemo ? juce::String ("panes-keys") : requested;
     if (which == "first-loop")
     {
@@ -1572,22 +1572,44 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         }
         if (keysDemo)
         {
-            const auto name = requested == "keys-oxygen" ? juce::String ("Oxygen 49 MKV") : juce::String ("MiniLab37 MIDI");
+            const bool keyStep37 = requested == "keys-keystep37", keyStep = requested == "keys-keystep";
+            const auto name = requested == "keys-oxygen" ? juce::String ("Oxygen 49 MKV")
+                            : keyStep37 ? juce::String ("KeyStep 37") : keyStep ? juce::String ("KeyStep") : juce::String ("MiniLab37 MIDI");
             const auto key = MidiDuplicateFilter::deviceOf (name);
             const auto id = midiDeviceId (key);
             engine.keyboardHub().attachDevice (id, KeyboardLayouts::forDeviceName (name));
             keys.keyboards = [id, key] { return std::vector<std::pair<uint32_t, juce::String>> { { id, key } }; };
             const bool oxygen = requested == "keys-oxygen";
             const int knobCCs[] = { oxygen ? 31 : 74, oxygen ? 33 : 71, oxygen ? 34 : 76, oxygen ? 56 : 77 };
+            if (keyStep)
+            {
+                // the Rec button struck (MMC), a pitch bend and a mod strip touch
+                const uint8_t rec[6] { 0xf0, 0x7f, 0x7f, 0x06, 0x06, 0xf7 }, bend[3] { 0xe0, 0, 80 }, mod[3] { 0xb0, 1, 70 };
+                engine.pushKeyboardMidi (id, rec, 6, 1);
+                engine.pushKeyboardMidi (id, bend, 3, 1);
+                engine.pushKeyboardMidi (id, mod, 3, 1);
+            }
+            if (keyStep37)
+            {
+                // bank A knobs 1-2, bank B knob 1 and bank C knob 4 turned; a bend strip touch
+                const int ccs[] = { 16, 17, 74, 72 }, values[] = { 100, 30, 64, 127 };
+                for (int i = 0; i < 4; ++i)
+                {
+                    const uint8_t m[3] { 0xb0, (uint8_t) ccs[i], (uint8_t) values[i] };
+                    engine.pushKeyboardMidi (id, m, 3, 1);
+                }
+                const uint8_t bend[3] { 0xe0, 0, 90 };
+                engine.pushKeyboardMidi (id, bend, 3, 1);
+            }
             const int knobValues[] = { 100, 30, 64, 127 };
             const int faderCCs[] = { oxygen ? 20 : 82, oxygen ? 21 : 83, oxygen ? 22 : 85 };
             const int faderValues[] = { 20, 100, 64 };
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < (oxygen || requested == "keys-minilab" ? 4 : 0); ++i)
             {
                 const uint8_t m[3] { 0xb0, (uint8_t) knobCCs[i], (uint8_t) knobValues[i] };
                 engine.pushKeyboardMidi (id, m, 3, 1);
             }
-            for (int i = 0; i < 3; ++i)
+            for (int i = 0; i < (oxygen || requested == "keys-minilab" ? 3 : 0); ++i)
             {
                 const uint8_t m[3] { 0xb0, (uint8_t) faderCCs[i], (uint8_t) faderValues[i] };
                 engine.pushKeyboardMidi (id, m, 3, 1);

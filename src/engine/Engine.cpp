@@ -1439,6 +1439,14 @@ double Engine::snapUnitFor (int s) const noexcept
     return (double) sceneLen[(size_t) s];
 }
 
+bool Engine::trackHasClips (int t) const noexcept
+{
+    for (int s = 0; s < kMaxScenes; ++s)
+        if (slots[(size_t) t][(size_t) s].state != ClipState::Empty)
+            return true;
+    return false;
+}
+
 bool Engine::sceneHasClips (int s) const noexcept
 {
     for (int t = 0; t < kMaxTracks; ++t)
@@ -2557,6 +2565,8 @@ void Engine::cycleTrack (int t) noexcept
     }
 }
 
+static_assert (KeyboardHub::kHoldMs == (uint32_t) (Engine::kHoldSeconds * 1000.0), "keyboard buttons hold as long as the FBV's");
+
 void Engine::addTrack() noexcept
 {
     // a new empty track becomes live: the input monitors through it (its input is the
@@ -2831,6 +2841,14 @@ void Engine::doAction (Action a) noexcept
         case Action::PrevTrack:       selTrack = std::max (0, selTrack - 1); break;
         case Action::NextTrack:       selTrack = std::min (numTracks - 1, selTrack + 1); break;
         case Action::PrevScene:       selScene = std::max (0, selScene - 1); break;
+        case Action::NextTrackOrNew:
+            if (selTrack + 1 < numTracks)
+                ++selTrack;
+            else if (numTracks < kMaxTracks && trackHasClips (selTrack))
+                addTrack();   // at most one: the new last track is empty, so the next press wraps
+            else
+                selTrack = 0;
+            break;
         case Action::NextScene:       selScene = std::min (numScenes - 1, selScene + 1); break;
         case Action::LaunchScene:     launchScene (selScene); break;
         case Action::ToggleMetronome:

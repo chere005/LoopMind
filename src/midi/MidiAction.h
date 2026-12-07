@@ -76,6 +76,8 @@ enum class Action : uint8_t
     // ---- instrument slot, append only (learnable on a keyboard control or the board)
     NextInstrument,     // the next built-in instrument preset on the keys' track
     PrevInstrument,     // the previous one
+    // ---- keyboard track step, append only
+    NextTrackOrNew,     // next track; past a non-empty last track: one new empty track; from an empty last track: wraps to 1
     Count
 };
 
@@ -220,6 +222,7 @@ inline const char* actionName (Action a)
         case Action::TogglePressMode: return "Track press: mute / overdub";
         case Action::NextInstrument: return "Next instrument preset (keys' track)";
         case Action::PrevInstrument: return "Previous instrument preset (keys' track)";
+        case Action::NextTrackOrNew: return "Next track (a new empty one after the last)";
         case Action::Count:           break;
     }
     return "?";
@@ -293,6 +296,7 @@ inline const char* actionId (Action a)
         case Action::TogglePressMode: return "togglePressMode";
         case Action::NextInstrument: return "nextInstrument";
         case Action::PrevInstrument: return "prevInstrument";
+        case Action::NextTrackOrNew: return "nextTrackOrNew";
         case Action::Count:           break;
     }
     return "";

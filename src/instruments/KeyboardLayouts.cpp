@@ -71,6 +71,14 @@ struct Builder
         b.number = (uint8_t) note;
         b.port = KeyBinding::DawPort;
     }
+    /** A button that sends an MMC command (SysEx) by default. */
+    void addMmc (const char* name, KeyTarget target, int param, int command)
+    {
+        add (name, KeyControlKind::Button, target, param, -1);
+        auto& b = l.controls[(size_t) l.numControls - 1].defaults.binding;
+        b.type = KeyBinding::Mmc;
+        b.number = (uint8_t) command;
+    }
     void pads (int channel, int firstNote, int count, int perBank)
     {
         l.padChannel = channel;
@@ -200,6 +208,81 @@ KeyboardLayout makeMiniLab37()
     return l;
 }
 
+KeyboardLayout makeKeyStep37()
+{
+    // Arturia KeyStep 37 mk2: 37 Slimkeys, pitch / mod touch strips, 4 knobs that send CC while the
+    // MIDI CC button is lit; that button steps 4 banks (the display shows which; the app cannot see
+    // it). From Arturia's manual v1.1.0 (factory CCs), not measured on a unit; channel assumed 1.
+    // Shift, octave, seq / arp / chord stay inside the unit; clock / start / stop are dropped.
+    KeyboardLayout l;
+    l.id = "keystep37";
+    l.name = "KeyStep 37";
+    l.style = KeyboardStyle::KeyStep37;
+    l.match = { "keystep 37", "keystep37", nullptr, nullptr };
+    l.keys = 37;
+    l.lowestNote = 48;
+    l.numPads = 0;
+    l.padsPerBank = 1;
+    l.padNotes.fill (-1);
+    Builder b { l };
+    static const char* names[16] { "A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4", "C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4" };
+    static constexpr int cc[16] { 16, 17, 18, 19, 74, 71, 76, 77, 73, 75, 97, 72, 80, 81, 82, 83 };
+    for (int i = 0; i < 16; ++i)
+    {
+        const auto bank = i / 4, k = i % 4;
+        KeyTarget target = KeyTarget::None;
+        int param = 0;
+        if (bank == 0) { target = KeyTarget::TrackVolume; param = k; }
+        else if (bank == 1) { target = KeyTarget::Macro; param = k; }
+        else if (bank == 2)
+        {
+            static constexpr KeyTarget c[4] { KeyTarget::Macro, KeyTarget::SelectedTrackPan, KeyTarget::SelectedTrackVolume, KeyTarget::MasterVolume };
+            target = c[k];
+            param = k == 0 ? 4 : 0;
+        }
+        else { target = KeyTarget::TrackVolume; param = 4 + k; }
+        b.add (names[i], KeyControlKind::Knob, target, param, cc[i]);
+    }
+    l.notes = "From Arturia's manual, not yet measured on a unit: the MIDI CC button steps knob banks A-D (the unit's display shows "
+              "which; LoopMind cannot see it). A = track 1-4 volume, B = instrument knobs 1-4, C = knob 5, selected pan, selected "
+              "volume, master, D = track 5-8 volume. Knobs pick up the current value before they move it. The touch strips play the instrument.";
+    return l;
+}
+
+KeyboardLayout makeKeyStep()
+{
+    // The original Arturia KeyStep (32 keys), from Arturia's manual v1.1.2, not measured on a unit. Its three knobs
+    // (Tempo / Rate, Time Div, Seq / Arp Mode) drive its own sequencer and send no MIDI. Pitch strip = pitch
+    // bend, mod strip = CC 1: both play the instrument and are never re-purposed. Record / Play / Stop send MMC
+    // SysEx by default (F0 7F <dev> 06 <cmd> F7: Stop 01, Play 02, Record 06; Deferred Play 03 and Record Exit 07
+    // are accepted too); MIDI Control Center can switch them to CC, which MIDI learn then takes. The Hold button
+    // is a fourth looper button when set to Sustain, Gate mode, on CC 102 (tap = next track, hold = undo); CC 64
+    // stays the instrument's sustain.
+    // Clock and start / stop from its sequencer are dropped.
+    KeyboardLayout l;
+    l.id = "keystep";
+    l.name = "KeyStep";
+    l.style = KeyboardStyle::KeyStep;
+    l.match = { "keystep", nullptr, nullptr, nullptr };
+    l.exclude = { "keystep 37", "keystep37", "keystep pro", "keysteppro" };
+    l.keys = 32;
+    l.lowestNote = 48;
+    l.numPads = 0;
+    l.padsPerBank = 1;
+    l.padNotes.fill (-1);
+    Builder b { l };
+    b.addMmc ("Rec", KeyTarget::Action, (int) Action::Cycle, 0x06);
+    b.addMmc ("Play", KeyTarget::Action, (int) Action::PlayStopAll, 0x02);
+    b.addMmc ("Stop", KeyTarget::Action, (int) Action::StopAll, 0x01);
+    b.add ("Hold", KeyControlKind::Button, KeyTarget::Action, (int) Action::NextTrackOrNew, 102);
+    l.controls[(size_t) l.numControls - 1].neverSustain = true;
+    l.controls[(size_t) l.numControls - 1].tapHold = true;
+    l.notes = "This KeyStep has no assignable knobs. Rec / Play / Stop send MMC by default (or CC: Learn them). "
+              "Hold button: set Hold Switch Function = Sustain, Mode = Gate, Sustain Message CC = 102 in MIDI Control Center; "
+              "tap = next track (adds one empty track past the last), hold = undo. Sustain stays on CC 64.";
+    return l;
+}
+
 KeyboardLayout makeGeneric()
 {
     KeyboardLayout l;
@@ -228,9 +311,9 @@ KeyboardLayout makeGeneric()
     return l;
 }
 
-const std::array<KeyboardLayout, 3>& layouts() noexcept
+const std::array<KeyboardLayout, 5>& layouts() noexcept
 {
-    static const std::array<KeyboardLayout, 3> all { makeOxygen49(), makeMiniLab37(), makeGeneric() };
+    static const std::array<KeyboardLayout, 5> all { makeOxygen49(), makeMiniLab37(), makeKeyStep37(), makeKeyStep(), makeGeneric() };
     return all;
 }
 } // namespace
@@ -255,10 +338,19 @@ int indexOf (const juce::String& id) noexcept
 int forDeviceName (const juce::String& name) noexcept
 {
     const auto lower = name.toLowerCase();
+    const auto squeezed = lower.removeCharacters (" -_");   // "KeyStep-37", "keystep_37"
+    const auto has = [&] (const char* piece) { return lower.contains (piece) || squeezed.contains (juce::String (piece).removeCharacters (" ")); };
     for (int i = 0; i < count(); ++i)
+    {
+        bool excluded = false;
+        for (const auto* x : get (i).exclude)
+            excluded = excluded || (x != nullptr && has (x));
+        if (excluded)
+            continue;
         for (const auto* m : get (i).match)
-            if (m != nullptr && lower.contains (m))
+            if (m != nullptr && has (m))
                 return i;
+    }
     return kGeneric;
 }
 
