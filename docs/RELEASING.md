@@ -29,7 +29,8 @@ https://github.com/chere005/LoopMind/releases/download/LoopMind-updates/latest.j
       "sha512": "<128 hex>",
       "signature": "<the .minisig text>"
     },
-    "darwin-aarch64": { "...": "the same fields; url ends in LoopMind_0.6.0_aarch64.app.zip" }
+    "darwin-aarch64": { "...": "the same fields; url ends in LoopMind_0.6.0_aarch64.app.zip" },
+    "darwin-x86_64": { "...": "the same fields; url ends in LoopMind_0.6.0_x86_64.app.zip" }
   }
 }
 ```
@@ -125,23 +126,31 @@ Running the installer once over it turns it into an installed copy.
 sh tools/release/release-mac.sh 0.6.0 --identity "Developer ID Application: NAME (TEAMID)" --notary-profile loopmind
 ```
 
-1. Builds and tests the version that `CMakeLists.txt` names. Bump it on Windows, commit, then
-   pull on the Mac.
-2. Signs the app with the Developer ID and the hardened runtime, using
+1. Builds and tests the version that `CMakeLists.txt` names, for Apple silicon **and** Intel
+   (`--arch "aarch64 x86_64"`, the default; `--arch x86_64` for one). Bump it on Windows, commit,
+   then pull on the Mac. The Mac's own arch builds in `build/` with `./build.sh`; the other in
+   `build-<arch>/` with `CMAKE_OSX_ARCHITECTURES`, reusing `build/_deps`. Intel tests run under
+   Rosetta on Apple silicon; an Intel Mac builds the Apple silicon app without running its tests.
+2. Signs each app with the Developer ID and the hardened runtime, using
    `installer/macos/LoopMind.entitlements` (audio input).
 3. Notarizes the app (`xcrun notarytool --wait`), staples it, and checks it with `spctl`.
-4. Zips the stapled app as `dist/0.6.0/LoopMind_0.6.0_aarch64.app.zip` with `ditto`, and writes
-   `SHA256SUMS-macos.txt`.
-5. If this Mac holds the update key, signs the zip and merges it into `latest.json`. Otherwise
-   it prints the upload commands, and the Windows machine signs it:
+4. Zips each stapled app as `dist/0.6.0/LoopMind_0.6.0_<arch>.app.zip` with `ditto`, and writes
+   one `SHA256SUMS-macos.txt` listing every Mac zip (a later `--arch` run replaces only its own line).
+5. If this Mac holds the update key, signs each zip and merges `darwin-aarch64` and
+   `darwin-x86_64` into `latest.json`. Otherwise it prints the upload commands, and the Windows
+   machine signs them, once per arch:
 
 ```powershell
-.\tools\release\sign-from-release.ps1 -Version 0.6.0       # after the Mac uploaded the zip to v0.6.0
+.\tools\release\sign-from-release.ps1 -Version 0.6.0 -Arch aarch64   # after the Mac uploaded the zips to v0.6.0
+.\tools\release\sign-from-release.ps1 -Version 0.6.0 -Arch x86_64
 ```
+
+`release-mac.sh <v> --dry-run [--arch x86_64]` builds, tests and zips ad-hoc signed into `dist/<v>-dry-run`, with no
+Developer ID, notarization, update signature or feed.
 
 `sign-from-release.ps1` mirrors MindSuite's `publish-update-from-release.sh`. It downloads the
 zip and `SHA256SUMS-macos.txt` from `v0.6.0` and checks the zip against the sums. Then it signs
-the zip, merges the `darwin-aarch64` entry into the published feed, and prints the uploads.
+the zip, merges that arch's `darwin-<arch>` entry into the published feed, and prints the uploads.
 
 Before installing, every installed Mac copy checks the app inside the zip, as
 `update-guard.cjs` does:
