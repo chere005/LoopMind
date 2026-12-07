@@ -5,7 +5,8 @@
 # Or as part of the repo build (top-level option LOOPMIND_BUILD_STACK, default ON).
 cmake_minimum_required(VERSION 3.22)
 
-project(LoopMindStack VERSION 1.1.0 LANGUAGES C CXX)
+include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/LoopMindMacTarget.cmake")   # macOS 14.0 minimum
+project(LoopMindStack VERSION 1.2.0 LANGUAGES C CXX)
 
 if(PROJECT_IS_TOP_LEVEL)
     set(CMAKE_CXX_STANDARD 20)
