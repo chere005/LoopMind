@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Fcb1010Profile.h"
 #include "FbvLoopMindProfile.h"
 #include "FbvShortboard.h"
 #include "MidiAction.h"
@@ -141,12 +142,18 @@ public:
     /** Built-in LoopMind board profile entries live after the table: entry kFactoryBase + slot
         (see factoryEntry). They are never stored or saved. */
     static constexpr int kFactoryBase = kMaxEntries;
-    static constexpr bool isFactoryIndex (int i) noexcept { return i >= kFactoryBase && i < kFactoryBase + kNumBoardSlots; }
+    /** The FCB1010 profile (Fcb1010Profile.h) follows the FBV's: entry kFcbBase + row. */
+    static constexpr int kFcbBase = kFactoryBase + kNumBoardSlots;
+    static constexpr bool isFactoryIndex (int i) noexcept { return i >= kFactoryBase && i < kFcbBase + Fcb1010Profile::kNumRows; }
 
     MappingEntry getEntry (int i) const noexcept
     {
         if (i >= kFactoryBase)
-            return isFactoryIndex (i) ? factoryEntry ((BoardSlot) (i - kFactoryBase)) : MappingEntry {};
+        {
+            if (i >= kFcbBase)
+                return isFactoryIndex (i) ? fcbFactoryEntry (i - kFcbBase) : MappingEntry {};
+            return factoryEntry ((BoardSlot) (i - kFactoryBase));
+        }
         return MappingEntry::unpack (entries[(size_t) i].load());
     }
 
@@ -156,6 +163,17 @@ public:
         (active) only while no learned binding replaces it: the slot has no valid entry of
         its own and no valid entry uses the same CC. */
     MappingEntry factoryEntry (BoardSlot slot) const noexcept;
+
+    /** The built-in FCB1010 binding of a profile row (Fcb1010Profile::kRows). `valid` (active)
+        only while no learned binding replaces it: some valid entry uses the same control, or
+        one of the row's own target was learned onto another control. */
+    MappingEntry fcbFactoryEntry (int row) const noexcept;
+
+    /** Is the message one the FCB1010 plays: from a row of its profile that is active, or from a
+        learned binding of one of its targets? MidiInputRouter sends such a message from any
+        non-FBV port (the FCB is on the audio interface's MIDI In) to the engine instead of
+        the keyboards. Thread safe (reads atomics). */
+    bool isFootControllerMessage (const uint8_t* data, int size) const noexcept;
 
     /** Does a slot respond to anything (its own learned binding or the built-in one)? */
     bool slotHasBinding (BoardSlot slot) const noexcept;

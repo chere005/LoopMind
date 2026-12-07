@@ -89,6 +89,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     engine.setInputMonitorLevel ((float) settings.inputMonitorLevel);
     engine.mapping().fromVar (settings.midiMappings);
     engine.setBoardSwitches ({ settings.boardSwitchScenes, settings.boardTrackPage, settings.boardScenePage });
+    engine.setFcbPages ({ settings.fcbTrackPage, settings.fcbScenePage });
     engine.setBoardMode (settings.boardMode);
     engine.setPressMode (settings.pressMode);
     engine.setMuteTiming (settings.muteTiming);
@@ -571,6 +572,20 @@ void MainComponent::timerCallback()
     {
         settings.boardTrackPage = switches.trackPage;
         settings.boardScenePage = switches.scenePage;
+        saveSettings();
+    }
+
+    if (const auto pages = engine.fcbPages();
+        ! snapshotMode && (pages.trackPage != settings.fcbTrackPage || pages.scenePage != settings.fcbScenePage))
+    {
+        settings.fcbTrackPage = pages.trackPage;   // the FCB1010's switch 5 / 10
+        settings.fcbScenePage = pages.scenePage;
+        saveSettings();
+    }
+    if (const auto scenes = engine.sceneSwitch(); ! snapshotMode && scenes != settings.sceneSwitch)
+    {
+        settings.sceneSwitch = scenes;   // TAP in LOOPER, or an FCB / keyboard control
+        grid.refreshSceneSwitch();
         saveSettings();
     }
 

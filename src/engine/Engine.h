@@ -530,6 +530,22 @@ public:
     void cancelLearn() noexcept                              { learnEntry.store (-1); }
     bool isLearning() const noexcept                         { return learnEntry.load() != -1; }
     int getLearnEntry() const noexcept                       { return learnEntry.load(); }
+    /** Is a control of the FCB1010 (a switch or pedal target, Fcb1010Profile::isFcbTarget) being
+        learned, and is this a message it can learn (Program Change, CC)? The MIDI router sends
+        it from any port, as the FCB is on the audio interface. Thread safe. */
+    bool isLearningFootController (const uint8_t* data, int size) const noexcept
+    {
+        const auto entry = learnEntry.load();
+        if (entry < 0 || entry >= MidiMapping::kMaxEntries)
+            return false;
+        const auto e = midiMapping.getEntry (entry);
+        if (e.boardSlot != BoardSlot::None || ! Fcb1010Profile::isFcbTarget (e.target))
+            return false;
+        MidiBinding control;
+        int value = 0;
+        return MidiBinding::identify (data, size, control, value)
+            && (control.type == MidiBinding::Type::Program || control.type == MidiBinding::Type::CC);
+    }
     struct Learned { int entry; uint64_t packed; int stolen = -1; uint64_t stolenPacked = 0; };
     bool popLearned (Learned& out) noexcept                  { return learnedFifo.pop (out); }
 
@@ -602,6 +618,23 @@ public:
     static constexpr int kSwitchPages = kMaxTracks / 4;
     BoardSwitches boardSwitches() const noexcept { return unpackSwitches (boardSwitchState.load()); }
     void setBoardSwitches (BoardSwitches value) noexcept { boardSwitchState.store (packSwitches (value)); }
+    /** The Behringer FCB1010's own pages (Fcb1010Profile.h): tracks 1-4 / 5-8 on its switches 1-4,
+        scenes 1-4 / 5-8 on 6-9 (0 or 1 each). Independent of the A-D mode and pages above.
+        Switch 5 / 10 flip them; the message thread restores and saves them. */
+    struct FcbPages
+    {
+        int trackPage = 0, scenePage = 0;
+        bool operator== (const FcbPages&) const noexcept = default;
+    };
+    FcbPages fcbPages() const noexcept
+    {
+        const auto v = fcbPageState.load (std::memory_order_relaxed);
+        return { (int) (v & 1u), (int) ((v >> 1) & 1u) };
+    }
+    void setFcbPages (FcbPages value) noexcept
+    {
+        fcbPageState.store ((uint32_t) (value.trackPage != 0) | ((uint32_t) (value.scenePage != 0) << 1), std::memory_order_relaxed);
+    }
     /** The page A-D show now: the mode's page clamped to what exists. Tracks reach the page
         holding the next new track (its empty switches add and record one); scenes reach the
         project's last scene. */
@@ -972,6 +1005,7 @@ private:
     int boardBank = 0;
     std::atomic<int> boardBankCount { 5 };
     std::atomic<uint32_t> boardSwitchState { 0 };
+    std::atomic<uint32_t> fcbPageState { 0 };
     std::array<int, kNumBoardSlots> switchTrack = [] { std::array<int, kNumBoardSlots> a {}; a.fill (-1); return a; }();   // the track a press whose hold undoes acted on
     std::array<std::array<std::atomic<int>, kNumBoardSlots>, 2> stomps {};   // [BoardMode][BoardSlot]: stomp codes (BoardStomps.h)
     bool wahLatch = false;

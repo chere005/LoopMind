@@ -3,6 +3,7 @@
 #include "../engine/Metronome.h"
 #include "../engine/Types.h"
 #include "../midi/BoardStomps.h"
+#include "../midi/Fcb1010Profile.h"
 #include "PaneLayout.h"
 #include <juce_core/juce_core.h>
 #include <functional>
@@ -44,6 +45,8 @@ struct AppSettings
         The pages are saved; the mode is not: A-D start on TRACKS at every launch. */
     bool boardSwitchScenes = false;
     int boardTrackPage = 0, boardScenePage = 0;
+    /** The Behringer FCB1010's own pages (0 = 1-4, 1 = 5-8), independent of A-D (Engine::fcbPages). */
+    int fcbTrackPage = 0, fcbScenePage = 0;
     /** The board mode (LOOPER / PEDALBOARD: FUNCTION 2, the screen switch, Tab) and which
         effect each stomp switch toggles in each mode. */
     BoardMode boardMode = BoardMode::Loop;

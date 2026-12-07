@@ -204,7 +204,7 @@ public:
             expectEquals ((int) function2.binding.number, 21);
             const auto generic = restored.findTargetEntry (Target::action (Action::StopAll));
             expect (generic >= 0 && restored.getEntry (generic).valid);
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-6");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-7");
 
             // loopmind-2 settings: switches still on the former built-in FUNCTION / BANK actions
             // move through the one-mode layout to the two-mode one; an edited one is kept
@@ -243,7 +243,7 @@ public:
             expect (entry (BoardSlot::BankDown).target == Target::action (Action::PageSwitchesDown));
             expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::TogglePressMode);   // loopmind-6: hold = MUTE / OVERDUB
             expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Pedalboard) == Action::PrevPreset);
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-6");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-7");
 
             // loopmind-4 (LoopMind 1.1.0): learned switches still on the first PEDALBOARD layout's
             // press and hold (FUNCTION 1 records, HOLD FUNCTION 2 stops all, TAP delay time) take the
@@ -261,11 +261,11 @@ public:
             expect (entry (BoardSlot::Function2).targetFor (BoardMode::Pedalboard) == Target::action (Action::ToggleBoardMode));
             expect (entry (BoardSlot::Function2).holdFor (BoardMode::Loop) == Action::PlayStopAll);
             expect (entry (BoardSlot::Function2).holdFor (BoardMode::Pedalboard) == Action::Cycle);
-            expect (entry (BoardSlot::Tap).target == Target::action (Action::TapDelay));
+            expect (entry (BoardSlot::Tap).target == Target::action (Action::ToggleSceneSwitch));   // loopmind-7: TAP's old LOOPER default is the scene-switch toggle
             expect (entry (BoardSlot::Tap).targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
             expect (entry (BoardSlot::Tap).holdFor (BoardMode::Pedalboard) == Action::ShowTuner);
             expect (entry (BoardSlot::A).targetFor (BoardMode::Pedalboard) == Target::action (Action::StopAll));   // edited: kept
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-6");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-7");
 
             // loopmind-4 (1.1.0) and loopmind-5 (Logic layout): BANK DOWN on its built-in page-down
             // tap gains the press-mode hold; an edited BANK DOWN keeps its own (no) hold
@@ -276,7 +276,7 @@ public:
                     + R"({"board":"bankDown","target":"pageSwitchesDown","fxTarget":"stompSwitch","loopHold":"","fxHold":"prevPreset","valid":true,"type":1,"channel":1,"number":47,"trigger":"press"}]})"));
                 expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::TogglePressMode, profile);
                 expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Pedalboard) == Action::PrevPreset, profile);
-                expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-6");
+                expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-7");
                 restored.fromVar (juce::JSON::parse (head
                     + R"({"board":"bankDown","target":"stopAll","fxTarget":"stompSwitch","loopHold":"","fxHold":"prevPreset","valid":true,"type":1,"channel":1,"number":47,"trigger":"press"}]})"));
                 expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::Count, profile);
@@ -544,7 +544,14 @@ public:
             expectEquals ((int) Action::NextInstrument, 62);
             expectEquals ((int) Action::PrevInstrument, 63);
             expectEquals ((int) Action::NextTrackOrNew, 64);
-            expectEquals (kNumActions, 65);
+            expectEquals ((int) Action::FcbTrack1, 65);
+            expectEquals ((int) Action::ToggleFcbScenePage, 74);
+            expectEquals ((int) Action::ToggleSceneSwitch, 75);
+            expectEquals (kNumActions, 76);
+            expectEquals ((int) Continuous::LiveTrackFader, 7);
+            expectEquals ((int) Continuous::MasterFader, 8);
+            expectEquals (juce::String (actionId (Action::ToggleSceneSwitch)), juce::String ("toggleSceneSwitch"));
+            expectEquals (juce::String (continuousId (Continuous::MasterFader)), juce::String ("masterFader"));
             expectEquals (juce::String (actionId (Action::AimPedalGain)), juce::String ("aimPedalGain"));
             expect (aimAction (PedalAim::Whammy) == Action::AimPedalWhammy && aimOf (Action::AimPedalDelayTime) == PedalAim::DelayTime);
             expectEquals (BoardStomps::kPedalBase, 20);
@@ -592,7 +599,10 @@ public:
                 expect (hits[0].mapping.supportsHold() == ! pedal);
                 expectEquals (mapping.match (off, 3, hits, 4, BoardMode::Loop), 1);
                 expect (hits[0].released == ! pedal);
-                expectEquals (mapping.match (ch2, 3, hits, 4, BoardMode::Loop), 0);
+                // channel 2 is the FCB1010's: its pedal A (CC 27) is the one CC both boards use
+                expectEquals (mapping.match (ch2, 3, hits, 4, BoardMode::Loop), cc == Fcb1010Profile::kPedalACc ? 1 : 0);
+                if (cc == Fcb1010Profile::kPedalACc)
+                    expect (hits[0].target == Target::continuous (Continuous::LiveTrackFader));
             }
             // nothing of the profile is saved: it is built in
             const auto saved = mapping.toVar();
@@ -638,7 +648,7 @@ public:
             expect (tapWaitsForRelease (Action::ToggleSwitchMode) && tapWaitsForRelease (Action::Undo));
             expect (! tapWaitsForRelease (Action::UndoTrack1) && ! tapWaitsForRelease (Action::ShowTuner)
                     && ! tapWaitsForRelease (Action::Count));
-            expect (defaultBoardTarget (BoardSlot::Tap, BoardMode::Loop) == Target::action (Action::TapDelay));   // TAP = delay time, never tempo
+            expect (defaultBoardTarget (BoardSlot::Tap, BoardMode::Loop) == Target::action (Action::ToggleSceneSwitch));   // LOOPER TAP = scene switch (the two-tap delay time is gone)
             expect (defaultBoardHold (BoardSlot::Tap, BoardMode::Loop) == Action::ShowTuner);
             expect (defaultBoardTarget (BoardSlot::ToeSwitch, BoardMode::Loop) == Target::action (Action::TogglePedalMode));
             expect (defaultBoardTarget (BoardSlot::ExpressionPedal, BoardMode::Loop) == Target::continuous (Continuous::LivePedal));
@@ -2115,11 +2125,11 @@ public:
             file.deleteFile();
             expect (restored.boardStomps == table);
 
-            // a 1.7.0 mapping (profile loopmind-6) loads unchanged: its STOMP entry is the switch's assignment
+            // a 1.7.0 mapping (profile loopmind-6; saved now as loopmind-7) loads unchanged: its STOMP entry is the switch's assignment
             MidiMapping mapping;
             mapping.bind (Target::action (Action::StompSwitch), { MidiBinding::Type::CC, 1, 60, TriggerMode::Press }, BoardSlot::Stomp);
             auto mappingVar = mapping.toVar();
-            expectEquals (mappingVar.getProperty ("profile", {}).toString(), juce::String ("loopmind-6"));
+            expectEquals (mappingVar.getProperty ("profile", {}).toString(), juce::String ("loopmind-7"));
             MidiMapping loaded;
             loaded.fromVar (mappingVar);
             const auto entry = loaded.getEntry (loaded.findBoardEntry (BoardSlot::Stomp));

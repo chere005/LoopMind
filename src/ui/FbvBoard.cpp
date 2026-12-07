@@ -374,6 +374,9 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
                 text.colour = Palette::textDim;
             break;
         }
+        case Action::ToggleSceneSwitch:
+            text.meaning = "Scenes: " + juce::String (sceneSwitchName (engine.sceneSwitch()));
+            break;
         case Action::TapTempo:    text.meaning = "Tap" + dot + juce::String (ts.bpm.load(), 1) + " BPM"; break;
         case Action::TapDelay:
         {

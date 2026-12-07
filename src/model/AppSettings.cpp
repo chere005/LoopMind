@@ -107,6 +107,8 @@ bool AppSettings::load (const juce::File& file)
     boardSwitchScenes = false;   // A-D start on TRACKS (an older file's saved SCENES is ignored)
     boardTrackPage = juce::jlimit (0, kMaxTracks / 4 - 1, (int) v.getProperty ("boardTrackPage", 0));
     boardScenePage = juce::jlimit (0, kMaxScenes / 4 - 1, (int) v.getProperty ("boardScenePage", 0));
+    fcbTrackPage = juce::jlimit (0, Fcb1010Profile::kNumPages - 1, (int) v.getProperty ("fcbTrackPage", 0));
+    fcbScenePage = juce::jlimit (0, Fcb1010Profile::kNumPages - 1, (int) v.getProperty ("fcbScenePage", 0));
     boardMode = v.getProperty ("boardMode", "looper").toString() == "pedalboard" ? BoardMode::Pedalboard : BoardMode::Loop;
     panes = PaneLayout::fromVar (v.getProperty ("panes", {}), boardMode);
     songMode = v.getProperty ("appMode", "loop").toString() == "song";
@@ -216,6 +218,8 @@ bool AppSettings::save (const juce::File& file) const
     }
     o->setProperty ("boardTrackPage", boardTrackPage);
     o->setProperty ("boardScenePage", boardScenePage);
+    o->setProperty ("fcbTrackPage", fcbTrackPage);
+    o->setProperty ("fcbScenePage", fcbScenePage);
     o->setProperty ("boardMode", boardMode == BoardMode::Pedalboard ? "pedalboard" : "looper");
     o->setProperty ("panes", panes.toVar());
     o->setProperty ("appMode", songMode ? "song" : "loop");

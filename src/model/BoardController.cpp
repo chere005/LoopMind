@@ -592,6 +592,20 @@ bool BoardController::handle (const Engine::UiRequest& request)
                 status (trackLabel (request.track) + " plays no built-in instrument: choose one in Keys or its FX panel");
             return true;
         }
+        case Action::ToggleFcbTrackPage:
+        case Action::ToggleFcbScenePage:
+        {
+            // the engine flipped the FCB1010's page; the message thread names it
+            const auto page = juce::roundToInt (request.value);
+            const auto tracks = request.action == Action::ToggleFcbTrackPage;
+            status (juce::String ("FCB ") + (tracks ? "tracks " : "scenes ") + juce::String (4 * page + 1)
+                    + juce::String::fromUTF8 ("\xe2\x80\x93") + juce::String (4 * page + 4));
+            return true;
+        }
+        case Action::ToggleSceneSwitch:
+            status ("Scenes: " + juce::String (sceneSwitchName ((SceneSwitch) juce::jlimit (0, 1, juce::roundToInt (request.value))))
+                    + (request.value > 0.5f ? " (a scene launches at once)" : " (a scene launches when the playing scene's loop ends)"));
+            return true;
         default: return false;
     }
 }

@@ -320,7 +320,48 @@ int MidiMapping::match (const uint8_t* data, int size, MidiMatch* out, int maxOu
     if (n < maxOut && control.type == MidiBinding::Type::CC)
         if (const auto slot = FbvLoopMindProfile::slotFor (control.channel, control.number); slot != BoardSlot::None)
             consider (kFactoryBase + (int) slot, factoryEntry (slot));
+
+    // the built-in FCB1010 profile (Program Change switches, CC pedals, channel 2)
+    if (n < maxOut && (control.type == MidiBinding::Type::Program || control.type == MidiBinding::Type::CC))
+        if (const auto row = Fcb1010Profile::rowFor (control.channel, control.type == MidiBinding::Type::Program, control.number); row >= 0)
+            consider (kFcbBase + row, fcbFactoryEntry (row));
     return n;
+}
+
+MappingEntry MidiMapping::fcbFactoryEntry (int row) const noexcept
+{
+    MappingEntry e;
+    if (row < 0 || row >= Fcb1010Profile::kNumRows)
+        return e;
+
+    const auto& r = Fcb1010Profile::kRows[row];
+    e.used = true;
+    e.binding = { r.program ? MidiBinding::Type::Program : MidiBinding::Type::CC, Fcb1010Profile::kChannel, r.number, TriggerMode::Press };
+    e.target = r.target;
+    e.fxTarget = r.target;
+    e.loopHold = Action::Count;   // Program Change has no release: press only
+    e.fxHold = Action::Count;
+    const auto own = findTargetEntry (r.target);   // learned onto another control: the built-in one yields
+    e.valid = ! isControlUsed (e.binding, -1) && ! (own >= 0 && getEntry (own).valid);
+    return e;
+}
+
+bool MidiMapping::isFootControllerMessage (const uint8_t* data, int size) const noexcept
+{
+    MidiBinding control;
+    int value = 0;
+    if (! MidiBinding::identify (data, size, control, value))
+        return false;
+    if (control.type != MidiBinding::Type::Program && control.type != MidiBinding::Type::CC)
+        return false;
+    if (const auto row = Fcb1010Profile::rowFor (control.channel, control.type == MidiBinding::Type::Program, control.number);
+        row >= 0 && fcbFactoryEntry (row).valid)
+        return true;
+    for (int i = 0; i < kMaxEntries; ++i)
+        if (const auto e = getEntry (i); e.used && e.valid && e.boardSlot == BoardSlot::None
+                                          && e.binding.sameControl (control) && Fcb1010Profile::isFcbTarget (e.target))
+            return true;
+    return false;
 }
 
 MappingEntry MidiMapping::factoryEntry (BoardSlot slot) const noexcept
@@ -367,13 +408,19 @@ bool MidiMapping::isMapped (const uint8_t* data, int size) const noexcept
         return false;
     if (isControlUsed (control, -1))
         return true;
+    if (control.type == MidiBinding::Type::Program || control.type == MidiBinding::Type::CC)
+        if (const auto row = Fcb1010Profile::rowFor (control.channel, control.type == MidiBinding::Type::Program, control.number);
+            row >= 0 && fcbFactoryEntry (row).valid)
+            return true;
     if (control.type != MidiBinding::Type::CC)
         return false;
     const auto slot = FbvLoopMindProfile::slotFor (control.channel, control.number);
     return slot != BoardSlot::None && factoryEntry (slot).valid;
 }
 
-static constexpr const char* kProfileId = "loopmind-6";
+static constexpr const char* kProfileId = "loopmind-7";
+// loopmind-6 and older (LoopMind 2.4.0 and before): LOOPER's TAP was the two-tap delay time
+// (TapDelay). Left on that built-in action it becomes the scene-switch toggle; an edited TAP stays.
 // loopmind-5 and older: BANK DOWN had no LOOPER hold. Left on its built-in page-down tap, it
 // gains the hold that switches the track press between MUTE and OVERDUB (TogglePressMode).
 static constexpr const char* kBeforePressModeProfileId = "loopmind-5";
@@ -403,6 +450,7 @@ Target oneModeTarget (BoardSlot slot, BoardMode mode) noexcept
             case BoardSlot::Modulation: return Target::action (Action::RecallPreset2);
             case BoardSlot::Delay:      return Target::action (Action::RecallPreset3);
             case BoardSlot::Reverb:     return Target::action (Action::RecallPreset4);
+            case BoardSlot::Tap:        return Target::action (Action::TapDelay);
             default:                    return defaultBoardTarget (slot, BoardMode::Loop);
         }
     }
@@ -529,6 +577,7 @@ void MidiMapping::fromVar (const juce::var& v)
     const bool beforeSwitchModes = ! legacy && (beforePedalFix || profile == kBeforeSwitchModesProfileId);
     const bool beforeTwoModes = ! legacy && (beforeSwitchModes || profile == kBeforeTwoModesProfileId);
     const bool beforeLogicLayout = ! legacy && ! beforeTwoModes && profile == kBeforeLogicLayoutProfileId;
+    const bool beforeSceneSwitchTap = ! legacy && profile != kProfileId;
     const bool beforePressMode = beforeLogicLayout || (! legacy && ! beforeTwoModes && profile == kBeforePressModeProfileId);
     const auto savedTarget = [beforeTwoModes] (BoardSlot slot, BoardMode mode)
     {
@@ -616,6 +665,9 @@ void MidiMapping::fromVar (const juce::var& v)
                  && e.target == oneModeTarget (e.boardSlot, BoardMode::Loop))
                 e.loopHold = oneModeHold (e.boardSlot, BoardMode::Loop);
         }
+
+        if (beforeSceneSwitchTap && e.boardSlot == BoardSlot::Tap && e.target == Target::action (Action::TapDelay))
+            e.target = defaultBoardTarget (BoardSlot::Tap, BoardMode::Loop);   // TAP's old LOOPER default: the scene-switch toggle
 
         if (beforePressMode && e.boardSlot == BoardSlot::BankDown && e.loopHold == Action::Count
              && e.target == defaultBoardTarget (BoardSlot::BankDown, BoardMode::Loop))

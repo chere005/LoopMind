@@ -78,6 +78,18 @@ enum class Action : uint8_t
     PrevInstrument,     // the previous one
     // ---- keyboard track step, append only
     NextTrackOrNew,     // next track; past a non-empty last track: one new empty track; from an empty last track: wraps to 1
+    // ---- second foot controller (Behringer FCB1010, Fcb1010Profile.h) and TAP's scene switch, append only
+    FcbTrack1,          // a press of FCB switch 1-4: what an FBV A-D press in TRACKS does, on track 1-4 (5-8 on FCB page 2)
+    FcbTrack2,
+    FcbTrack3,
+    FcbTrack4,
+    ToggleFcbTrackPage, // the FCB's own track page: 1-4 <-> 5-8
+    FcbScene1,          // FCB switch 6-9: what an FBV A-D press in SCENES does, scene 1-4 (5-8 on FCB page 2)
+    FcbScene2,
+    FcbScene3,
+    FcbScene4,
+    ToggleFcbScenePage, // the FCB's own scene page: 1-4 <-> 5-8
+    ToggleSceneSwitch,  // scene switch: at the end of the loop <-> immediately (FBV TAP in LOOPER)
     Count
 };
 
@@ -123,6 +135,9 @@ enum class Continuous : uint8_t
     Expression,         // switchable: selected track volume or overdub feedback (toe switch)
     FxExpression,
     LivePedal,          // live track: wah if its stack has one (toe in wah position), else volume
+    // ---- the FCB1010's pedals, append only: the fader's own position law (heel silent, halfway 0 dB, toe +12 dB)
+    LiveTrackFader,     // the live track's volume fader
+    MasterFader,        // the master output fader
     Count
 };
 
@@ -223,6 +238,17 @@ inline const char* actionName (Action a)
         case Action::NextInstrument: return "Next instrument preset (keys' track)";
         case Action::PrevInstrument: return "Previous instrument preset (keys' track)";
         case Action::NextTrackOrNew: return "Next track (a new empty one after the last)";
+        case Action::FcbTrack1: return "FCB: track 1 (5 on page 2) record / play / mute";
+        case Action::FcbTrack2: return "FCB: track 2 (6 on page 2) record / play / mute";
+        case Action::FcbTrack3: return "FCB: track 3 (7 on page 2) record / play / mute";
+        case Action::FcbTrack4: return "FCB: track 4 (8 on page 2) record / play / mute";
+        case Action::ToggleFcbTrackPage: return "FCB: tracks 1-4 / 5-8";
+        case Action::FcbScene1: return "FCB: launch scene 1 (5 on page 2)";
+        case Action::FcbScene2: return "FCB: launch scene 2 (6 on page 2)";
+        case Action::FcbScene3: return "FCB: launch scene 3 (7 on page 2)";
+        case Action::FcbScene4: return "FCB: launch scene 4 (8 on page 2)";
+        case Action::ToggleFcbScenePage: return "FCB: scenes 1-4 / 5-8";
+        case Action::ToggleSceneSwitch: return "Scene switch: at loop end / immediately";
         case Action::Count:           break;
     }
     return "?";
@@ -297,6 +323,17 @@ inline const char* actionId (Action a)
         case Action::NextInstrument: return "nextInstrument";
         case Action::PrevInstrument: return "prevInstrument";
         case Action::NextTrackOrNew: return "nextTrackOrNew";
+        case Action::FcbTrack1: return "fcbTrack1";
+        case Action::FcbTrack2: return "fcbTrack2";
+        case Action::FcbTrack3: return "fcbTrack3";
+        case Action::FcbTrack4: return "fcbTrack4";
+        case Action::ToggleFcbTrackPage: return "toggleFcbTrackPage";
+        case Action::FcbScene1: return "fcbScene1";
+        case Action::FcbScene2: return "fcbScene2";
+        case Action::FcbScene3: return "fcbScene3";
+        case Action::FcbScene4: return "fcbScene4";
+        case Action::ToggleFcbScenePage: return "toggleFcbScenePage";
+        case Action::ToggleSceneSwitch: return "toggleSceneSwitch";
         case Action::Count:           break;
     }
     return "";
@@ -313,6 +350,8 @@ inline const char* continuousName (Continuous c)
         case Continuous::Expression:          return "Expression (volume / feedback)";
         case Continuous::FxExpression:        return "Expression (Wah / Volume)";
         case Continuous::LivePedal:           return "Pedal: input volume (VOL) / wah (WAH)";
+        case Continuous::LiveTrackFader:      return "Live track volume (fader: heel off, middle 0 dB, toe +12 dB)";
+        case Continuous::MasterFader:         return "Master volume (fader: heel off, middle 0 dB, toe +12 dB)";
         case Continuous::Count:               break;
     }
     return "?";
@@ -329,10 +368,15 @@ inline const char* continuousId (Continuous c)
         case Continuous::Expression:          return "expression";
         case Continuous::FxExpression:        return "fxExpression";
         case Continuous::LivePedal:           return "livePedal";
+        case Continuous::LiveTrackFader:      return "liveTrackFader";
+        case Continuous::MasterFader:         return "masterFader";
         case Continuous::Count:               break;
     }
     return "";
 }
+
+constexpr bool isFcbTrackAction (Action a) noexcept { return a >= Action::FcbTrack1 && a <= Action::FcbTrack4; }
+constexpr bool isFcbSceneAction (Action a) noexcept { return a >= Action::FcbScene1 && a <= Action::FcbScene4; }
 
 inline const char* targetName (Target t)
 {

@@ -63,7 +63,8 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | InputFxHook | dry recording, independent live and replay FX, scene stacks and recorded effect changes |
 | MidiLearnCC | learned CC fires at the exact sample; momentary vs toggle detection; toggle = one stomp per action; continuous pedal smoothing; toe switch; direct track cycle; learn exclusions; FBV defaults |
 | FbvPerformance | sample-accurate holds, a user-mapped mode switch preserves audio and triggers each mode's mappings (A in PEDALBOARD switches its stompbox, HOLD FUNCTION 2 closes the loop), a switch with a hold taps on release (and not after its hold), tuner input and monitor mute, mapping migration (loopmind-2 and loopmind-3 entries still on a former built-in action move to the two-mode layout, loopmind-4 entries on the 1.1.0 PEDALBOARD actions to the Logic layout, a loopmind-4 or loopmind-5 BANK ▼ on its built-in tap gains the MUTE / OVERDUB hold, edited ones are kept); duplicate-port filtering; momentary press/release; MMC switches; no wizard on first run (status hint only); closing the learn-all run early |
-| FbvOneMode | built-in LoopMind profile maps CC20–36 with no saved mappings and yields to learned bindings; both modes' default layouts; A cycles rec/play/mute/unmute (MUTE, never overdubbing) and rec/play/overdub/play (OVERDUB); holding A undoes (taking back its press's mute or overdub) then clears; hold BANK ▼ toggles MUTE / OVERDUB without paging; the press mode and mute timing persist in the settings; a new live track inherits the previous live track's FX; a preset recall changes the live track only; FUNCTION 2 tap switches LOOPER / PEDALBOARD on release and its LOOPER hold stops all / plays all; FUNCTION 1 adds a live empty track with the live track's chain and records nothing, says so at 16 tracks, and its hold undoes; SCENES (hold BANK ▲): A–D launch a scene at the playing scene's loop end, select an empty one, holds do nothing; tap BANK pages A–D (A = track 5) and clamps, hold BANK ▲ toggles TRACKS / SCENES, each keeps its page; A–D start on TRACKS at launch and their pages persist in the settings; the pedal through `Engine::pushMidi`: VOL scales the recorded input (heel silent, toe unity, audio taper), WAH switches the chain's wah on and CC35 off, the toe switch never double-toggles, PEDAL 2 is loop volume; pre-fix learned pedal overrides dropped; append-only ids |
+| FbvOneMode | built-in LoopMind profile maps CC20–36 with no saved mappings and yields to learned bindings; both modes' default layouts; A cycles rec/play/mute/unmute (MUTE, never overdubbing) and rec/play/overdub/play (OVERDUB); holding A undoes (taking back its press's mute or overdub) then clears; LOOPER TAP is the scene-switch toggle; hold BANK ▼ toggles MUTE / OVERDUB without paging; the press mode and mute timing persist in the settings; a new live track inherits the previous live track's FX; a preset recall changes the live track only; FUNCTION 2 tap switches LOOPER / PEDALBOARD on release and its LOOPER hold stops all / plays all; FUNCTION 1 adds a live empty track with the live track's chain and records nothing, says so at 16 tracks, and its hold undoes; SCENES (hold BANK ▲): A–D launch a scene at the playing scene's loop end, select an empty one, holds do nothing; tap BANK pages A–D (A = track 5) and clamps, hold BANK ▲ toggles TRACKS / SCENES, each keeps its page; A–D start on TRACKS at launch and their pages persist in the settings; the pedal through `Engine::pushMidi`: VOL scales the recorded input (heel silent, toe unity, audio taper), WAH switches the chain's wah on and CC35 off, the toe switch never double-toggles, PEDAL 2 is loop volume; pre-fix learned pedal overrides dropped; append-only ids |
+| Fcb1010Profile | the built-in FCB1010 profile: Program Change 0–9 and CC 27 / 7 on channel 2 only, learned bindings (and a moved target) replace it and round-trip through the settings, learning accepts Program Change from any port; switches 1–4 run the FBV A–D track cycle on tracks 1–4 then 5–8 (same states as an FBV press, a switch past the last track adds it, press mode MUTE mutes); switches 6–9 launch scenes 1–4 / 5–8 at loop end or at once, an empty scene is selected; switches 5 / 10 flip the FCB's own pages (independent of A–D, named in the status bar, saved and clamped in the settings); pedal A is the live track's fader (heel silent, 64 about 0 dB, 127 +12 dB, only the live track), pedal B the master with the same law, in LOOPER and PEDALBOARD; FBV TAP in LOOPER toggles the scene switch (saved), its hold is still the tuner, PEDALBOARD TAP unchanged; older TAP defaults migrate, an edited TAP stays; no callback allocations |
 | FbvTwoModes | PEDALBOARD (Logic layout): each of the twelve switches' default, the stompboxes toggle on the live track in place (TAP on release, its hold the tuner), a switch assigned the Wah latches it, one assigned nothing does nothing, Plugin 1 with no plugin says so; HOLD FUNCTION 2 records / closes / mutes (MUTE) or overdubs (OVERDUB) the live track through the shared press cycle exactly 600 ms after the press (the loop is press to press), HOLD FUNCTION 1 undoes then clears without aiming the Whammy, tap FUNCTION 2 returns to LOOPER; pedal targets: GAIN sets Drive 1's drive 0–36 dB in the WAH position (VOL stays volume, the wah out), DLY TIME sets the delay time 100–800 ms, WHAMMY and WAH turn each other off, GAIN leaves an on Whammy where it is, pressing a target again releases it back to the wah, the screen aims like the switch; hold BANK ▲ / ▼ steps the live track's preset and wraps without aiming; LOOPER's four preset switches and one reassigned to an effect; the board mode and every switch's effect persist in the settings; 1.1.0 settings: switches on the 1.1.0 defaults take the Logic layout, edited ones stay; no callback allocations |
 | LooperPresets | LOOPER: STOMP / MODULATION / DELAY / REVERB recall presets 1–4 of the preset page on the live track, the playing one lit, other tracks untouched; the screen's page arrows move the page and the page follows the live track's preset; a preset saved by 1.7.0 with its switch table keeps the preset switches; an empty slot changes nothing and says how to save one; PEDALBOARD unchanged (its STOMP–REVERB still toggle Tremolo / Chorus / Delay / Reverb; a PEDALBOARD switch can be set to a preset); 1.7.0 settings: LOOPER switches still on Drive 1 / Drive 2 / Delay / Reverb become preset switches, edited ones stay, PEDALBOARD exactly as saved, the 1.7.0 mapping loads unchanged; no callback allocations |
 | PedalboardMapping | Pedalboard plugin: every switch resolves to the effect its assignment names by id; a reorder, insert or remove (the two Drives swapped included) keeps each switch on the same effect and a removed effect points nowhere; the live switches act on the same effect after the chain is reordered and reinstalled |
@@ -238,7 +239,7 @@ restarts.
 | BANK ▲ / BANK ▼ | A–D page up / down by four: tracks 1–4 → 5–8 → 9–12 → 13–16, scenes 1–4 → 5–8 | BANK ▲: A–D TRACKS ↔ SCENES. BANK ▼: press mode MUTE ↔ OVERDUB |
 | FUNCTION 1 | Add a track: a new empty track becomes live (input monitoring, the remembered input, the live track's sound). Records nothing, the transport keeps going. At 16 tracks the status bar says so | Undo the last layer on the live track |
 | FUNCTION 2 | Switch to PEDALBOARD | Stop all / play all |
-| TAP | Delay time of the live track (two taps). Never switches the delay on or off and never changes the tempo; with no delay in the sound, one is added, off, at the tapped time | Tuner (press TAP again to close it) |
+| TAP | Scene switch: **At loop end** ↔ **Immediately** (the same setting as the scene menu and Settings; kept across restarts). The status bar and the TAP cell say which is on ("Scenes: at loop end"). Acts when you lift your foot | Tuner (press TAP again to close it) |
 | Pedal | VOL mode (power-up): input volume. WAH mode: the live track's wah. A Whammy that is on takes the pedal in either mode | |
 | Toe switch | Flips VOL / WAH (the pedal's own CC 34 / 35 decides; the switch never flips twice) | |
 | PEDAL 2 | Live track loop volume | |
@@ -266,7 +267,7 @@ while they are aimed. WHAMMY switches the Whammy on and the wah off; a switch se
 **Pedal: Wah** target (none by default: the toe switch is the wah) turns the Whammy off
 and the wah back on. Pressing the aimed target again releases it and the pedal is the wah
 again (or the Whammy, if it is still on). DLY TIME writes the delay's time, so it replaces
-a tapped time. In the VOL position the pedal stays the input volume, except that a Whammy
+the older tapped time. In the VOL position the pedal stays the input volume, except that a Whammy
 that is on keeps the pedal unless GAIN or DLY TIME is aimed.
 
 **Why FUNCTION 2 is not WAH.** On the Logic board FUNCTION 2 was WAH. Here it stays the
@@ -333,8 +334,8 @@ on are a little louder than one (about +0.9 dB).
 four (each mode keeps its own page; paging stops at the page holding the next new
 track, or the last scene). In SCENES the switches show each scene's name and PLAYING,
 QUEUED or "press to LAUNCH". A–D start on TRACKS at every launch; their pages are kept across restarts. FUNCTION 2, BANK ▲,
-BANK ▼, LOOPER's FUNCTION 1 and PEDALBOARD's FUNCTION 1 and TAP act when you lift your foot, so a
-hold does not also tap. A–D, LOOPER's TAP and the other stompboxes act on the press (a hold on
+BANK ▼, both modes' TAP and FUNCTION 1 act when you lift your foot, so a
+hold does not also tap. A–D and the other stompboxes act on the press (a hold on
 A–D takes back the mute or overdub its press started).
 
 **The pedal.** In **VOL** mode (CC 35, how the board powers up) it is a volume pedal
@@ -402,6 +403,31 @@ playing. Press TAP once, **Esc**, or **Close Tuner** to exit.
 
 MIDI learn and the footswitches use the audio device's timeline. LoopMind
 rescans for the FBV every two seconds and reopens it after a replug or sleep.
+
+### Second board: Behringer FCB1010
+
+A Behringer FCB1010 (EurekaPROM firmware) can sit next to the FBV. Plug it into the
+audio interface's 5-pin **MIDI In**; LoopMind listens to it on any MIDI port, and the
+FBV keeps working as before (it owns channel 1, CC 20–36).
+
+**Set up the FCB once:** MIDI channel **2**. In bank 0 its switches send Program Change
+1–10 (the wire carries 0–9) and its pedals the factory CCs: pedal A **CC 27**, pedal B
+**CC 7**, both on channel 2. LoopMind has this map built in (`src/midi/Fcb1010Profile.h`);
+or MIDI-learn any switch or pedal in the MIDI panel (a learned control replaces the built-in one).
+
+| FCB control | Sends | Does (LOOPER and PEDALBOARD alike) |
+|---|---|---|
+| Switch 1–4 | PC 1–4 | Tracks 1–4 (5–8 on page 2): the same press as A–D in TRACKS (empty → record; recording → close loop and play; playing → mute, or overdub in press mode OVERDUB; stopped → play; a switch past the last track adds it and records). The pressed track becomes live |
+| Switch 5 | PC 5 | Track page 1–4 ↔ 5–8 ("FCB tracks 5–8" in the status bar) |
+| Switch 6–9 | PC 6–9 | Scenes 1–4 (5–8 on page 2): the same press as A–D in SCENES (at the playing scene's loop end, or at once with Scene switch: Immediately; an empty scene becomes the selected one) |
+| Switch 10 | PC 10 | Scene page 1–4 ↔ 5–8 ("FCB scenes 5–8") |
+| Pedal A | CC 27 | The live track's volume fader: heel silent, halfway 0 dB, toe +12 dB |
+| Pedal B | CC 7 | Master volume, the same law (heel silent, halfway 0 dB, toe +12 dB) |
+
+Program Change has no release, so the switches are press-only (no holds). The FCB's two
+pages are its own: they start on 1–4, are kept across restarts and are independent of the
+FBV's A–D mode and pages, so you can use both boards at once. Pedal A follows the live
+track: pressing a track switch moves the pedal to that track.
 
 ### Using the grid
 

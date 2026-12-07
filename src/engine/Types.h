@@ -72,6 +72,9 @@ enum class SceneSwitch : uint8_t
     Immediate
 };
 
+/** The scene switch setting as the status bar and the board strip name it. */
+inline const char* sceneSwitchName (SceneSwitch value) { return value == SceneSwitch::Immediate ? "immediately" : "at loop end"; }
+
 /** When a press's mute / unmute lands: at once, or on the next beat / bar of the grid. */
 enum class MuteTiming : uint8_t
 {

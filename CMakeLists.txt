@@ -277,6 +277,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/EngineTests.cpp
         tests/LoopRegionTests.cpp
         tests/FbvTests.cpp
+        tests/FcbTests.cpp
         tests/MixerTests.cpp
         tests/MixerFxTests.cpp
         tests/AmpCabTests.cpp
@@ -330,6 +331,7 @@ if(LOOPMIND_BUILD_TESTS)
         MidiLearnCC
         FbvPerformance
         FbvOneMode
+        Fcb1010Profile
         NoAllocationInCallback
         Metronome
         MixerRouting

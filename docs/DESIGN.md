@@ -361,10 +361,15 @@ expression pedal in the board's jack).
     hold did not fire (`tapWaitsForRelease`): LOOPER's FUNCTION 1, FUNCTION 2, BANK ▲ and
     BANK ▼. A `StompSwitch` with any hold does too (PEDALBOARD's BANK ▲ / ▼, FUNCTION 1,
     TAP). The rest act on the press edge.
-  - TAP in LOOPER: the live track's delay time (two taps up to 2 s apart, in ms, clamped to
-    the Delay's range). It never switches the delay on or off and never sets the
-    transport tempo; a stack with no delay gets one inserted bypassed holding the tapped
-    time. Hold = tuner.
+  - TAP in LOOPER (2.5.0): toggles the Scene switch setting (`Action::ToggleSceneSwitch`: At loop
+    end <-> Immediately), on the release like a switch with a hold; hold = tuner. The two-tap
+    delay time (`Action::TapDelay`) is gone from LOOPER (a mapping can still use it); settings
+    saved before 2.5.0 with TAP on it move to the toggle (profile loopmind-7).
+  - Behringer FCB1010 (2.5.0, `Fcb1010Profile.h`): channel 2, Program Change 0-9 and CC 27 / 7,
+    entries `MidiMapping::kFcbBase + row` of the built-in profile (never saved). It is on the
+    audio interface's MIDI In, a port of any name: `MidiInputRouter` sends such a message
+    (`isFootControllerMessage`) to the engine instead of the keys. Its two pages live in
+    `Engine::fcbPages()`, apart from A-D's.
   - **Pedal** (`Continuous::LivePedal`, CC34 / CC35). The FBV's toe switch makes the
     pedal send CC34 (WAH) or CC35 (VOL); the CC that arrives sets the mode.
     - VOL (CC35; power-up default): an input volume pedal on the live track's input

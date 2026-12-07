@@ -39,6 +39,7 @@ constexpr int kNumBoardSlots = (int) BoardSlot::Count;
 /** The board's two modes, switched by a tap on FUNCTION 2 (or the screen's LOOPER |
     PEDALBOARD switch, Tab):
       - Loop (LOOPER): A-D record / play / mute tracks (or launch scenes), BANK pages A-D,
+        TAP switches the scene switch (at loop end / immediately; hold: tuner),
         STOMP / MODULATION / DELAY / REVERB recall presets 1-4 of the preset page on the live
         track (BoardStomps preset codes; each can be set to an effect instead).
       - Pedalboard (PEDALBOARD): the player's Logic Pro pedalboard. Every footswitch but
@@ -96,7 +97,7 @@ inline const BoardSlotInfo& boardSlotInfo (BoardSlot s)
         { "b",           "B",                 "", "Press B",                             false, Target::action (Action::CycleTrack2),     c1, front, w, h },
         { "c",           "C",                 "", "Press C",                             false, Target::action (Action::CycleTrack3),     c2, front, w, h },
         { "d",           "D",                 "", "Press D",                             false, Target::action (Action::CycleTrack4),     c3, front, w, h },
-        { "tap",         "TAP",               "hold for tuner", "Press TAP (a short press, not a hold)", false, Target::action (Action::TapDelay), c4, front, w, h },
+        { "tap",         "TAP",               "hold for tuner", "Press TAP (a short press, not a hold)", false, Target::action (Action::ToggleSceneSwitch), c4, front, w, h },
         { "expression",  "PEDAL",             "wah position", "Rock the expression pedal",       true,  Target::continuous (Continuous::LivePedal), px, mid, pw, h },
         { "toe",         "TOE SWITCH",        "", "Press the toe switch (push the pedal fully forward)", false, Target::action (Action::TogglePedalMode), px, back, pw, h },
         { "expression2", "PEDAL",             "volume position", "Rock the pedal again (the toe switch switched it to its other position). If both positions send the same CC, press Skip.",

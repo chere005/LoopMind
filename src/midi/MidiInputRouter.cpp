@@ -73,6 +73,17 @@ void MidiInputRouter::handleIncomingMidiMessage (juce::MidiInput* source, const 
             return;
     }
 
+    // the Behringer FCB1010 is on the audio interface's 5-pin MIDI In, a port with any name: its
+    // switches (Program Change) and pedals (CC), on its own channel, belong to the board profile
+    // (also learned bindings of them, and the control being learned for one), never to the keys
+    if (keyboard && source != nullptr
+         && (engine.mapping().isFootControllerMessage (m.getRawData(), m.getRawDataSize())
+             || engine.isLearningFootController (m.getRawData(), m.getRawDataSize())))
+    {
+        engine.pushMidi (m.getRawData(), m.getRawDataSize());
+        return;
+    }
+
     if (keyboard)
     {
         // a keyboard controller: pads, faders / knobs and notes (never the board profile).

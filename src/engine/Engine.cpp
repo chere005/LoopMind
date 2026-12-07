@@ -3001,6 +3001,54 @@ void Engine::doAction (Action a) noexcept
             uiRequests.push ({ a, focus >= 0 ? focus : selTrack, selScene });
             break;
         }
+        case Action::FcbTrack1:
+        case Action::FcbTrack2:
+        case Action::FcbTrack3:
+        case Action::FcbTrack4:
+        {
+            // the FCB1010's switch is an FBV A-D press in TRACKS, on its own page of four
+            const auto track = Fcb1010Profile::kPageSize * fcbPages().trackPage + (int) a - (int) Action::FcbTrack1;
+            if (appMode() == AppMode::Song)
+                songPadEvents.push ({ SongPadEvent::Kind::Press, track });   // Song mode: the SONG tracks, as A-D
+            else
+                cycleTrack (track);
+            break;
+        }
+        case Action::FcbScene1:
+        case Action::FcbScene2:
+        case Action::FcbScene3:
+        case Action::FcbScene4:
+            launchBoardScene (Fcb1010Profile::kPageSize * fcbPages().scenePage + (int) a - (int) Action::FcbScene1);
+            break;
+        case Action::ToggleFcbTrackPage:
+        case Action::ToggleFcbScenePage:
+        {
+            auto pages = fcbPages();
+            auto& page = a == Action::ToggleFcbTrackPage ? pages.trackPage : pages.scenePage;
+            page ^= 1;
+            setFcbPages (pages);
+            UiRequest request;   // the status bar names the page
+            request.action = a;
+            request.track = selTrack;
+            request.scene = selScene;
+            request.value = (float) page;
+            request.done = true;
+            uiRequests.push (request);
+            break;
+        }
+        case Action::ToggleSceneSwitch:
+        {
+            const auto next = sceneSwitch() == SceneSwitch::LoopEnd ? SceneSwitch::Immediate : SceneSwitch::LoopEnd;
+            setSceneSwitch (next);
+            UiRequest request;
+            request.action = a;
+            request.track = selTrack;
+            request.scene = selScene;
+            request.value = (float) (int) next;
+            request.done = true;
+            uiRequests.push (request);
+            break;
+        }
         case Action::Count: break;
     }
 }
@@ -3018,6 +3066,13 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
                 tracks[(size_t) selTrack].volume.store (vol);
             break;
         case Continuous::MasterVolume:        masterVolumeTarget.store (vol); break;
+        case Continuous::MasterFader:         masterVolumeTarget.store (VolumeLaw::faderToGain (v)); break;   // the FCB's pedal B: the master fader's own law
+        case Continuous::LiveTrackFader:
+            if (appMode() == AppMode::Song && selectedSongTrack() < getNumSongTracks())
+                songTrackParams (selectedSongTrack()).volume.store (VolumeLaw::faderToGain (v));
+            else
+                tracks[(size_t) selTrack].volume.store (VolumeLaw::faderToGain (v));   // the FCB's pedal A: the track fader's own law
+            break;
         case Continuous::OverdubFeedback:     feedbackTarget.store (v); break;
         case Continuous::MetronomeLevel:      metronomeLevelTarget.store (metronomeGainFromDb (-60.0f + 66.0f * v)); break;
         case Continuous::Expression:
@@ -3240,7 +3295,8 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             // a stompbox with a hold (PEDALBOARD BANK: presets, FUNCTION 1: undo, TAP: tuner)
             // switches on the release, so holding never flips the effect as well
             tapOnRelease = hit.mapping.supportsHold()
-                        && (tapWaitsForRelease (hold) || (hold != Action::Count && hit.target.getAction() == Action::StompSwitch));
+                        && (tapWaitsForRelease (hold) || (hold != Action::Count && (hit.target.getAction() == Action::StompSwitch
+                                                      || hit.target.getAction() == Action::ToggleSceneSwitch)));
             if (! fbvPerformance.press (hit, hold, deadline, selScene, holdTrack,
                                         tapOnRelease ? hit.target.getAction() : Action::Count))
                 continue;
