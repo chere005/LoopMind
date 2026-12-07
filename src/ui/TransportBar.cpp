@@ -84,9 +84,11 @@ TransportBar::TransportBar (Engine& e) : engine (e)
                                                "Press mode OVERDUB: overdub instead of mute; the clip's right-click menu always overdubs"));
 
     tempo.setRange (20.0, 400.0, 0.01);
+    tempo.setMouseDragSensitivity (400);
     tempo.setNumDecimalPlacesToDisplay (1);
-    tempo.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 55, 27);
-    tempo.setTooltip ("Tempo in BPM");
+    tempo.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 58, 30);
+    tempo.setIncDecButtonsMode (juce::Slider::incDecButtonsDraggable_Vertical);
+    tempo.setTooltip ("Tempo in BPM: click - / + for 1 BPM, drag them up or down, scroll, or double-click the number to type it");
     countIn.setTooltip ("Count-in before recording a loop (Tempo mode): click to turn it on or off, right-click for 1-4 bars");
     countIn.setClickingTogglesState (false);
     countIn.setColour (juce::TextButton::buttonOnColourId, Palette::accent);
@@ -139,7 +141,9 @@ TransportBar::TransportBar (Engine& e) : engine (e)
                            "The menu: first loop length, quantize, count-in, recording presets");
     modeButton.onClick = [this] { showRecordingMenu (modeButton); };
 
-    sceneLoop.setFont (uiFont (Type::body, true));
+    sceneLoop.setFont (uiFont (Type::small, false));
+    sceneLoop.setColour (juce::Label::textColourId, Palette::textDim);
+    sceneLoop.setMouseCursor (juce::MouseCursor::PointingHandCursor);
     sceneLoop.setJustificationType (juce::Justification::centredLeft);
     sceneLoop.setTooltip ("Each scene has its own loop: its first recording sets the length and tempo; "
                           "later recordings start on the press and close on a loop boundary. Click: the recording menu");
@@ -154,9 +158,13 @@ TransportBar::TransportBar (Engine& e) : engine (e)
         label->setMinimumHorizontalScale (Type::minimumScale);
         label->setBorderSize ({ 0, 2, 0, 2 });
     }
-    cpu.setJustificationType (juce::Justification::centredRight);
-    midi.setJustificationType (juce::Justification::centredLeft);
-    latency.setJustificationType (juce::Justification::centredRight);
+    // CPU over MIDI and the device, on one left edge; MIDI opens the MIDI settings, the rest the audio settings
+    for (auto* label : { &cpu, &latency, &midi })
+    {
+        label->setJustificationType (juce::Justification::centredLeft);
+        label->setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        label->addMouseListener (this, false);
+    }
 
     // the views on screen, any combination: LOOPER (the grid), KEYS (the keyboard and its
     // instrument picker), PEDALBOARD (the live chain). The board mode (what the footswitches
@@ -305,6 +313,13 @@ void TransportBar::mouseUp (const juce::MouseEvent& e)
 {
     if (e.eventComponent == &sceneLoop && e.mouseWasClicked())
         showRecordingMenu (sceneLoop);
+    if (e.mouseWasClicked() && ! e.mods.isPopupMenu())
+    {
+        if (e.eventComponent == &midi && onMidi)
+            onMidi();
+        else if ((e.eventComponent == &cpu || e.eventComponent == &latency) && onSettings)
+            onSettings();
+    }
     if (e.eventComponent == &countIn && e.mods.isPopupMenu())
     {
         juce::PopupMenu menu;
@@ -507,6 +522,7 @@ void TransportBar::paint (juce::Graphics& g)
     const auto meter = meterBounds.toFloat();
     const auto db = 20.0f * std::log10 (juce::jmax (1.0e-4f, meterLevel));
     const auto fraction = juce::jlimit (0.0f, 1.0f, 1.0f + db / 60.0f);
+    g.setColour (Palette::panelLight);
     g.fillRoundedRectangle (meter, 2.0f);
     if (fraction > 0.0f)
     {
@@ -579,8 +595,8 @@ void TransportBar::resized()
     const bool tight = getWidth() < 1200;
     const int gap = 12, viewsMin = 310;
 
-    const int brandW = tight ? 60 : 84, freeW = tight ? 74 : 80, countW = tight ? 68 : 86, clickW = tight ? 68 : 98;
-    const int playW = 40, recordW = tight ? 84 : 106, positionW = tight ? 66 : 82, tempoW = tight ? 82 : 86, meterW = tight ? 50 : 46;
+    const int brandW = tight ? 60 : 84, freeW = tight ? 74 : 80, countW = tight ? 68 : 86, clickW = tight ? 88 : 98;
+    const int playW = 40, recordW = tight ? 100 : 106, positionW = tight ? 66 : 82, tempoW = tight ? 112 : 124, meterW = tight ? 50 : 46;
     const int centreW = playW + 2 + recordW + positionW + tempoW + meterW;
     const int liveW = tight ? 94 : 88, outW = tight ? 100 : 94, ioW = liveW + 4 + outW;
     // the left group is measured as in Loop mode, so the centre does not move when the mode does
@@ -673,7 +689,7 @@ void TransportBar::resized()
         c.removeFromLeft (2);
         record.setBounds (c.removeFromLeft (recordW).reduced (2, 0));
         position.setBounds (c.removeFromLeft (positionW).withTrimmedBottom (9));
-        tempo.setBounds (c.removeFromLeft (tempoW).reduced (2, 3));
+        tempo.setBounds (c.removeFromLeft (tempoW).reduced (3, 4));
         timeSig.setBounds (c.removeFromLeft (meterW).reduced (2, 0));
     }
 
@@ -681,7 +697,7 @@ void TransportBar::resized()
     // up under the bar: MainComponent), preferably beside the menu; the scene's loop right of the centre
     constexpr int statusMin = 140, statusMax = 340, sceneMin = 160, sceneMax = 300;
     auto leftRoom = row.withX (left + leftW).withRight (x - gap);
-    auto rightRoom = row.withX (centreEnd + gap).withRight (rightEdge);
+    auto rightRoom = row.withX (centreEnd + gap + 8).withRight (rightEdge);
     leftRoom.setWidth (juce::jmax (0, leftRoom.getWidth()));
     rightRoom.setWidth (juce::jmax (0, rightRoom.getWidth()));
     const bool statusLeft = leftRoom.getWidth() >= statusMin;
@@ -694,6 +710,7 @@ void TransportBar::resized()
     }
     else
         statusArea = {};
+    statusArea = statusArea.withSizeKeepingCentre (statusArea.getWidth(), juce::jmin (statusArea.getHeight(), 34));
     sceneLoop.setVisible (! songShown && rightRoom.getWidth() >= sceneMin);
     if (sceneLoop.isVisible())
         sceneLoop.setBounds (rightRoom.removeFromLeft (juce::jmin (sceneMax, rightRoom.getWidth())));
@@ -717,9 +734,9 @@ void TransportBar::layoutStatus()
     const bool showMidi = midi.getText().isNotEmpty() && midiNeed + (showLatency ? latencyNeed : 0) <= width;
     latency.setVisible (showLatency);
     midi.setVisible (showMidi);
-    if (showLatency)
-        latency.setBounds (status.removeFromRight (showMidi ? width - midiNeed : width));
     if (showMidi)
         midi.setBounds (status.removeFromLeft (midiNeed));
+    if (showLatency)
+        latency.setBounds (status.removeFromLeft (latencyNeed));
 }
 } // namespace lm
