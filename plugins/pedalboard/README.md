@@ -1,5 +1,7 @@
 # LoopMind Pedalboard
 
+Just the pedalboard from LoopMind; available as a plugin which takes native control over MIDI devices.
+
 AU (macOS) and VST3 (macOS, Windows) effect plugin: the LoopMind PEDALBOARD as a plugin for Logic
 and other DAWs. It runs the app's guitar chain (amp, cab, your own NAM capture, the 16 effects), the
 thirteen footswitches and the expression pedal of the FBV Shortboard MkII as the app's PEDALBOARD

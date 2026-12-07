@@ -1,5 +1,7 @@
 # LoopMind
 
+A DAW built around low latency, plugins, and for creating loops live.
+
 A minimal, cross-platform DAW built around one thing first: a **loop grid you record
 and overdub into in real time**, driven from a foot controller (Line 6 FBV Shortboard
 MkII) while playing guitar. Design: [docs/DESIGN.md](docs/DESIGN.md).

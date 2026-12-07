@@ -1,5 +1,7 @@
 # LoopMind Stack
 
+Just the auto gain adjuster for multiple tracks from LoopMind; gives me LoopMind-like behavior in other DAWs that I already used.
+
 AU (macOS) and VST3 (macOS, Windows) effect plugin for your DAW. It does what LoopMind does in its
 own mixer: headroom on the loops, a lift on the live guitar, and a soft limiter on the output, with
 one setting shared by every Stack in the project.
