@@ -290,6 +290,27 @@ public:
             expectEquals (keep.stompFor (BoardSlot::B), (int) TrackSlot::Eq1);
         }
 
+        beginTest ("FBV listening default by host and OS, and the status line says what happened");
+        {
+            using S = PedalboardState;
+            expect (S::defaultListenDirectFor ("/Applications/Logic Pro.app", true));
+            expect (S::defaultListenDirectFor ("C:\\Program Files\\Audacity\\audacity.exe", false));
+            expect (S::defaultListenDirectFor ("C:\\Program Files\\AUDACITY\\Audacity.exe", false));
+            expect (! S::defaultListenDirectFor ("C:\\Program Files\\REAPER\\reaper.exe", false));
+            expect (! S::defaultListenDirectFor ("", false));
+            expect (S::defaultListenDirectFor ("", true));
+
+            const juce::StringArray names { "FBV Shortboard Mk II", "MIDIIN2 (FBV Shortboard Mk II)" };
+            expectEquals (S::fbvStatusText (true, 2, 2, names), juce::String ("FBV: listening on FBV Shortboard Mk II, MIDIIN2 (FBV Shortboard Mk II)"));
+            expectEquals (S::fbvStatusText (true, 2, 1, { names[0] }), juce::String ("FBV: listening on FBV Shortboard Mk II"));
+            expect (S::fbvStatusText (true, 2, 0, {}).startsWith ("FBV: couldn't open the port"));
+            expect (S::fbvStatusText (true, 2, 0, {}).length() <= 64);   // fits the status line unclipped
+            expect (S::fbvStatusText (true, 2, 0, {}).endsWith ("host MIDI still works"));
+            expectEquals (S::fbvStatusText (true, 0, 0, {}), juce::String ("FBV: not found, host MIDI works"));
+            expectEquals (S::fbvStatusText (false, 2, 2, names), juce::String ("FBV: host MIDI only"));
+            expectEquals (S::fbvStatusText (false, 0, 0, {}), juce::String ("FBV: host MIDI only"));
+        }
+
         beginTest ("a reordered chain, the app's mapping and the user plugins survive the state");
         {
             PedalboardState state;

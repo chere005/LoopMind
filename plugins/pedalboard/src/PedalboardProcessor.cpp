@@ -18,6 +18,7 @@ PedalboardProcessor::PedalboardProcessor()
                                                           juce::NormalisableRange<float> (-24.0f, 24.0f, 0.1f), 0.0f));
     addParameter (outGain = new juce::AudioParameterFloat (juce::ParameterID { "outputGain", 1 }, "Output gain",
                                                            juce::NormalisableRange<float> (-24.0f, 12.0f, 0.1f), 0.0f));
+    PedalboardState::hostName() = juce::PluginHostType::getHostPath() + " " + juce::PluginHostType().getHostDescription();
     // the sound a new instance starts from: the factory "Clean" preset on the app's default board
     reloadPresets();
     PedalboardState first;

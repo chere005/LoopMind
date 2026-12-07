@@ -1,6 +1,9 @@
 #pragma once
 
 #include "PedalboardLive.h"
+#include "midi/MidiDuplicateFilter.h"
+
+#include <mutex>
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -22,6 +25,9 @@ public:
     /** How many FBV ports are open now (the editor says "FBV connected"). */
     int openPorts() const noexcept { return open.load(); }
     juce::StringArray openPortNames() const;
+    /** FBV ports that exist at the last scan, and how many opens failed (openDevice returned null). */
+    int foundPorts() const noexcept { return found.load(); }
+    int failedOpens() const noexcept { return failed.load(); }
     bool listening() const noexcept { return ! listeners.empty(); }
 
 private:
@@ -35,6 +41,8 @@ private:
     std::vector<int> listeners;
     std::vector<std::unique_ptr<juce::MidiInput>> inputs;
     juce::StringArray names, lastWanted;
-    std::atomic<int> open { 0 };
+    std::atomic<int> open { 0 }, found { 0 }, failed { 0 };
+    std::mutex duplicateLock;               // MIDI device threads
+    MidiDuplicateFilter duplicates;         // one USB board shows several ports on Windows
 };
 } // namespace lm

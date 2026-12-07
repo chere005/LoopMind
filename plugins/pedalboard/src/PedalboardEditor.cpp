@@ -404,7 +404,8 @@ PedalboardEditor::PedalboardEditor (PedalboardProcessor& p)
                                            : "Not listening to the FBV directly: only MIDI the host sends reaches this plugin.");
     };
     listenToggle.setTooltip ("On macOS the FBV's MIDI port is shared, so this plugin can hear it whatever track is selected. "
-                             "On Windows the DAW owns the port: leave this off and route the FBV's MIDI to the plugin in the DAW.");
+                             "On Windows the DAW owns the port: leave this off and route the FBV's MIDI to the plugin in the DAW "
+                             "(Audacity passes no MIDI to effects, so it is on there by default).");
     addAndMakeVisible (listenToggle);
     addAndMakeVisible (namMenu);
     namMenu.onClick = [this] { showNamMenu(); };
@@ -592,16 +593,14 @@ void PedalboardEditor::paint (juce::Graphics& g)
     juce::String second;
     if (now < noticeUntil)
         second = notice;
-    else if (owner.listensDirect())
-    {
-        const auto& port = PedalboardFbvPort::shared();
-        second = port.openPorts() > 0 ? "FBV: " + port.openPortNames().joinIntoString (", ") : "FBV: not found, host MIDI works";
-    }
     else
     {
-        second = "FBV: host MIDI only";
+        const auto& port = PedalboardFbvPort::shared();
+        second = PedalboardState::fbvStatusText (owner.listensDirect(), port.foundPorts(), port.openPorts(), port.openPortNames());
     }
-    drawFitted (g, second, textArea, juce::Justification::centredLeft, 1);
+    // the second row may use the gap up to the FBV toggle
+    drawFitted (g, second, textArea.withRight (juce::jmax (textArea.getRight(), listenToggle.getX() - 8)),
+                juce::Justification::centredLeft, 1);
 
     // the header's mode title box
     g.setColour (Palette::panelLight);

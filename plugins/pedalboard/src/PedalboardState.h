@@ -24,13 +24,29 @@ struct PedalboardState
     bool listenDirect = defaultListenDirect();
     float inputGainDb = 0.0f, outputGainDb = 0.0f;
 
-    static bool defaultListenDirect() noexcept
+    /** The default of "Listen to the FBV directly" for a fresh instance (a saved state's value wins):
+        on for macOS (CoreMIDI shares ports) and on Windows in Audacity, which passes no MIDI to
+        effects; off for other Windows hosts (the DAW owns the exclusive port and sends MIDI). */
+    static bool defaultListenDirectFor (const juce::String& hostPathOrName, bool isMac) noexcept
     {
-       #if JUCE_MAC
-        return true;    // CoreMIDI shares ports
-       #else
-        return false;   // MIDI ports are exclusive: the DAW owns the FBV, MIDI arrives through the host
-       #endif
+        return isMac || hostPathOrName.containsIgnoreCase ("audacity");
+    }
+    static bool defaultListenDirect() noexcept;   // this host (hostName()) and OS
+    /** The host's path and name, set once by the processor before it builds its first state
+        (juce::PluginHostType lives in the plugin module, which the offline tests do not link). */
+    static juce::String& hostName() noexcept;
+
+    /** The status line's second row: what the FBV port actually did, not the checkbox.
+        `found` = FBV ports that exist, `opened` = opens that succeeded. */
+    static juce::String fbvStatusText (bool listening, int found, int opened, const juce::StringArray& openNames)
+    {
+        if (! listening)
+            return "FBV: host MIDI only";
+        if (found <= 0)
+            return "FBV: not found, host MIDI works";
+        if (opened <= 0)
+            return "FBV: couldn't open the port (in use?) - host MIDI still works";
+        return "FBV: listening on " + openNames.joinIntoString (", ");
     }
 
     /** The app's preset form: format, name, fx, board (and plugins when the preset had them). */

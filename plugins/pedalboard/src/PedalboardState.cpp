@@ -6,6 +6,22 @@
 
 namespace lm
 {
+juce::String& PedalboardState::hostName() noexcept
+{
+    static juce::String name;
+    return name;
+}
+
+bool PedalboardState::defaultListenDirect() noexcept
+{
+   #if JUCE_MAC
+    constexpr bool mac = true;
+   #else
+    constexpr bool mac = false;
+   #endif
+    return defaultListenDirectFor (hostName(), mac);
+}
+
 juce::var PedalboardState::toPresetVar() const
 {
     return FxPresets::toJson (name, chain.stack, plugins, BoardStomps::toVar (table));

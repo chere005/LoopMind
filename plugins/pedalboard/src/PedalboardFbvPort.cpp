@@ -47,6 +47,8 @@ void PedalboardFbvPort::closeAll()
     names.clear();
     lastWanted.clear();
     open.store (0);
+    found.store (0);
+    failed.store (0);
 }
 
 void PedalboardFbvPort::timerCallback()
@@ -75,10 +77,19 @@ void PedalboardFbvPort::rescan()
             inputs.push_back (std::move (input));
         }
     open.store ((int) inputs.size());
+    found.store (wanted.size());
+    failed.store (wanted.size() - (int) inputs.size());
 }
 
-void PedalboardFbvPort::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& message)
+void PedalboardFbvPort::handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message)
 {
+    if (source != nullptr)
+    {
+        const std::scoped_lock lock (duplicateLock);
+        if (! duplicates.accept (source->getIdentifier(), source->getName(), message.getRawData(), message.getRawDataSize(),
+                                 juce::Time::getMillisecondCounterHiRes()))
+            return;
+    }
     PedalboardLive::shared().deliverDirect (message.getRawData(), message.getRawDataSize());
 }
 } // namespace lm
