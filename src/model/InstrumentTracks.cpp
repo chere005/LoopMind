@@ -134,6 +134,8 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
                          || ! params.instrumentOn.load();
     setInstrument (engine, info, track, presetIndex, nullptr, current == nullptr);
     params.instrumentOn.store (true);
+    if (current == nullptr)
+        params.monitor.store (true);   // a keys track has no input to share: it is heard (the rule may have turned its MON off as an audio track)
     return changed;
 }
 

@@ -9,6 +9,7 @@
 #include "Mixer.h"
 #include "Transport.h"
 #include "Types.h"
+#include "VolumeLaw.h"
 #include "../midi/MidiAction.h"
 #include "../midi/MidiMapping.h"
 #include "../midi/FbvPerformance.h"
@@ -349,6 +350,12 @@ public:
         the track's replay rack holds plugin inserts: those cannot run off the audio thread. */
     bool renderReplayPrint (int track, int scene, const FxStackConfig& stack,
                             std::vector<float>& outLeft, std::vector<float>& outRight);
+    /** renderReplayPrint in two halves, so the slow half can run off the message thread: begin
+        (message thread) copies the loop, its stack and its recorded moves, finish (any thread,
+        static) renders. Null when begin has nothing to print (same cases as renderReplayPrint). */
+    struct ReplayPrint;
+    std::shared_ptr<ReplayPrint> beginReplayPrint (int track, int scene, const FxStackConfig& stack);
+    static bool finishReplayPrint (const ReplayPrint&, std::vector<float>& outLeft, std::vector<float>& outRight);
 
     // ---- SONG tracks (docs/SONG-TRACKS.md): their own strips, independent of the LOOPER tracks.
     //      Items of SONG track `st` (SongItem::track) play through that strip only: its chain,
@@ -437,8 +444,29 @@ public:
     /** The multitrack song's player (SONG view): its own transport beside the loop grid. */
     SongPlayer& song() noexcept                               { return songPlayer; }
     const SongPlayer& song() const noexcept                   { return songPlayer; }
-    void setMasterVolume (float v) noexcept                  { masterVolumeTarget.store (v); }
+    /** The master level as a linear gain, 1 = 0 dB, up to +12 dB like a track's (VolumeLaw.h). */
+    void setMasterVolume (float v) noexcept                  { masterVolumeTarget.store (VolumeLaw::clampTrackGain (v)); }
     float getMasterVolume() const noexcept                   { return masterVolumeTarget.load(); }
+    /** MON, one rule in one place: a track's MON switch on turns it off on every other track that
+        records the SAME input (the same first channel and the same mono / stereo pair). A track
+        with an instrument has no audio input: it never conflicts, so keys monitor alongside the
+        guitar. Every route that flips a track's MON (the header, the mixer, the board's new live
+        track, a saved project) goes through here or through enforceMonitorRule. Message thread. */
+    void setTrackMonitor (int track, bool on) noexcept;
+    /** The same rule among the SONG strips (their MON switches; only the selected one is heard). */
+    void setSongTrackMonitor (int songTrack, bool on) noexcept;
+    /** The user picks a track's record input (the header's or the mixer's input menu). A track that moves
+        to an input no other track monitors starts monitoring it (as every track did before the rule);
+        one that moves onto an input another track already monitors does not take it over. */
+    void setTrackInput (int track, int channel, bool stereo) noexcept;
+    void setSongTrackInput (int songTrack, int channel, bool stereo) noexcept;
+    /** Bring the MON switches to the rule: one monitoring track per input, the selected track
+        keeping it, else the lowest. `minTracks`: count at least that many tracks as in use (a
+        project load whose grid the engine has not applied yet); `selected`: a selection other than
+        the engine's (-1: the engine's). service() calls this, and moves MON to a newly selected
+        track when another track on its input holds it. Message thread. */
+    void enforceMonitorRule (int minTracks = 0, int selected = -1) noexcept;
+
     /** Live input monitoring level (independent of every track's mute/solo/volume). */
     void setInputMonitorLevel (float v) noexcept             { inputMonitorTarget.store (std::clamp (v, 0.0f, 1.0f)); }
     float getInputMonitorLevel() const noexcept              { return inputMonitorTarget.load(); }
@@ -889,6 +917,10 @@ private:
     void mixStream (int offset, int numSamples) noexcept;
     void publishMixerMeters (int numSamples) noexcept;
     void computeMonitorOwners() noexcept;
+    bool sharesMonitorInput (int a, int b) const noexcept;
+    bool songSharesMonitorInput (int a, int b) const noexcept;
+    void serviceMonitorRule() noexcept;
+    int monitorSeenTrack = -1, monitorSeenSongTrack = -1;   // message thread
     bool metronomeFollowsRecording() const noexcept;
     void publishWaveforms() noexcept;
     int waveformCursor = 0;
@@ -970,6 +1002,7 @@ private:
     Smoothed metroAccentSm, metroDivisionSm;
     std::array<Smoothed, kMetronomeRouteCount> metroRouteSm;
     std::array<Smoothed, kMaxTracks> panLSm {}, panRSm {};
+    std::array<Smoothed, kMaxTracks> instLSm {}, instRSm {};   // a monitored instrument's track fader and pan
     std::array<Smoothed, kMaxTracks> inputTrimSm {}, sendSm {};
     std::array<Smoothed, kMixerBusCount> busGainSm {};
     std::array<Smoothed, kMixerOutputCount> outputGainSm {};

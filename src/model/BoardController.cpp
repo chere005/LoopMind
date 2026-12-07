@@ -504,7 +504,7 @@ bool BoardController::handle (const Engine::UiRequest& request)
         }
         if (request.track >= 0 && request.track < kMaxTracks)
         {
-            engine.trackParams (request.track).monitor.store (true);
+            engine.setTrackMonitor (request.track, true);
             status (trackLabel (request.track) + " added and live (nothing recording)");
         }
         return true;
@@ -693,7 +693,7 @@ bool BoardController::loadStartupSound (bool ignoreLoops)
         if (! hooked && saved->plugins.isArray())
             startupPlugins = saved->plugins;
         remember (0, saved->name, -1);
-        engine.trackParams (0).monitor.store (true);
+        engine.setTrackMonitor (0, true);
         return true;
     }
 
@@ -703,7 +703,7 @@ bool BoardController::loadStartupSound (bool ignoreLoops)
         return false;
     FxPresets::applyToTrack (engine, project, 0, -1, clean->stack);
     remember (0, clean->name, -1);
-    engine.trackParams (0).monitor.store (true);
+    engine.setTrackMonitor (0, true);
     return true;
 }
 

@@ -1079,6 +1079,7 @@ void Engine::service()
     serviceCompaction();
     serviceFreeze();
     serviceSongRecorder();
+    serviceMonitorRule();
 }
 
 //==============================================================================
@@ -3610,6 +3611,155 @@ float* Engine::outPtr (int ch) const noexcept
     return (idx >= 0 && idx < curNumOut) ? curOut[idx] : nullptr;
 }
 
+bool Engine::sharesMonitorInput (int a, int b) const noexcept
+{
+    if (a == b || getTrackInstrument (a) != nullptr || getTrackInstrument (b) != nullptr)
+        return false;   // an instrument records no input: it monitors alongside any audio track
+    const auto& x = tracks[(size_t) a];
+    const auto& y = tracks[(size_t) b];
+    return x.inputChannel.load (std::memory_order_relaxed) == y.inputChannel.load (std::memory_order_relaxed)
+        && x.stereoInput.load (std::memory_order_relaxed) == y.stereoInput.load (std::memory_order_relaxed);
+}
+
+bool Engine::songSharesMonitorInput (int a, int b) const noexcept
+{
+    const auto& x = songTracks[(size_t) a];
+    const auto& y = songTracks[(size_t) b];
+    return a != b && x.inputChannel.load (std::memory_order_relaxed) == y.inputChannel.load (std::memory_order_relaxed)
+        && x.stereoInput.load (std::memory_order_relaxed) == y.stereoInput.load (std::memory_order_relaxed);
+}
+
+void Engine::setTrackMonitor (int track, bool on) noexcept
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    tracks[(size_t) track].monitor.store (on, std::memory_order_relaxed);
+    if (! on)
+        return;
+    for (int t = 0; t < kMaxTracks; ++t)
+        if (sharesMonitorInput (t, track))
+            tracks[(size_t) t].monitor.store (false, std::memory_order_relaxed);
+}
+
+void Engine::setSongTrackMonitor (int songTrack, bool on) noexcept
+{
+    if (songTrack < 0 || songTrack >= kMaxSongTracks)
+        return;
+    songTracks[(size_t) songTrack].monitor.store (on, std::memory_order_relaxed);
+    if (! on)
+        return;
+    for (int t = 0; t < kMaxSongTracks; ++t)
+        if (songSharesMonitorInput (t, songTrack))
+            songTracks[(size_t) t].monitor.store (false, std::memory_order_relaxed);
+}
+
+void Engine::setTrackInput (int track, int channel, bool stereo) noexcept
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    tracks[(size_t) track].inputChannel.store (channel);
+    tracks[(size_t) track].stereoInput.store (stereo);
+    if (getTrackInstrument (track) != nullptr)
+        return;
+    bool held = false;
+    for (int t = 0, n = transport().numTracks.load(); t < n && ! held; ++t)
+        held = tracks[(size_t) t].monitor.load (std::memory_order_relaxed) && sharesMonitorInput (t, track);
+    tracks[(size_t) track].monitor.store (! held, std::memory_order_relaxed);
+}
+
+void Engine::setSongTrackInput (int songTrack, int channel, bool stereo) noexcept
+{
+    if (songTrack < 0 || songTrack >= kMaxSongTracks)
+        return;
+    songTracks[(size_t) songTrack].inputChannel.store (channel);
+    songTracks[(size_t) songTrack].stereoInput.store (stereo);
+    bool held = false;
+    for (int t = 0, n = numSongTracksValue.load(); t < n && ! held; ++t)
+        held = songTracks[(size_t) t].monitor.load (std::memory_order_relaxed) && songSharesMonitorInput (t, songTrack);
+    songTracks[(size_t) songTrack].monitor.store (! held, std::memory_order_relaxed);
+}
+
+void Engine::enforceMonitorRule (int minTracks, int selected) noexcept
+{
+    const auto& ts = transport();
+    const auto count = std::clamp (std::max (ts.numTracks.load(), minTracks), 0, kMaxTracks);
+    const auto sel = selected >= 0 ? selected : ts.selectedTrack.load();
+    // the selected track first, then the others in order: the first monitoring track on an input keeps it
+    std::array<int, kMaxTracks> kept {};
+    int keptCount = 0;
+    const auto visit = [&] (int t)
+    {
+        if (! tracks[(size_t) t].monitor.load (std::memory_order_relaxed))
+            return;
+        for (int i = 0; i < keptCount; ++i)
+            if (sharesMonitorInput (kept[(size_t) i], t))
+            {
+                tracks[(size_t) t].monitor.store (false, std::memory_order_relaxed);
+                return;
+            }
+        kept[(size_t) keptCount++] = t;
+    };
+    if (sel >= 0 && sel < count)
+        visit (sel);
+    for (int t = 0; t < count; ++t)
+        if (t != sel)
+            visit (t);
+
+    const auto songCount = std::clamp (numSongTracksValue.load(), 0, kMaxSongTracks);
+    const auto songSel = selectedSongTrack();
+    std::array<int, kMaxSongTracks> songKept {};
+    int songKeptCount = 0;
+    const auto visitSong = [&] (int t)
+    {
+        if (! songTracks[(size_t) t].monitor.load (std::memory_order_relaxed))
+            return;
+        for (int i = 0; i < songKeptCount; ++i)
+            if (songSharesMonitorInput (songKept[(size_t) i], t))
+            {
+                songTracks[(size_t) t].monitor.store (false, std::memory_order_relaxed);
+                return;
+            }
+        songKept[(size_t) songKeptCount++] = t;
+    };
+    if (songSel < songCount)
+        visitSong (songSel);
+    for (int t = 0; t < songCount; ++t)
+        if (t != songSel)
+            visitSong (t);
+}
+
+void Engine::serviceMonitorRule() noexcept
+{
+    const auto& ts = transport();
+    // a track that becomes the selected one takes the monitor from the track that holds its input
+    // (you hear what you record through the selected track's live effects)
+    if (const auto sel = ts.selectedTrack.load(); sel != monitorSeenTrack)
+    {
+        monitorSeenTrack = sel;
+        if (sel >= 0 && sel < ts.numTracks.load() && ! tracks[(size_t) sel].monitor.load (std::memory_order_relaxed)
+             && getTrackInstrument (sel) == nullptr)
+            for (int t = 0; t < ts.numTracks.load(); ++t)
+                if (tracks[(size_t) t].monitor.load (std::memory_order_relaxed) && sharesMonitorInput (t, sel))
+                {
+                    setTrackMonitor (sel, true);
+                    break;
+                }
+    }
+    if (const auto sel = selectedSongTrack(); sel != monitorSeenSongTrack)
+    {
+        monitorSeenSongTrack = sel;
+        const auto count = numSongTracksValue.load();
+        if (sel < count && ! songTracks[(size_t) sel].monitor.load (std::memory_order_relaxed))
+            for (int t = 0; t < count; ++t)
+                if (songTracks[(size_t) t].monitor.load (std::memory_order_relaxed) && songSharesMonitorInput (t, sel))
+                {
+                    setSongTrackMonitor (sel, true);
+                    break;
+                }
+    }
+    enforceMonitorRule();
+}
+
 void Engine::computeMonitorOwners() noexcept
 {
     // Several tracks usually record the same guitar input. Monitoring is on for every
@@ -4076,6 +4226,15 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const auto* level = scratchMonitor.data();
     auto& smL = panLSm[(size_t) t];
     auto& smR = panRSm[(size_t) t];
+    // A monitored instrument is the track's own sound: its fader (up to +12 dB) and pan turn it up and
+    // down like the loops it plays back. The guitar's live input keeps its own level (the IN slider).
+    auto& instL = instLSm[index];
+    auto& instR = instRSm[index];
+    const bool instrumentMonitor = instrument != nullptr;
+    const auto instTargetL = instrumentMonitor ? vol * std::min (1.0f, 1.0f - pan) : 1.0f;
+    const auto instTargetR = instrumentMonitor ? vol * std::min (1.0f, 1.0f + pan) : 1.0f;
+    if (! instrumentMonitor)
+        instL.current = instR.current = 1.0f;
     const float* liveL = x0;
     const float* liveR = x1;
     auto* livePlugins = liveFx && ! monitorSilent ? activeInserts (trackInserts[index]) : nullptr;
@@ -4109,8 +4268,10 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         const auto loopLevel = mix.gain.next (mix.level, smoothCoeff) * muteRamp.next (muteTarget, muteStep);
         const auto gl = smL.next (targetL, smoothCoeff);
         const auto gr = smR.next (targetR, smoothCoeff);
-        const auto ml = monitorSilent ? 0.0f : monL.next (monTargetL, monitorStep) * level[i];
-        const auto mr = monitorSilent ? 0.0f : monR.next (monTargetR, monitorStep) * level[i];
+        const auto il = instrumentMonitor ? instL.next (instTargetL, smoothCoeff) : 1.0f;
+        const auto ir = instrumentMonitor ? instR.next (instTargetR, smoothCoeff) : 1.0f;
+        const auto ml = monitorSilent ? 0.0f : monL.next (monTargetL, monitorStep) * level[i] * il;
+        const auto mr = monitorSilent ? 0.0f : monR.next (monTargetR, monitorStep) * level[i] * ir;
         b0[i] = b0[i] * loopLevel * gl + liveL[i] * ml;
         b1[i] = b1[i] * loopLevel * gr + liveR[i] * mr;
     }

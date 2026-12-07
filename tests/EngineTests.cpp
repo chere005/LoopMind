@@ -866,7 +866,7 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("monitoring on for every track: a shared input is heard once, via the selected track");
+        beginTest ("monitoring: a shared input is heard once, via the selected track");
         {
             Rig m;
             m.source = [] (int64_t, int) { return 0.25f; };
@@ -879,7 +879,7 @@ public:
             expect (m.out[0][10] > 0.25f && m.out[0][10] < 0.5f);   // ~8 ms crossfade, no click
             m.block (512);
             expectEquals (m.out[0][511], 0.5f);          // now heard through track 3's chain only
-            m.engine->trackParams (1).inputChannel.store (1);
+            m.engine->setTrackInput (1, 1, false);       // the input menu: track 2 moves to a free input and monitors it
             m.block (512);
             expectEquals (m.out[0][511], 0.75f);         // a track on another input is heard too
             expectEquals (m.callbackAllocations, 0LL);

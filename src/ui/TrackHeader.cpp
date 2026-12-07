@@ -122,8 +122,10 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
         const auto stereo = id % 2 == 0;
         auto& p = params();
         if (channel == p.inputChannel.load() && stereo == p.stereoInput.load()) return;
-        p.inputChannel.store (channel);
-        p.stereoInput.store (stereo);
+        if (song)
+            engine.setSongTrackInput (track, channel, stereo);
+        else
+            engine.setTrackInput (track, channel, stereo);   // a free input starts monitoring, a monitored one is not taken over
         if (onInputChosen) onInputChosen (channel, stereo);
         if (onEdited) onEdited();
         refresh();
@@ -153,7 +155,15 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
     solo.setTooltip ("Solo");
     more.setTooltip ("Edit FX, Replay FX, input and output, duplicate, instruments (or right-click the track)");
 
-    monitor.onClick = [this] { params().monitor.store (monitor.getToggleState()); };
+    monitor.onClick = [this]
+    {
+        // one monitoring track per input: the engine turns it off on the others that share it
+        if (song)
+            engine.setSongTrackMonitor (track, monitor.getToggleState());
+        else
+            engine.setTrackMonitor (track, monitor.getToggleState());
+        if (onEdited) onEdited();
+    };
     mute.onClick = [this] { params().mute.store (mute.getToggleState()); };
     solo.onClick = [this] { params().solo.store (solo.getToggleState()); };
     more.onClick = [this] { showTrackMenu (&more); };

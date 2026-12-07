@@ -139,7 +139,9 @@ public:
                 for (const auto& t : loaded.songTracks)
                     expectEquals (fxActiveCount (t.fx), 0);
                 expectEquals (r2.engine->songTrackParams (2).volume.load(), 1.0f);
-                expect (r2.engine->songTrackParams (2).monitor.load());
+                // all three monitor the same input: the load keeps one (the selected strip, the first)
+                expect (r2.engine->songTrackParams (0).monitor.load());
+                expect (! r2.engine->songTrackParams (2).monitor.load());
             }
             folder.deleteRecursively();
         }
