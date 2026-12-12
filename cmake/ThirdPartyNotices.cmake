@@ -2,6 +2,8 @@
 include_guard(GLOBAL)
 
 function(_loopmind_append_notice title input)
+    # Ninja needs one spelling for inputs also tracked automatically by configure_file.
+    cmake_path(NORMAL_PATH input)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
     file(READ "${input}" text)
     string(APPEND notices "\n--- ${title} ---\n\n${text}\n")
@@ -62,6 +64,7 @@ function(loopmind_generate_plugin_notices slug)
     get_target_property(product "${PROJECT_NAME}" JUCE_PRODUCT_NAME)
     set(tag "${slug}-v${PROJECT_VERSION}")
     set(credit "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../COPYRIGHT.txt")
+    cmake_path(NORMAL_PATH credit)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${credit}")
     file(STRINGS "${credit}" copyright REGEX "^Copyright ")
     if(NOT copyright OR NOT product)
