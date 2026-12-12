@@ -571,12 +571,15 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     position.setColour (juce::Label::textColourId, ! songMode && ts.countingIn.load() ? Palette::recording : Palette::text);
     meterLevel = juce::jmax (inputPeak, meterLevel * 0.85f);
     cpu.refresh (cpuUsage, peakLoad, overloads);
-    latency.setText (latencyText, juce::dontSendNotification);
-    latency.setTooltip (latencyText);
-    midi.setText (midiText, juce::dontSendNotification);
-    midi.setTooltip (midiText);
+    if (latency.getText() != latencyText || midi.getText() != midiText)
+    {
+        latency.setText (latencyText, juce::dontSendNotification);
+        latency.setTooltip (latencyText);
+        midi.setText (midiText, juce::dontSendNotification);
+        midi.setTooltip (midiText);
+        layoutStatus();
+    }
     midi.setColour (juce::Label::textColourId, midiOk ? Palette::playing : Palette::textDim);
-    layoutStatus();
     repaint();
 }
 
@@ -592,8 +595,8 @@ void TransportBar::CpuButton::refresh (double average, float peak, uint32_t over
     const auto state = level == CpuLoad::Level::Overload ? "Recent CPU overload"
                      : level == CpuLoad::Level::High ? "High CPU load" : "Normal CPU load";
     setTitle (juce::String (state) + ". Open Audio Settings");
-    setTooltip (juce::String (state) + "\nAudio processing averaged " + juce::String (juce::roundToInt (average * 100.0))
-                + "% of the available time and peaked at " + juce::String (juce::roundToInt (recentPeak * 100.0f)) + "%.\n"
+    setTooltip (juce::String (state) + "\nAverage " + juce::String (juce::roundToInt (average * 100.0))
+                + "%    Recent peak " + juce::String (juce::roundToInt (recentPeak * 100.0f)) + "%\n"
                 + juce::String (overloads) + (overloads == 1 ? " overload" : " overloads") + " since the audio device started.\n"
                 + (overloads > 0 ? "Click to increase the buffer size in Audio Settings." : "Click to open Audio Settings."));
     recentPeak = 0.0f;
@@ -875,7 +878,7 @@ void TransportBar::resized()
         cpu.setBounds (x - cpuSpace, row.getY() + 4, cpuWidth, 34);
 
     // Place MIDI and device details beside the menu when there is room.
-    constexpr int statusMin = 100, statusMax = 340, sceneMin = 160, sceneMax = 300;
+    constexpr int statusMin = 80, statusMax = 340, sceneMin = 160, sceneMax = 300;
     auto leftRoom = row.withX (left + leftW).withRight (x - gap - cpuSpace);
     auto rightRoom = row.withX (targetBounds.getRight() + gap).withRight (boardX - gap);
     leftRoom.setWidth (juce::jmax (0, leftRoom.getWidth()));
