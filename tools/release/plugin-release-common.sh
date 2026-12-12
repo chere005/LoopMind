@@ -103,6 +103,7 @@ plugin_release_mac() {
     pr_say "dry run: not signing, notarizing or stapling"
   fi
   plugin_install_text > "$PS/Install.txt"
+  cp "$ROOT/LICENSE" "$PS/LICENSE.txt"
   SUFFIX=; [ "$DRY" = 0 ] || SUFFIX=_UNSIGNED
   ZIP="$OUT/${PLUGIN_ASSET}_${VERSION}_macOS_${ARCH}${SUFFIX}.zip"
   rm -f "$ZIP"

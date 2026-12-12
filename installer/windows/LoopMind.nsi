@@ -65,6 +65,13 @@ VIAddVersionKey "LegalCopyright" "LoopMind"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${APP_EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Start LoopMind"
+; AGPL section 9 allows running a copy without accepting the licence. No click-through condition.
+!define MUI_PAGE_HEADER_TEXT "LoopMind license"
+!define MUI_PAGE_HEADER_SUBTEXT "GNU Affero General Public License, version 3"
+!define MUI_LICENSEPAGE_TEXT_TOP "LoopMind is free software. You may run it without accepting the license."
+!define MUI_LICENSEPAGE_TEXT_BOTTOM "You can also read the license and third-party notices in About LoopMind."
+!define MUI_LICENSEPAGE_BUTTON "&Install"
+!insertmacro MUI_PAGE_LICENSE "${SOURCE_DIR}\Licenses\LoopMind.txt"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM

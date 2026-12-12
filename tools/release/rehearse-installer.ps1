@@ -44,6 +44,7 @@ try {
     Check ($waited -ge 3) ("waited for the running copy to let go ({0:N1} s)" -f $waited)
     Check ((Get-FileHash (Join-Path $target 'LoopMind.exe')).Hash -eq (Get-FileHash (Join-Path $artefacts 'LoopMind.exe')).Hash) 'LoopMind.exe installed'
     Check (Test-Path (Join-Path $target 'Licenses\ThirdPartyNotices.txt')) 'Licenses installed'
+    Check ((Get-FileHash (Join-Path $target 'Licenses\LoopMind.txt')).Hash -eq (Get-FileHash (Join-Path $script:RepoRoot 'LICENSE')).Hash) 'LoopMind license matches the source'
     Check (Test-Path (Join-Path $target 'Uninstall LoopMind.exe')) 'uninstaller (the updater''s eligibility mark)'
     Check (Test-Path $shortcut) 'Start-menu shortcut'
     Check ((Get-ItemProperty $uninstKey -ErrorAction SilentlyContinue).DisplayVersion -eq (Get-ProjectVersion)) 'Apps & features entry (HKCU)'

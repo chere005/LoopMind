@@ -123,6 +123,8 @@ for ARCH in $ARCHS; do
   STAGE="$OUT/stage-$ARCH"
   rm -rf "$STAGE"; mkdir -p "$STAGE"
   ditto "$APP" "$STAGE/LoopMind.app"
+  cmp "$ROOT/LICENSE" "$STAGE/LoopMind.app/Contents/Resources/Licenses/LoopMind.txt" \
+    || die "the packaged license is missing or stale ($ARCH). Rebuild without --skip-build."
   ZIP="$OUT/LoopMind_${VERSION}_$ARCH.app.zip"
   rm -f "$ZIP"
   if [ "$DRY" = 1 ]; then

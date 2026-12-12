@@ -109,6 +109,7 @@ function Invoke-PluginReleaseWin {
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
     New-Item -ItemType Directory -Force $stage | Out-Null
     Copy-Item $bundle -Destination $stage -Recurse
+    Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
     $text = ([string]$Plugin.InstallText).Replace('{0}', $Version)
     [IO.File]::WriteAllText((Join-Path $stage 'Install.txt'), $text.Replace("`r`n", "`n").Replace("`n", "`r`n"))
     $zipPath = Join-Path $OutDir "$($Plugin.Asset)_${Version}_Windows_x64.zip"

@@ -68,5 +68,7 @@ function(loopmind_generate_third_party_notices juce_dir result)
 
     set(output "${CMAKE_CURRENT_BINARY_DIR}/Licenses/ThirdPartyNotices.txt")
     file(CONFIGURE OUTPUT "${output}" CONTENT "${notices}" @ONLY NEWLINE_STYLE UNIX)
+    # NSIS displays this same file before installing it. Keep the full notices in About too.
+    configure_file("${project_source}/LICENSE" "${CMAKE_CURRENT_BINARY_DIR}/Licenses/LoopMind.txt" COPYONLY)
     set(${result} "${output}" PARENT_SCOPE)
 endfunction()
