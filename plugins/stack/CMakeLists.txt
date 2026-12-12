@@ -39,6 +39,7 @@ juce_add_plugin(LoopMindStack
     BUNDLE_ID com.loopmind.stack
     VERSION ${PROJECT_VERSION}
     COPY_PLUGIN_AFTER_BUILD FALSE)
+loopmind_track_windows_version(LoopMindStack)
 
 include("${LOOPMIND_ROOT}/cmake/ThirdPartyNotices.cmake")
 loopmind_generate_plugin_notices(stack)

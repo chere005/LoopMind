@@ -26,9 +26,9 @@ include(FetchContent)
 # ---------------------------------------------------------------------------
 # Stem splitting (SONG: Split stems): demucs.cpp (third_party/demucs.cpp, MIT, with a faster
 # group_norm) on Eigen at the commit demucs.cpp pins (header-only, MPL-2.0). macOS uses
-# Accelerate for BLAS. Off elsewhere until the Windows build is proven.
+# Accelerate for BLAS. The Windows x64 build uses Eigen directly.
 # ---------------------------------------------------------------------------
-if(APPLE)
+if(APPLE OR (MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8))
     set(_loopmind_stems_default ON)
 else()
     set(_loopmind_stems_default OFF)
@@ -142,6 +142,12 @@ juce_add_gui_app(LoopMind
     ICON_BIG     assets/icons/desktop/icon.png
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "LoopMind records audio from your interface inputs.")
+loopmind_track_windows_version(LoopMind)
+if(MSVC)
+    # The multitrack engine in the snapshot preview exceeds the default 1 MiB
+    # stack frame in initialise(), even on the plugin scanner's startup path.
+    target_link_options(LoopMind PRIVATE /STACK:8388608)
+endif()
 
 if(APPLE)
     juce_add_bundle_resources_directory(LoopMind "${CMAKE_CURRENT_BINARY_DIR}/Licenses")
@@ -256,6 +262,7 @@ if(LOOPMIND_BUILD_TESTS)
     enable_testing()
 
     juce_add_console_app(LoopMindTests PRODUCT_NAME "LoopMindTests")
+    loopmind_track_windows_version(LoopMindTests)
     target_sources(LoopMindTests PRIVATE
         ${LOOPMIND_CORE_SOURCES}
         ${LOOPMIND_UPDATE_SOURCES}
@@ -414,6 +421,11 @@ if(LOOPMIND_BUILD_TESTS)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()
+    if(WIN32 AND TARGET LoopMind)
+        add_test(NAME WindowsRecordingSnapshot COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/recording-preview.png" --panel layout-arrange-recording --compact)
+        set_tests_properties(WindowsRecordingSnapshot PROPERTIES TIMEOUT 30)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -422,6 +434,7 @@ endif()
 option(LOOPMIND_BUILD_UPDATE_TOOL "Build the LoopMindUpdateTool release helper" ON)
 if(LOOPMIND_BUILD_UPDATE_TOOL)
     juce_add_console_app(LoopMindUpdateTool PRODUCT_NAME "LoopMindUpdateTool")
+    loopmind_track_windows_version(LoopMindUpdateTool)
     target_sources(LoopMindUpdateTool PRIVATE src/update/UpdateCore.cpp tools/update/LoopMindUpdateTool.cpp)
     target_include_directories(LoopMindUpdateTool PRIVATE src)
     target_compile_definitions(LoopMindUpdateTool PRIVATE ${LOOPMIND_COMMON_DEFS})
@@ -440,6 +453,7 @@ endif()
 option(LOOPMIND_BUILD_RENDER "Build the LoopMindRender tone tool" ON)
 if(LOOPMIND_BUILD_RENDER)
     juce_add_console_app(LoopMindRender PRODUCT_NAME "LoopMindRender")
+    loopmind_track_windows_version(LoopMindRender)
     target_sources(LoopMindRender PRIVATE ${LOOPMIND_CORE_SOURCES} tools/LoopMindRender.cpp)
     target_include_directories(LoopMindRender PRIVATE src tests)
     target_compile_definitions(LoopMindRender PRIVATE ${LOOPMIND_COMMON_DEFS})

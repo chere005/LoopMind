@@ -57,6 +57,7 @@ juce_add_plugin(LoopMindPedalboard
     BUNDLE_ID com.loopmind.pedalboard
     VERSION ${PROJECT_VERSION}
     COPY_PLUGIN_AFTER_BUILD FALSE)
+loopmind_track_windows_version(LoopMindPedalboard)
 
 include("${LOOPMIND_ROOT}/cmake/ThirdPartyNotices.cmake")
 loopmind_generate_plugin_notices(pedalboard)
@@ -91,6 +92,7 @@ target_link_libraries(LoopMindPedalboard
 option(LOOPMIND_BUILD_PEDALBOARD_HOSTCHECK "Build the Pedalboard offline host check" ON)
 if(LOOPMIND_BUILD_PEDALBOARD_HOSTCHECK)
     juce_add_console_app(LoopMindPedalboardHostCheck PRODUCT_NAME "PedalboardHostCheck")
+    loopmind_track_windows_version(LoopMindPedalboardHostCheck)
     target_sources(LoopMindPedalboardHostCheck PRIVATE
         tools/PedalboardHostCheck.cpp
         ${LOOPMIND_PEDALBOARD_CORE_SOURCES}

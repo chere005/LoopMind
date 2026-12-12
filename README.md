@@ -17,7 +17,7 @@ MkII) while playing guitar. Design: [docs/DESIGN.md](docs/DESIGN.md).
 ### Windows (Visual Studio 2022 or Build Tools, no admin needed)
 
 ```powershell
-.\build.ps1             # loads vcvars64, configures (first run downloads JUCE), builds Release, runs tests
+.\build.ps1             # loads vcvars64, configures (first run downloads JUCE and Eigen), builds Release, runs tests
 .\build.ps1 -Clean      # from scratch
 .\build.ps1 -SkipTests
 .\build.ps1 -TestsOnly  # just the engine test runner
@@ -513,7 +513,14 @@ PEDALBOARD mode keeps its effect controls.
 
 A loop, scene or scene stack you drag in from Loops arrives **printed** through its source track's replay effects at its loop level, so it sounds as it did there. The destination track's own chain then applies on top. If the source track has plug-in inserts those loops come in dry, with a message.
 
-Drop audio files (wav, aif, aiff, flac, ogg, mp3, m4a; up to 20 minutes each) on the **Multitrack** view to bring in a whole song: each file becomes an item named after it, at the lane and bar line you drop on, one after another. Right-click an item and choose **Split stems** to separate it into Drums, Bass, Vocals and Other. The first time, LoopMind asks to download the 84 MB Demucs model once; after that it runs on your computer, in about real time (a progress panel with Cancel sits at the top right). The four stems appear as four lanes in a stack under the source, which is muted, not deleted, and add back up to the source exactly. Undo removes the split. Stem splitting is built on macOS (CMake option `LOOPMIND_STEMS`).
+Drop audio files (wav, aif, aiff, flac, ogg, mp3 or m4a, up to 20 minutes each) onto **Multitrack**.
+LoopMind places them one after another at the lane and bar where you drop them. Each item takes its file's name.
+
+Right-click an item and choose **Split stems** to separate it into Drums, Bass, Vocals and Other.
+The first split asks you to download the 84 MB Demucs model. Processing runs locally and can take
+longer than the recording, especially on Windows. Use Cancel in the progress panel at the top right
+to stop it. The four stems appear in a stack below the muted original and sum back to the source.
+Undo removes the split. Stem splitting is enabled on macOS and Windows x64 (CMake option `LOOPMIND_STEMS`).
 
 ### Mixer and effects
 

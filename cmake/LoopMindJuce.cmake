@@ -14,6 +14,16 @@ FetchContent_Declare(JUCE
     URL_HASH SHA256=d37bab9f2330c50f42ba979575f6b55d5d3b23fa94221c2e57cac3abb69ac6d9)
 FetchContent_MakeAvailable(JUCE)
 
+# JUCE 8.0.17 generates Windows version resources from Info.txt, but its build rule
+# only tracks the icon. Make Ninja regenerate the .rc on a version-only change too.
+function(loopmind_track_windows_version target)
+    if(WIN32)
+        get_target_property(generated "${target}" JUCE_GENERATED_SOURCES_DIRECTORY)
+        get_target_property(info "${target}" JUCE_INFO_FILE)
+        add_custom_command(OUTPUT "${generated}/${target}_resources.rc" APPEND DEPENDS "${info}")
+    endif()
+endfunction()
+
 # Same definitions for the app, the shared library and every plugin.
 set(LOOPMIND_COMMON_DEFS
     JUCE_WEB_BROWSER=0

@@ -60,11 +60,13 @@ foreach ($line in $envDump) {
 if ($Clean -and (Test-Path $buildDir)) { Remove-Item -Recurse -Force $buildDir }
 
 # ---- configure ------------------------------------------------------------------
+# Builds from before 3.1 have LOOPMIND_STEMS=OFF cached. Enable it on upgrade too.
 $appFlag = if ($TestsOnly) { 'OFF' } else { 'ON' }
 & $cmake -S $root -B $buildDir -G Ninja `
     "-DCMAKE_MAKE_PROGRAM=$ninja" `
     "-DCMAKE_BUILD_TYPE=$Config" `
     "-DLOOPMIND_BUILD_APP=$appFlag" `
+    -DLOOPMIND_STEMS=ON `
     -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
 if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
 
