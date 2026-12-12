@@ -40,6 +40,9 @@ juce_add_plugin(LoopMindStack
     VERSION ${PROJECT_VERSION}
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
+include("${LOOPMIND_ROOT}/cmake/ThirdPartyNotices.cmake")
+loopmind_generate_plugin_notices(stack)
+
 target_sources(LoopMindStack PRIVATE
     src/StackGroup.cpp
     src/StackProcessor.cpp

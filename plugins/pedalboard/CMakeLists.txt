@@ -58,6 +58,9 @@ juce_add_plugin(LoopMindPedalboard
     VERSION ${PROJECT_VERSION}
     COPY_PLUGIN_AFTER_BUILD FALSE)
 
+include("${LOOPMIND_ROOT}/cmake/ThirdPartyNotices.cmake")
+loopmind_generate_plugin_notices(pedalboard)
+
 target_sources(LoopMindPedalboard PRIVATE
     ${LOOPMIND_PEDALBOARD_CORE_SOURCES}
     src/PedalboardFbvPort.cpp

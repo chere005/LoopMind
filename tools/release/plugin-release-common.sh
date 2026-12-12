@@ -63,6 +63,9 @@ plugin_release_mac() {
     cmake --build "$BUILD" --parallel >&2 || pr_die "build failed"
   fi
   ART="$BUILD/${PLUGIN_TARGET}_artefacts/Release"
+  TAG="$PLUGIN_SLUG-v$VERSION"
+  NOTICES="$BUILD/Licenses/$TAG.txt"
+  [ -s "$NOTICES" ] || pr_die "missing notices for $TAG (rebuild without --skip-build)"
   AU="$ART/AU/$PLUGIN_NAME.component"
   VST3="$ART/VST3/$PLUGIN_NAME.vst3"
   [ -d "$AU" ] && [ -d "$VST3" ] || pr_die "no AU / VST3 bundles in $ART"
@@ -104,6 +107,7 @@ plugin_release_mac() {
   fi
   plugin_install_text > "$PS/Install.txt"
   cp "$ROOT/LICENSE" "$PS/LICENSE.txt"
+  cp "$NOTICES" "$PS/ThirdPartyNotices.txt"
   SUFFIX=; [ "$DRY" = 0 ] || SUFFIX=_UNSIGNED
   ZIP="$OUT/${PLUGIN_ASSET}_${VERSION}_macOS_${ARCH}${SUFFIX}.zip"
   rm -f "$ZIP"
@@ -111,7 +115,6 @@ plugin_release_mac() {
   (cd "$OUT" && shasum -a 256 "$(basename "$ZIP")" > SHA256SUMS-macos.txt)
   pr_say "built $ZIP"
 
-  TAG="$PLUGIN_SLUG-v$VERSION"
   echo
   echo "Nothing was uploaded. To publish (the plugin's own release; not the app's, and not marked Latest):"
   echo

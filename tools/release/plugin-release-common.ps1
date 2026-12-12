@@ -88,6 +88,11 @@ function Invoke-PluginReleaseWin {
     }
     $bundle = Join-Path $build "$($Plugin.Target)_artefacts\Release\VST3\$($Plugin.Name).vst3"
     if (-not (Test-Path $bundle)) { Fail "no $bundle" }
+    $tag = "$($Plugin.Slug)-v$Version"
+    $notices = Join-Path $build "Licenses\$tag.txt"
+    if (-not (Test-Path -LiteralPath $notices -PathType Leaf) -or (Get-Item -LiteralPath $notices).Length -eq 0) {
+        Fail "missing notices for $tag (rebuild without -SkipBuild)"
+    }
 
     # ---- the plugin's tests (they live in LoopMindTests; the app and plugins are not built) ----
     if (-not $SkipChecks) {
@@ -110,6 +115,7 @@ function Invoke-PluginReleaseWin {
     New-Item -ItemType Directory -Force $stage | Out-Null
     Copy-Item $bundle -Destination $stage -Recurse
     Copy-Item -LiteralPath (Join-Path $script:RepoRoot 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
+    Copy-Item -LiteralPath $notices -Destination (Join-Path $stage 'ThirdPartyNotices.txt')
     $text = ([string]$Plugin.InstallText).Replace('{0}', $Version)
     [IO.File]::WriteAllText((Join-Path $stage 'Install.txt'), $text.Replace("`r`n", "`n").Replace("`n", "`r`n"))
     $zipPath = Join-Path $OutDir "$($Plugin.Asset)_${Version}_Windows_x64.zip"
@@ -134,7 +140,6 @@ function Invoke-PluginReleaseWin {
     Say "built $zipPath"
 
     # ---- publish commands ------------------------------------------------------------------------
-    $tag = "$($Plugin.Slug)-v$Version"
     $all = ($assets + @(Join-Path $OutDir 'SHA256SUMS-windows.txt') | ForEach-Object { "`"$_`"" }) -join ' '
     Write-Host ''
     Write-Host "Nothing was uploaded. To publish (the plugin's own release; not the app's, and not marked Latest):" -ForegroundColor Cyan
