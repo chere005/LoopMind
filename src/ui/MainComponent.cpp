@@ -262,7 +262,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         const auto& ts = engine.transport();
         songView.addLoopAtPlayhead (ts.selectedTrack.load(), ts.selectedScene.load());
     });
-    panes.setAction (Pane::Song, "Edit clip", "Open the selected Multitrack clip in the editor", [this]
+    panes.setAction (Pane::Song, "Edit clip", "Open the selected Multitrack clip in the Track pane", [this]
     {
         if (songView.selection().size() == 1)
             songView.onEditItem (songView.selection().front());

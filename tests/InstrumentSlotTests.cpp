@@ -462,9 +462,10 @@ public:
             expectWithinAbsoluteError (loaded.weights[(size_t) Pane::Edit], 1.0, 1.0e-9);
             expectEquals (juce::String (paneName (Pane::Looper)), juce::String ("Loops"));
             expectEquals (juce::String (paneName (Pane::Song)), juce::String ("Multitrack"));
-            expectEquals (juce::String (paneName (Pane::Edit)), juce::String ("Clip editor"));
+            expectEquals (juce::String (paneName (Pane::Edit)), juce::String ("Track"));
             expectEquals (juce::String (paneId (Pane::Looper)), juce::String ("looper"));
             expectEquals (juce::String (paneId (Pane::Song)), juce::String ("song"));
+            expectEquals (juce::String (paneId (Pane::Edit)), juce::String ("edit"));
 
             PaneLayout layout;
             layout.visible = { true, false, true, true, true };

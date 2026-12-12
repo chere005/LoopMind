@@ -697,7 +697,8 @@ void SongView::layoutTrackHeaders()
     auto addRow = juce::Rectangle<int> (10, laneTopOf (n) - laneArea.getY() + 6, kNameWidth - 22, kAddRow - 12);
     armFirst.setVisible (n == 0);
     if (n == 0)
-        armFirst.setBounds (addRow.removeFromRight (38).withTrimmedLeft (6).withSizeKeepingCentre (32, 22));
+        armFirst.setBounds (addRow.removeFromRight (TrackHeader::kToggleWidth + 6).withTrimmedLeft (6)
+                                  .withSizeKeepingCentre (TrackHeader::kToggleWidth, TrackHeader::kToggleHeight));
     addTrackButton.setBounds (addRow);
     shownTracks = n;
     syncStrips();

@@ -445,9 +445,9 @@ void TrackHeader::refresh()
         const bool armed = isArmed && isArmed();
         const bool live = take.active || take.requested;
         arm.setToggleState (armed || live, juce::dontSendNotification);
-        arm.setButtonText (take.active ? "REC" : "R");
         arm.setEnabled (! locked);
-        arm.setTitle ((armed ? "Disarm " : "Arm ") + storedName() + " for recording");
+        arm.setTitle (take.active ? "Recording " + storedName()
+                                  : (armed ? "Disarm " : "Arm ") + storedName() + " for recording");
         arm.setTooltip (locked ? "Stop recording to change the armed tracks"
                                : armed ? "Disarm this track" : "Arm this track for Multitrack recording");
     }
@@ -671,14 +671,12 @@ void TrackHeader::resized()
     convert.setBounds (inputs.removeFromRight (34).reduced (1, 0));
     source.setBounds (inputs.reduced (1, 0));
 
-    // Keep MON / S / M aligned across Looper and Song. Reserve enough room
-    // for REC without shifting the controls when a take starts.
-    auto buttons = r.removeFromTop (rowHeight).withSizeKeepingCentre (r.getWidth(), juce::jmin (22, rowHeight));
+    // The lane shows REC over the waveform. Keep the arm control the same size throughout a take.
+    auto buttons = r.removeFromTop (rowHeight).withSizeKeepingCentre (r.getWidth(), juce::jmin (kToggleHeight, rowHeight));
     monitor.setBounds (buttons.removeFromLeft (42).reduced (1, 0));
-    solo.setBounds (buttons.removeFromLeft (26).reduced (1, 0));
-    mute.setBounds (buttons.removeFromLeft (26).reduced (1, 0));
-    if (song)
-        arm.setBounds (buttons.removeFromLeft (34).reduced (1, 0));
+    for (auto* button : { &solo, &mute, &arm })
+        if (button != &arm || song)
+            button->setBounds (buttons.removeFromLeft (kToggleWidth + 2).reduced (1, 0));
     fxButton.setBounds (buttons.removeFromRight (46).reduced (1, 0));
 
     auto row = r.removeFromTop (juce::jmin (24, r.getHeight()));

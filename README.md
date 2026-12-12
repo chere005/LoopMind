@@ -188,10 +188,10 @@ opens **Arrange**. LoopMind remembers the layout, including the active Focus vie
 In **Arrange**, select a track in Multitrack and a recorded loop, then click **Add to Multitrack**
 to copy the loop to that track at the playhead, using the current **Snap** setting.
 Select one item on the timeline and click **Edit clip**, or double-click it, to open
-the clip editor.
+the **Track** pane.
 
 In **Focus**, pick **Loops** (the grid), **Multitrack** (the timeline), **Pedalboard**, **Keys**
-or **Clip editor**. You can switch to any of them, even if it was closed. The board
+or **Track**. You can switch to any of them, even if it was closed. The board
 strip and dividers stay hidden until you choose **Restore layout** or another layout.
 **Restore layout** brings back your previous panes, divider positions and board strip.
 The **Focus** button above a split pane takes you straight to that view.
@@ -683,7 +683,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | 1–8 | rec / play / mute (or overdub) on track N (selected scene) |
 | S | Stop the selected Loops track, or split at the playhead in the Multitrack pane |
 | Esc | Close the tuner or board if open. Otherwise stop the song in Multitrack mode or all loops in Loops mode |
-| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / redo timeline edits when Multitrack is active or when Multitrack or Clip editor has focus, otherwise undo / redo a loop layer |
+| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / redo timeline edits when Multitrack is active or when Multitrack or Track has focus, otherwise undo / redo a loop layer |
 | ↑ ↓ | previous / next track |
 | ← → | previous / next scene |
 | Enter | launch selected scene |
@@ -691,7 +691,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | Tab | Switch the board between LOOPER and PEDALBOARD |
 | B | show / hide the FBV board |
 | F12 | Switch the transport between Loops and Multitrack and reveal its target |
-| F6 / F7 / F8 / F10 / F11 | Toggle Loops / Pedalboard / Keys / Multitrack / Clip editor, or switch directly to that view in Focus |
+| F6 / F7 / F8 / F10 / F11 | Toggle Loops / Pedalboard / Keys / Multitrack / Track, or switch directly to that view in Focus |
 | F5 | Outside Focus, cycle the visible panes through columns, side by side and stacked |
 | C | start or mute the click |
 | T | tap tempo |

@@ -41,7 +41,7 @@ some kind of toggle between being in loop mode and song mode".
    to punch out. The sources and arm buttons stay locked until the pass finishes.
    - Each lane receives a separate audio item with the same start and duration.
      The recorder takes the signal after input trim and before the Multitrack effects.
-     A built-in instrument records its stereo sound. **Undo** in Multitrack or Clip editor
+     A built-in instrument records its stereo sound. **Undo** in Multitrack or Track
      removes the whole pass, including captured loops. Arms clear on a new project or load.
    - On **FBV Looper** in TRACKS mode, **BANK** pages A–D by four. An armed switch
      starts the group. An unarmed switch selects and records just that lane. The next

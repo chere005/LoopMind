@@ -626,7 +626,7 @@ void StemEditor::paint (juce::Graphics& g)
         drawFitted (g, "Double-click a clip in Multitrack to edit it", panel.reduced (30, 40), juce::Justification::centred, 2);
         g.setColour (Palette::textQuiet);
         g.setFont (uiFont (Type::small, true));
-        g.drawText ("EDIT", panel.getX() + 14, panel.getY() + 10, 80, 24, juce::Justification::centredLeft, false);
+        g.drawText ("TRACK", panel.getX() + 14, panel.getY() + 10, 80, 24, juce::Justification::centredLeft, false);
         return;
     }
 

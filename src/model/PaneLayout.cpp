@@ -13,7 +13,7 @@ const char* paneName (Pane p) noexcept
         case Pane::Keys:       return "Keys";
         case Pane::Pedalboard: return "Pedalboard";
         case Pane::Song:       return "Multitrack";
-        case Pane::Edit:       return "Clip editor";
+        case Pane::Edit:       return "Track";
         case Pane::Count:      break;
     }
     return "";

@@ -29,6 +29,8 @@ public:
     TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool songTrack = false);
     ~TrackHeader() override;
 
+    static constexpr int kToggleWidth = 26, kToggleHeight = 22;   // S, M and R
+
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
                           const juce::BigInteger& activeInputs);
     void refresh();   // pull state from the engine (e.g. volume moved by the expression pedal)

@@ -81,14 +81,14 @@ remember their own splits. **Reset split** restores the current layout's default
 ### Panes
 
 - Toggle **Loops** (F6), **Multitrack** (F10), **Pedalboard** (F7), **Keys** (F8)
-  and **Clip editor** (F11) directly. One pane always remains visible. Outside Focus,
+  and **Track** (F11) directly. One pane always remains visible. Outside Focus,
   F5 and the arrangement menu offer columns, side by side and stacked.
 - In **Focus**, **Loops** shows the grid and **Multitrack** shows the timeline.
   The pane buttons and shortcuts switch views. The board strip stays hidden. Use **Restore layout** to
   return to the prior panes, dividers and board strip, even after a restart.
   Clicking **Focus** in a pane header opens that view directly.
   The Loops inspector appears at 1180 px of pane width. Loops and Multitrack scroll
-  their own content. Pedalboard and Keys scroll below 480 × 220, Clip editor
+  their own content. Pedalboard and Keys scroll below 480 × 220, Track
   below 480 × 190.
 - Changing layouts keeps the transport target and the board mode. **Show Multitrack** or
   **Show Loops** reveals a hidden target. All four named layouts stay in place
@@ -105,14 +105,14 @@ remember their own splits. **Reset split** restores the current layout's default
   header shows a preview of where it will land. The Multitrack header has Snap, Stop at
   end and zoom. Click or drag the ruler to move the playhead.
 - Select one Multitrack item and click **Edit clip** when both panes are visible, or
-  double-click the item to open the clip editor. Drag items to move them, Option-drag
+  double-click the item to open the **Track** pane. Drag items to move them, Option-drag
   to copy, drag the edges to trim and use the top corners for fades. Right-click for
   split, duplicate, mute, reverse, edit or delete. Shift or Cmd extends the selection.
 - In Multitrack mode click **R** on each lane to arm it, then press the **R key** to
   start or stop recording. Without arms the selected lane records. Each active
   lane shows **REC** with its own growing waveform. **MON** lets you hear the selected
   and armed tracks, with one monitor per hardware input and channel configuration.
-  Undo in Multitrack or Clip editor removes all takes and captured loops from that pass.
+  Undo in Multitrack or Track removes all takes and captured loops from that pass.
   See [Multitrack recording](SONG-TRACKS.md) for the board controls.
 - With Multitrack focused, Delete removes items, Cmd+D duplicates them and S splits
   at the playhead. Space plays or stops and Home rewinds. Cmd+Z and Shift+Cmd+Z
