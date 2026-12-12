@@ -9,30 +9,16 @@ const char* paneName (Pane p) noexcept
 {
     switch (p)
     {
-        case Pane::Looper:     return "LOOPER";
-        case Pane::Keys:       return "KEYS";
-        case Pane::Pedalboard: return "PEDALBOARD";
-        case Pane::Song:       return "SONG";
-        case Pane::Edit:       return "EDIT";
+        case Pane::Looper:     return "Loops";
+        case Pane::Keys:       return "Keys";
+        case Pane::Pedalboard: return "Pedalboard";
+        case Pane::Song:       return "Multitrack";
+        case Pane::Edit:       return "Clip editor";
         case Pane::Count:      break;
     }
     return "";
 }
 
-const char* paneArrangementName (PaneArrangement a) noexcept
-{
-    switch (a)
-    {
-        case PaneArrangement::Columns: return "Looper beside Pedalboard / Keys";
-        case PaneArrangement::Row:     return "All side by side";
-        case PaneArrangement::Stack:   return "All stacked";
-        case PaneArrangement::Count:   break;
-    }
-    return "";
-}
-
-namespace
-{
 const char* paneId (Pane p) noexcept
 {
     switch (p)
@@ -46,6 +32,41 @@ const char* paneId (Pane p) noexcept
     }
     return "";
 }
+
+const char* paneArrangementName (PaneArrangement a) noexcept
+{
+    switch (a)
+    {
+        case PaneArrangement::Columns: return "Loops beside Pedalboard / Keys";
+        case PaneArrangement::Row:     return "All side by side";
+        case PaneArrangement::Stack:   return "All stacked";
+        case PaneArrangement::Count:   break;
+    }
+    return "";
+}
+
+const char* panePresetName (PanePreset p) noexcept
+{
+    switch (p)
+    {
+        case PanePreset::Perform: return "Perform";
+        case PanePreset::Arrange: return "Arrange";
+        case PanePreset::Studio:  return "Studio";
+        case PanePreset::Focus:   return "Focus";
+        case PanePreset::Custom:  return "Custom";
+    }
+    return "";
+}
+
+namespace
+{
+// Columns places the main panes side by side and stacks the tools on the right.
+constexpr std::array<std::array<bool, kPaneCount>, (size_t) PanePreset::Focus> presetPanes {{
+    // Looper, Keys, Pedalboard, Song, Edit
+    { true, false, false, false, false },   // Perform
+    { true, false, false, true,  false },   // Arrange
+    { true, true,  true,  false, false }    // Studio
+}};
 
 const char* arrangementId (PaneArrangement a) noexcept
 {
@@ -79,6 +100,63 @@ int PaneLayout::visibleCount() const noexcept
     return (int) std::count (visible.begin(), visible.end(), true);
 }
 
+PanePreset PaneLayout::preset() const noexcept
+{
+    if (focused < Pane::Count)
+        return PanePreset::Focus;
+    if (arrangement == PaneArrangement::Columns)
+        for (size_t i = 0; i < presetPanes.size(); ++i)
+            if (visible == presetPanes[i])
+                return (PanePreset) i;
+    return PanePreset::Custom;
+}
+
+void PaneLayout::applyPreset (PanePreset p, bool reset) noexcept
+{
+    if (p >= PanePreset::Custom)
+        return;
+    if (p == PanePreset::Focus)
+    {
+        // Enter on the first pane in screen order, even in a tools-only layout.
+        if (focused < Pane::Count)
+            return;
+        for (auto pane : { Pane::Looper, Pane::Song, Pane::Pedalboard, Pane::Keys, Pane::Edit })
+            if (isVisible (pane))
+            {
+                setFocus (pane);
+                return;
+            }
+        setFocus (Pane::Looper);
+        return;
+    }
+    setFocus (Pane::Count);
+    arrangement = PaneArrangement::Columns;
+    visible = presetPanes[(size_t) p];
+    if (p == PanePreset::Arrange)
+    {
+        weights[(size_t) Pane::Looper] = weights[(size_t) Pane::Song] = 1.0;
+        setPairSplit (Pane::Looper, Pane::Song, reset ? kArrangeSplit : arrangeSplit);
+    }
+    else if (p == PanePreset::Studio)
+        setSplits (reset ? kStudioSplit : studioSplit, reset ? 0.5 : studioStack);
+}
+
+void PaneLayout::rememberPresetSplits() noexcept
+{
+    const auto share = [this] (Pane a, Pane b)
+    {
+        const auto first = weights[(size_t) a];
+        return clampSplit (first / (first + weights[(size_t) b]), 0.5);
+    };
+    if (const auto current = preset(); current == PanePreset::Arrange)
+        arrangeSplit = share (Pane::Looper, Pane::Song);
+    else if (current == PanePreset::Studio)
+    {
+        studioSplit = mainSplit;
+        studioStack = share (Pane::Pedalboard, Pane::Keys);
+    }
+}
+
 bool PaneLayout::setVisible (Pane p, bool show)
 {
     if (p >= Pane::Count || visible[(size_t) p] == show)
@@ -91,13 +169,21 @@ bool PaneLayout::setVisible (Pane p, bool show)
 
 bool PaneLayout::toggle (Pane p)
 {
-    return p < Pane::Count && setVisible (p, ! visible[(size_t) p]);
+    if (p >= Pane::Count)
+        return false;
+    if (focused < Pane::Count)
+    {
+        setFocus (p);
+        return true;
+    }
+    return setVisible (p, ! isVisible (p));
 }
 
 void PaneLayout::showOnly (Pane p)
 {
     if (p >= Pane::Count)
         return;
+    setFocus (Pane::Count);
     visible.fill (false);
     visible[(size_t) p] = true;
 }
@@ -108,6 +194,13 @@ void PaneLayout::setSplits (double main, double stack) noexcept
     stackSplit = clampSplit (stack, stackSplit);
     weights[(size_t) Pane::Pedalboard] = clampWeight (2.0 * stackSplit);
     weights[(size_t) Pane::Keys] = clampWeight (2.0 - 2.0 * stackSplit);
+    rememberPresetSplits();
+}
+
+void PaneLayout::setMainSplit (double main) noexcept
+{
+    mainSplit = clampSplit (main, mainSplit);
+    rememberPresetSplits();
 }
 
 void PaneLayout::setPairSplit (Pane a, Pane b, double fraction) noexcept
@@ -122,16 +215,19 @@ void PaneLayout::setPairSplit (Pane a, Pane b, double fraction) noexcept
     wb = clampWeight (total * (1.0 - f));
     if ((a == Pane::Pedalboard && b == Pane::Keys) || (a == Pane::Keys && b == Pane::Pedalboard))
         stackSplit = clampSplit (weights[(size_t) Pane::Pedalboard] / (weights[(size_t) Pane::Pedalboard] + weights[(size_t) Pane::Keys]), stackSplit);
+    rememberPresetSplits();
 }
 
 void PaneLayout::centreAll() noexcept
 {
     weights.fill (1.0);
-    setSplits (PaneLayout().mainSplit, PaneLayout().stackSplit);
+    setSplits (preset() == PanePreset::Studio ? kStudioSplit : PaneLayout().mainSplit, 0.5);
 }
 
 void PaneLayout::boardModeChanged (BoardMode now)
 {
+    if (preset() != PanePreset::Custom)
+        return;
     const bool looper = isVisible (Pane::Looper), pedalboard = isVisible (Pane::Pedalboard);
     if (looper == pedalboard)
         return;
@@ -150,9 +246,14 @@ juce::var PaneLayout::toVar() const
         if (visible[(size_t) p])
             shown.add (juce::String (paneId ((Pane) p)));
     o->setProperty ("visible", shown);
+    if (focused < Pane::Count)
+        o->setProperty ("focused", juce::String (paneId (focused)));
     o->setProperty ("arrangement", juce::String (arrangementId (arrangement)));
     o->setProperty ("mainSplit", mainSplit);
     o->setProperty ("stackSplit", stackSplit);
+    o->setProperty ("arrangeSplit", arrangeSplit);
+    o->setProperty ("studioSplit", studioSplit);
+    o->setProperty ("studioStack", studioStack);
     auto* w = new juce::DynamicObject();
     for (int p = 0; p < kPaneCount; ++p)
         w->setProperty (paneId ((Pane) p), weights[(size_t) p]);
@@ -197,6 +298,20 @@ PaneLayout PaneLayout::fromVar (const juce::var& v, BoardMode legacyMode)
             if (value.isDouble() || value.isInt() || value.isInt64())
                 layout.weights[(size_t) p] = clampWeight ((double) value);
         }
+    // An older layout that matches a preset contributes its actual on-screen divider positions.
+    layout.rememberPresetSplits();
+    const auto split = [&number] (const char* key, double fallback)
+    {
+        return clampSplit (number (key, fallback), fallback);
+    };
+    layout.arrangeSplit = split ("arrangeSplit", layout.arrangeSplit);
+    layout.studioSplit = split ("studioSplit", layout.studioSplit);
+    layout.studioStack = split ("studioStack", layout.studioStack);
+    // Read the base layout first so legacy divider settings still seed the correct preset.
+    if (const auto focus = v.getProperty ("focused", {}); focus.isString())
+        for (int p = 0; p < kPaneCount; ++p)
+            if (focus.toString() == paneId ((Pane) p))
+                layout.setFocus ((Pane) p);
     return layout;
 }
 
@@ -286,7 +401,7 @@ const char* footerBoardName (FooterBoard f) noexcept
 {
     switch (f)
     {
-        case FooterBoard::Auto:    return "Auto (hidden beside the Pedalboard)";
+        case FooterBoard::Auto:    return "Auto (hide in Arrange or with Pedalboard)";
         case FooterBoard::Full:    return "Always show it";
         case FooterBoard::Hidden:  return "Hidden (B shows the board)";
         case FooterBoard::Count:   break;
@@ -316,6 +431,8 @@ FooterBoard footerBoardFromId (const juce::String& id) noexcept
 
 bool footerBoardHidden (FooterBoard f, const PaneLayout& layout) noexcept
 {
+    if (layout.focused < Pane::Count)
+        return true;
     switch (f)
     {
         case FooterBoard::Full:    return false;
@@ -323,6 +440,7 @@ bool footerBoardHidden (FooterBoard f, const PaneLayout& layout) noexcept
         case FooterBoard::Auto:
         case FooterBoard::Count:   break;
     }
-    return layout.isVisible (Pane::Pedalboard);
+    return layout.preset() == PanePreset::Arrange || layout.isVisible (Pane::Pedalboard)
+        || (layout.isVisible (Pane::Looper) && layout.isVisible (Pane::Song) && layout.visibleCount() > 2);
 }
 } // namespace lm

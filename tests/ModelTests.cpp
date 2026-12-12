@@ -331,6 +331,173 @@ public:
             expectEquals ((int) e.binding.number, 81);
         }
 
+        beginTest ("Arrange is the first workspace and split layouts respect the board choice");
+        {
+            AppSettings settings;
+            auto& panes = settings.panes;
+            expect (panes.preset() == PanePreset::Arrange);
+            expectEquals (panes.visibleCount(), 2);
+            expect (panes.isVisible (Pane::Looper) && panes.isVisible (Pane::Song));
+            expectEquals (paneRunPixels (1000, { panes.weights[(size_t) Pane::Looper],
+                                                panes.weights[(size_t) Pane::Song] }, { 0, 0 })[0], 460);
+            expect (footerBoardHidden (FooterBoard::Auto, panes));
+            expect (! footerBoardHidden (FooterBoard::Full, panes));
+
+            panes.applyPreset (PanePreset::Perform);
+            expect (panes.preset() == PanePreset::Perform);
+            expect (panes.visibleCount() == 1 && panes.isVisible (Pane::Looper));
+            expect (! footerBoardHidden (FooterBoard::Auto, panes));
+            expect (footerBoardHidden (FooterBoard::Hidden, panes));
+
+            panes.applyPreset (PanePreset::Studio);
+            expect (panes.preset() == PanePreset::Studio);
+            expectEquals (panes.visibleCount(), 3);
+            expect (panes.isVisible (Pane::Looper) && panes.isVisible (Pane::Pedalboard) && panes.isVisible (Pane::Keys));
+            expect (panes.arrangement == PaneArrangement::Columns);
+            expectWithinAbsoluteError (panes.mainSplit, 0.48, 1.0e-9);
+            expectEquals (panes.weights[(size_t) Pane::Pedalboard], panes.weights[(size_t) Pane::Keys]);
+            expect (footerBoardHidden (FooterBoard::Auto, panes));
+            expect (! footerBoardHidden (FooterBoard::Full, panes));
+        }
+
+        beginTest ("Focus switches a single full-size pane and restores the saved Studio dividers after restart");
+        {
+            AppSettings settings;
+            settings.footerBoard = FooterBoard::Full;
+            auto& layout = settings.panes;
+            layout.applyPreset (PanePreset::Studio);
+            layout.setSplits (0.61, 0.37);
+            const auto studio = layout;
+            layout.applyPreset (PanePreset::Focus);
+            expect (layout.focused == Pane::Looper);
+            expectEquals (juce::String (panePresetName (layout.preset())), juce::String ("Focus"));
+            for (auto pane : { Pane::Looper, Pane::Song, Pane::Pedalboard, Pane::Keys, Pane::Edit })
+            {
+                expect (layout.toggle (pane));
+                expect (layout.preset() == PanePreset::Focus);
+                expectEquals (layout.visibleCount(), 3);
+                for (int p = 0; p < kPaneCount; ++p)
+                {
+                    expect (layout.isShown ((Pane) p) == (pane == (Pane) p));
+                    expect (layout.isVisible ((Pane) p) == studio.isVisible ((Pane) p));
+                }
+                expect (footerBoardHidden (FooterBoard::Full, layout));
+                expect (footerBoardHidden (FooterBoard::Auto, layout));
+            }
+            layout.applyPreset (PanePreset::Focus);
+            expect (! layout.toggle (Pane::Count));
+            expect (layout.isShown (Pane::Edit) && ! layout.isVisible (Pane::Edit));
+            const auto file = folder.getChildFile ("focus.json");
+            expect (settings.save (file));
+            AppSettings back;
+            expect (back.load (file));
+            expect (back.panes == layout);
+            back.panes.setFocus (Pane::Count);
+            expect (back.panes == studio);
+            expect (! footerBoardHidden (back.footerBoard, back.panes));
+        }
+
+        beginTest ("Focus preserves custom layouts and ignores malformed or missing saved pane names");
+        {
+            PaneLayout layout (PanePreset::Arrange);
+            layout.arrangement = PaneArrangement::Stack;
+            layout.setPairSplit (Pane::Looper, Pane::Song, 0.36);
+            const auto custom = layout;
+            layout.setFocus (Pane::Keys);
+            layout.boardModeChanged (BoardMode::Pedalboard);
+            expect (layout.isShown (Pane::Keys));
+            layout.setFocus (Pane::Count);
+            expect (layout == custom);
+            auto saved = layout.toVar();
+            expect (! saved.hasProperty ("focused"));
+            expect (PaneLayout::fromVar (saved) == custom);
+            saved.getDynamicObject()->setProperty ("focused", "unknown");
+            expect (PaneLayout::fromVar (saved) == custom);
+            saved.getDynamicObject()->setProperty ("focused", 2);
+            expect (PaneLayout::fromVar (saved) == custom);
+
+            layout.showOnly (Pane::Song);
+            layout.applyPreset (PanePreset::Focus);
+            expect (layout.focused == Pane::Song);
+            layout.showOnly (Pane::Pedalboard);
+            expect (layout.focused == Pane::Count && layout.isShown (Pane::Pedalboard));
+            for (auto preset : { PanePreset::Perform, PanePreset::Arrange, PanePreset::Studio })
+            {
+                layout.setFocus (Pane::Edit);
+                layout.applyPreset (preset);
+                expect (layout.focused == Pane::Count && layout.preset() == preset);
+            }
+        }
+
+        beginTest ("switching the board leaves every named layout in place");
+        {
+            PaneLayout layout;
+            for (const auto preset : { PanePreset::Perform, PanePreset::Studio, PanePreset::Arrange })
+            {
+                layout.applyPreset (preset);
+                const auto before = layout;
+                layout.boardModeChanged (BoardMode::Pedalboard);
+                expect (layout == before);
+                layout.boardModeChanged (BoardMode::Loop);
+                expect (layout == before);
+            }
+            layout.toggle (Pane::Edit);
+            expect (footerBoardHidden (FooterBoard::Auto, layout));
+        }
+
+        beginTest ("preset dividers survive custom arrangements, a restart and resetting just one workspace");
+        {
+            AppSettings settings;
+            auto& panes = settings.panes;
+            panes.setPairSplit (Pane::Looper, Pane::Song, 0.56);
+            panes.applyPreset (PanePreset::Studio);
+            panes.setMainSplit (0.63);
+            panes.setPairSplit (Pane::Pedalboard, Pane::Keys, 0.39);
+            panes.arrangement = PaneArrangement::Row;
+            expect (panes.preset() == PanePreset::Custom);
+            panes.setSplits (0.42, 0.71);
+            panes.applyPreset (PanePreset::Arrange);
+            expectWithinAbsoluteError (panes.weights[(size_t) Pane::Looper], 1.12, 1.0e-9);
+            panes.toggle (Pane::Edit);
+            expect (panes.preset() == PanePreset::Custom);
+            panes.setPairSplit (Pane::Looper, Pane::Song, 0.31);
+            const auto file = folder.getChildFile ("workspace.json");
+            expect (settings.save (file));
+
+            AppSettings restored;
+            expect (restored.load (file));
+            auto& back = restored.panes;
+            expect (back == panes);
+            back.applyPreset (PanePreset::Perform);
+            back.applyPreset (PanePreset::Arrange);
+            expectWithinAbsoluteError (back.weights[(size_t) Pane::Looper], 1.12, 1.0e-9);
+            back.applyPreset (PanePreset::Arrange, true);
+            expectWithinAbsoluteError (back.weights[(size_t) Pane::Looper], 0.92, 1.0e-9);
+            back.applyPreset (PanePreset::Studio);
+            expectWithinAbsoluteError (back.mainSplit, 0.63, 1.0e-9);
+            expectWithinAbsoluteError (back.weights[(size_t) Pane::Pedalboard], 0.78, 1.0e-9);
+            back.applyPreset (PanePreset::Studio, true);
+            expectWithinAbsoluteError (back.mainSplit, 0.48, 1.0e-9);
+            expectWithinAbsoluteError (back.stackSplit, 0.5, 1.0e-9);
+        }
+
+        beginTest ("existing splits seed matching presets and invalid saved positions are safe");
+        {
+            const auto old = juce::JSON::parse (R"({"visible":["looper","song"],"weights":{"looper":1.4,"song":0.6}})");
+            auto layout = PaneLayout::fromVar (old);
+            layout.applyPreset (PanePreset::Studio);
+            layout.applyPreset (PanePreset::Arrange);
+            expectWithinAbsoluteError (layout.weights[(size_t) Pane::Looper], 1.4, 1.0e-9);
+            layout.arrangement = PaneArrangement::Stack;
+            expect (layout.preset() == PanePreset::Custom);
+            expect (! footerBoardHidden (FooterBoard::Auto, layout));
+
+            auto broken = PaneLayout::fromVar (juce::JSON::parse (R"({"studioSplit":9,"studioStack":"invalid"})"));
+            broken.applyPreset (PanePreset::Studio);
+            expectEquals (broken.mainSplit, PaneLayout::kMaxSplit);
+            expectEquals (broken.stackSplit, 0.5);
+        }
+
         beginTest ("each interface keeps its click destinations after switching and restarting");
         {
             AppSettings devices;

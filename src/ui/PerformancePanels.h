@@ -10,10 +10,10 @@
 
 namespace lm
 {
-/** The permanent footer: the board as the player sees it, every switch with its current
+/** The optional footer: the board as the player sees it, every switch with its current
     meaning ("Track 1 · press to RECORD", "Clean ✓"), under a headline naming the live track
     and its sound. Presses flash. Large type: it is the instructions, read from the floor.
-    Hidden beside the Pedalboard pane (FooterBoard). Its menu (the press mode, the full-screen
+    Auto hides it in Arrange, alongside Pedalboard or when both main views share space with tools. Its menu (the press mode, the full-screen
     board, the tuner, the footer choice) is the Board section of the LoopMind menu. */
 class BoardStrip : public juce::Component
 {

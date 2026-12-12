@@ -69,19 +69,16 @@ InstrumentSlotView::InstrumentSlotView (Engine& e, ProjectInfo& p, Style s) : en
     for (auto* c : std::initializer_list<juce::Component*> { &prev, &next, &power, &edit })
         addAndMakeVisible (c);
 
-    if (style == Style::Mixer)
+    sound.setTooltip ("This track's instrument: None records its audio input; a sound makes it an instrument "
+                      "track played from your MIDI keyboard");
+    sound.onChange = [this]
     {
-        sound.setTooltip ("This track's instrument: None records its audio input; a sound makes it an instrument "
-                          "track played from your MIDI keyboard");
-        sound.onChange = [this]
-        {
-            const auto id = sound.getSelectedId();
-            if (id == kNoneId) pick (InstrumentTracks::kNoInstrument);
-            else if (id >= kPresetBase) pick (id - kPresetBase);
-        };
-        addAndMakeVisible (sound);
-    }
-    else
+        const auto id = sound.getSelectedId();
+        if (id == kNoneId) pick (InstrumentTracks::kNoInstrument);
+        else if (id >= kPresetBase) pick (id - kPresetBase);
+    };
+    addAndMakeVisible (sound);
+    if (style == Style::Keys)
     {
         for (int c = 0; c < InstrumentTracks::kPickerCategories; ++c)
         {
@@ -197,8 +194,6 @@ bool InstrumentSlotView::hasInstrument() const
 void InstrumentSlotView::rebuildMenu()
 {
     pluginNames = InstrumentUi::pluginInstruments ? InstrumentUi::pluginInstruments() : juce::StringArray();
-    if (style != Style::Mixer)
-        return;
     sound.clear (juce::dontSendNotification);
     sound.addItem ("None (audio input)", kNoneId);
     for (int c = 0; c < (int) Category::Plugins; ++c)
@@ -290,16 +285,13 @@ void InstrumentSlotView::refresh()
     {
         shownPreset = preset;
         shownName = name;
-        if (style == Style::Mixer)
-        {
-            if (instrument == nullptr)
-                sound.setSelectedId (kNoneId, juce::dontSendNotification);
-            else if (instrument->isPlugin())
-                sound.setText (name, juce::dontSendNotification);
-            else
-                sound.setSelectedId (kPresetBase + preset, juce::dontSendNotification);
-        }
+        if (instrument == nullptr)
+            sound.setSelectedId (kNoneId, juce::dontSendNotification);
+        else if (instrument->isPlugin())
+            sound.setText (name, juce::dontSendNotification);
         else
+            sound.setSelectedId (kPresetBase + preset, juce::dontSendNotification);
+        if (style == Style::Keys)
         {
             const auto wanted = instrument == nullptr ? category
                               : instrument->isPlugin() ? Category::Plugins
@@ -442,6 +434,26 @@ void InstrumentSlotView::resized()
 
     // Keys
     auto top = r.removeFromTop (kKeysRow);
+    const auto compact = getHeight() < preferredHeight (getWidth());
+    sound.setVisible (compact);
+    heading.setVisible (! compact);
+    none.setVisible (! compact);
+    for (auto& tab : tabs) tab.setVisible (! compact);
+    for (auto& button : sounds) button->setVisible (! compact);
+    status.setVisible (! compact && status.getText().isNotEmpty());
+    newTrack.setButtonText (compact ? "+ Track" : "New instrument track");
+    if (compact)
+    {
+        newTrack.setBounds (top.removeFromRight (80).reduced (2, 0));
+        edit.setBounds (top.removeFromRight (62).reduced (2, 0));
+        power.setBounds (top.removeFromRight (48).reduced (2, 0));
+        next.setBounds (top.removeFromRight (34).reduced (2, 0));
+        prev.setBounds (top.removeFromRight (34).reduced (2, 0));
+        sound.setBounds (top.reduced (2, 0));
+        if (hasInstrument())
+            placeKnobs (r.withTrimmedTop (4));
+        return;
+    }
     newTrack.setBounds (top.removeFromRight (juce::jlimit (110, 180, top.getWidth() / 5)).reduced (2, 0));
     top.removeFromRight (6);
     edit.setBounds (top.removeFromRight (60).reduced (2, 0));

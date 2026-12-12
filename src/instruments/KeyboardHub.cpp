@@ -440,9 +440,22 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
             {
                 auto& owners = noteOwners[(size_t) (channel - 1)][(size_t) d1];
                 auto& sent = padNoteOf[(size_t) (channel - 1)][(size_t) d1];
+                const uint8_t hit[3] { (uint8_t) (noteOn ? 0x90 : 0x80), (uint8_t) (kPadNoteBase + pad), (uint8_t) d2 };
+                const bool toSong = host.songPerformance (hit, 3, true);
                 if (noteOn)
                 {
                     pr.padHits[(size_t) pad].fetch_add (1, std::memory_order_relaxed);
+                    if (toSong)
+                    {
+                        if (owners != 0 && sent >= 0)
+                        {
+                            const uint8_t off[3] { 0x80, (uint8_t) sent, 0 };
+                            sendToMask (host, owners, off, 3);
+                        }
+                        owners = 0;
+                        sent = -1;
+                        return;
+                    }
                     auto target = padsTrack (host);
                     if (target < 0)
                     {
@@ -542,6 +555,11 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
                     const uint8_t off[3] { (uint8_t) (0x80 | (channel - 1)), (uint8_t) d1, 0 };
                     sendToMask (host, owners, off, 3);
                 }
+                if (host.songPerformance (data, size, false))
+                {
+                    owners = 0;
+                    return;
+                }
                 auto mask = deviceTracks (host, device);
                 if (mask == 0 && focus >= 0 && host.trackMidiInput (focus) == 0)
                     mask = (uint16_t) (1u << focus);
@@ -550,6 +568,7 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
             }
             else
             {
+                host.songPerformance (data, size, false);
                 sendToMask (host, owners, data, size);
                 owners = 0;
             }
@@ -558,6 +577,8 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
 
         uint16_t mask = 0;
         const bool releaseAll = (status == 0xb0 && ((d1 == 64 && d2 < 64) || d1 >= 120));
+        if (host.songPerformance (data, size, false) && ! releaseAll)
+            return;
         if (releaseAll)
         {
             // pedal up / all notes off reach every instrument track (no hanging sustain)

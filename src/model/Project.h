@@ -11,7 +11,7 @@
 namespace lm
 {
 /** `SongTrack`: a SONG track's strip (docs/SONG-TRACKS.md): its chain and settings are edited
-    like a LOOPER track's, with no scenes, instrument or plugin inserts. */
+    like a LOOPER track's, with no scenes or plugin inserts. */
 enum class MixerStripKind { Track, Bus, Output, Master, SongTrack };
 
 /** A SONG track's settings (the engine's songTrackParams hold the live values). */
@@ -39,6 +39,8 @@ struct SongTrackInfo
     SongTrackSettings settings;
     /** The scene whose loops this track captures while SONG records (-1: none; saved with the project). */
     int captureScene = -1;
+    /** A built-in sound replaces the live audio input, leaving the route and existing takes intact. */
+    int instrumentPreset = -1;
 };
 
 /** Names and other non-audio project data owned by the message thread. */

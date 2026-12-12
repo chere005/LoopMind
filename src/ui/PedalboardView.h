@@ -84,6 +84,8 @@ private:
     BoardController& controller;
     std::array<std::unique_ptr<Stomp>, BoardStomps::kPedalboardSlots.size()> switches;
     std::array<std::unique_ptr<LooperSwitch>, BoardStomps::kPedalboardSlots.size()> looperCells;
+    juce::Component rackContents;
+    juce::Viewport rackViewport;
     std::array<std::unique_ptr<Stomp>, (size_t) BoardStomps::kPedalBase> rack;
     /** LOOPER's four quick switches (STOMP / MODULATION / DELAY / REVERB), one menu. */
     MenuButton looperSwitches { "LOOPER switches", MenuButton::Glyph::Chevron };

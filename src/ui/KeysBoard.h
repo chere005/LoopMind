@@ -31,6 +31,8 @@ public:
 
     /** Which connected keyboard (KeyboardHub profile) to show. */
     void setProfile (int profile);
+    /** Show just notes and wheels in compact mode or when keys are routed to Song. */
+    void setKeyboardOnly (bool, bool toSong);
     int getProfile() const noexcept { return profile; }
     /** Lay the controls out for the keyboard's current layout now (snapshots; the timer does it live). */
     void relayout() { layout(); timerCallback(); }
@@ -53,6 +55,7 @@ private:
     Engine& engine;
     ProjectInfo& project;
     int profile = 0, shownLayout = -1;
+    bool keyboardOnly = false, songNotes = false;
     juce::Rectangle<float> body, padArea, keyArea, displayArea, stripArea;
     std::array<juce::Rectangle<float>, kMaxKeyControls> controlRects {};
     std::array<juce::Rectangle<float>, 8> padRects {};
@@ -66,7 +69,7 @@ private:
     int padBankShown = 0;   // the hardware pad bank last played (pads 1-8 / 9-16)
 };
 
-/** The Keys view (a pane beside the Looper / Pedalboard; F8 or the KEYS toggle): the keyboard
+/** The Keys view (a pane beside the Looper / Pedalboard; F8 or Views > Keys): the keyboard
     diagram, the instrument picker of the keys' track (categories, sounds, prev / next, knobs,
     New instrument track) and the pads / mapping tools. */
 class KeysOverlay : public juce::Component, private juce::Timer
@@ -97,17 +100,18 @@ private:
     ProjectInfo& project;
     KeysDiagram diagram;
     InstrumentSlotView picker;
-    juce::Label heading, status;
+    juce::Label heading, status, songDestination;
     juce::ComboBox deviceBox, layoutBox;
     std::vector<uint32_t> shownDevices;
     std::map<uint32_t, uint32_t> deviceActivity;   // device -> its hit count last tick
     /** Sum of every note, pad and control hit of a profile (it grows when it is played). */
     uint32_t activityOf (int profile) const;
     // pads and mapping tools: one menu in the header (the buttons hold the actions, off screen);
-    // the top bar's KEYS toggle (F8) hides the view
+    // Views > Keys (F8) hides the view
     juce::TextButton close { "Hide" }, prevBank { "< Sounds" }, nextBank { "Sounds >" }, learnPads { "Learn pads" },
                      addPads { "New pads track" }, defaults { "Default mapping" };
     MenuButton tools { "Pads & mapping", MenuButton::Glyph::Chevron };
+    juce::TextButton controls { "Controls" };
     void showToolsMenu();
 };
 } // namespace lm

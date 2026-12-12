@@ -32,6 +32,8 @@ public:
     int getTrack() const noexcept { return track; }
     /** Height the look needs at `width`. */
     int preferredHeight (int width) const;
+    /** One sound menu instead of the category and preset rows, retaining the macros. */
+    int compactHeight() const { return hasInstrument() ? 90 : 40; }
     void refresh();
 
     /** The slot changed (the project is unsaved). */
@@ -69,7 +71,7 @@ private:
     bool categoryChosen = false;   // a tab click: keep it until the instrument changes
 
     juce::Label heading, status;
-    juce::ComboBox sound;                             // Mixer
+    juce::ComboBox sound;                             // Mixer and short Keys panes
     juce::TextButton power { "On" }, edit { "Edit" }, prev, next, none { "None" },
                      newTrack { "New instrument track" };
     std::array<juce::TextButton, (size_t) InstrumentTracks::kPickerCategories> tabs;   // Keys

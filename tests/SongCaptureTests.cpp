@@ -250,7 +250,7 @@ public:
             expectEquals (f.info.songTracks[2].captureScene, 1);
             expectEquals (f.song.selectedTrack(), 0, "the selected record track stays");
             expectEquals ((int) f.song.items().size(), 4, "the audio take and three loop spans");
-            expect (! f.messages.empty() && f.messages.back() == "Captured 2 scenes into SONG");
+            expect (! f.messages.empty() && f.messages.back() == "Captured 2 scenes into Multitrack");
 
             const SongItem* m00 = nullptr; const SongItem* m10 = nullptr; const SongItem* m01 = nullptr;
             for (const auto& item : f.song.items())
@@ -369,7 +369,7 @@ public:
             expectEquals ((int) f.song.items().size(), 1, "just the audio take");
             bool said = false;
             for (const auto& m : f.messages)
-                said = said || m.contains ("No free SONG track");
+                said = said || m.contains ("No free Multitrack lane to capture the scene");
             expect (said);
         }
     }

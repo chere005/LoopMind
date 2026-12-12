@@ -133,13 +133,13 @@ public:
                 expectLessThan (gPeak, 1.0, "peaks stay under full scale");
                 if (InstrumentPresets::get (i).engine != InstrumentEngine::Pads)
                 {
-                    // the pianos are peak-limited (a very spiky sound): they stay lower
+                    // Keep every melodic patch within a few dB of the reference.
                     const auto gap = dB (rms) - dB (guitar);
-                    expect (gap > -10.5f && gap < 1.0f, InstrumentPresets::get (i).id + juce::String (" is ") + juce::String (gap, 1) + " dB from the guitar");
+                    expect (gap > -4.0f && gap < 1.0f, InstrumentPresets::get (i).id + juce::String (" is ") + juce::String (gap, 1) + " dB from the guitar");
                 }
             }
             const auto grand = keysRms (InstrumentPresets::defaultIndex());
-            expect (dB (grand) - dB (guitar) > -9.0f, "the default Concert Grand is " + juce::String (dB (grand) - dB (guitar), 1) + " dB from the guitar");
+            expect (dB (grand) - dB (guitar) > -2.0f, "the default Concert Grand is " + juce::String (dB (grand) - dB (guitar), 1) + " dB from the guitar");
         }
 
         beginTest ("the track fader turns a monitored instrument up (past 0 dB) and down");

@@ -17,16 +17,15 @@ inline juce::Colour songTrackColour (const ProjectInfo& info, int st)
 /** The pan knob look (ring, arc from the centre, pointer) shared by the SONG view's stack rows. */
 juce::LookAndFeel& sharedPanKnobLookAndFeel();
 
-/** Track header column: name, what it plays (input or instrument, effects on), MON, M, S, a
-    "more" button, the volume and the pan. The more button and a right-click hold the rest: Edit FX,
-    Replay FX, the input and output, duplicate, instruments, remove. Writes straight to the
-    engine's TrackParams atomics. */
+/** Track header column: name, live source, monitor, solo, mute, Song arm, FX, volume and pan.
+    The source menu chooses a channel or sound. The button beside it switches the
+    existing track between its audio input and an instrument, leaving clips in place. */
 class TrackHeader : public juce::Component
 {
 public:
     /** `songTrack`: the header of SONG track `trackIndex` (docs/SONG-TRACKS.md): the same name,
-        input, MON / M / S, volume and pan controls writing to its songTrackParams, an FX button for
-        its chain, a record-arm dot while it is the selected track, and a menu with Rename / Delete. */
+        input, MON / S / M, volume and pan controls writing to its songTrackParams, an independent
+        record-arm button, and a menu with Rename / Delete. */
     TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool songTrack = false);
     ~TrackHeader() override;
 
@@ -48,7 +47,11 @@ public:
     std::function<void (const juce::String&)> onRename;   // the name was edited (the model owns the name)
     std::function<void()> onSelect;                        // a click on the header
     std::function<void()> onDelete;                        // "Delete track"
-    std::function<bool()> isSelected;                      // the selected track (record target)
+    std::function<bool()> isSelected;
+    std::function<bool()> isArmed;
+    std::function<void()> onToggleArm;
+    std::function<juce::String()> songInstrumentName;   // empty for an audio input
+    std::function<void (int)> onSongInstrument;         // built-in preset, or kNoInstrument for audio
     /** Start editing the name (the lane menu's Rename). */
     void beginRename();
 
@@ -57,14 +60,15 @@ public:
 
 private:
     static constexpr int kInputBase = 1000, kOutputBase = 1500, kChangeBase = 2000, kAddBase = 3000;
-    /** The input selector's last item: this track plays the last instrument chosen instead
-        (in place, no new track). Above every input channel id. */
-    static constexpr int kInstrumentInputId = 400;
-    /** The track menu's "Make this an instrument track (<last>)": the same, in place. */
+    /** Reuse the most recent built-in instrument on this track. */
     static constexpr int kMakeInstrumentItem = 10;
     static juce::String lastPresetName();
+    void selectTrack();
     void showTrackMenu (juce::Component* target);
     void trackMenuChosen (int result, int lastPreset);
+    juce::PopupMenu sourceMenu();
+    juce::String instrumentName() const;
+    bool sourceLocked() const;
     void chooseInstrument (int preset);
     void showInstrumentPanel();
     void rebuildInputCombo();
@@ -83,15 +87,24 @@ private:
     juce::BigInteger activeInputChannels;
     std::array<juce::String, kMixerBusCount> busNames;
 
-    juce::Label name, fxSummary;
-    // the input and output choices (not on screen: the menu lists their items)
+    juce::Label name;
+    // The channel lists supply menu items, including unavailable interface channels.
     juce::ComboBox input, output;
+    MenuButton source { "Input", MenuButton::Glyph::Chevron };
+    // Show the destination of the one-click switch, beside the current source.
+    struct SourceSwitch final : juce::TextButton
+    {
+        void setDestination (bool audio, const juce::String& trackName);
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+
+    private:
+        bool toAudio = false;
+    };
+    SourceSwitch convert;
+    juce::TextButton arm { "R" };
     juce::TextButton monitor { "MON" }, mute { "M" }, solo { "S" }, fxButton { "FX" };
     MenuButton more;
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
-    juce::String summaryText;
-    bool compact = false;
-    void updateNameTooltip();
 };
 } // namespace lm

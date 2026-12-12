@@ -3,6 +3,7 @@
 #include "LoopMindLookAndFeel.h"
 #include "PerformanceLabels.h"
 #include "../model/SongModel.h"
+#include <bit>
 
 namespace lm
 {
@@ -24,6 +25,16 @@ juce::Rectangle<int> verticalBand (juce::Rectangle<int> bounds, float start, flo
     const auto top = juce::roundToInt ((float) bounds.getHeight() * start);
     const auto bottom = juce::roundToInt ((float) bounds.getHeight() * end);
     return bounds.withY (bounds.getY() + top).withHeight (bottom - top);
+}
+
+// The board can be much taller than it is wide. Keep actions and mode names
+// legible in the width left by the key caps, even at the minimum window size.
+juce::Font fitBoardLabel (juce::Font font, const juce::String& text, int width)
+{
+    const auto natural = juce::GlyphArrangement::getStringWidth (font, text);
+    if (natural > 0.0f && natural > (float) width)
+        font.setHeight (juce::jmax (Type::caption, font.getHeight() * (float) width / natural));
+    return font;
 }
 
 juce::Colour stateColour (ClipState state)
@@ -240,7 +251,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
                 text.active = true;
                 break;
             }
-            case Continuous::SelectedTrackVolume: text.meaning = engine.appMode() == AppMode::Song ? "Song track volume" : "Loop volume"; break;
+            case Continuous::SelectedTrackVolume: text.meaning = engine.appMode() == AppMode::Song ? "Track volume" : "Loop volume"; break;
             case Continuous::FxExpression:
                 text.meaning = engine.fbv().toeActive (BoardMode::Pedalboard) ? "Volume" : "Wah"; break;
             case Continuous::Expression:
@@ -258,7 +269,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
         {
             // Song mode: A-D are the SONG tracks of the page: press punches in / out
             const auto count = engine.getNumSongTracks();
-            text.detail = controller != nullptr ? SongNames::songTrack (controller->projectInfo(), track) : "Song " + juce::String (track + 1);
+            text.detail = controller != nullptr ? SongNames::songTrack (controller->projectInfo(), track) : "Track " + juce::String (track + 1);
             text.active = track == engine.selectedSongTrack();
             if (track >= count)
             {
@@ -267,9 +278,16 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
                 text.hold = {};
                 return text;
             }
-            const auto rec = engine.songRecordStatus();
-            const bool recording = (rec.active || rec.requested) && rec.songTrack == track;
-            text.meaning = recording ? "RECORDING" + dot + "press to PUNCH OUT" : "press to PUNCH IN";
+            const auto rec = engine.songRecordStatus (track);
+            const bool recording = rec.active || rec.requested;
+            const auto all = engine.songRecordStatus();
+            const auto arms = engine.songArmMask();
+            const bool armed = (arms & songTrackBit (track)) != 0;
+            text.active = text.active || armed;
+            text.meaning = recording ? "REC" + dot + "Stop"
+                         : all.active || all.requested ? juce::String ("Stop take")
+                         : armed && std::popcount (arms) > 1 ? "Record " + juce::String (std::popcount (arms)) + " tracks"
+                         : juce::String ("Record track");
             text.colour = recording ? Palette::recording : engine.songTrackParams (track).mute.load() ? Palette::muted : Palette::stopped;
             return text;
         }
@@ -417,7 +435,7 @@ juce::String switchModeText (const Engine& engine)
     const auto& ts = engine.transport();
     const auto switches = engine.boardSwitches();
     const auto page = Engine::switchPage (switches, engine.boardTracks(), ts.numScenes.load());
-    return juce::String::fromUTF8 ("A–" "D: ") + (switches.scenes ? "SCENES " : engine.appMode() == AppMode::Song ? "SONG TRACKS " : "TRACKS ") + pageRange (page);
+    return juce::String::fromUTF8 ("A–" "D: ") + (switches.scenes ? "SCENES " : engine.appMode() == AppMode::Song ? "MULTITRACK " : "TRACKS ") + pageRange (page);
 }
 
 juce::String boardModeText (const Engine& engine)
@@ -433,7 +451,17 @@ juce::String liveHeadline (const Engine& engine, const BoardController& controll
 {
     const auto live = controller.liveTrack();
     if (engine.appMode() == AppMode::Song)
-        return "SONG: " + SongNames::songTrack (controller.projectInfo(), engine.selectedSongTrack()) + dot + "records here";
+    {
+        const auto targets = engine.songPerformanceMask();
+        const auto count = std::popcount (targets);
+        const auto recording = engine.songRecordStatus().requested;
+        if (count > 1)
+            return "MULTITRACK" + dot + juce::String (count) + (recording ? " tracks recording" : " tracks armed");
+        if (count == 0 || engine.getNumSongTracks() == 0)
+            return "MULTITRACK" + dot + "New track";
+        const auto name = SongNames::songTrack (controller.projectInfo(), std::countr_zero (targets));
+        return "MULTITRACK" + dot + name + (recording ? dot + "REC" : engine.songArmMask() != 0 ? dot + "Armed" : juce::String());
+    }
     return "LIVE: " + controller.trackLabel (live) + dot + controller.soundName (live, controller.liveScene());
 }
 
@@ -521,14 +549,17 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
     {
         const auto area = display.reduced (6, 4);
         g.setColour (modeColour);
-        g.setFont (uiFont (juce::jlimit (Type::caption, editing ? 26.0f : 46.0f, (float) area.getHeight() * 0.36f), true));
-        drawFitted (g, boardModeName (boardMode), verticalBand (area, 0.02f, 0.62f), juce::Justification::centred, 1);
+        const auto name = boardModeName (boardMode);
+        const auto font = uiFont (juce::jlimit (Type::caption, editing ? 26.0f : 46.0f, (float) area.getHeight() * 0.36f), true);
+        g.setFont (fitBoardLabel (font, name, area.getWidth()));
+        drawFitted (g, name, verticalBand (area, 0.02f, 0.62f), juce::Justification::centred, 1);
         g.setColour (Palette::textDim);
-        g.setFont (uiFont (juce::jlimit (Type::caption, 22.0f, (float) area.getHeight() * 0.2f)));
+        const auto infoFont = uiFont (juce::jlimit (Type::caption, 22.0f, (float) area.getHeight() * 0.2f));
         juce::String second ("built-in board profile");
         if (controller != nullptr && ! editing)
             second = boardMode == BoardMode::Loop ? switchModeText (engine)
                                                   : controller->soundName (controller->liveTrack(), controller->liveScene());
+        g.setFont (fitBoardLabel (infoFont, second, area.getWidth()));
         drawFitted (g, second, verticalBand (area, 0.62f, 1.0f), juce::Justification::centred, 1);
     }
 
@@ -594,7 +625,8 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         const bool hasFooter = text.hold.isNotEmpty() || info.continuous;
         const bool isTrack = slot >= BoardSlot::A && slot <= BoardSlot::D;
         g.setColour (isTrack ? Palette::track ((int) slot - (int) BoardSlot::A) : Palette::textQuiet);
-        g.setFont (uiFont (juce::jlimit (Type::caption, 34.0f, h * (compact ? 0.21f : 0.16f)), true));
+        const auto titleFont = uiFont (juce::jlimit (Type::caption, 34.0f, h * (compact ? 0.21f : 0.16f)), true);
+        g.setFont (isTrack ? titleFont : fitBoardLabel (titleFont, switchTitle, bounds.getWidth() - capReserve));
         auto titleBand = verticalBand (bounds, 0.0f, hasFooter ? 0.24f : 0.28f);
         // centred between the key cap's width on each side when the title fits there, else clear of the cap only
         titleBand = juce::GlyphArrangement::getStringWidth (g.getCurrentFont(), switchTitle) <= (float) (titleBand.getWidth() - 2 * capReserve)
@@ -602,7 +634,10 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         drawFitted (g, switchTitle, titleBand, juce::Justification::centred, 1);
 
         g.setColour (text.colour);
-        g.setFont (uiFont (juce::jlimit (Type::body, 52.0f, h * (compact ? 0.36f : 0.24f)), true));
+        const auto actionFont = uiFont (juce::jlimit (Type::body, 52.0f, h * (compact ? 0.36f : 0.24f)), true);
+        // The mode switch has an arrow followed by one long, unbreakable name.
+        g.setFont (text.meaning.startsWith (juce::String::fromUTF8 ("\xe2\x86\x92 ")) && ! showPedal
+                       ? fitBoardLabel (actionFont, text.meaning, bounds.getWidth()) : actionFont);
         drawFitted (g, text.meaning, verticalBand (bounds, hasFooter ? 0.24f : 0.28f, hasFooter ? 0.80f : 1.0f), juce::Justification::centred, 2);
 
         if (! hasFooter)

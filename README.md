@@ -71,7 +71,8 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | PedalboardPresets | Pedalboard plugin: a preset saved by the app's code loads in the plugin and exports back as identical JSON (fx, board, name); plugin state text round trip, the app reads it as a preset; export lists in the app's folder; a reordered chain, the app's FBV mapping and user plugins survive; garbage is refused |
 | PedalboardLive | Pedalboard plugin: the first instance is live and a new one is not; Live button moves it and the direct port answers only the live one; host MIDI at a non-live instance plays it and makes it live (a note does not); closing the live one hands live to the most recent; every instance keeps its own sound |
 | PedalboardRealtime | Pedalboard plugin: processing with host MIDI, switches, pedal moves and commands, and a chain swapped in while playing, allocate nothing; the pedal moves the volume, the latched wah and the GAIN target |
-| PedalboardLayout | the Pedalboard view's layout at four pane sizes: thirteen equal tiles inside the pane, apart from each other, the display, the pedal and the bottom strip; the strip is always reserved (at least 60 px) whatever the mode or the rack holds, so the tiles are the same in LOOPER and PEDALBOARD |
+| PedalboardLayout | checks all thirteen switches, display, pedal and rack fit the full pane and the compact Studio pane without overlap |
+| SongTracks / SongTrackModel | simultaneous recording on separate inputs, aligned takes, arm state through track changes, instrument switching, grouped Undo and single-track pedal holds |
 | NoAllocationInCallback | guard self-check + 600-step randomised session |
 | Metronome | sample-accurate beat patterns and subdivisions, sparse multi-output routing, level smoothing, count-in |
 | MixerRouting | input trim, hardware and nested bus routing, sends, output faders, metering, Stream out (copy level, mute, same-pair off, click only when included) and no callback allocations |
@@ -90,7 +91,7 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | Whammy | +1 oct on a 220 Hz sine lands within 10 cents of 440 Hz; −1 oct and +5th on their intervals; heel down is the dry input, sample for sample |
 | BoardBanks | the internal FX banks (reached through user mappings) wrap over banks 1–4, and saved user presets add banks 5+; an effects switch flips its chain slot in place (same chain object); Drive 2 alone; the tap-delay action sets only the delay time; Whammy takes the pedal while on; the wah latch |
 | MonitorLevels | a monitored keys track at defaults is about as loud as the monitored guitar, the track fader scales it (also above 0 dB), the guitar's live input does not follow the fader |
-| MonitorRule | one monitoring track per input on every route (MON button, board and keyboard mappings, auto-monitor on select, input menus, SONG tracks, project load); instruments keep monitoring beside the guitar |
+| MonitorRule | one monitoring track per input on every route (MON button, board and keyboard mappings, auto-monitor on select, input menus, timeline tracks, project load); instruments keep monitoring beside the guitar |
 | MergeScene | merge a scene to one loop: sums with level / pan / mute, the length rules, others cleared, duplicate leaves the original, replay effects not applied twice |
 | MasterVolume | master level round trip (engine, transport OUT, mixer Master, fader 9, project file, up to +12 dB) |
 | SceneLoops | each scene's first loop sets its own length and BPM; the click follows the active scene; launching a scene waits for the playing scene's boundary; scene loops save, and older projects take each scene's shortest clip |
@@ -149,7 +150,7 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
    through the selected track's live effects. A track moved to an input nobody monitors
    starts monitoring it. A project saved with several monitoring tracks on one input opens
    with one kept: the first (the selected track is the first on load). The same rule applies
-   to the SONG tracks' MON switches. The IN slider and the keyboard's IN knob set how loud
+   to MON switches in Multitrack. The IN slider and the keyboard's IN knob set how loud
    the monitored input is; they are not a track's MON.
    A monitored **instrument** follows its track's fader and pan (up to +12 dB): the guitar
    keeps the IN slider as its level. Each built-in instrument carries a level trim so that
@@ -171,6 +172,37 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
 The low-latency profile tries a 16-frame buffer when the driver offers it, with
 32 and 64 as fallbacks. A session with recorded clips keeps its sample rate. Raise
 the buffer if live monitoring crackles.
+
+### Layouts and panes
+
+Choose a layout from the **Layout** dropdown below the transport. The first launch
+opens **Arrange**. LoopMind remembers the layout, including the active Focus view.
+
+| Layout | What stays visible | When to use it |
+|---|---|---|
+| **Perform** | Full-width Loops with the board strip when enabled | Record and launch loops from the floor |
+| **Arrange** | Loops on the left, Multitrack on the right | Drag a loop or scene onto the timeline |
+| **Studio** | Loops on the left, Pedalboard above Keys on the right | Switch effects and sounds while watching the grid |
+| **Focus** | One view fills the workspace under the transport | Work on a single view and switch directly to another |
+
+In **Arrange**, select a track in Multitrack and a recorded loop, then click **Add to Multitrack**
+to copy the loop to that track at the playhead, using the current **Snap** setting.
+Select one item on the timeline and click **Edit clip**, or double-click it, to open
+the clip editor.
+
+In **Focus**, pick **Loops** (the grid), **Multitrack** (the timeline), **Pedalboard**, **Keys**
+or **Clip editor**. You can switch to any of them, even if it was closed. The board
+strip and dividers stay hidden until you choose **Restore layout** or another layout.
+**Restore layout** brings back your previous panes, divider positions and board strip.
+The **Focus** button above a split pane takes you straight to that view.
+
+In the other layouts, **Panes** turns individual views on and off. At least one stays
+open. Drag a divider to resize the panes. Arrange and Studio remember their splits
+separately. **Reset split** restores the current layout's defaults. Use the menu at
+the right end of the row or **F5** to arrange panes in columns, side by side or stacked.
+
+Changing layout keeps the current transport target and footswitch assignments.
+If the target is hidden, **Show Multitrack** or **Show Loops** brings it back.
 
 ### Using the board (FBV Shortboard MkII)
 
@@ -194,27 +226,17 @@ built in (`src/midi/FbvLoopMindProfile.h`):
 | REVERB | 27 | | PEDAL in VOL mode | 35 |
 | | | | PEDAL 2 (ext. expression jack) | 36 |
 
-When LoopMind opens, track 1 is the **live** track (the one whose sound you hear and
-record through) with the factory **Clean** sound, input monitoring on. The strip at
-the bottom of the window shows every switch with what it does right now
-("A · Track 1 / press to RECORD", "STOMP / Clean ✓") under **LIVE: Track 1 · Clean**.
+A new project starts with Loops track 1 live, the factory **Clean** sound and
+input monitoring on. The board strip shows each switch's current action.
+Under **LoopMind ▸ Board**, set **Footer board** to **Auto**, **Always show it**
+or **Hidden**. Auto hides the strip in Arrange, whenever Pedalboard is visible,
+or when Loops and Multitrack share the screen with another pane. Press **B** for
+the full board at any time.
 
-**Two board modes: LOOPER and PEDALBOARD.** Tap **FUNCTION 2** (or press **Tab**, or click
-the mode badge in the footer strip) to switch between them. LOOPER is for building loops
-and PEDALBOARD is for playing over them. The mode is kept across restarts, and a coloured
-bar under the matching view toggle in the top bar shows it.
-
-**Views: Looper, Keys and Pedalboard, side by side.** The **LOOPER | KEYS | PEDALBOARD**
-toggles at the right of the top bar (or **F6 / F8 / F7**; **F10** shows the Song and **F11** the Edit view) show or hide each view. Any
-combination works: drag the dividers between them to resize (double-click centres one).
-The default arrangement puts the Looper on the left with Pedalboard over Keys on the right;
-**Layout** (or **F5**) switches to all side by side, for a wide screen, or all stacked, for a
-narrow one, or picks one view at full size. One view always stays up. The views are
-independent of the board mode: what the footswitches do follows the mode even when its view
-is hidden. If exactly one of Looper / Pedalboard is up, it follows the mode as before (Tab
-swaps it); with both up, Tab only switches the board. A view given less than its usable size
-scrolls. The visible views, the arrangement and the divider positions are kept across
-restarts.
+The button marked **FBV Looper** or **FBV Pedals** shows the current board mode.
+Click it, tap **FUNCTION 2**, press **Tab** or click the footer's mode badge to switch.
+LOOPER is for building loops and PEDALBOARD is for playing over them. All four
+named layouts stay in place when you switch. LoopMind remembers the board mode.
 
 **The five-step workflow (LOOPER)**
 
@@ -383,8 +405,8 @@ works as before (a muted track stays silent when soloed). **Settings → Mute/un
 Instant (default), Next beat or Next bar, quantises the change to the grid; a second press
 before it lands calls it off. Overdub stays on the clip's right-click menu (**Overdub
 (record another layer)...**), and the press mode switches between MUTE and OVERDUB with
-**hold BANK ▼** in LOOPER or the **Press: MUTE | OVERDUB** switch above the board strip; the
-strip's headline shows it (LOOPER · A–D: TRACKS 1–4 · MUTE) and it is kept across restarts.
+**hold BANK ▼** in LOOPER or **LoopMind ▸ Board**. The strip's headline shows the
+current press mode and LoopMind remembers it across restarts.
 Holding A still undoes: the mute its press made is taken back first.
 
 If the board sends messages LoopMind does not know (for example Line 6's
@@ -441,22 +463,57 @@ track: pressing a track switch moves the pedal to that track.
   later takes are phase-locked whole loops (see [Loop lengths](#loop-lengths-per-scene)).
   Tempo mode records whole bars at the set tempo.
 
-### Song view: SONG tracks, recording, stems and dropping songs
+### Multitrack recording, stems and audio imports
 
-The **Song** view has its own tracks, separate from the LOOPER tracks: up to 16, each with a name (double-click to rename), colour, input, **MON**, **M**, **S**, volume, pan, an **FX** button (that track's own 16-slot effects chain in the mixer's rack editor, every slot off to start) and, on the selected track, a red record dot. Click a header to select the track; **+ Track** at the end of the lanes adds one, and right-click a lane for **Rename track** and **Delete track** (its items go with it, in one undo step). Nothing is shared with the LOOPER tracks' effects.
+**Multitrack** has up to 16 tracks, separate from Loops. Click a track header to select
+it, double-click its name to rename it, or use **+ Track** below the lanes. Right-click
+a header to delete a track and its items together. Each track has its own input, level,
+pan, mute, solo and **FX** chain. The **Mixer** shows the timeline tracks when Multitrack is active.
 
-**Loop or Song mode** decides what Play, Record, the space bar and the board's A-D act on. The mode follows where you work: click anywhere in the Looper and it is Loop mode, click anywhere in the Song and it is Song mode. Dragging a loop, scene or scene stack from the Looper onto the Song, dropping audio files on the Song, or selecting a SONG track (or pressing its record dot) switch to Song mode too. **F12** switches by hand (the mode is remembered between runs; choosing SONG in the view tabs only shows the view, F12 also shows it if it was hidden). The mode never changes while something records: with a loop recording or armed, or a song take running or requested, a click in the other pane leaves the mode alone. The **Record** button says which mode is on (*Record Loop* / *Record Song*), and when the Looper and the Song are both on screen the active one has a coloured edge (green for Loop, red for Song).
+**LOOPS TARGET** or **MULTITRACK TARGET** tells you what Play and Record control. Click in
+Loops or Multitrack to switch, or press **F12** to switch and reveal the other pane.
+When both panes are visible, a green edge marks Loops and a red edge marks Multitrack. Dropping a loop or
+file onto the timeline also targets Multitrack. While a loop is armed or recording, or a Multitrack
+take is starting or running, clicking in the other pane leaves the target alone.
 
-The Song view's header holds only Snap (Bar / Beat / Off), **Stop at end** and zoom. Play, the position and the tempo are the top bar's, in both modes: in Song mode its counter shows the song position, and **Home** goes back to the start of the song.
+#### Record several tracks together
 
-- **Loop mode**: everything as before.
-- **Song mode**: Play, Stop and space (or P) run the song. **Record** (the button, which reads *Record Song* / *Stop Recording*, and the **R** key) punches in on the selected SONG track at the playhead (the song starts if stopped) and punches out on the next press. The take is recorded dry through the track's input and lands as an item at the punch-in point, one undo step; while it runs the Song view draws it growing in red. **Loops that play in the LOOPER during the take are captured too**: each scene gets its own SONG track (named after the scene) holding a stack of that scene's loops, written at the sample each loop started and ended, with the loop's own volume, pan and mute; the same undo removes the audio and every stack. Pressing Esc stops the song. The Free / Tempo readouts, count-in and Mute Loop are hidden. The live input is heard through the selected SONG track's chain (its MON switch), and the volume pedal and tuner follow that track's input.
-- **FBV in SONG mode** (LOOPER board mode, TRACKS): A-D are SONG tracks 1-4 of the page (BANK pages by four). Press = select that track and punch in, press again = punch out, hold = undo that track's last take. An empty D adds a track and records on it. PEDALBOARD mode is unchanged.
-- **Mixer** in SONG mode shows the SONG track strips (name, input, volume, pan, mute, solo, meters, output / send, FX) instead of the LOOPER strips; buses and outputs are as before.
+1. When Multitrack is empty, click **R** to create and arm your first track. Use **+ Track** to add more.
+   Choose a source in each track header. For a guitar and keyboard duet, pick your
+   guitar input on one track and a built-in piano on another.
+2. Click **R** to arm or disarm individual tracks. Selection can move independently. With no tracks
+   armed, **Record Multitrack** uses the selected track, creating the first track if necessary.
+3. Position the playhead on the ruler. Click **Record 2 tracks** for the duet, or press
+   **R** on the keyboard. The song starts if stopped. Each recording lane shows **REC**
+   and a growing red waveform.
+4. Click **Stop Recording** or press **R** again. The separate takes start and end
+   together. In Multitrack mode, **Undo** removes the entire pass.
 
-A loop, scene or scene stack you drag in from the LOOPER arrives **printed** through its LOOPER track's replay effects at its loop level, so it sounds as it did there; the SONG track's own chain then applies on top. If the LOOPER track has plug-in inserts those loops come in dry, with a message.
+**MON** lets you hear the selected and armed tracks through their own effects.
+In Multitrack, only one track monitors each input, including either side of a stereo pair.
+The input trim is recorded, and the track effects apply on playback. Record arms
+stay set between takes and clear when you open or start a project. Stop recording
+before changing the armed tracks or their sources.
 
-Drop audio files (wav, aif, aiff, flac, ogg, mp3, m4a; up to 20 minutes each) on the **Song** view to bring in a whole song: each file becomes an item named after it, at the lane and bar line you drop on, one after another. Right-click an item and choose **Split stems** to separate it into Drums, Bass, Vocals and Other. The first time, LoopMind asks to download the 84 MB Demucs model once; after that it runs on your computer, in about real time (a progress panel with Cancel sits at the top right). The four stems appear as four lanes in a stack under the source, which is muted, not deleted, and add back up to the source exactly. Undo removes the split. Stem splitting is built on macOS (CMake option `LOOPMIND_STEMS`).
+**Playing loops are captured too.** Each scene gets a timeline track holding a stack of
+the loops that played, with their original timing, volume, pan and mute. Undoing the
+pass also removes those stacks.
+
+In Multitrack mode, **Space** or **P** plays or stops the song. **Home** rewinds it.
+The Multitrack header has **Snap** (Bar, Beat or Off), **Stop at end** and zoom.
+
+**FBV A–D** in LOOPER board mode on the TRACKS page address four tracks in Multitrack at a time.
+Press an armed track to record the group, or an unarmed track to record just that track.
+The next empty switch adds a track and records on it. Press again to punch out.
+In a multitrack pass, holding a switch discards only its lane's take. After the pass,
+the hold still works while the recording is the latest edit. **BANK** moves by four.
+PEDALBOARD mode keeps its effect controls.
+
+#### Add loops and files to the timeline
+
+A loop, scene or scene stack you drag in from Loops arrives **printed** through its source track's replay effects at its loop level, so it sounds as it did there. The destination track's own chain then applies on top. If the source track has plug-in inserts those loops come in dry, with a message.
+
+Drop audio files (wav, aif, aiff, flac, ogg, mp3, m4a; up to 20 minutes each) on the **Multitrack** view to bring in a whole song: each file becomes an item named after it, at the lane and bar line you drop on, one after another. Right-click an item and choose **Split stems** to separate it into Drums, Bass, Vocals and Other. The first time, LoopMind asks to download the 84 MB Demucs model once; after that it runs on your computer, in about real time (a progress panel with Cancel sits at the top right). The four stems appear as four lanes in a stack under the source, which is muted, not deleted, and add back up to the source exactly. Undo removes the split. Stem splitting is built on macOS (CMake option `LOOPMIND_STEMS`).
 
 ### Mixer and effects
 
@@ -464,9 +521,14 @@ Open **Mixer** (X; X again closes it) to choose each track's input, trim, output
 
 **Stream out** (the last strip, or **Stream** in the mixer header) copies one output pair's mix to another pair for Zoom, Discord or a stream. It has its own level, mute and meter, and leaves out the click unless you tick **Include click**. With a Focusrite Scarlett, send it to the S/PDIF pair and, in Focusrite Control, route that playback to Loopback 1/2; the call app then records the Scarlett's Loopback inputs. Stream out saves with the project.
 
-**Top bar.** Three groups. Centre, on the bar's own middle: **Play**, **Record** (its label shows the mode, *Record Loop* or *Record Song*), the position counter, the tempo (type it or use + / -) and the meter. Left: the **LoopMind** menu, then **Free / Tempo** (and the count-in) in Loop mode, then **Start Click**, with the CPU and MIDI lines when there is room. Right: IN and OUT, then the view tabs. A narrow window moves the centre group off-centre, then hides IN and OUT, rather than let anything overlap.
+**Top bar.** The first row holds the LoopMind menu, click, transport, position,
+tempo, time signature, current target, board mode and levels. Loops mode also shows
+Free / Tempo and the count-in when applicable. CPU, MIDI and device details appear
+when space allows. The second row holds [layouts and panes](#layouts-and-panes).
 
-**Transport bar: IN and OUT.** **IN** (the live input's meter over its monitoring level) and **OUT** (the master level, 0 dB in the middle, up to +12 dB, double-click for 0 dB) sit at the right of the top bar, before the view tabs (a narrow window hides them). OUT is the same level as the mixer's **Master** strip and as fader 9 of an Oxygen keyboard: moving any of them moves the others, and it is saved with the project (older projects keep their level; they could not go above 0 dB).
+**IN** shows the selected track's input meter above the monitor level. **OUT** controls
+the same master level as the mixer's **Master** strip and fader 9 on an Oxygen keyboard.
+Double-click it for 0 dB, or raise it up to +12 dB. The project stores the master level.
 
 Click **FX** on a track to open its chain. **Live FX** in the mixer controls what you hear while playing. **Replay FX** on the track controls how its raw loops play. Each scene shares the track stack until you give that scene its own stack.
 
@@ -488,46 +550,57 @@ Overdub layers share their stack's playback level. Adding a playing track never 
 
 ### Instrument tracks and MIDI keyboards
 
-A track can play a built-in instrument from a USB MIDI keyboard instead of recording an audio
-input. The instrument is chosen like an effect: every track's effects in the **Mixer** start
-with an **Instrument** slot (None, the built-in sounds by category, your plugin instruments),
-with **On / Off**, ◀ / ▶ for the previous / next sound, the instrument's five knobs and
-**Edit** (a plugin's own editor; for a built-in sound its panel, with which keyboard plays
-it). Choosing a sound makes the track an instrument track; **None** returns it to the audio
-input it had, with the effects it had (its amp and cab), if it was switched this session.
-To start with an instrument, switch the track in place: its input selector ends with
-**Instrument (keys play this track)**, and right-clicking the track offers **Make this an
-instrument track** (the last sound chosen) or **Make this an instrument track with...**. The
-track is selected and its instrument panel opens; **Back to an audio input** undoes it.
-**Add a new instrument track** in the same menu adds another track instead. While the slot
-is in use the input selector shows **Instrument: <name>**. Instrument tracks record, overdub, loop and
-take effects like audio tracks (a new one starts with the track chain's EQ on and no amp or
-cab). Velocity, sustain pedal, pitch bend and mod wheel work. Click the track's
-**♪ ... ▸ sound** line for the instrument panel: preset, five knobs, and which keyboard plays
-it (**All keyboards** follows the selected instrument track; a named keyboard always plays
-this track). Projects from before the slot, which stored the instrument as the track's
-input, open with it in the slot.
+Every track in **Loops** and **Multitrack** has a source button showing its input or sound.
+Click it to choose a mono input, stereo pair or instrument. Click the **keyboard icon**
+beside it to switch to your last built-in instrument, or the **waveform icon** to
+return to your previous audio input. Your clips stay in place. Stop recording before
+switching sources.
 
-The quickest way is the **Keys** view: its instrument picker edits the keys' track (the
-selected track if it plays an instrument, else the track the keyboard plays): category tabs
-(**Pianos**, **Organs**, **Synths**, **Moog-style**, **Pads / Drums**, **Plugins**), one
-button per sound, **None**, ◀ / ▶, On / Off, the five knobs, and **New instrument track**
-(adds a track on the last sound chosen). To step sounds from the keyboard, click a button or
+**Multitrack** records a built-in instrument's stereo audio. The project remembers the
+sound and you can undo the switch between audio and instrument. In Multitrack mode,
+your keyboard plays the armed instruments together, or the selected instrument if
+no tracks are armed. During recording, it follows the tracks being recorded.
+The **Keys** pane shows the receiving tracks in Multitrack by number, name and sound.
+Change a Multitrack sound in the track header.
+
+**Loops** also supports plugin instruments. The **Instrument** slot in the Mixer
+has **On / Off**, previous and next sound, five knobs and **Edit**. For a built-in
+sound, Edit opens the instrument panel, where **All keyboards** follows the selected
+instrument track and a named keyboard always plays that track. For a plugin it opens
+the plugin editor. **None** restores the audio input and, if you switched this session,
+the track's earlier effects. Right-click a Loops header and choose **Add a new
+instrument track** to keep the current track as it is.
+
+When no Multitrack instrument receives the keyboard, **Keys** shows the Loops instrument
+picker. It edits the selected instrument track or the track the keyboard plays.
+It groups sounds under **Pianos**,
+**Organs**, **Synths**, **Moog-style**, **Pads / Drums** and **Plugins**.
+**New instrument track** (**+ Track** in the compact picker) adds a track with the
+last sound chosen. In a short Studio pane, use **Controls** for the keyboard diagram
+and **Tools** for pads and mapping.
+To step sounds from the keyboard, click a button or
 encoder in the Keys view and choose **Action > Next instrument preset** (or Previous); the
 same actions are in the MIDI learn panel for the FBV.
 
-Sounds (all synthesised, no samples): **Pianos & keys** Concert / Bright / Mellow Grand
-(modal piano with hammer, stretch tuning, sympathetic resonance, pedal), Tine EP, Suitcase EP,
-Reed EP, Jazz / Rock / Full Organ (drawbars, percussion, Leslie on the mod wheel).
-**Synths** Analog Pad, String Ensemble, Super Lead, Poly Lead, Sub Bass, Analog Bass,
-Pluck Keys, FM Bell. **Ladder synths** (a three-oscillator mono synth with a 4-pole ladder
-filter): Ladder Bass, Mono Lead '70s, Sync Scream Lead, Ladder Brass, Wobble Pad. **Pads**:
-Analog / Acoustic / Electro Kit, Pad Bass Notes, Pad Chord Stabs.
+**LoopMind includes 28 synthesised instrument sounds.** The Concert Grand responds to
+touch with a softer or brighter hammer strike. Its strings decay at different rates,
+and the sustain pedal lets other strings ring in sympathy. The built-in instruments
+have individual output trims and a stereo peak guard. The track fader sets the level
+in the mix.
 
-**Pads** of the keyboard play their own pads track (Keys view: **New pads track**), whatever
+- **Pianos & keys** includes Concert, Bright and Mellow Grand, Tine, Suitcase and Reed EP,
+  and Jazz, Rock and Full Organ. Use the mod wheel to change rotary speaker speed.
+- **Synths** includes Analog Pad, String Ensemble, Super Lead, Poly Lead, Sub Bass,
+  Analog Bass, Pluck Keys and FM Bell.
+- **Ladder synths** includes Ladder Bass, Mono Lead '70s, Sync Scream Lead, Ladder Brass
+  and Wobble Pad.
+- **Pads** includes Analog, Acoustic and Electro Kit, Pad Bass Notes, Pad Chord Stabs
+  and Drums + Heavy Bass.
+
+In Loops mode, the keyboard **pads** play their own pads track (Keys view: **New pads track**), whatever
 track the keys play; switch the pad sounds from the keyboard or the Keys view.
 
-**Keys** (the KEYS toggle, the footer button, or F8) shows the connected keyboard drawn as it looks, with what
+**Keys** (under Panes or F8) shows the connected keyboard drawn as it looks, with what
 every fader, knob, encoder, button and pad does and their live values. Click any control to
 assign it or **Learn** it. Layouts: **Oxygen 49** (MKV in Preset mode: faders 1-8 track
 volumes, fader 9 master, knobs 1-5 the instrument's knobs, fader buttons 1-8 record / play
@@ -572,7 +645,7 @@ on macOS (no VST2, no CLAP). It never downloads anything.
   chain. Each row has **On/Off**, **Edit** (the plugin's own window), **Remove**, its latency
   and its status. In the PEDALBOARD view a track's plugin insert can be put on any
   PEDALBOARD switch or LOOPER switch (Plugin 1–4).
-- **Instruments.** Plugin instruments appear after the built-in sounds in a track's
+- **Instruments.** Plugin instruments appear after the built-in sounds in a Loops track's
   Instrument slot (Mixer effects panel), the Keys picker's **Plugins** tab and the instrument
   panel (**Edit** / **Plugin editor** opens their window). They play from your
   keyboards exactly like the built-in instruments; the FBV never plays notes.
@@ -605,20 +678,21 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 
 | Key | Action |
 |---|---|
-| Space | rec / play / mute (or overdub, by press mode) on the selected slot |
+| Space | Cycle the selected loop in Loops mode, or play / stop in Multitrack mode |
+| R | In Multitrack mode, start or stop recording all armed tracks, or the selected track if none are armed |
 | 1–8 | rec / play / mute (or overdub) on track N (selected scene) |
-| S | stop selected track |
-| Esc | close the tuner or board if open. Otherwise stop all. |
-| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | undo / redo layer (the board undoes with FUNCTION 1 hold; redo is keyboard only) |
+| S | Stop the selected Loops track, or split at the playhead in the Multitrack pane |
+| Esc | Close the tuner or board if open. Otherwise stop the song in Multitrack mode or all loops in Loops mode |
+| Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / redo timeline edits when Multitrack is active or when Multitrack or Clip editor has focus, otherwise undo / redo a loop layer |
 | ↑ ↓ | previous / next track |
 | ← → | previous / next scene |
 | Enter | launch selected scene |
-| Home | Song mode: back to the start of the song |
-| Tab | switch the board mode LOOPER / PEDALBOARD (a single Looper / Pedalboard view follows) |
+| Home | Multitrack mode: back to the start of the song |
+| Tab | Switch the board between LOOPER and PEDALBOARD |
 | B | show / hide the FBV board |
-| F12 | switch Loop / Song mode by hand (Play, Record, space and the board's A-D act on the Looper or on the SONG tracks; clicking into a pane does the same) |
-| F6 / F8 / F7 / F10 / F11 | show / hide the Looper / Keys / Pedalboard / Song / Edit view (any combination) |
-| F5 | arrange the views: Looper | Song beside Pedalboard / Keys / Edit, all side by side, all stacked |
+| F12 | Switch the transport between Loops and Multitrack and reveal its target |
+| F6 / F7 / F8 / F10 / F11 | Toggle Loops / Pedalboard / Keys / Multitrack / Clip editor, or switch directly to that view in Focus |
+| F5 | Outside Focus, cycle the visible panes through columns, side by side and stacked |
 | C | start or mute the click |
 | T | tap tempo |
 | E | expression pedal target (volume / feedback) |

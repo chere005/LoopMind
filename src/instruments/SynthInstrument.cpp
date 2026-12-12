@@ -47,12 +47,12 @@ using R = Role;
 using W = Wave;
 constexpr SynthPatch kPatches[] {
     // 0 Analog Pad
-    { { { W::Saw, 0, 0, 1 }, { W::Saw, 0, 7, 0.6f }, { W::Off, 0, 0, 0 } }, 3, 14, false, 0, 0.02f,
-      1400, 0.2f, 1.2f, 0.5f, 1.0f, 0.4f,  0.9f, 1.5f, 0.85f, 1.6f,  1.2f, 2.0f, 0.6f, 1.5f,  false, 0,
+    { { { W::Saw, 0, 0, 1 }, { W::Saw, 0, 3, 0.42f }, { W::Sine, 0, 0, 0.24f } }, 3, 14, false, 0, 0.012f,
+      1350, 0.2f, 1.2f, 0.5f, 1.0f, 0.65f,  0.56f, 1.5f, 0.85f, 1.8f,  0.85f, 2.0f, 0.6f, 1.7f,  false, 0,
       0.25f, 0.35f, 0.25f, 0.8f,  0.5f, 2, 0, 0.45f, 3.0f, 0.9f, { R::Cutoff, R::Attack, R::Release, R::Motion, R::Space } },
     // 1 String Ensemble
-    { { { W::Saw, 0, 0, 1 }, { W::Saw, 12, 5, 0.35f }, { W::Off, 0, 0, 0 } }, 3, 10, false, 0, 0,
-      3500, 0.05f, 0.3f, 0.4f, 1.0f, 0.3f,  0.35f, 1.0f, 0.9f, 0.9f,  0.2f, 1.0f, 0.8f, 1.0f,  false, 0,
+    { { { W::Saw, 0, 0, 1 }, { W::Saw, 12, 5, 0.28f }, { W::Triangle, 0, -2, 0.22f } }, 3, 12, false, 0, 0,
+      3050, 0.08f, 0.55f, 0.4f, 1.0f, 0.6f,  0.23f, 1.0f, 0.9f, 1.15f,  0.16f, 1.0f, 0.75f, 1.2f,  false, 0,
       0.2f, 0.0f, 0.2f, 0.6f,  0.6f, 3, 5.5f, 0.4f, 2.5f, 0.9f, { R::Cutoff, R::Attack, R::Release, R::Ensemble, R::Space } },
     // 2 Super Lead
     { { { W::Saw, 0, 0, 1 }, { W::Square, -12, 0, 0.3f }, { W::Off, 0, 0, 0 } }, 7, 28, false, 0, 0,
@@ -63,19 +63,19 @@ constexpr SynthPatch kPatches[] {
       2600, 0.3f, 1.5f, 0.5f, 1.1f, 0.7f,  0.003f, 0.4f, 0.8f, 0.3f,  0.002f, 0.5f, 0.4f, 0.3f,  false, 0,
       5.0f, 0.0f, 0.35f, 0.6f,  0.2f, 1, 0, 0.2f, 1.8f, 0.85f, { R::Cutoff, R::Attack, R::Release, R::Detune, R::Space } },
     // 4 Sub Bass
-    { { { W::Sine, 0, 0, 1 }, { W::Triangle, 0, 0, 0.25f }, { W::Off, 0, 0, 0 } }, 1, 0, false, 0, 0,
+    { { { W::Sine, 0, 0, 1 }, { W::Triangle, 0, 0, 0.25f }, { W::Sine, 12, 0, 0.12f } }, 1, 0, false, 0, 0,
       900, 0.0f, 0.3f, 0.3f, 1.0f, 0.2f,  0.004f, 0.3f, 1.0f, 0.12f,  0.002f, 0.3f, 0.5f, 0.2f,  true, 0.03f,
-      5.0f, 0.0f, 0.15f, 0.3f,  0.0f, 1, 0, 0.0f, 1.2f, 1.1f, { R::Cutoff, R::Attack, R::Release, R::Drive, R::Space } },
+      5.0f, 0.0f, 0.15f, 0.3f,  0.0f, 1, 0, 0.12f, 0.8f, 1.1f, { R::Cutoff, R::Attack, R::Release, R::Drive, R::Space } },
     // 5 Analog Bass
     { { { W::Saw, 0, 0, 1 }, { W::Square, -12, 4, 0.6f }, { W::Off, 0, 0, 0 } }, 1, 0, false, 0, 0,
       260, 0.45f, 3.2f, 0.3f, 1.3f, 0.8f,  0.002f, 0.5f, 0.8f, 0.1f,  0.001f, 0.25f, 0.1f, 0.15f,  true, 0.02f,
-      5.0f, 0.0f, 0.15f, 0.8f,  0.0f, 1, 0, 0.0f, 1.2f, 1.0f, { R::Cutoff, R::Attack, R::Release, R::Resonance, R::Space } },
+      5.0f, 0.0f, 0.15f, 0.8f,  0.0f, 1, 0, 0.15f, 0.95f, 1.0f, { R::Cutoff, R::Attack, R::Release, R::Resonance, R::Space } },
     // 6 Pluck Keys
     { { { W::Saw, 0, 0, 1 }, { W::Square, 12, 6, 0.3f }, { W::Off, 0, 0, 0 } }, 2, 8, false, 0, 0,
-      450, 0.25f, 4.2f, 0.5f, 1.0f, 1.0f,  0.002f, 1.2f, 0.0f, 0.4f,  0.001f, 0.35f, 0.0f, 0.3f,  false, 0,
+      530, 0.21f, 3.8f, 0.55f, 1.0f, 1.6f,  0.003f, 1.45f, 0.0f, 0.48f,  0.002f, 0.48f, 0.0f, 0.36f,  false, 0,
       5.0f, 0.0f, 0.25f, 0.6f,  0.3f, 1, 0, 0.35f, 2.0f, 0.95f, { R::Cutoff, R::Attack, R::Release, R::Decay, R::Space } },
     // 7 Ladder Bass: three oscillators, fat and round
-    { { { W::Saw, 0, 0, 1 }, { W::Saw, 0, 6, 0.9f }, { W::Square, -12, -3, 0.7f } }, 1, 0, false, 0, 0,
+    { { { W::Saw, 0, 0, 1 }, { W::Saw, 0, 4, 0.66f }, { W::Square, -12, -3, 0.74f } }, 1, 0, false, 0, 0,
       220, 0.32f, 3.5f, 0.3f, 1.5f, 0.6f,  0.002f, 0.4f, 0.85f, 0.08f,  0.001f, 0.35f, 0.2f, 0.12f,  true, 0.05f,
       5.0f, 0.0f, 0.3f, 1.0f,  0.0f, 1, 0, 0.0f, 1.2f, 0.9f, { R::Cutoff, R::Resonance, R::EnvAmount, R::Glide, R::Drive } },
     // 8 Mono Lead '70s
@@ -87,8 +87,8 @@ constexpr SynthPatch kPatches[] {
       1600, 0.64f, 2.0f, 0.6f, 2.5f, 0.6f,  0.004f, 0.6f, 0.9f, 0.25f,  0.004f, 0.8f, 0.4f, 0.3f,  true, 0.1f,
       5.5f, 0.0f, 0.4f, 1.0f,  0.1f, 1, 0, 0.22f, 2.0f, 0.75f, { R::Cutoff, R::Resonance, R::EnvAmount, R::Glide, R::Drive } },
     // 10 Brass Poly
-    { { { W::Saw, 0, 0, 1 }, { W::Saw, 0, 8, 0.9f }, { W::Square, -12, 0, 0.3f } }, 1, 0, false, 0, 0,
-      500, 0.18f, 3.0f, 0.5f, 1.2f, 0.8f,  0.04f, 0.6f, 0.85f, 0.25f,  0.06f, 0.5f, 0.45f, 0.3f,  false, 0,
+    { { { W::Saw, 0, 0, 1 }, { W::Saw, 0, 7, 0.72f }, { W::Square, -12, 0, 0.32f } }, 1, 0, false, 0, 0,
+      500, 0.18f, 3.0f, 0.5f, 1.2f, 1.15f,  0.025f, 0.6f, 0.85f, 0.32f,  0.055f, 0.55f, 0.45f, 0.36f,  false, 0,
       5.0f, 0.0f, 0.25f, 0.8f,  0.25f, 1, 0, 0.25f, 2.0f, 0.75f, { R::Cutoff, R::Resonance, R::EnvAmount, R::Glide, R::Drive } },
     // 11 Wobbly Pad: the LFO sweeps a resonant ladder
     { { { W::Saw, 0, 0, 1 }, { W::Triangle, 12, 0, 0.4f }, { W::Off, 0, 0, 0 } }, 3, 12, false, 0, 0.01f,
@@ -102,47 +102,81 @@ constexpr int kControlRate = 16;
 /** Per-block parameters after the macros. */
 struct Live
 {
-    float cutoff = 1000, resonance = 0, envOctaves = 0, drive = 1, unisonCents = 0, glide = 0, lfoOctaves = 0;
+    float cutoff = 1000, resonance = 0, envOctaves = 0, drive = 1, glide = 0, lfoOctaves = 0;
     float chorus = 0, reverb = 0;
+    float velocityK = 1.0f;
+    std::array<float, kMaxUnison> ratios {}, gainL {}, gainR {};
+    std::array<float, 2> oscRatios {};
     dsp::Adsr amp, filt;   // coefficient templates
+
+    void setStack (const SynthPatch& p, float cents) noexcept
+    {
+        // Keep the root in the middle, with detuned pairs at equal power on either side.
+        // A little of each partner remains in the other channel for mono compatibility.
+        const auto count = std::clamp (p.unison, 1, kMaxUnison);
+        const auto power = count > 1 ? 0.5f / (float) count : 1.0f;
+        for (int i = 0; i < count; ++i)
+        {
+            const auto pos = count > 1 ? 2.0f * (float) i / (float) (count - 1) - 1.0f : 0.0f;
+            const auto pan = 0.83f * pos;
+            const auto u = (size_t) i;
+            ratios[u] = std::exp2 (pos * cents / 2400.0f);
+            gainL[u] = p.osc[0].level * std::sqrt (power * (1.0f - pan));
+            gainR[u] = p.osc[0].level * std::sqrt (power * (1.0f + pan));
+        }
+        for (size_t i = 0; i < oscRatios.size(); ++i)
+            oscRatios[i] = std::exp2 ((p.osc[i + 1].semis + p.osc[i + 1].cents * 0.01f) / 12.0f);
+    }
 };
 
 struct SynthVoice : VoiceBase
 {
     float pitch = 60.0f, target = 60.0f, glideK = 1.0f;
-    float velocity = 1.0f;
+    float velocity = 1.0f, targetVelocity = 1.0f;
     std::array<float, kMaxUnison> phase {}, inc {};
-    std::array<float, 2> oscPhase {}, oscInc {};
+    std::array<float, 2> oscPhase {}, oscInc {}, oscGain {};
     float subPhase = 0, subInc = 0;
     dsp::Adsr amp, filt;
     dsp::Ladder ladderL, ladderR;
+    float filterG = 0.0f, filterStep = 0.0f;
     dsp::Noise noise;
     int controlCountdown = 0;
 
     float loudness() const noexcept { return amp.level; }
     void release() noexcept { amp.noteOff(); filt.noteOff(); }
 
-    void start (int noteNumber, float vel, float fromPitch, bool legato, const Live& live, double sr) noexcept
+    void start (int noteNumber, float vel, float fromPitch, bool keepPhase, const SynthPatch& p,
+                const Live& live, double sr) noexcept
     {
         target = (float) noteNumber;
         pitch = fromPitch;
-        velocity = vel;
+        targetVelocity = vel;
         copyEnvelopes (live);
-        if (! legato)
+        if (! keepPhase)
         {
+            velocity = vel;
             amp.level = 0.0f;
             filt.level = 0.0f;
             ladderL.reset();
             ladderR.reset();
+            filterG = 0.0f;
             noise.state = 0x1234567u + (uint32_t) noteNumber * 2654435761u;
-            // free-running unison phases (the supersaw shimmer), deterministic per note
-            for (size_t u = 0; u < phase.size(); ++u)
-                phase[u] = (float) ((noteNumber * 37 + (int) u * 113) % 97) / 97.0f;
-            oscPhase = { 0.0f, 0.0f };
+            // Disperse the attack without evenly spacing the phases, which cancels the
+            // fundamental in a supersaw. Bass notes start with reinforcing fundamentals.
+            phase = { 0.91f, 0.09f, 0.0f, 0.78f, 0.13f, 0.96f, 0.23f };
+            if (p.unison == 1) phase[0] = 0.0f;
+            for (size_t i = 0; i < oscPhase.size(); ++i)
+            {
+                const auto w = p.osc[i + 1].wave;
+                if (w == Wave::Triangle)
+                    oscPhase[i] = p.osc[0].wave == Wave::Sine ? 0.75f : 0.25f;
+                else
+                    oscPhase[i] = w == Wave::Square || w == Wave::Sine ? 0.5f : 0.0f;
+            }
             subPhase = 0.0f;
         }
-        amp.noteOn (legato);
-        filt.noteOn (legato);
+        amp.noteOn (keepPhase);
+        filt.noteOn (keepPhase);
         glideK = live.glide > 0.0f ? dsp::onePoleCoeff (live.glide / 3.0, sr / kControlRate) : 1.0f;
         controlCountdown = 0;
     }
@@ -161,13 +195,12 @@ struct SynthVoice : VoiceBase
     }
 
     void render (float* left, float* right, int n, const SynthPatch& p, const Live& live, float bend,
-                 float vibrato, float filterMod, double sr) noexcept
+                 float lfoPhase, float vibPhase, float modWheel, double sr) noexcept
     {
         const auto unison = std::clamp (p.unison, 1, kMaxUnison);
-        const auto unisonGain = 1.0f / std::sqrt ((float) unison);
         const bool stereo = unison > 1;
-        const auto nyquist = 0.45f;
-        const auto ampGain = 0.22f * p.level * (0.25f + 0.75f * velocity) / std::sqrt (live.drive);
+        constexpr float limit = 0.45f;
+        const auto ampGain = 0.22f * p.level / std::sqrt (live.drive);
 
         for (int i = 0; i < n; ++i)
         {
@@ -175,25 +208,33 @@ struct SynthVoice : VoiceBase
             {
                 controlCountdown = kControlRate;
                 pitch += (target - pitch) * glideK;
-                const auto basePitch = pitch + bend + vibrato;
-                const auto baseHz = dsp::midiToHz (basePitch);
+                // Sample the LFOs at the control tick, independent of the host's block size.
+                const auto time = (float) i / (float) sr;
+                const auto wheel = modWheel * dsp::sine01 (dsp::wrap01 (vibPhase + 5.5f * time));
+                const auto motion = dsp::sine01 (dsp::wrap01 (lfoPhase + p.lfoRate * time));
+                const auto filterMod = motion * live.lfoOctaves + wheel * p.wheelOctaves;
+                const auto basePitch = pitch + bend + wheel * p.wheelVibrato;
+                const auto baseInc = dsp::midiToHz (basePitch) / (float) sr;
                 for (int u = 0; u < unison; ++u)
+                    inc[(size_t) u] = std::min (limit, baseInc * live.ratios[(size_t) u]);
+                for (size_t o = 0; o < oscInc.size(); ++o)
                 {
-                    const auto spread = unison > 1 ? ((float) u / (float) (unison - 1) - 0.5f) * live.unisonCents : 0.0f;
-                    inc[(size_t) u] = std::min (nyquist, baseHz * std::exp2 (spread / 1200.0f) / (float) sr);
+                    // Fade out an upper oscillator before Nyquist instead of pinning an
+                    // unrelated pitch to the top of the band as the player bends up.
+                    const auto dt = baseInc * live.oscRatios[o];
+                    oscInc[o] = std::min (limit, dt);
+                    oscGain[o] = p.osc[o + 1].level * std::clamp ((limit - dt) * 10.0f, 0.0f, 1.0f);
                 }
-                for (int o = 0; o < 2; ++o)
-                {
-                    const auto& spec = p.osc[o + 1];
-                    oscInc[(size_t) o] = std::min (nyquist, baseHz * std::exp2 ((spec.semis + spec.cents * 0.01f) / 12.0f) / (float) sr);
-                }
-                subInc = baseHz * 0.5f / (float) sr;
+                subInc = std::min (limit, baseInc * 0.5f);
 
                 const auto octaves = live.envOctaves * filt.level + p.keyTrack * (basePitch - 60.0f) / 12.0f
                                      + p.velocityOctaves * (velocity - 0.7f) + filterMod;
                 const auto fc = std::clamp (live.cutoff * std::exp2 (octaves), 20.0f, (float) (sr * 0.42));
                 ladderL.set (fc, live.resonance, sr);
-                ladderR.G = ladderL.G; ladderR.inv1g = ladderL.inv1g; ladderR.k = ladderL.k; ladderR.comp = ladderL.comp;
+                if (filterG == 0.0f) filterG = ladderL.G;
+                filterStep = (ladderL.G - filterG) / (float) kControlRate;
+                ladderR.k = ladderL.k;
+                ladderR.comp = ladderL.comp;
             }
 
             // oscillator 1 (+ unison)
@@ -212,14 +253,9 @@ struct SynthVoice : VoiceBase
                     if (u == 0) { wrapped = true; wrapFraction = ph / dt; }
                 }
                 const auto v = wave (o1.wave, ph, dt);
-                if (! stereo) l += v;
-                else if ((u & 1) == 0) l += v;
-                else r += v;
-                if (stereo && u == 0) r += v * 0.5f, l -= v * 0.5f;   // the centre voice on both sides
+                l += v * live.gainL[(size_t) u];
+                r += v * live.gainR[(size_t) u];
             }
-            if (! stereo) r = l;
-            l *= unisonGain * o1.level;
-            r *= unisonGain * o1.level;
 
             // oscillators 2 and 3
             for (int o = 0; o < 2; ++o)
@@ -233,14 +269,14 @@ struct SynthVoice : VoiceBase
                 if (o == 0 && p.sync && wrapped)
                     ph = wrapFraction * dt;   // hard sync to oscillator 1
                 if (ph >= 1.0f) ph -= 1.0f;
-                const auto v = wave (spec.wave, ph, dt) * spec.level;
+                const auto v = wave (spec.wave, ph, dt) * oscGain[(size_t) o];
                 l += v;
                 r += v;
             }
             if (p.sub > 0.0f)
             {
                 subPhase = dsp::wrap01 (subPhase + subInc);
-                const auto v = (subPhase < 0.5f ? 1.0f : -1.0f) * p.sub;
+                const auto v = wave (Wave::Square, subPhase, subInc) * p.sub;
                 l += v; r += v;
             }
             if (p.noise > 0.0f)
@@ -249,9 +285,17 @@ struct SynthVoice : VoiceBase
                 l += v; r += v;
             }
 
+            // Ramp the ladder's pole between control ticks, especially on fast attacks.
+            filterG += filterStep;
+            ladderL.G = ladderR.G = filterG;
+            ladderL.inv1g = ladderR.inv1g = 1.0f - filterG;
             const auto yl = ladderL.process (l * live.drive * 0.5f);
             const auto yr = stereo ? ladderR.process (r * live.drive * 0.5f) : yl;
-            const auto a = amp.next() * ampGain * nextFade();
+            velocity += live.velocityK * (targetVelocity - velocity);
+            // A little more body under a medium touch, with the full attack
+            // and filter range still available at the top of the keyboard curve.
+            const auto touch = velocity + 0.86f * velocity * (1.0f - velocity) * (1.0f - velocity);
+            const auto a = amp.next() * ampGain * (0.22f + 0.78f * touch) * nextFade();
             filt.next();
             left[i] += yl * a;
             right[i] += yr * a;
@@ -272,7 +316,18 @@ struct SynthVoice : VoiceBase
                 v -= dsp::polyBlep (dsp::wrap01 (ph + 0.5f), dt);
                 return v * 0.8f;
             }
-            case Wave::Triangle: return 4.0f * std::abs (ph - 0.5f) - 1.0f;
+            case Wave::Triangle:
+            {
+                // Integrated polyBLEP at the two slope discontinuities.
+                const auto d = std::abs (ph - 0.5f);
+                auto corner = [dt] (float distance) noexcept
+                {
+                    if (distance >= dt) return 0.0f;
+                    const auto t = 1.0f - distance / dt;
+                    return (4.0f / 3.0f) * dt * t * t * t;
+                };
+                return 4.0f * d - 1.0f + corner (d) - corner (0.5f - d);
+            }
             case Wave::Sine:     return dsp::sine01 (ph);
             case Wave::Off:      break;
         }
@@ -309,6 +364,7 @@ public:
     {
         pool.killAll();
         held = 0;
+        lastPitch = -1.0f;
         chorus.reset();
         reverb.reset();
     }
@@ -321,29 +377,27 @@ protected:
         {
             removeHeld (note);
             if (held < (int) heldNotes.size())
-                heldNotes[(size_t) held++] = note;
+                heldNotes[(size_t) held++] = { note, velocity };
             auto* current = monoVoice();
             if (current != nullptr && current->keyDown)
             {
                 // legato: glide to the new note, no retrigger
                 current->target = (float) note;
+                current->targetVelocity = velocity;
                 current->note = note;
                 current->glideK = live.glide > 0.0f ? dsp::onePoleCoeff (live.glide / 3.0, sr / kControlRate) : 1.0f;
-                lastPitch = (float) note;
                 return;
             }
             auto& v = pool.voices[0];
-            const auto from = current != nullptr && v.active ? v.pitch : (live.glide > 0.0f && lastPitch >= 0 ? lastPitch : (float) note);
-            const bool keepPhase = v.active && ! v.dying;
+            // Detached notes attack at their own pitch, even during a release tail.
             v.resetBase (note, ++monoAge);
-            v.start (note, velocity, from, keepPhase, live, sr);
-            lastPitch = (float) note;
+            v.start (note, velocity, (float) note, current != nullptr, patch, live, sr);
             return;
         }
 
         auto& v = pool.allocate (note);
         const auto from = live.glide > 0.0f && lastPitch >= 0 ? lastPitch : (float) note;
-        v.start (note, velocity, from, false, live, sr);
+        v.start (note, velocity, from, false, patch, live, sr);
         lastPitch = (float) note;
     }
 
@@ -362,9 +416,9 @@ protected:
         {
             // last-note priority: back to the newest key still held
             const auto previous = heldNotes[(size_t) (held - 1)];
-            v.target = (float) previous;
-            v.note = previous;
-            lastPitch = (float) previous;
+            v.target = (float) previous.note;
+            v.targetVelocity = previous.velocity;
+            v.note = previous.note;
             return;
         }
         pool.noteOff (note, sustainDown);
@@ -378,18 +432,14 @@ protected:
         std::fill (right, right + n, 0.0f);
         updateLive();
 
-        lfoPhase = dsp::wrap01 (lfoPhase + patch.lfoRate * (float) n / (float) sr);
-        vibPhase = dsp::wrap01 (vibPhase + 5.5f * (float) n / (float) sr);
-        const auto lfo = dsp::sine01 (lfoPhase);
-        const auto vibrato = modWheel * patch.wheelVibrato * dsp::sine01 (vibPhase);
-        const auto filterMod = lfo * live.lfoOctaves + modWheel * patch.wheelOctaves * dsp::sine01 (vibPhase);
-
         for (auto& v : pool.voices)
             if (v.active)
             {
                 v.copyEnvelopes (live);
-                v.render (left, right, n, patch, live, pitchBend, vibrato, filterMod, sr);
+                v.render (left, right, n, patch, live, pitchBend, lfoPhase, vibPhase, modWheel, sr);
             }
+        lfoPhase = dsp::wrap01 (lfoPhase + patch.lfoRate * (float) n / (float) sr);
+        vibPhase = dsp::wrap01 (vibPhase + 5.5f * (float) n / (float) sr);
 
         chorus.process (left, right, n, live.chorus);
         reverb.process (left, right, n, live.reverb);
@@ -406,7 +456,7 @@ private:
     {
         int w = 0;
         for (int i = 0; i < held; ++i)
-            if (heldNotes[(size_t) i] != note)
+            if (heldNotes[(size_t) i].note != note)
                 heldNotes[(size_t) w++] = heldNotes[(size_t) i];
         held = w;
     }
@@ -451,7 +501,8 @@ private:
         live.resonance = res;
         live.envOctaves = env;
         live.drive = std::max (0.2f, drive);
-        live.unisonCents = detune;
+        live.setStack (patch, detune);
+        live.velocityK = dsp::onePoleCoeff (0.004, sr);
         live.glide = glide;
         live.lfoOctaves = motion;
         live.chorus = std::clamp (patch.chorus * 2.0f * (patch.ensembleRate > 0 ? ensemble : space), 0.0f, 1.0f);
@@ -465,7 +516,8 @@ private:
     VoicePool<SynthVoice> pool;
     Live live;
     std::array<float, kInstrumentMacros> lastMacros {};
-    std::array<int, 16> heldNotes {};
+    struct HeldKey { int note; float velocity; };
+    std::array<HeldKey, 128> heldNotes {};
     int held = 0;
     uint32_t monoAge = 0;
     float lastPitch = -1.0f;

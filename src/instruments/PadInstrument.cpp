@@ -95,6 +95,7 @@ struct PadVoice : VoiceBase
     DrumSpec spec {};
     float level = 1.0f;
     float bodyPhase = 0, bodyHz = 0, pitchEnv = 1, pitchK = 0.99f, bodyEnv = 0, bodyK = 0.99f;
+    float shellPhase = 0, shellEnv = 0, shellK = 0, stickK = 0;
     float noiseEnv = 0, noiseK = 0.99f, metalEnv = 0, metalK = 0.99f, clickEnv = 0, metalHp = 0;
     std::array<float, 6> metalPhase {}, metalInc {};
     int burst = 0, burstCountdown = 0;
@@ -210,24 +211,34 @@ private:
         // Tune macro (the combined preset's "Drum tone"): +-6 semitones
         const auto pitch = std::exp2 (((combo ? macro (0) : macro (1)) - 0.5f) * 1.0f);
         const auto decay = std::exp2 (((combo ? macro (3) : macro (2)) - 0.5f) * 2.0f);   // Decay macro
-        v.level = (0.2f + 0.8f * vel * vel) * 0.55f;
+        // Balance the short hits against a longer kick. Let quiet strokes lose
+        // some wire and stick attack before the drum itself disappears.
+        constexpr float weight[kDrumSounds] { 1.0f, 1.38f, 1.20f, 1.12f, 1.16f, 1.0f, 1.1f, 0.9f, 1.0f, 1.0f };
+        const bool acoustic = bank.load (std::memory_order_relaxed) == (int) Bank::Acoustic;
+        const auto colour = std::exp2 (((combo ? 0.5f : macro (0)) - 0.5f) * 1.8f);
+        const auto edge = (0.42f + 0.7f * vel) * std::sqrt (colour);
+        v.level = (0.09f + 0.91f * vel) * (acoustic ? 0.63f : 0.57f) * weight[index];
         v.bodyPhase = 0.0f;
         v.bodyHz = s.endHz * pitch;
         v.pitchEnv = s.startHz > 0 ? (s.startHz / std::max (1.0f, s.endHz)) - 1.0f : 0.0f;
         v.pitchK = dsp::decayCoeff (std::max (0.005f, s.pitchDecay), sr);
         v.bodyEnv = s.bodyLevel;
         v.bodyK = dsp::decayCoeff (s.bodyDecay * decay, sr);
-        v.noiseEnv = s.noiseLevel;
+        v.shellPhase = 0.0f;
+        v.shellEnv = acoustic ? s.bodyLevel * 0.33f : 0.0f;
+        v.shellK = dsp::decayCoeff (0.52f * s.bodyDecay * decay, sr);
+        v.noiseEnv = s.noiseLevel * edge;
         v.noiseK = dsp::decayCoeff (std::max (0.005f, s.noiseDecay * decay), sr);
         v.metalEnv = s.metalLevel;
         v.metalK = dsp::decayCoeff (std::max (0.005f, s.metalDecay * decay), sr);
-        v.clickEnv = s.click;
+        v.clickEnv = s.click * edge;
+        v.stickK = dsp::decayCoeff (acoustic ? 0.0024 : 0.0011, sr);
         v.metalHp = 0.0f;
         v.burst = s.bursts;
         v.burstCountdown = (int) (0.011 * sr);
-        v.noise.state = 0x51f15eedu ^ (uint32_t) (index * 2654435761u) ^ (uint32_t) note;
+        v.noise.state = (0x51f15eedu ^ ((uint32_t) index * 2654435761u) ^ v.age) | 1u;
         v.filter.reset();
-        v.filter.set (std::min (s.noiseHz * pitch, (float) (sr * 0.42)), s.noiseQ, sr);
+        v.filter.set (std::min (s.noiseHz * pitch * colour, (float) (sr * 0.42)), s.noiseQ, sr);
         constexpr float metal[6] { 205.3f, 304.4f, 369.6f, 522.7f, 540.0f, 800.0f };
         for (size_t k = 0; k < 6; ++k)
         {
@@ -256,16 +267,18 @@ private:
         v.subLevel = chord ? 0.0f : 0.6f;
         v.subPhase = 0.0f;
         v.subInc = hz * 0.5f / (float) sr;
-        v.level = (0.25f + 0.75f * vel) * (chord ? 0.13f : 0.22f);
+        // Voice the pitched pads at the source so their tails keep the right
+        // level during a bank change.
+        v.level = (0.15f + 0.85f * vel) * (chord ? 0.78f : 0.53f);
         const auto decay = std::exp2 ((macro (2) - 0.5f) * 2.0f);
-        v.amp.set (sr, 0.002f, (chord ? 0.5f : 0.9f) * decay, chord ? 0.0f : 0.7f, 0.15f);
+        v.amp.set (sr, 0.002f, (chord ? 0.85f : 1.1f) * decay, chord ? 0.0f : 0.74f, 0.19f);
         v.filt.set (sr, 0.001f, (chord ? 0.25f : 0.3f) * decay, 0.1f, 0.2f);
         v.amp.level = v.filt.level = 0.0f;
         v.amp.noteOn();
         v.filt.noteOn();
         v.ladder.reset();
-        v.cutoff = chord ? 700.0f : 180.0f;
-        v.envOct = chord ? 3.5f : 3.0f + vel;
+        v.cutoff = chord ? 940.0f : 240.0f;
+        v.envOct = chord ? 1.6f + 1.7f * vel : 2.8f + vel;
         v.countdown = 0;
         v.gainL = v.gainR = 1.0f;
     }
@@ -305,7 +318,7 @@ private:
         }
         v->targetHz = hz;
         v->glideK = 1.0f - std::exp (-1.0f / (0.045f * (float) sr));   // ~45 ms glide
-        v->level = (0.3f + 0.7f * vel * vel) * 0.45f;
+        v->level = (0.18f + 0.82f * vel) * 0.40f;
         v->amp.set (sr, 0.003f, 1.4f * decay, 0.8f, 0.14f * decay);
         v->filt.set (sr, 0.001f, 0.24f * decay, 0.12f, 0.16f);
         v->amp.noteOn (legato);
@@ -371,6 +384,13 @@ private:
                 v.bodyPhase = dsp::wrap01 (v.bodyPhase + std::min (0.45f, hz / (float) sr));
                 y += dsp::sine01 (v.bodyPhase) * v.bodyEnv;
                 v.bodyEnv *= v.bodyK;
+                if (v.shellEnv > 1.0e-5f)
+                {
+                    // The first non-harmonic mode of a struck head.
+                    v.shellPhase = dsp::wrap01 (v.shellPhase + std::min (0.45f, 1.59f * hz / (float) sr));
+                    y += dsp::sine01 (v.shellPhase) * v.shellEnv;
+                    v.shellEnv *= v.shellK;
+                }
             }
             if (v.noiseEnv > 1.0e-5f || v.burst > 0)
             {
@@ -393,7 +413,9 @@ private:
                 for (size_t k = 0; k < 6; ++k)
                 {
                     v.metalPhase[k] = dsp::wrap01 (v.metalPhase[k] + v.metalInc[k]);
-                    m += v.metalPhase[k] < 0.5f ? 1.0f : -1.0f;
+                    const auto ph = v.metalPhase[k];
+                    m += (ph < 0.5f ? 1.0f : -1.0f) + dsp::polyBlep (ph, v.metalInc[k])
+                         - dsp::polyBlep (dsp::wrap01 (ph + 0.5f), v.metalInc[k]);
                 }
                 v.metalHp += 0.5f * (m - v.metalHp);   // crude high-pass: keep the fizz
                 y += (m - v.metalHp) * 0.12f * v.metalEnv;
@@ -401,8 +423,8 @@ private:
             }
             if (v.clickEnv > 1.0e-4f)
             {
-                y += v.clickEnv * (v.noise.next() * 0.5f + 0.5f);
-                v.clickEnv *= 0.7f;
+                y += v.clickEnv * v.noise.next();
+                v.clickEnv *= v.stickK;
             }
             if (s.drive > 0.0f)
                 y = dsp::fastTanh (y * (1.0f + s.drive)) / dsp::fastTanh (1.0f + s.drive * 0.5f);
@@ -433,6 +455,8 @@ private:
                 ph += dt;
                 if (ph >= 1.0f) ph -= 1.0f;
                 x += 2.0f * ph - 1.0f - dsp::polyBlep (ph, dt);
+                if (v.numOsc == 3)
+                    x -= 0.22f * dsp::sine01 (ph);   // keep the triad underneath the bright attack
             }
             if (v.subLevel > 0.0f)
             {

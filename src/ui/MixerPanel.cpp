@@ -217,7 +217,7 @@ public:
         switch (kind)
         {
             case MixerStripKind::Track:  category.setText ("TRACK " + juce::String (index + 1), quiet); break;
-            case MixerStripKind::SongTrack: category.setText ("SONG TRACK " + juce::String (index + 1), quiet); break;
+            case MixerStripKind::SongTrack: category.setText ("MULTITRACK " + juce::String (index + 1), quiet); break;
             case MixerStripKind::Bus:    category.setText ("GROUP BUS " + juce::String (index + 1), quiet); break;
             case MixerStripKind::Output: category.setText ("HARDWARE OUTPUT", quiet); break;
             case MixerStripKind::Master: category.setText ("MAIN", quiet); break;
@@ -393,6 +393,16 @@ private:
         input.setTooltip ("Mono or stereo hardware input recorded on this track. Enable more channels in Audio Inputs.");
         input.onChange = [this]
         {
+            // A punch or a source change can happen while the menu is open.
+            if (kind == MixerStripKind::SongTrack)
+            {
+                const auto take = owner.engine.songRecordStatus();
+                if (take.active || take.requested || owner.engine.getSongInstrument (index) != nullptr)
+                {
+                    refreshTrack();
+                    return;
+                }
+            }
             const auto id = input.getSelectedId();
             if (id <= 0)
                 return;
@@ -484,8 +494,10 @@ private:
         const bool stereo = params.stereoInput.load();
         const bool present = channel >= 0 && channel < owner.inputNames.size()
                           && (! stereo || channel + 1 < owner.inputNames.size());
-        const auto* instrument = kind == MixerStripKind::Track ? owner.engine.getTrackInstrument (index) : nullptr;
-        input.setEnabled (instrument == nullptr);   // read-only: the FX panel's Instrument slot is the source
+        const auto* instrument = kind == MixerStripKind::Track ? owner.engine.getTrackInstrument (index)
+                                                                 : owner.engine.getSongInstrument (index);
+        const auto take = owner.engine.songRecordStatus();
+        input.setEnabled (instrument == nullptr && (kind != MixerStripKind::SongTrack || (! take.active && ! take.requested)));
         if (instrument != nullptr)
             input.setText ("Instrument: " + juce::String::fromUTF8 (instrument->displayName()), quiet);
         else if (present)

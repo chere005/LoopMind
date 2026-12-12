@@ -1,5 +1,6 @@
 #include "SongModel.h"
 #include "../engine/VolumeLaw.h"
+#include "../instruments/Instrument.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,18 @@ namespace lm
 {
 namespace
 {
+uint32_t removeArm (uint32_t arms, int track) noexcept
+{
+    const auto before = songTrackBit (track) - 1u;
+    return (arms & before) | ((arms >> 1) & ~before);
+}
+
+bool recording (const Engine& engine)
+{
+    const auto status = engine.songRecordStatus();
+    return status.active || status.requested;
+}
+
 bool sameEdit (const SongItem& a, const SongItem& b) noexcept
 {
     return a.start == b.start && a.length == b.length && a.track == b.track && a.offset == b.offset
@@ -430,10 +443,10 @@ void SongModel::clear()
     changed();
 }
 
-SongModel::Snapshot SongModel::snapshot()
+SongModel::Snapshot SongModel::snapshot (int deletedTrack)
 {
     captureTracks();
-    return { info.songItems, info.songTracks };
+    return { info.songItems, info.songTracks, armedMask(), deletedTrack };
 }
 
 void SongModel::beginGesture()
@@ -461,44 +474,82 @@ void SongModel::endGesture()
             const auto& b = info.songItems[i];
             same = a.id == b.id && sameEdit (a, b);
         }
-        for (size_t i = 0; i < info.songTracks.size() && same; ++i)
-            same = undoStack.back().tracks[i].name == info.songTracks[i].name;
-        if (same)
+        if (same && ! changesTracks (undoStack.back()))
             undoStack.pop_back();
     }
 }
 
-void SongModel::remember()
+void SongModel::remember (int deletedTrack)
 {
     if (gestureDepth > 0)
         return;
-    undoStack.push_back (snapshot());
+    undoStack.push_back (snapshot (deletedTrack));
     if (undoStack.size() > kMaxUndo)
         undoStack.erase (undoStack.begin());
     redoStack.clear();
 }
 
+bool SongModel::changesTracks (const Snapshot& s) const
+{
+    if (s.tracks.size() != info.songTracks.size())
+        return true;
+    for (size_t i = 0; i < s.tracks.size(); ++i)
+    {
+        const auto& before = s.tracks[i];
+        const auto& now = info.songTracks[i];
+        if (before.name != now.name || before.colour != now.colour || before.captureScene != now.captureScene
+             || before.instrumentPreset != now.instrumentPreset)
+            return true;
+    }
+    return false;
+}
+
 void SongModel::restore (Snapshot&& s)
 {
-    bool structure = s.tracks.size() != info.songTracks.size();
-    for (size_t i = 0; i < s.tracks.size() && ! structure; ++i)
-        structure = s.tracks[i].name != info.songTracks[i].name || s.tracks[i].colour != info.songTracks[i].colour
-                    || s.tracks[i].captureScene != info.songTracks[i].captureScene;
     info.songItems = std::move (s.items);
-    if (structure)
+    if (changesTracks (s))
     {
+        // A source or name change leaves the strip in place. Keep subsequent
+        // mixer edits, restoring MON only on the strip changing source.
+        if (s.tracks.size() == info.songTracks.size())
+            for (size_t i = 0; i < s.tracks.size(); ++i)
+            {
+                auto& dest = s.tracks[i];
+                const auto& live = info.songTracks[i];
+                const bool monitor = dest.settings.monitor;
+                dest.settings = live.settings;
+                dest.fx = live.fx;
+                if (live.instrumentPreset != dest.instrumentPreset)
+                    dest.settings.monitor = monitor;
+            }
+
+        // Arms are live. Preserve later toggles on surviving lanes, even across a delete/undo.
+        auto arms = armedMask();
+        if (s.deletedTrack >= 0)
+        {
+            const auto bit = songTrackBit (s.deletedTrack), before = bit - 1u;
+            if (s.tracks.size() > info.songTracks.size())
+                arms = (arms & before) | ((arms & ~before) << 1) | (s.arms & bit);
+            else
+                arms = removeArm (arms, s.deletedTrack);
+        }
+        else if (s.tracks.size() != info.songTracks.size())
+        {
+            // All other track additions are at the end (including captures and scene drops).
+            const auto common = (1u << std::min (s.tracks.size(), info.songTracks.size())) - 1u;
+            arms = (arms & common) | (s.arms & ~common);
+        }
         info.songTracks = std::move (s.tracks);
-        ProjectIO::installSongTracks (engine, info);
-        selected = std::clamp (selected, 0, std::max (0, numTracks() - 1));
-        engine.setSelectedSongTrack (selected);
+        installTracks();
+        engine.setSongArmMask (arms);
     }
 }
 
 bool SongModel::undo()
 {
-    if (undoStack.empty())
+    if (undoStack.empty() || (recording (engine) && changesTracks (undoStack.back())))
         return false;
-    redoStack.push_back (snapshot());
+    redoStack.push_back (snapshot (undoStack.back().deletedTrack));
     auto s = std::move (undoStack.back());
     undoStack.pop_back();
     restore (std::move (s));
@@ -508,9 +559,9 @@ bool SongModel::undo()
 
 bool SongModel::redo()
 {
-    if (redoStack.empty())
+    if (redoStack.empty() || (recording (engine) && changesTracks (redoStack.back())))
         return false;
-    undoStack.push_back (snapshot());
+    undoStack.push_back (snapshot (redoStack.back().deletedTrack));
     auto s = std::move (redoStack.back());
     redoStack.pop_back();
     restore (std::move (s));
@@ -530,6 +581,7 @@ void SongModel::installTracks()
     ProjectIO::installSongTracks (engine, info);
     selected = std::clamp (selected, 0, std::max (0, numTracks() - 1));
     engine.setSelectedSongTrack (selected);
+    engine.enforceMonitorRule();
 }
 
 bool SongModel::coverTrack (int track, const juce::String& hint)
@@ -543,7 +595,7 @@ bool SongModel::coverTrack (int track, const juce::String& hint)
     {
         const auto index = numTracks();
         info.songTracks.push_back (ProjectIO::makeSongTrack (index, index == track && hint.isNotEmpty() ? hint
-                                                                                                           : "Song " + juce::String (index + 1)));
+                                                                                                           : "Track " + juce::String (index + 1)));
     }
     installTracks();
     return true;
@@ -551,7 +603,7 @@ bool SongModel::coverTrack (int track, const juce::String& hint)
 
 int SongModel::addTrack (const juce::String& name)
 {
-    if (numTracks() >= kMaxSongTracks)
+    if (numTracks() >= kMaxSongTracks || recording (engine))
         return -1;
     remember();
     const auto index = appendTrack (name);
@@ -567,7 +619,7 @@ int SongModel::appendTrack (const juce::String& name)
         return -1;
     captureTracks();
     const auto index = numTracks();
-    auto track = ProjectIO::makeSongTrack (index, name.isNotEmpty() ? name : "Song " + juce::String (index + 1));
+    auto track = ProjectIO::makeSongTrack (index, name.isNotEmpty() ? name : "Track " + juce::String (index + 1));
     // it starts on the input of the last SONG track, else the live LOOPER track's
     track.settings = index > 0 ? info.songTracks.back().settings : SongTrackSettings::from (engine.trackParams (engine.transport().selectedTrack.load()));
     track.settings.mute = track.settings.solo = false;
@@ -582,13 +634,15 @@ bool SongModel::removeTrack (int track)
 {
     if (track < 0 || track >= numTracks())
         return false;
-    if (const auto status = engine.songRecordStatus(); status.active || status.requested)
+    if (recording (engine))
     {
         if (onMessage)
             onMessage ("Stop recording before deleting a track");
         return false;
     }
-    remember();
+    serviceRecording();   // install a finished punch on the original lanes before renumbering
+    remember (track);
+    const auto arms = removeArm (armedMask(), track);
     captureTracks();
     std::erase_if (info.songItems, [track] (const SongItem& i) { return i.track == track; });
     for (auto& item : info.songItems)
@@ -598,6 +652,7 @@ bool SongModel::removeTrack (int track)
     if (selected > track || (selected == track && selected >= numTracks()))
         --selected;
     installTracks();
+    engine.setSongArmMask (arms);
     changed();
     return true;
 }
@@ -612,62 +667,144 @@ bool SongModel::renameTrack (int track, const juce::String& name)
     return true;
 }
 
+bool SongModel::setInstrumentPreset (int track, int presetIndex)
+{
+    if (track < 0 || track >= numTracks() || presetIndex < -1 || presetIndex >= InstrumentPresets::count()
+        || info.songTracks[(size_t) track].instrumentPreset == presetIndex || recording (engine))
+        return false;
+    remember();
+    const bool wasAudio = info.songTracks[(size_t) track].instrumentPreset < 0;
+    info.songTracks[(size_t) track].instrumentPreset = presetIndex;
+    engine.setSongInstrumentPreset (track, presetIndex);
+    // A new instrument is heard alongside other sources. Returning to hardware follows
+    // the input picker's rule, so an existing monitor on that input keeps it.
+    if (wasAudio)
+        engine.setSongTrackMonitor (track, true);
+    else if (presetIndex < 0)
+    {
+        const auto& params = engine.songTrackParams (track);
+        engine.setSongTrackInput (track, params.inputChannel.load(), params.stereoInput.load());
+    }
+    changed();
+    return true;
+}
+
 void SongModel::selectTrack (int track)
 {
     selected = std::clamp (track, 0, std::max (0, numTracks() - 1));
     engine.setSelectedSongTrack (selected);
 }
 
+bool SongModel::isArmed (int track) const noexcept
+{
+    return (armedMask() & songTrackBit (track)) != 0;
+}
+
+bool SongModel::toggleArm (int track)
+{
+    if (track < 0 || track >= numTracks() || recording (engine))
+        return false;
+    engine.setSongArmMask (armedMask() ^ songTrackBit (track));
+    return true;
+}
+
+bool SongModel::startArmedRecording()
+{
+    if (numTracks() == 0 || recording (engine))
+        return false;
+    const auto arms = armedMask();
+    return arms != 0 ? engine.startSongRecordMask (arms) : engine.startSongRecord (selected);
+}
+
+void SongModel::discardNextTake (int track)
+{
+    discardTracks |= songTrackBit (track);
+}
+
 void SongModel::serviceRecording()
 {
+    if (gestureDepth != 0)
+        return;   // finish a drag first, so the punch gets its own undo step
     SongRecording rec;
     while (engine.pollSongRecording (rec))
     {
-        const bool discard = discardTrack >= 0 && discardTrack == rec.songTrack;
-        if (discard)
-            discardTrack = -1;
-        const bool haveTake = rec.take != nullptr && rec.take->length() > 0 && ! discard
-                              && rec.songTrack >= 0 && rec.songTrack < numTracks();
-        const bool haveLoops = ! rec.loops.empty() && ! discard;
+        // The engine makes all results of a punch available together, with loop spans on the
+        // first result only. Publish once so the views and player never see a partial group.
+        std::vector<SongRecording> group;
+        do
+        {
+            group.push_back (std::move (rec));
+        }
+        while (group.back().moreTracks && engine.pollSongRecording (rec));
+        if (discardPreviousProject)
+        {
+            discardPreviousProject = false;
+            continue;
+        }
+        const auto& first = group.front();
+        bool keep = false, haveTake = false;
+        for (auto& part : group)
+        {
+            const auto bit = songTrackBit (part.songTrack);
+            if ((discardTracks & bit) != 0)
+            {
+                discardTracks &= ~bit;
+                part.take.reset();
+                continue;
+            }
+            keep = true;
+            if (part.songTrack < 0 || part.songTrack >= numTracks() || (part.take && part.take->length() <= 0))
+                part.take.reset();
+            haveTake = haveTake || part.take != nullptr;
+        }
+        if (! keep)
+            continue;
+        const bool haveLoops = ! first.loops.empty();
         if (haveTake || haveLoops)
         {
-            // the audio take and every stack captured with it are one undo step
             beginGesture();
-            int firstId = 0;
-            if (haveTake)
+            LastTake finished;
+            finished.multitrack = group.size() > 1;
+            for (const auto& part : group)
             {
+                if (! part.take)
+                    continue;
                 SongItem item;
-                item.track = rec.songTrack;
-                item.start = rec.start;
-                item.length = rec.take->length();
-                item.take = rec.take;
-                firstId = insert (item);
+                item.id = nextId();
+                item.track = part.songTrack;
+                item.start = std::max<int64_t> (0, part.start);
+                item.length = part.take->length();
+                item.take = part.take;
+                finished.itemIds[(size_t) item.track] = item.id;
+                info.songItems.push_back (std::move (item));
             }
             if (haveLoops)
             {
-                const auto captured = captureLoops (rec);
-                if (firstId == 0)
-                    firstId = captured;
+                const auto captured = captureLoops (first);
+                if (! haveTake && ! finished.multitrack)
+                    if (const auto* item = find (captured))
+                        finished.itemIds[(size_t) item->track] = captured;
             }
             endGesture();
-            if (firstId != 0)
-                lastTake = { haveTake ? rec.songTrack : (find (firstId) != nullptr ? find (firstId)->track : -1), firstId, undoStack.size() };
+            finished.depth = undoStack.size();
+            lastTake = finished;
+            changed();
         }
-        if (rec.loopsDropped && onMessage && ! discard)
-            onMessage ("Some loop starts and stops were missed while recording");
-        if (! onMessage || discard)
+        if (! onMessage)
             continue;
-        switch (rec.end)
+        if (first.loopsDropped)
+            onMessage ("Some loop starts and stops were missed while recording");
+        switch (first.end)
         {
             case SongRecordEnd::Starved:
                 onMessage ("Recording stopped: out of record buffers (what was recorded is kept)");
                 break;
             case SongRecordEnd::Cancelled:
-                if (rec.take == nullptr)
+                if (! haveTake)
                     onMessage ("Nothing was recorded");
                 break;
             case SongRecordEnd::TransportStopped:
-                onMessage ("Recording ended: the song stopped");
+                onMessage ("Recording ended when Multitrack stopped");
                 break;
             case SongRecordEnd::Located:
                 onMessage ("Recording ended: the playhead moved");
@@ -776,29 +913,32 @@ int SongModel::captureLoops (const SongRecording& rec)
             info.songItems.push_back (std::move (item));
         }
     }
-    changed();
     if (onMessage)
     {
         if (missed)
             onMessage ("Some replay plug-ins could not be printed: those loops came in dry");
         if (noRoom)
-            onMessage ("No free SONG track for a scene: its loops were not captured");
+            onMessage ("No free Multitrack lane to capture the scene");
         if (scenesCaptured > 0)
-            onMessage ("Captured " + juce::String (scenesCaptured) + (scenesCaptured == 1 ? " scene" : " scenes") + " into SONG");
+            onMessage ("Captured " + juce::String (scenesCaptured) + (scenesCaptured == 1 ? " scene" : " scenes") + " into Multitrack");
     }
     return firstId;
 }
 
 bool SongModel::undoLastTake (int track)
 {
+    if (track < 0 || track >= numTracks() || recording (engine))
+        return false;
     const auto take = lastTake;
-    if (take.track != track)
+    const auto id = take.itemIds[(size_t) track];
+    if (id == 0)
         return false;
     lastTake = {};
-    if (find (take.itemId) == nullptr || undoStack.empty() || undoStack.size() != take.depth
+    if (find (id) == nullptr || undoStack.empty() || undoStack.size() != take.depth
          || ! redoStack.empty())
         return false;
-    return undo();
+    // A pedal hold addresses one lane. Only a normal Undo takes a whole multitrack punch back.
+    return take.multitrack ? remove (id) : undo();
 }
 
 void SongModel::projectLoaded()
@@ -807,7 +947,14 @@ void SongModel::projectLoaded()
     redoStack.clear();
     gestureDepth = 0;
     lastTake = {};
-    discardTrack = -1;
+    discardTracks = 0;
+    // A device reset or stop may still have a punch from the previous project in flight.
+    SongRecording old;
+    while (engine.pollSongRecording (old)) {}
+    discardPreviousProject = recording (engine);
+    if (discardPreviousProject)
+        engine.stopSongRecord();
+    engine.setSongArmMask (0);
     selected = 0;
     engine.setSelectedSongTrack (0);
     publish();
@@ -903,7 +1050,7 @@ juce::String songTrack (const ProjectInfo& info, int st)
 {
     if (st >= 0 && (size_t) st < info.songTracks.size() && info.songTracks[(size_t) st].name.isNotEmpty())
         return info.songTracks[(size_t) st].name;
-    return "Song " + juce::String (std::max (0, st) + 1);
+    return "Track " + juce::String (std::max (0, st) + 1);
 }
 
 juce::String item (const ProjectInfo& info, const SongItem& i)
@@ -1006,14 +1153,14 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
             const auto file = ProjectIO::projectAudioFile (folder, rel);
             if (file == juce::File())
             {
-                problems.add ("Song audio " + rel.quoted() + " is not a file in the project's audio folder");
+                problems.add ("Multitrack audio " + rel.quoted() + " is not a file in the project's audio folder");
                 continue;
             }
             std::vector<std::vector<float>> data;
             juce::String err;
             if (! ProjectIO::readAudio (file, rate, data, err) || data.empty() || data[0].empty())
             {
-                problems.add ("Song audio " + file.getFileName() + ": " + err);
+                problems.add ("Multitrack audio " + file.getFileName() + ": " + err);
                 continue;
             }
             auto take = std::make_shared<SongTake>();

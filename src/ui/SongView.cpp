@@ -2,6 +2,7 @@
 #include "LoopMindLookAndFeel.h"
 #include "../engine/Resampler.h"
 #include "VolumeSlider.h"
+#include "InstrumentPanel.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -268,7 +269,7 @@ struct SongView::DropLoader : juce::Thread
 
 SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), project (p), song (s)
 {
-    setTitle ("Song");
+    setTitle ("Multitrack");
     setWantsKeyboardFocus (true);
 
     for (auto* b : { &snapBar, &snapBeat, &snapOff, &zoomOut, &zoomIn, &stopAtEnd })
@@ -314,13 +315,52 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
         h->onSelect = [this, t] { song.selectTrack (t); repaintHeaders(); if (onWorking) onWorking (WorkFocus::SongTrackSelect); };
         h->onDelete = [this, t] { deleteTrack (t); };
         h->isSelected = [this, t] { return song.selectedTrack() == t; };
+        h->isArmed = [this, t] { return song.isArmed (t); };
+        h->onToggleArm = [this, t]
+        {
+            if (song.toggleArm (t))
+            {
+                if (onWorking) onWorking (WorkFocus::SongTrackSelect);
+                repaintHeaders();
+            }
+        };
+        h->songInstrumentName = [this, t]
+        {
+            const auto* sound = engine.getSongInstrument (t);
+            return sound != nullptr ? juce::String::fromUTF8 (sound->displayName()) : juce::String();
+        };
+        h->onSongInstrument = [this, t] (int preset)
+        {
+            if (! song.setInstrumentPreset (t, preset))
+                return;
+            song.selectTrack (t);
+            if (preset >= 0 && InstrumentUi::presetChosen)
+                InstrumentUi::presetChosen (preset);
+            if (onWorking) onWorking (WorkFocus::SongTrackSelect);
+            repaintHeaders();
+        };
         headerHost.addChildComponent (*h);
         headers[(size_t) t] = std::move (h);
     }
-    addTrackButton.setTooltip ("Add a SONG track (the lanes are separate tracks with their own input, effects and mixer strip)");
+    addTrackButton.setTooltip ("Add a Multitrack lane with its own input, effects and mixer strip");
     addTrackButton.onClick = [this] { song.addTrack(); };
     addTrackButton.setWantsKeyboardFocus (false);
     headerHost.addChildComponent (addTrackButton);
+    armFirst.setComponentID ("compact-control");
+    armFirst.setTitle ("Create and arm the first Multitrack lane");
+    armFirst.setTooltip (armFirst.getTitle());
+    armFirst.setWantsKeyboardFocus (false);
+    armFirst.setColour (juce::TextButton::textColourOffId, Palette::recording);
+    armFirst.setColour (juce::TextButton::buttonColourId, Palette::recording.withAlpha (0.10f));
+    armFirst.onClick = [this]
+    {
+        if (song.numTracks() == 0 && song.addTrack() == 0 && song.toggleArm (0))
+        {
+            if (onWorking) onWorking (WorkFocus::SongTrackSelect);
+            headers[0]->refresh();
+        }
+    };
+    headerHost.addChildComponent (armFirst);
 
     hbar.setAutoHide (false);
     vbar.setAutoHide (false);
@@ -654,7 +694,11 @@ void SongView::layoutTrackHeaders()
     }
     // + Track sits under the last lane
     addTrackButton.setVisible (n < kMaxSongTracks);
-    addTrackButton.setBounds (10, laneTopOf (n) - laneArea.getY() + 6, kNameWidth - 22, kAddRow - 12);
+    auto addRow = juce::Rectangle<int> (10, laneTopOf (n) - laneArea.getY() + 6, kNameWidth - 22, kAddRow - 12);
+    armFirst.setVisible (n == 0);
+    if (n == 0)
+        armFirst.setBounds (addRow.removeFromRight (38).withTrimmedLeft (6).withSizeKeepingCentre (32, 22));
+    addTrackButton.setBounds (addRow);
     shownTracks = n;
     syncStrips();
 }
@@ -907,15 +951,17 @@ void SongView::paintLanes (juce::Graphics& g)
         }
 
     paintGhosts (g);
-    paintRecording (g);
+    if (const auto status = engine.songRecordStatus(); status.active || status.requested)
+        for (int t = 0; t < numTracks(); ++t)
+            paintRecording (g, t);
     paintCaptureSpans (g);
 
     if (song.items().empty() && ghosts.empty() && ! engine.songRecordStatus().active)
     {
         g.setColour (Palette::textDim);
         g.setFont (uiFont (Type::body));
-        drawFitted (g, n == 0 ? "No SONG tracks yet: add one with + Track, then record on it or drag loops here from the LOOPER"
-                              : "Drag loops or scenes here from the LOOPER, or record on the selected track (Song mode)",
+        drawFitted (g, n == 0 ? "Click R to arm your first track or drag a loop here."
+                              : "Click R on each track you want to record, then press Record.",
                     laneArea.reduced (20, 0).withTrimmedTop (n == 0 ? 0 : n * laneHeight / 2), juce::Justification::centred, 2);
     }
     g.restoreState();
@@ -952,12 +998,12 @@ void SongView::paintCaptureSpans (juce::Graphics& g)
     g.restoreState();
 }
 
-void SongView::paintRecording (juce::Graphics& g)
+void SongView::paintRecording (juce::Graphics& g, int track)
 {
-    const auto status = engine.songRecordStatus();
-    if (! (status.active || status.requested) || status.songTrack < 0 || status.songTrack >= numTracks())
+    const auto status = engine.songRecordStatus (track);
+    if (! (status.active || status.requested))
         return;
-    const auto& peaks = engine.songRecordPeaks();
+    const auto& peaks = engine.songRecordPeaks (track);
     const auto bin = (double) std::max (1, engine.songRecordPeakBinSamples());
     const auto length = std::max<int64_t> (status.length, (int64_t) ((double) peaks.size() * bin));
     const auto x0 = xOf (status.start);
@@ -1290,8 +1336,9 @@ void SongView::timerCallback()
     if (const auto status = engine.songRecordStatus(); status.active || status.requested || recordingShown)
     {
         recordingShown = status.active || status.requested;
+        addTrackButton.setEnabled (! recordingShown);
         repaint (laneArea);   // the take grows
-        repaintHeaders();     // the record dot
+        repaintHeaders();     // the armed tracks
     }
     if (++headerTick >= 3)
     {
@@ -1455,7 +1502,7 @@ void SongView::mouseDown (const juce::MouseEvent& e)
         clickSample = snapped (sampleAt ((double) e.x), e.mods.isShiftDown());
         if (clickLane >= 0 && clickLane != song.selectedTrack())
         {
-            song.selectTrack (clickLane);   // the lane you work on is the one Record punches in on
+            song.selectTrack (clickLane);   // fallback for Record when no tracks are armed
             repaintHeaders();
             repaint (laneArea);
         }
@@ -2098,6 +2145,24 @@ void SongView::loopDragExit()
     dropActive = false;
     ghosts.clear();
     repaint();
+}
+
+void SongView::addLoopAtPlayhead (int track, int scene)
+{
+    const auto at = SongLayout::placeDrop (-1, song.selectedTrack(), numTracks(), engine.song().position(),
+                                           song.barSamples(), song.beatSamples(), snap);
+    bool missed = false;
+    const auto id = song.addClip (track, scene, at.track, at.start, 0, &missed);
+    if (id == 0)
+    {
+        if (onMessage) onMessage ("Select a recorded loop to add it to Multitrack");
+        return;
+    }
+    if (onWorking) onWorking (WorkFocus::DropOnSong);
+    if (missed && onMessage) onMessage ("Some replay plug-ins could not be printed. This loop came in dry.");
+    setSelection ({ id });
+    followPlayhead (at.start);
+    grabKeyboardFocus();
 }
 
 bool SongView::loopDrop (const juce::var& what, juce::Point<int> screenPos)

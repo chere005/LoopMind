@@ -150,6 +150,7 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
     for (int st = 0; st < kMaxSongTracks; ++st)
     {
         SongTrackSettings {}.apply (engine.songTrackParams (st));
+        engine.setSongInstrumentPreset (st, -1);
         if (engine.getSongTrackChain (st) != nullptr) engine.setSongTrackChain (st, nullptr);
     }
     for (int i = 0; i < kMixerBusCount; ++i)
@@ -920,6 +921,8 @@ juce::var songTracksToVar (const Engine& engine, const ProjectInfo& info)
         auto* o = new juce::DynamicObject();
         o->setProperty ("name", track.name);
         o->setProperty ("colour", track.colour);
+        if (track.instrumentPreset >= 0 && track.instrumentPreset < InstrumentPresets::count())
+            o->setProperty ("instrumentPreset", InstrumentPresets::get (track.instrumentPreset).id);
         if (track.captureScene >= 0)
             o->setProperty ("captureScene", track.captureScene);
         o->setProperty ("volume", s.volume);
@@ -961,8 +964,9 @@ static void loadSongTracks (ProjectInfo& info, const juce::var& song)
             if ((int) info.songTracks.size() >= kMaxSongTracks)
                 break;
             const auto index = (int) info.songTracks.size();
-            auto t = makeSongTrack (index, v.getProperty ("name", "Song " + juce::String (index + 1)).toString());
+            auto t = makeSongTrack (index, v.getProperty ("name", "Track " + juce::String (index + 1)).toString());
             t.colour = std::max (0, (int) v.getProperty ("colour", index));
+            t.instrumentPreset = InstrumentPresets::indexOf (v.getProperty ("instrumentPreset", "").toString().toRawUTF8());
             if (const auto scene = (int) v.getProperty ("captureScene", -1); scene >= 0 && scene < kMaxScenes)
                 t.captureScene = scene;
             if (v.hasProperty ("fx"))
@@ -1000,6 +1004,7 @@ void installSongTracks (Engine& engine, const ProjectInfo& info)
     const auto count = std::min ((int) info.songTracks.size(), kMaxSongTracks);
     for (int st = 0; st < kMaxSongTracks; ++st)
     {
+        engine.setSongInstrumentPreset (st, st < count ? info.songTracks[(size_t) st].instrumentPreset : -1);
         if (st < count)
         {
             info.songTracks[(size_t) st].settings.apply (engine.songTrackParams (st));

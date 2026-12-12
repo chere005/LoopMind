@@ -3,6 +3,7 @@
 #include "Project.h"
 
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -13,8 +14,8 @@ namespace lm
 /** The multitrack song on the message thread: what the SONG view shows and edits, kept in
     ProjectInfo::songItems (saved with the project) and published to the engine's SongPlayer
     after every change. Items copy loop audio when they are made (a loop's later overdubs do
-    not change them). One undo history for song edits (Ctrl+Z while the SONG or EDIT view has
-    focus). */
+    not change them). One undo history for song edits (Ctrl+Z in Song mode or while
+    the SONG or EDIT view has focus). */
 class SongModel
 {
 public:
@@ -27,7 +28,7 @@ public:
     // ---- SONG tracks (ProjectInfo::songTracks, installed in the engine). Track edits are undo steps
     //      like item edits (removing a track also removes its items, in the same step).
     int numTracks() const noexcept { return (int) info.songTracks.size(); }
-    /** The track's name ("Song N" when unnamed). */
+    /** The track's name ("Track N" when unnamed). */
     juce::String trackName (int track) const;
     /** Append a SONG track (its chain all off; it starts on the input of the last song track, else
         the live LOOPER track's) and select it. Returns its index, -1 at kMaxSongTracks. */
@@ -35,18 +36,25 @@ public:
     /** Remove a track with its items (later tracks move up). False when `track` does not exist. */
     bool removeTrack (int track);
     bool renameTrack (int track, const juce::String& name);
-    /** The track Record punches in on and the live input is monitored through in Song mode. */
+    /** -1 returns the track to its audio input. */
+    bool setInstrumentPreset (int track, int presetIndex);
+    /** Selection is independent of arming. With no arms Record uses the selected track. */
     int selectedTrack() const noexcept { return selected; }
     void selectTrack (int track);
+    /** Live record enables. They follow their tracks through deletion and undo, and clear on load. */
+    uint32_t armedMask() const noexcept { return engine.songArmMask(); }
+    bool isArmed (int track) const noexcept;
+    bool toggleArm (int track);
+    bool startArmedRecording();
 
     /** Finished song recordings from the engine (Engine::pollSongRecording): each take becomes an item
-        on its song track at its punch-in position (one undo step). Call from the message timer.
+        on its song track at its punch-in position (one undo step per punch). Call from the message timer.
         Starved / Cancelled / Located ends are reported through onMessage. */
     void serviceRecording();
-    /** Take the last recorded item of `track` back (Ctrl+Z for it): only while it is still the last edit. */
+    /** Take back just this track's take, only while the punch is still the last edit. */
     bool undoLastTake (int track);
     /** The next take that arrives for `track` is thrown away (a footswitch hold cancelled it). */
-    void discardNextTake (int track) { discardTrack = track; }
+    void discardNextTake (int track);
 
     /** One bar at the current tempo / time signature, in samples (2 s when there is no tempo). */
     int64_t barSamples() const noexcept;
@@ -134,12 +142,15 @@ private:
     {
         std::vector<SongItem> items;
         std::vector<SongTrackInfo> tracks;   // settings as they were when the step was recorded
+        uint32_t arms;                       // restore only arms of tracks coming back
+        int deletedTrack;                    // -1 when tracks were appended or unchanged
     };
-    Snapshot snapshot();
+    Snapshot snapshot (int deletedTrack = -1);
+    bool changesTracks (const Snapshot&) const;
     /** Back to `s`: the items always; the track list (names, chains, settings) only when its
         structure differs, so an item undo never undoes a fader move. */
     void restore (Snapshot&&);
-    void remember();
+    void remember (int deletedTrack = -1);
     void changed();
     void notify();
     int nextId() { return info.songNextId++; }
@@ -169,8 +180,14 @@ private:
     std::vector<Snapshot> undoStack, redoStack;
     int gestureDepth = 0;
     int selected = 0;
-    int discardTrack = -1;
-    struct LastTake { int track = -1, itemId = 0; size_t depth = 0; } lastTake;
+    uint32_t discardTracks = 0;
+    bool discardPreviousProject = false;
+    struct LastTake
+    {
+        std::array<int, kMaxSongTracks> itemIds {};
+        size_t depth = 0;
+        bool multitrack = false;
+    } lastTake;
     static constexpr size_t kMaxUndo = 200;
 };
 
@@ -179,7 +196,7 @@ namespace SongNames
     /** The track's name ("Track 3" when unnamed), and an item's: its clip name, else track and
         scene, else the track's name. One rule for the SONG and EDIT views. */
     juce::String track (const ProjectInfo&, int track);
-    /** SONG track `st`'s name ("Song N" when unnamed). */
+    /** SONG track `st`'s name ("Track N" when unnamed). */
     juce::String songTrack (const ProjectInfo&, int st);
     juce::String item (const ProjectInfo&, const SongItem&);
 }

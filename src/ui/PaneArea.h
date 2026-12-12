@@ -35,6 +35,11 @@ public:
     void setLayout (const PaneLayout&);
     const PaneLayout& getLayout() const noexcept { return layout; }
 
+    bool isPaneShown (Pane p) const noexcept { return layout.isShown (p); }
+    std::function<void (Pane)> onFocus;
+    void setAction (Pane, const juce::String& label, const juce::String& hint, std::function<void()>);
+    void setActionEnabled (Pane, bool);
+
     /** Mouse-down anywhere inside a pane's content, children included (the click itself is untouched). */
     std::function<void (Pane)> onPaneMouseDown;
     /** The pane that gets a coloured edge (the main pane of the current app mode), or Pane::Count for none.

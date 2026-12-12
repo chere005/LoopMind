@@ -60,8 +60,8 @@ struct Command
         SetSceneMaster,     // scene, track = the clip that set the scene's loop (-1 = unknown)
         Overdub,            // track, scene: a playing clip starts an overdub layer, an overdubbing one plays
                             // (the clip menu: a track press mutes in the default press mode)
-        SongRecordStart,    // track = song track: punch in at the song position (starts the song transport)
-        SongRecordStop      // punch out
+        SongRecordStart,    // i64 = song track mask, gen = device epoch
+        SongRecordStop      // gen = device epoch
     };
 
     Type type = Type::None;

@@ -70,7 +70,7 @@ StemEditor::StemEditor (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), p
 
     prev.setTooltip ("Previous item on this track");
     next.setTooltip ("Next item on this track");
-    playItemButton.setTooltip ("Play the song from the start of this item (Space stops)");
+    playItemButton.setTooltip ("Play Multitrack from the start of this item (Space stops)");
     loopItem.setTooltip ("Keep playing this item over and over");
     zoomOut.setTooltip ("Zoom out (Cmd + scroll, or pinch)");
     zoomIn.setTooltip ("Zoom in (Cmd + scroll, or pinch)");
@@ -623,7 +623,7 @@ void StemEditor::paint (juce::Graphics& g)
     {
         g.setColour (Palette::textDim);
         g.setFont (uiFont (Type::label, true));
-        drawFitted (g, "Double-click an item in SONG to edit it", panel.reduced (30, 40), juce::Justification::centred, 2);
+        drawFitted (g, "Double-click a clip in Multitrack to edit it", panel.reduced (30, 40), juce::Justification::centred, 2);
         g.setColour (Palette::textQuiet);
         g.setFont (uiFont (Type::small, true));
         g.drawText ("EDIT", panel.getX() + 14, panel.getY() + 10, 80, 24, juce::Justification::centredLeft, false);

@@ -1,14 +1,93 @@
 #include "TransportBar.h"
 #include "PerformanceLabels.h"
+#include "FbvBoard.h"
 #include "VolumeSlider.h"
 #include "LoopMindAssets.h"
 
 #include <array>
+#include <bit>
 
 namespace lm
 {
 namespace
 {
+// Use the same 22 x 16 pane diagram in the menu and the closed picker.
+juce::Path layoutDiagram (PanePreset preset)
+{
+    juce::Path path;
+    auto pane = [&path] (float x, float y, float width, float height)
+    {
+        path.addRoundedRectangle (x, y, width, height, 1.5f);
+    };
+    switch (preset)
+    {
+        case PanePreset::Perform:
+            pane (0, 0, 22, 10);
+            pane (0, 12, 22, 4);
+            break;
+        case PanePreset::Arrange:
+            pane (0, 0, 10, 16);
+            pane (12, 0, 10, 16);
+            break;
+        case PanePreset::Studio:
+            pane (0, 0, 10, 16);
+            pane (12, 0, 10, 7);
+            pane (12, 9, 10, 7);
+            break;
+        case PanePreset::Focus:
+            path.setUsingNonZeroWinding (false);
+            pane (0, 0, 22, 16);
+            pane (2, 2, 18, 12);
+            break;
+        case PanePreset::Custom:
+            pane (0, 0, 8, 9);
+            pane (0, 11, 8, 5);
+            pane (10, 0, 12, 5);
+            pane (10, 7, 12, 9);
+            break;
+    }
+    return path;
+}
+
+struct LayoutPickerLook final : LoopMindLookAndFeel
+{
+    void positionComboBoxText (juce::ComboBox& box, juce::Label& label) override
+    {
+        LoopMindLookAndFeel::positionComboBoxText (box, label);
+        label.setBorderSize ({ 0, 38, 0, 2 });
+    }
+
+    void drawComboBox (juce::Graphics& g, int w, int h, bool down, int x, int y, int bw, int bh, juce::ComboBox& box) override
+    {
+        LoopMindLookAndFeel::drawComboBox (g, w, h, down, x, y, bw, bh, box);
+        const int id = box.getSelectedId();
+        const auto preset = id > 0 ? (PanePreset) (id - 1) : PanePreset::Custom;
+        g.setColour (Palette::playing);
+        g.fillPath (layoutDiagram (preset), juce::AffineTransform::translation (10.0f, (float) (h - 16) * 0.5f));
+    }
+
+    juce::PopupMenu::Options getOptionsForComboBoxPopupMenu (juce::ComboBox& box, juce::Label& label) override
+    {
+        // Keep the short list below the picker instead of scrolling the
+        // first rows out of sight to line up the active row with the label.
+        return LoopMindLookAndFeel::getOptionsForComboBoxPopupMenu (box, label).withItemThatMustBeVisible (0);
+    }
+
+    void drawPopupMenuItemWithOptions (juce::Graphics& g, const juce::Rectangle<int>& area, bool highlighted,
+                                       const juce::PopupMenu::Item& item, const juce::PopupMenu::Options& options) override
+    {
+        LoopMindLookAndFeel::drawPopupMenuItemWithOptions (g, area, highlighted, item, options);
+        // JUCE uses the normal checkmark slot for the diagram. Keep the check on the right.
+        if (item.isTicked)
+        {
+            const auto tick = getTickShape (1.0f);
+            const auto slot = area.toFloat().removeFromRight (32.0f).withSizeKeepingCentre (14.0f, 14.0f);
+            g.setColour (highlighted ? Palette::text : Palette::playing);
+            g.fillPath (tick, tick.getTransformToScaleToFit (slot, true));
+        }
+    }
+};
+
 struct RecordingPreset
 {
     const char* name;
@@ -149,7 +228,10 @@ TransportBar::TransportBar (Engine& e) : engine (e)
                           "later recordings start on the press and close on a loop boundary. Click: the recording menu");
     sceneLoop.addMouseListener (this, false);
 
-    position.setFont (monoFont (Type::displayClock));
+    position.setBorderSize ({ 0, 1, 0, 1 });
+    timeSig.setComponentID ("compact-control");
+    countIn.setComponentID ("compact-control");
+    revealTarget.setComponentID ("compact-control");
     position.setJustificationType (juce::Justification::centred);
     for (auto* label : { &cpu, &latency, &midi })
     {
@@ -166,39 +248,47 @@ TransportBar::TransportBar (Engine& e) : engine (e)
         label->addMouseListener (this, false);
     }
 
-    // the views on screen, any combination: LOOPER (the grid), KEYS (the keyboard and its
-    // instrument picker), PEDALBOARD (the live chain). The board mode (what the footswitches
-    // do) is separate: Tab, FUNCTION 2 or the board strip's mode badge; a bar marks its view.
-    looperView.setTooltip ("Show / hide the Looper: tracks and scenes (F6). The bar under it: the board is in LOOPER mode (Tab switches)");
-    keysView.setTooltip ("Show / hide Keys: your MIDI keyboard and the instrument picker (F8)");
-    songView.setTooltip ("Show / hide the Song: the multitrack timeline; drag loops from the Looper into it (F10)");
-    editView.setTooltip ("Show / hide Edit: one song item at full size (F11)");
-    pedalboardView.setTooltip ("Show / hide the Pedalboard: every footswitch as a stompbox on the live track (F7). "
-                               "The bar under it: the board is in PEDALBOARD mode (Tab switches)");
-    layoutButton.setTitle ("Layout");
-    layoutButton.setTooltip ("Layout: how the views share the screen: Looper beside Pedalboard / Keys, all side by side, "
-                             "all stacked, or one view (F5 cycles)");
-    // main group (LOOPER SONG) then the tools (KEYS PEDALBOARD EDIT), one joined strip
-    looperView.setConnectedEdges (juce::Button::ConnectedOnRight);
-    for (auto* view : { &songView, &keysView, &pedalboardView, &editView })
-        view->setConnectedEdges (juce::Button::ConnectedOnLeft | juce::Button::ConnectedOnRight);
-    layoutButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
-    for (auto* view : { &looperView, &songView, &keysView, &pedalboardView, &editView })
+    layoutPickerLook = std::make_unique<LayoutPickerLook>();
+    layoutPicker.setLookAndFeel (layoutPickerLook.get());
+    layoutPicker.setTitle ("Layout");
+    layoutPicker.setTooltip ("Select a layout. In Focus, choose one view to fill the workspace.");
+    for (const auto preset : { PanePreset::Perform, PanePreset::Arrange, PanePreset::Studio, PanePreset::Focus })
     {
-        view->setClickingTogglesState (false);
-        view->setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.35f));
+        auto icon = std::make_unique<juce::DrawablePath>();
+        icon->setPath (layoutDiagram (preset));
+        icon->setFill (Palette::text);
+        layoutPicker.getRootMenu()->addItem ((int) preset + 1, panePresetName (preset), true, false, std::move (icon));
     }
-    looperView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Looper); };
-    keysView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Keys); };
-    pedalboardView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Pedalboard); };
-    songView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Song); };
-    editView.onClick = [this] { if (onPaneToggle) onPaneToggle (Pane::Edit); };
+    layoutPicker.setTextWhenNothingSelected (panePresetName (PanePreset::Custom));
+    layoutPicker.setColour (juce::ComboBox::outlineColourId, Palette::playing.withAlpha (0.72f));
+    layoutPicker.onChange = [this]
+    {
+        if (const auto id = layoutPicker.getSelectedId(); id > 0 && onPreset)
+            onPreset ((PanePreset) (id - 1));
+    };
+    resetSplit.onClick = [this]
+    {
+        const auto& action = shownPanes.focused == Pane::Count ? onResetSplit : onRestore;
+        if (action) action();
+    };
+    revealTarget.onClick = [this] { if (onRevealTarget) onRevealTarget(); };
+    revealTarget.setTooltip ("Show the pane that Play and Record currently control");
+    boardMode.onClick = [this] { if (onBoardMode) onBoardMode(); };
+    layoutButton.setTitle ("Pane arrangement");
+    layoutButton.setTooltip ("Arrange panes in columns, side by side or stacked (F5)");
+    for (auto* button : paneButtons)
+    {
+        button->onClick = [this, button] { if (onPaneToggle) onPaneToggle (button->pane); };
+        addAndMakeVisible (button);
+        button->setWantsKeyboardFocus (false);
+        button->setMouseClickGrabsKeyboardFocus (false);
+    }
     layoutButton.onClick = [this] { if (onLayoutMenu) onLayoutMenu (layoutButton); };
 
     for (juce::Component* child : std::initializer_list<juce::Component*> {
              &brand, &play, &record, &tempo, &timeSig, &countIn, &metronome, &modeButton, &sceneLoop, &position,
              &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel, &masterVolume, &masterVolumeLabel,
-             &looperView, &songView, &keysView, &pedalboardView, &editView, &layoutButton })
+             &layoutPicker, &resetSplit, &boardMode, &revealTarget, &layoutButton })
     {
         addAndMakeVisible (child);
         child->setWantsKeyboardFocus (false);
@@ -383,16 +473,18 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     const auto running = songMode ? engine.song().isPlaying() : ts.running.load();
     playing = songMode ? running : running || ts.stopping.load();
     play.setTitle (playing ? "Stop" : "Play");
-    play.setTooltip (songMode ? (playing ? "Stop the song (Space, Esc)" : "Play the song (Space, P)")
+    play.setTooltip (songMode ? (playing ? "Stop Multitrack (Space, Esc)" : "Play Multitrack (Space, P)")
                               : (playing ? "Stop all (Esc)" : "Play (P)"));
     play.setColour (juce::TextButton::buttonColourId, playing ? Palette::playing.darker (0.7f) : Palette::panelLight);
     if (songMode)
     {
         const auto status = engine.songRecordStatus();
         const bool recording = status.active || status.requested;
-        record.setButtonText (recording ? "Stop Recording" : "Record Song");
+        const auto count = std::popcount (engine.songArmMask());
+        record.setButtonText (recording ? "Stop Recording"
+                                        : count > 1 ? "Record " + juce::String (count) + " tracks" : juce::String ("Record Multitrack"));
         record.setColour (juce::TextButton::buttonColourId, recording ? Palette::recording.darker (0.2f) : Palette::recording.darker (0.73f));
-        record.setTooltip ("Punch in on the selected SONG track at the playhead (the song starts if stopped), press again to punch out (R). The mode follows where you work; F12 toggles Loop / Song");
+        record.setTooltip ("Record all armed tracks together, or the selected track if none are armed. Press R again to stop recording.");
     }
     else
     {
@@ -410,11 +502,9 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
         resized();
     }
 
-    if (const auto mode = engine.fbv().mode(); mode != markedMode)
-    {
-        markedMode = mode;
-        repaint();
-    }
+    const auto pedals = engine.fbv().mode() == BoardMode::Pedalboard;
+    boardMode.setButtonText (pedals ? "FBV Pedals" : "FBV Looper");
+    boardMode.setTooltip (boardModeText (engine) + ". Click or press Tab to switch board mode.");
 
     const auto bpm = ts.bpm.load();
     const auto numerator = ts.numerator.load();
@@ -531,25 +621,134 @@ void TransportBar::paint (juce::Graphics& g)
     }
 }
 
+void TransportBar::PaneButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    const auto shown = getToggleState();
+    const auto r = getLocalBounds().toFloat().reduced (0.5f);
+    const auto fill = shown ? Palette::panel.interpolatedWith (Palette::accent, 0.24f) : Palette::panelLight;
+    g.setColour (down ? fill.brighter (0.22f) : over ? fill.brighter (0.1f) : fill);
+    g.fillRoundedRectangle (r, 5.0f);
+    g.setColour (shown ? Palette::accent.withAlpha (0.7f) : Palette::line);
+    g.drawRoundedRectangle (r, 5.0f, 1.0f);
+    const auto font = uiFont (Type::body, true);
+    const auto width = juce::GlyphArrangement::getStringWidthInt (font, getButtonText());
+    if (exclusive && ! shown)
+    {
+        g.setColour (over ? Palette::text : Palette::textDim);
+        g.setFont (font);
+        g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
+        return;
+    }
+    auto text = getLocalBounds().withSizeKeepingCentre (width + 19, getHeight());
+    const auto centre = text.removeFromLeft (12).toFloat().getCentre();
+    const auto x = centre.x, y = centre.y;
+    g.setColour (shown ? Palette::accent.brighter (0.6f) : Palette::textQuiet);
+    if (shown)
+    {
+        juce::Path tick;
+        tick.startNewSubPath (x - 5.0f, y);
+        tick.lineTo (x - 1.5f, y + 3.5f);
+        tick.lineTo (x + 5.0f, y - 4.0f);
+        g.strokePath (tick, juce::PathStrokeType (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    }
+    else
+    {
+        g.fillRoundedRectangle (x - 5.0f, y - 0.8f, 10.0f, 1.6f, 0.8f);
+        g.fillRoundedRectangle (x - 0.8f, y - 5.0f, 1.6f, 10.0f, 0.8f);
+    }
+    g.setColour (shown || over ? Palette::text : Palette::textDim);
+    g.setFont (font);
+    g.drawText (getButtonText(), text, juce::Justification::centredRight);
+}
+
 void TransportBar::setPanes (const PaneLayout& panes)
 {
     shownPanes = panes;
-    looperView.setToggleState (panes.isVisible (Pane::Looper), juce::dontSendNotification);
-    keysView.setToggleState (panes.isVisible (Pane::Keys), juce::dontSendNotification);
-    pedalboardView.setToggleState (panes.isVisible (Pane::Pedalboard), juce::dontSendNotification);
-    songView.setToggleState (panes.isVisible (Pane::Song), juce::dontSendNotification);
-    editView.setToggleState (panes.isVisible (Pane::Edit), juce::dontSendNotification);
+    const auto preset = panes.preset();
+    const bool focus = preset == PanePreset::Focus;
+    layoutPicker.setSelectedId (preset == PanePreset::Custom ? 0 : (int) preset + 1, juce::dontSendNotification);
+    for (auto* button : paneButtons)
+    {
+        button->exclusive = focus;
+        const bool visible = panes.isShown (button->pane);
+        const bool only = ! focus && visible && panes.visibleCount() == 1;
+        button->setToggleState (visible, juce::dontSendNotification);
+        button->setEnabled (! only);
+        const auto hint = (focus ? "Focus on " : visible ? "Hide " : "Show ") + button->getButtonText();
+        button->setTooltip (only ? "At least one pane stays open" : hint + " (" + button->shortcut + ")");
+        button->setTitle (only ? button->getButtonText() : hint);
+        button->repaint();
+    }
+    resetSplit.setButtonText (focus ? "Restore layout" : "Reset split");
+    resetSplit.setTooltip (focus ? "Leave Focus and restore your previous panes and dividers"
+                                : "Restore the default divider positions for this layout");
+    resetSplit.setEnabled (focus || panes.visibleCount() > 1);
+    layoutButton.setVisible (! focus);
+    layoutWorkspaceBar();
     repaint();
+}
+
+void TransportBar::setTargetName (const juce::String& name)
+{
+    if (name != targetName)
+    {
+        targetName = name;
+        repaint (targetBounds);
+    }
+}
+
+void TransportBar::layoutWorkspaceBar()
+{
+    auto row = getLocalBounds().removeFromBottom (48).reduced (12, 5);
+    const bool focus = shownPanes.focused != Pane::Count;
+    const bool wide = getWidth() >= 1140;
+    layoutLabel = row.removeFromLeft (60);
+    layoutPicker.setBounds (row.removeFromLeft (wide ? 180 : 142).reduced (0, 1));
+    row.removeFromLeft (wide ? 28 : 16);
+    row = row.reduced (0, 2);
+    panesLabel = row.removeFromLeft (54);
+    if (! focus)
+    {
+        layoutButton.setBounds (row.removeFromRight (40));
+        row.removeFromRight (6);
+    }
+    resetSplit.setBounds (row.removeFromRight (focus ? 146 : 100));
+    row.removeFromRight (wide ? 28 : 12);
+    const auto font = uiFont (Type::body, true);
+    int spare = row.getWidth();
+    for (auto* button : paneButtons)
+        spare -= juce::GlyphArrangement::getStringWidthInt (font, button->getButtonText()) + 4;
+    const auto padding = juce::jmin (110, spare / (int) paneButtons.size());
+    for (auto* button : paneButtons)
+    {
+        const auto w = juce::GlyphArrangement::getStringWidthInt (font, button->getButtonText()) + padding;
+        button->setBounds (row.removeFromLeft (w));
+        row.removeFromLeft (4);
+    }
+    const auto target = songShown ? Pane::Song : Pane::Looper;
+    revealTarget.setVisible (! shownPanes.isShown (target));
+    revealTarget.setButtonText ("Show " + juce::String (paneName (target)));
+    revealTarget.setBounds (targetBounds);
 }
 
 void TransportBar::paintOverChildren (juce::Graphics& g)
 {
+    g.setFont (uiFont (Type::caption, true));
+    g.setColour (Palette::textQuiet);
+    g.drawText ("LAYOUT", layoutLabel, juce::Justification::centredLeft);
+    g.drawText (shownPanes.focused == Pane::Count ? "PANES" : "VIEW", panesLabel, juce::Justification::centredLeft);
+    if (! revealTarget.isVisible())
     {
-        // the board mode: a bar under the view that matches what the footswitches do now
-        const auto& marked = markedMode == BoardMode::Pedalboard ? pedalboardView : looperView;
-        const auto bar = marked.getBounds().toFloat().removeFromBottom (3.0f).reduced (10.0f, 0.0f).translated (0.0f, 4.0f);
-        g.setColour (markedMode == BoardMode::Pedalboard ? Palette::accent : Palette::playing);
-        g.fillRoundedRectangle (bar, 1.5f);
+        auto target = targetBounds;
+        auto line = target.removeFromTop (target.getHeight() / 2);
+        g.setColour (songShown ? Palette::recording : Palette::playing);
+        const auto name = juce::String (paneName (songShown ? Pane::Song : Pane::Looper)).toUpperCase();
+        const auto caption = name + " TARGET";
+        g.drawText (juce::GlyphArrangement::getStringWidthInt (g.getCurrentFont(), caption) <= line.getWidth() ? caption : name,
+                    line, juce::Justification::centredLeft);
+        g.setColour (Palette::text);
+        g.setFont (uiFont (Type::small, true));
+        g.drawText (targetName, target, juce::Justification::centredLeft);
     }
 
     // the LoopMind menu: the mark, the name and a chevron
@@ -587,85 +786,42 @@ void TransportBar::paintOverChildren (juce::Graphics& g)
 
 void TransportBar::resized()
 {
-    // three groups in one row. Left: the menu, Free / count-in (Loop mode) and the click. Centre,
-    // on the bar's own middle: Play, Record, the position, the tempo and the meter. Right: IN / OUT
-    // and the views. The status lines (CPU, the scene's loop) take the room between the groups.
-    // A narrow window shifts the centre group off-centre, then drops IN / OUT, never overlaps.
-    auto row = getLocalBounds().reduced (12, 9);
-    const bool tight = getWidth() < 1200;
-    const int gap = 12, viewsMin = 310;
-
-    const int brandW = tight ? 60 : 84, freeW = tight ? 74 : 80, countW = tight ? 68 : 86, clickW = tight ? 88 : 98;
-    const int playW = 40, recordW = tight ? 100 : 106, positionW = tight ? 66 : 82, tempoW = tight ? 112 : 124, meterW = tight ? 50 : 46;
+    auto row = getLocalBounds().removeFromTop (56).reduced (12, 7);
+    const bool small = getWidth() < 1120, tight = getWidth() < 1330;
+    const int gap = small ? 6 : 12;
+    const int brandW = small ? 54 : tight ? 60 : 148;
+    const int freeW = small ? 68 : tight ? 74 : 80, countW = small ? 62 : tight ? 68 : 86, clickW = small ? 70 : tight ? 88 : 98;
+    const int playW = 40, recordW = songShown ? 160 : tight ? 100 : 106;
+    // Keep room for both BPM step buttons and the whole signature even with a count-in.
+    const int positionW = tight ? 78 : 98, tempoW = 124, meterW = 52;
+    position.setFont (monoFont (tight ? Type::label : Type::displayClock));
+    modeButton.setComponentID (small ? "compact-control" : "");
     const int centreW = playW + 2 + recordW + positionW + tempoW + meterW;
-    const int liveW = tight ? 94 : 88, outW = tight ? 100 : 94, ioW = liveW + 4 + outW;
-    // the left group is measured as in Loop mode, so the centre does not move when the mode does
-    const bool tempoMode = engine.transport().mode.load() != (int) LoopMode::Free;
-    const int leftW = brandW + 8 + freeW + 4 + (tempoMode ? countW : 0) + clickW;
+    const int liveW = small ? 66 : tight ? 80 : 92, outW = small ? 72 : tight ? 84 : 98, ioW = liveW + 4 + outW;
+    const int boardW = small ? 82 : tight ? 90 : 108;
+    const int leftW = brandW + 8 + (songShown ? 0 : freeW + 4 + (countIn.isVisible() ? countW : 0)) + clickW;
 
     const int left = row.getX(), right = row.getRight();
     const int leftLimit = left + leftW + gap;
-    const auto largestX = [&] (bool io) { return right - gap - (viewsMin + 10 + (io ? ioW + 8 : 0)) - centreW; };
-    const bool showIo = largestX (true) >= leftLimit;
-    const int x = juce::jmax (leftLimit, juce::jmin ((getWidth() - centreW) / 2, largestX (showIo)));
-
-    // right: IN / OUT, then LOOPER | SONG | KEYS | PEDALBOARD | EDIT (+ the Layout chevron); the
-    // full labels shorten when they do not fit (the tooltips keep the full names)
+    const int boardX = right - ioW - gap - boardW;
+    const int x = juce::jlimit (leftLimit, juce::jmax (leftLimit, boardX - 112 - 2 * gap - centreW),
+                                (getWidth() - centreW) / 2);
     const int centreEnd = x + centreW;
-    const int viewsW = juce::jlimit (viewsMin, juce::jmax (viewsMin, juce::jmin (540, row.getWidth() - 966)),
-                                     right - (centreEnd + gap) - (showIo ? ioW + 8 : 0) - 10);
-    auto views = row.withLeft (right - viewsW);
-    {
-        layoutButton.setBounds (views.removeFromRight (34));
-        const std::array<juce::TextButton*, 5> buttons { &looperView, &songView, &keysView, &pedalboardView, &editView };
-        const char* full[] { "LOOPER", "SONG", "KEYS", "PEDALBOARD", "EDIT" };
-        const char* shortened[] { "LOOPER", "SONG", "KEYS", "PEDAL", "EDIT" };
-        const auto font = getLookAndFeel().getTextButtonFont (looperView, views.getHeight());
-        const auto textWidth = [&font] (const char* const* labels, int i) { return juce::GlyphArrangement::getStringWidthInt (font, labels[i]) + 26; };
-        int fullTotal = 0;
-        for (int i = 0; i < 5; ++i)
-            fullTotal += textWidth (full, i);
-        const auto* labels = fullTotal <= views.getWidth() ? full : shortened;
-        int total = 0;
-        for (int i = 0; i < 5; ++i)
-            total += textWidth (labels, i);
-        const auto width = views.getWidth();
-        int given = 0, used = 0;
-        for (int i = 0; i < 5; ++i)
-        {
-            buttons[(size_t) i]->setButtonText (labels[i]);
-            used += textWidth (labels, i);
-            const auto edge = i == 4 ? width : width * used / total;   // spare room shared in proportion
-            buttons[(size_t) i]->setBounds (views.removeFromLeft (edge - given));
-            given = edge;
-        }
-    }
-    const int viewsLeft = right - viewsW;
-
-    // IN: the live input, its meter over its monitoring level; OUT: the master level
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &inputMonitor, &inputMonitorLabel, &masterVolume, &masterVolumeLabel })
-        c->setVisible (showIo);
-    if (showIo)
-    {
-        auto io = row.withX (viewsLeft - 10 - ioW).withWidth (ioW);
-        auto live = io.removeFromLeft (liveW);
-        inputMonitorLabel.setBounds (live.removeFromLeft (24));
-        auto meter = live.withSizeKeepingCentre (live.getWidth(), 30);
-        meterBounds = meter.removeFromTop (6).reduced (3, 1);
-        inputMonitor.setBounds (meter);
-        io.removeFromLeft (4);
-        masterVolumeLabel.setBounds (io.removeFromLeft (30));
-        auto slider = io.withSizeKeepingCentre (io.getWidth(), 30);
-        slider.removeFromTop (6);
-        masterVolume.setBounds (slider);
-    }
-    else
-    {
-        meterBounds = {};
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &inputMonitor, &inputMonitorLabel, &masterVolume, &masterVolumeLabel })
-            c->setBounds ({});
-    }
-    const int rightEdge = (showIo ? viewsLeft - 10 - ioW : viewsLeft) - gap;
+    auto io = row.withLeft (right - ioW);
+    auto live = io.removeFromLeft (liveW);
+    inputMonitorLabel.setBounds (live.removeFromLeft (24));
+    auto meter = live.withSizeKeepingCentre (live.getWidth(), 30);
+    meterBounds = meter.removeFromTop (6).reduced (3, 1);
+    inputMonitor.setBounds (meter);
+    io.removeFromLeft (4);
+    masterVolumeLabel.setBounds (io.removeFromLeft (30));
+    auto slider = io.withSizeKeepingCentre (io.getWidth(), 30);
+    slider.removeFromTop (6);
+    masterVolume.setBounds (slider);
+    boardMode.setBounds (boardX, row.getY() + 3, boardW, row.getHeight() - 6);
+    const int targetX = centreEnd + gap;
+    targetBounds = row.withX (targetX).withWidth (juce::jmin (195, boardX - gap - targetX));
+    layoutWorkspaceBar();
 
     // left group
     {
@@ -697,7 +853,7 @@ void TransportBar::resized()
     // up under the bar: MainComponent), preferably beside the menu; the scene's loop right of the centre
     constexpr int statusMin = 140, statusMax = 340, sceneMin = 160, sceneMax = 300;
     auto leftRoom = row.withX (left + leftW).withRight (x - gap);
-    auto rightRoom = row.withX (centreEnd + gap + 8).withRight (rightEdge);
+    auto rightRoom = row.withX (targetBounds.getRight() + gap).withRight (boardX - gap);
     leftRoom.setWidth (juce::jmax (0, leftRoom.getWidth()));
     rightRoom.setWidth (juce::jmax (0, rightRoom.getWidth()));
     const bool statusLeft = leftRoom.getWidth() >= statusMin;

@@ -101,7 +101,34 @@ public:
                 }
             expect (allAudible, juce::String (info.name) + " silent at " + quiet);
             expect (allFinite, juce::String (info.name) + " produced NaN / Inf");
-            expect (worstPeak <= 1.0001f, juce::String (info.name) + " peak " + juce::String (worstPeak));
+            expect (worstPeak <= 0.941f, juce::String (info.name) + " peak " + juce::String (worstPeak));
+        }
+
+        beginTest ("Concert Grand has a sustained body, responds to touch and leaves peak headroom");
+        {
+            const auto grand = InstrumentPresets::defaultIndex();
+            expectEquals (grand, presetIndex ("grand"));
+            for (int key : { 36, 60, 84 })
+            {
+                Player soft (grand), loud (grand);
+                soft.on (key, 48);
+                loud.on (key, 100);
+                const auto attack = loud.render (4800);
+                const auto quiet = soft.render (4800);
+                expect (attack > quiet * 1.6f && quiet > 0.005f);
+                const auto after = loud.render (19200, 4800);  // 400 to 500 ms
+                expect (after > attack * 0.08f && after < attack);
+            }
+        }
+
+        beginTest ("pitched pads hold their own alongside the kits");
+        {
+            for (const auto* id : { "pads-bass", "pads-stabs" })
+            {
+                Player pad (presetIndex (id));
+                pad.on (36, 85);
+                expectGreaterThan (pad.render (9600), 0.045f, juce::String (id));
+            }
         }
 
         beginTest ("abuse: chords, extreme bend / mod / macros stay finite and bounded");
@@ -1321,6 +1348,80 @@ public:
             double sum = 0.0;
             for (auto v : left) sum += (double) v * v;
             expectGreaterThan (std::sqrt (sum / (double) left.size()), 1.0e-3);
+        }
+
+        beginTest ("a song instrument records stereo keys alongside an independent mono input");
+        {
+            Rig r;
+            auto& engine = *r.engine;
+            r.source = [] (int64_t, int input) { return input == 0 ? 0.25f : -0.5f; };
+            engine.setNumSongTracks (2);
+            engine.setSongTrackInput (0, 0, false);
+            engine.setSongTrackInput (1, 1, false);
+            engine.setSongInstrumentPreset (1, presetIndex ("ep-tine"));
+            engine.setTrackInstrument (0, createInstrument (presetIndex ("ep-tine")));
+            engine.setAppMode (AppMode::Song);
+            engine.setSelectedSongTrack (0);
+            engine.setSongArmMask (3);
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 300, 0.0, 100);
+            r.block (64);
+            expect (engine.startSongRecordMask (3));
+            r.run (512);
+            const uint8_t on[3] { 0x90, 60, 100 }, off[3] { 0x80, 60, 0 };
+            engine.pushKeyboardMidi (3, on, 3);
+            r.run (12000);
+            expect (engine.getTrackInstrument (0)->activeVoices() == 0, "the loop instrument did not double the note");
+            engine.pushKeyboardMidi (3, off, 3);
+            r.run (512);
+            engine.stopSongRecord();
+            r.run (1024);
+            SongRecording mic, keys;
+            expect (engine.pollSongRecording (mic) && engine.pollSongRecording (keys));
+            expect (mic.take != nullptr && keys.take != nullptr);
+            if (mic.take != nullptr && keys.take != nullptr)
+            {
+                expectEquals (mic.songTrack, 0);
+                expectEquals (keys.songTrack, 1);
+                expectEquals (mic.take->numChannels(), 1);
+                expectEquals (keys.take->numChannels(), 2);
+                expectEquals (mic.start, keys.start);
+                expectEquals (mic.take->length(), keys.take->length());
+                expect (mic.take->length() > 12000);
+                const auto& audio = mic.take->channels.front();
+                const auto& sound = keys.take->channels.front();
+                expect (std::all_of (audio.begin(), audio.end(), [] (float v) { return std::abs (v - 0.25f) < 0.001f; }));
+                const auto onset = std::find_if (sound.begin(), sound.end(), [] (float v) { return std::abs (v) > 1.0e-5f; });
+                const auto frame = std::distance (sound.begin(), onset);
+                expect (frame >= 412 && frame <= 420, "only output latency shifts the note at frame 512");
+                expect (! sound.empty() && std::abs (sound.front()) < 1.0e-5f, "the previous audio input is silent");
+            }
+            engine.setSongInstrumentPreset (1, -1);
+            expect (! engine.songInputIsStereo (1));
+            expectEquals (engine.songTrackParams (1).inputChannel.load(), 1);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("Song saves the instrument by id and retains the physical input for switching back");
+        {
+            Rig r;
+            ProjectInfo project;
+            project.songTracks.push_back (ProjectIO::makeSongTrack (0, "Keys"));
+            project.songTracks[0].instrumentPreset = presetIndex ("ep-tine");
+            project.songTracks[0].settings.inputChannel = 1;
+            ProjectIO::installSongTracks (*r.engine, project);
+            r.block (64);
+            const auto folder = juce::File::createTempFile ("-song-instrument");
+            juce::String error;
+            expect (ProjectIO::save (*r.engine, project, folder, error), error);
+            ProjectIO::resetMixer (*r.engine);
+            expect (r.engine->getSongInstrument (0) == nullptr);
+            ProjectInfo restored;
+            expect (ProjectIO::load (*r.engine, restored, folder, error), error);
+            r.block (64);
+            const auto* sound = r.engine->getSongInstrument (0);
+            expect (sound != nullptr && sound->getPresetIndex() == presetIndex ("ep-tine"));
+            expectEquals (r.engine->songTrackParams (0).inputChannel.load(), 1);
+            expect (folder.deleteRecursively());
         }
 
         beginTest ("project JSON round trip keeps preset, macros and MIDI input");

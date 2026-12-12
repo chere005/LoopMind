@@ -9,10 +9,16 @@
 
 namespace lm
 {
+static_assert (kMaxSongTracks < 32);
+constexpr uint32_t songTrackBit (int st) noexcept
+{
+    return st >= 0 && st < kMaxSongTracks ? (1u << st) : 0u;
+}
+
 /** Song recording (docs/SONG-TRACKS.md, point 4): takes of any length are written into
     preallocated chunks of 10 s of stereo audio at the device rate. The message thread keeps
-    a queue of free chunks topped up and the audio thread fills them; a filled chunk travels
-    back with its peaks, the message thread appends it to the growing take and reuses it. */
+    a queue of free chunks topped up. Each chunk is shared by all tracks in a punch, so they
+    always have the same start, length and end reason, even if the free queue runs dry. */
 
 /** How a take ended. */
 enum class SongRecordEnd : uint8_t
@@ -70,6 +76,8 @@ struct SongRecording
     std::vector<SongLoopSpan> loops;
     int64_t endSample = 0;        // song sample where the take ended (start + its length)
     bool loopsDropped = false;    // the event queue overflowed: some loop edges are missing
+    /** One result per recorded strip in ascending order. Only the first carries loop captures. */
+    bool moreTracks = false;
 };
 
 /** Progress of the take being recorded, any thread. */
@@ -89,10 +97,12 @@ constexpr double kSongChunkSeconds = 10.0;
 struct SongRecChunk
 {
     static constexpr int kBins = 200;            // peaks per chunk: one per 50 ms
-    std::array<std::vector<float>, 2> channel;   // chunkSamples each
-    int used = 0;                                // samples written
+    // Consecutive regions in ascending song-track order. Whole bins keep the peak grid
+    // aligned across boundaries without allocating a separate pool for every track.
+    std::array<std::vector<float>, 2> channel;
+    int used = 0;                                // samples written per track
     int binSamples = 0;                          // samples per peak bin
-    std::array<float, kBins> peaks {};           // max |sample| (both channels) per bin of binSamples
+    int stride = 0;                              // samples reserved per track
 };
 
 /** Audio thread -> message thread, in order: a take starts, a chunk of it, the take ends. */
@@ -101,9 +111,9 @@ struct SongRecMsg
     enum class Type : uint8_t { Started, Chunk, Ended };
     Type type = Type::Started;
     SongRecChunk* chunk = nullptr;                // Chunk
-    int songTrack = 0;                            // Started
     int64_t start = 0;                            // Started: punch-in song position
-    bool stereo = false;                          // Started
+    uint32_t stereoMask = 0;                      // Started: strips that record two channels
+    std::array<int64_t, kMaxSongTracks> latency {}; // Started: samples to skip at each input
     SongRecordEnd end = SongRecordEnd::Punched;   // Ended
     int64_t length = 0;                           // Ended: samples in the take
     int64_t endSample = 0;                        // Ended: song sample the take ended at (start + length)

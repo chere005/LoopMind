@@ -98,20 +98,24 @@ namespace PedalboardLayout
     inline Layout compute (int width, int height) noexcept
     {
         Layout layout;
-        auto area = Box { 0, 0, std::max (0, width), std::max (0, height) }.reduced (12, 8);
-        layout.header = area.removeFromTop (34);
-        area.removeFromTop (6);
+        // In a short pane keep two lines per switch (assignment and action) by
+        // spending less of the height on gutters and the expression pedal.
+        const bool shortPane = height < 360;
+        const auto gap = shortPane || width < 680 ? 2 : 6;
+        auto area = Box { 0, 0, std::max (0, width), std::max (0, height) }.reduced (width < 680 ? 6 : 12, shortPane ? 4 : 8);
+        layout.header = area.removeFromTop (shortPane ? 30 : 34);
+        area.removeFromTop (gap);
 
         // the bottom strip: always there (empty PEDALBOARD rack included), so the tiles keep their place
         auto strip = area.removeFromBottom (std::clamp (area.h / 5, 60, 116));
-        area.removeFromBottom (6);
+        area.removeFromBottom (gap);
         layout.stripHeading = strip.removeFromLeft (kRackHeadingWidth);
         layout.strip = strip;
 
         // five columns of switches, the pedal at the right with the wah's own controls under its sweep
-        auto pedalColumn = area.removeFromRight (std::clamp (area.w / 7, 120, 220));
-        area.removeFromRight (6);
-        layout.wah = pedalColumn.removeFromBottom (std::clamp (pedalColumn.h / 3, 70, 130));
+        auto pedalColumn = area.removeFromRight (std::clamp (area.w / 7, width < 680 ? 78 : 120, 220));
+        area.removeFromRight (gap);
+        layout.wah = pedalColumn.removeFromBottom (std::clamp (pedalColumn.h / 3, shortPane ? 40 : 70, 130));
         pedalColumn.removeFromBottom (4);
         layout.pedal = pedalColumn;
         layout.board = area;
@@ -120,7 +124,7 @@ namespace PedalboardLayout
         const int cellH = area.h / 3;
         const auto cell = [&] (int column, int row, int span)
         {
-            return Box { area.x + column * cellW, area.y + row * cellH, cellW * span, cellH }.reduced (3, 3);
+            return Box { area.x + column * cellW, area.y + row * cellH, cellW * span, cellH }.reduced (gap / 2, gap / 2);
         };
         for (int s = 0; s < kNumBoardSlots; ++s)
         {

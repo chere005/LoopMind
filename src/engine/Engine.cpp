@@ -4,6 +4,7 @@
 #include "VolumeLaw.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <new>
@@ -12,6 +13,13 @@ namespace lm
 {
 namespace
 {
+    static_assert (kMaxSongTracks <= SongRecChunk::kBins);
+
+    int songChunkStride (int binSamples, uint32_t mask) noexcept
+    {
+        return binSamples * (SongRecChunk::kBins / std::max (1, std::popcount (mask)));
+    }
+
     int64_t wrapIndex (int64_t v, int64_t len) noexcept
     {
         auto r = v % len;
@@ -346,6 +354,7 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     prepareChains (busChains);
     prepareChains (outputChains);
     prepareChains (instrumentSlots);
+    prepareChains (songInstruments);
     prepareChains (trackInserts);
     prepareChains (replayInserts);
     prepareChains (busInserts);
@@ -503,6 +512,26 @@ Instrument* Engine::getTrackInstrument (int track) const noexcept
                ? static_cast<Instrument*> (instrumentSlots[(size_t) track].current.load()) : nullptr;
 }
 
+void Engine::setSongInstrumentPreset (int st, int preset)
+{
+    if (st < 0 || st >= kMaxSongTracks || preset < -1 || preset >= InstrumentPresets::count())
+        return;
+    const auto* current = getSongInstrument (st);
+    if ((current != nullptr ? current->getPresetIndex() : -1) != preset)
+        setChain (songInstruments[(size_t) st], preset >= 0 ? createInstrument (preset) : nullptr);
+}
+
+Instrument* Engine::getSongInstrument (int st) const noexcept
+{
+    return st >= 0 && st < kMaxSongTracks
+               ? static_cast<Instrument*> (songInstruments[(size_t) st].current.load()) : nullptr;
+}
+
+bool Engine::songInputIsStereo (int st) const noexcept
+{
+    return st >= 0 && st < kMaxSongTracks && (getSongInstrument (st) != nullptr || songTracks[(size_t) st].stereoInput.load());
+}
+
 void Engine::setTrackMidiInput (int track, uint32_t device) noexcept
 {
     if (track >= 0 && track < kMaxTracks)
@@ -585,6 +614,32 @@ int Engine::trackOfSlot (const Slot& c) const noexcept
 {
     const auto index = &c - &slots[0][0];
     return index >= 0 && index < (std::ptrdiff_t) (kMaxTracks * kMaxScenes) ? (int) (index / kMaxScenes) : -1;
+}
+
+bool Engine::KeysHost::songPerformance (const uint8_t* data, int size, bool pad) noexcept
+{
+    const auto type = data[0] & 0xf0;
+    const bool release = type == 0x80 || (type == 0x90 && size >= 3 && data[2] == 0)
+                      || (type == 0xe0 && size >= 3 && data[1] == 0 && data[2] == 64)
+                      || (type == 0xb0 && size >= 3 && (data[1] >= 120 || (data[1] == 64 && data[2] < 64)
+                                                         || (data[1] == 1 && data[2] == 0)));
+    const auto songMode = e.appMode() == AppMode::Song;
+    if (! songMode && ! release)
+        return false;
+
+    const auto targets = e.songPerformanceMask();
+    bool routed = false;
+    for (int st = 0, n = e.getNumSongTracks(); st < n; ++st)
+    {
+        auto* inst = static_cast<Instrument*> (e.songInstruments[(size_t) st].active);
+        if (inst == nullptr || (pad && ! inst->isPads()))
+            continue;
+        const bool target = songMode && (targets & songTrackBit (st)) != 0;
+        if (release || target)
+            inst->handleMidi (data, size);
+        routed = routed || target;
+    }
+    return routed;
 }
 
 int Engine::KeysHost::numTracks() const noexcept { return e.numTracks; }
@@ -3565,8 +3620,13 @@ void Engine::handleCommand (const Command& c) noexcept
             setTempo (bpm);
             break;
         case Command::Type::ResetAll:        resetAll(); break;
-        case Command::Type::SongRecordStart: startSongRecordNow (c.track); break;
+        case Command::Type::SongRecordStart:
+            if (c.gen == songRecEpoch)
+                startSongRecordNow ((uint32_t) c.i64);
+            break;
         case Command::Type::SongRecordStop:
+            if (c.gen != songRecEpoch)
+                break;
             if (songRec.state == SongRecAudio::State::Armed)
                 endSongRecord (SongRecordEnd::Cancelled);
             else if (songRec.state == SongRecAudio::State::Recording)
@@ -3697,10 +3757,16 @@ bool Engine::sharesMonitorInput (int a, int b) const noexcept
 
 bool Engine::songSharesMonitorInput (int a, int b) const noexcept
 {
+    if (getSongInstrument (a) != nullptr || getSongInstrument (b) != nullptr)
+        return false;
     const auto& x = songTracks[(size_t) a];
     const auto& y = songTracks[(size_t) b];
-    return a != b && x.inputChannel.load (std::memory_order_relaxed) == y.inputChannel.load (std::memory_order_relaxed)
-        && x.stereoInput.load (std::memory_order_relaxed) == y.stereoInput.load (std::memory_order_relaxed);
+    // A mono channel can be either half of another lane's stereo pair. A
+    // physical input is heard once, regardless of how many dry takes use it.
+    const int leftA = x.inputChannel.load (std::memory_order_relaxed);
+    const int leftB = y.inputChannel.load (std::memory_order_relaxed);
+    return a != b && leftA <= leftB + (int) y.stereoInput.load (std::memory_order_relaxed)
+                  && leftB <= leftA + (int) x.stereoInput.load (std::memory_order_relaxed);
 }
 
 void Engine::setTrackMonitor (int track, bool on) noexcept
@@ -4398,27 +4464,37 @@ void Engine::renderSongTrack (int st, int off, int n) noexcept
     const auto targetL = audible ? vol * std::min (1.0f, 1.0f - pan) : 0.0f;
     const auto targetR = audible ? vol * std::min (1.0f, 1.0f + pan) : 0.0f;
 
-    // The live input is monitored through this strip in Song mode, when it is the selected one.
-    const bool monitorOwner = appMode() == AppMode::Song && st == selectedSongTrack() && tp.monitor.load (relaxed);
+    const bool armed = (songArmMaskValue.load (relaxed) & songTrackBit (st)) != 0;
+    const bool recording = (songRec.mask & songTrackBit (st)) != 0;
+    const bool monitorOwner = appMode() == AppMode::Song && (recording || armed || st == selectedSongTrack()) && tp.monitor.load (relaxed);
     const auto monTarget = monitorOwner ? 1.0f : 0.0f;
     const bool monitorSilent = ! monitorOwner && strip.monL.current == 0.0f && strip.monR.current == 0.0f;
-    const bool recording = songRec.state != SongRecAudio::State::Idle && songRec.track == st;
 
     // 1. input -> trim (dry), only when something listens
-    float* x0 = scratchIn[0].data();
-    float* x1 = scratchIn[1].data();
+    // Keep each recorded strip's dry input until all strips have rendered this same interval.
+    auto& dry = recording ? songRecInputs[index] : scratchIn;
+    float* x0 = dry[0].data();
+    float* x1 = dry[1].data();
     const auto trimTarget = mixerGain (tp.inputTrim.load (relaxed), 4.0f);
-    const bool stereoIn = tp.stereoInput.load (relaxed);
+    auto* instrument = static_cast<Instrument*> (songInstruments[index].active);
+    const bool stereoIn = instrument != nullptr || tp.stereoInput.load (relaxed);
+    if (instrument != nullptr)
+    {
+        // Run releases even after disarming, so old voices never return on reselect.
+        float* rendered[] { scratchInstrument[0].data(), scratchInstrument[1].data() };
+        instrument->process (rendered, 2, n);
+    }
     if (monitorOwner || ! monitorSilent || recording)
     {
         const auto inCh = tp.inputChannel.load (relaxed);
-        const float* inL = inPtr (inCh);
-        const float* inR = stereoIn ? inPtr (inCh + 1) : nullptr;
+        const float* inL = instrument != nullptr ? scratchInstrument[0].data() : inPtr (inCh);
+        const float* inR = instrument != nullptr ? scratchInstrument[1].data() : stereoIn ? inPtr (inCh + 1) : nullptr;
+        const int readOff = instrument != nullptr ? 0 : off;
         for (int i = 0; i < n; ++i)
         {
             const auto gain = strip.trim.next (trimTarget, smoothCoeff);
-            x0[i] = inL != nullptr ? inL[off + i] * gain : 0.0f;
-            x1[i] = stereoIn ? (inR != nullptr ? inR[off + i] * gain : 0.0f) : x0[i];
+            x0[i] = inL != nullptr ? inL[readOff + i] * gain : 0.0f;
+            x1[i] = stereoIn ? (inR != nullptr ? inR[readOff + i] * gain : 0.0f) : x0[i];
             strip.inputPeak.observe (x0[i], x1[i]);
         }
     }
@@ -4459,11 +4535,7 @@ void Engine::renderSongTrack (int st, int off, int n) noexcept
         liveR = live[1];
     }
 
-    // 4. recording takes the dry trimmed input
-    if (recording)
-        songRecordChunk (st, x0, x1, n);
-
-    // 5. volume / pan / mute (all smoothed), the monitor at the monitor level
+    // 4. volume / pan / mute (all smoothed), the monitor at the monitor level
     const auto muteTarget = tp.mute.load (relaxed) ? 0.0f : 1.0f;
     const auto* level = scratchMonitor.data();
     for (int i = 0; i < n; ++i)
@@ -4473,8 +4545,8 @@ void Engine::renderSongTrack (int st, int off, int n) noexcept
         const auto gr = strip.panR.next (targetR, smoothCoeff);
         const auto ml = monitorSilent ? 0.0f : strip.monL.next (monTarget, monitorStep) * level[i];
         const auto mr = monitorSilent ? 0.0f : strip.monR.next (monTarget, monitorStep) * level[i];
-        b0[i] = b0[i] * muteLevel * gl + liveL[i] * ml;
-        b1[i] = b1[i] * muteLevel * gr + liveR[i] * mr;
+        b0[i] = b0[i] * muteLevel * gl + (monitorSilent ? 0.0f : liveL[i] * ml);
+        b1[i] = b1[i] * muteLevel * gr + (monitorSilent ? 0.0f : liveR[i] * mr);
     }
 
     routeStrip (tp, tp.outputBus.load (std::memory_order_acquire), tp.outputChannel.load (relaxed),
@@ -4487,6 +4559,16 @@ void Engine::renderSongTrack (int st, int off, int n) noexcept
 void Engine::resetSongRecorder()
 {
     auto& m = songRecMsg;
+    ++songRecEpoch;
+    // A direct re-prepare, or a restart between punch-out and the next
+    // service tick, must deliver the old group's buffers before we free them.
+    if (songRec.state != SongRecAudio::State::Idle)
+    {
+        songPlayer.stop();
+        endSongRecord (SongRecordEnd::TransportStopped);
+    }
+    if (songRecMsgs.getNumReady() > 0)
+        serviceSongRecorder();
     SongRecChunk* chunk = nullptr;
     while (songRecFree.pop (chunk)) {}
     SongRecMsg msg;
@@ -4495,26 +4577,24 @@ void Engine::resetSongRecorder()
     while (songLoopEvents.pop (loopEvent)) {}
     m.loops.clear();
     songCap = {};
-    if (m.active || songRecRequested.load())
+    if (songRecRequested.load())
     {
-        SongRecording r;
-        r.songTrack = m.active ? m.track : m.requestedTrack;
-        r.end = SongRecordEnd::Cancelled;
-        m.finished.push_back (std::move (r));
+        msg = {};
+        msg.end = SongRecordEnd::Cancelled;
+        m.active = false;
+        finishSongRecording (msg);
     }
     m.spare.clear();
     m.store.clear();
-    m.active = false;
-    m.data[0].clear();
-    m.data[1].clear();
-    m.peaks.clear();
+    m.lanes = {};
     m.liveHave = 0;
     m.binSamples = std::max (1, (int) std::llround (sampleRate / 20.0));
     m.chunkSamples = m.binSamples * SongRecChunk::kBins;
     songRec = {};
     songRecActive.store (false);
     songRecRequested.store (false);
-    songRecTrackStatus.store (-1);
+    songRecMask.store (0);
+    songRecStartStatus.store (0);
     songRecLengthStatus.store (0);
     songRecLiveCount.store (0);
 }
@@ -4561,17 +4641,29 @@ void Engine::songRecTopUp()
 
 bool Engine::startSongRecord (int st)
 {
-    if (st < 0 || st >= numSongTracksValue.load() || songRecRequested.load())
+    return startSongRecordMask (songTrackBit (st));
+}
+
+bool Engine::startSongRecordMask (uint32_t mask)
+{
+    if (mask == 0 || (mask >> getNumSongTracks()) != 0 || songRecRequested.load() || songRecMsg.chunkSamples == 0)
         return false;
-    songRecMsg.requestedTrack = st;
-    songRecRequested.store (true);
+
     songRecTopUp();
+    if (songRecFree.getNumReady() == 0)
+        return false;
+    songRecMask.store (mask);
+    songRecStartStatus.store (0);
+    songRecLengthStatus.store (0);
+    songRecRequested.store (true);
     Command c;
     c.type = Command::Type::SongRecordStart;
-    c.track = st;
+    c.i64 = mask;
+    c.gen = songRecEpoch;
     if (! post (c))
     {
         songRecRequested.store (false);
+        songRecMask.store (0);
         return false;
     }
     return true;
@@ -4583,22 +4675,35 @@ void Engine::stopSongRecord()
         return;
     Command c;
     c.type = Command::Type::SongRecordStop;
+    c.gen = songRecEpoch;
     post (c);
+}
+
+int Engine::songRecordChunkSamples() const noexcept
+{
+    return songChunkStride (songRecMsg.binSamples, songRecMask.load());
+}
+
+const std::vector<float>& Engine::songRecordPeaks (int st) const noexcept
+{
+    static const std::vector<float> empty;
+    return (songRecMask.load() & songTrackBit (st)) != 0 ? songRecMsg.lanes[(size_t) st].peaks : empty;
 }
 
 void Engine::songRecDrainLiveBins()
 {
     auto& m = songRecMsg;
     const auto count = songRecLiveCount.load (std::memory_order_acquire);
-    auto have = m.liveHave;
-    if (count - have > kSongLiveBins)
-        have = count - kSongLiveBins;   // the message thread fell far behind: the oldest bins are lost
-    if (count > have)
+    if (count <= m.liveHave)
+        return;
+    const auto have = std::max (m.liveHave, count - kSongLiveBins);
+    for (auto bits = songRecMask.load(); bits != 0; bits &= bits - 1)
     {
-        if ((int64_t) m.peaks.size() < count)
-            m.peaks.resize ((size_t) count, 0.0f);
+        const auto st = (size_t) std::countr_zero (bits);
+        auto& peaks = m.lanes[st].peaks;
+        peaks.resize ((size_t) count, 0.0f);
         for (auto b = have; b < count; ++b)
-            m.peaks[(size_t) b] = songRecLiveBins[(size_t) (b % kSongLiveBins)].load (std::memory_order_relaxed);
+            peaks[(size_t) b] = songRecLiveBins[st][(size_t) (b % kSongLiveBins)].load (std::memory_order_relaxed);
     }
     m.liveHave = count;
 }
@@ -4613,77 +4718,43 @@ void Engine::serviceSongRecorder()
         {
             case SongRecMsg::Type::Started:
                 m.active = true;
-                m.track = msg.songTrack;
                 m.start = msg.start;
-                m.stereo = msg.stereo;
-                m.data[0].clear();
-                m.data[1].clear();
-                m.peaks.clear();
+                m.stereoMask = msg.stereoMask;
+                for (size_t i = 0; i < m.lanes.size(); ++i)
+                {
+                    auto& lane = m.lanes[i];
+                    lane.skip = msg.latency[i];
+                    lane.data[0].clear();
+                    lane.data[1].clear();
+                    lane.peaks.clear();
+                }
                 m.liveHave = 0;
                 m.loops.clear();
                 break;
             case SongRecMsg::Type::Chunk:
-                if (msg.chunk != nullptr)
+                if (auto* chunk = msg.chunk)
                 {
-                    if (m.active)
+                    int offset = 0;
+                    for (auto bits = songRecMask.load(); bits != 0; bits &= bits - 1)
                     {
-                        const auto used = (size_t) std::clamp (msg.chunk->used, 0, (int) msg.chunk->channel[0].size());
-                        m.data[0].insert (m.data[0].end(), msg.chunk->channel[0].begin(), msg.chunk->channel[0].begin() + (std::ptrdiff_t) used);
-                        if (m.stereo)
-                            m.data[1].insert (m.data[1].end(), msg.chunk->channel[1].begin(), msg.chunk->channel[1].begin() + (std::ptrdiff_t) used);
+                        const auto st = std::countr_zero (bits);
+                        auto& lane = m.lanes[(size_t) st];
+                        const int skip = (int) std::min<int64_t> (lane.skip, chunk->used);
+                        lane.skip -= skip;
+                        const auto channels = (m.stereoMask & songTrackBit (st)) != 0 ? 2u : 1u;
+                        for (size_t ch = 0; ch < channels; ++ch)
+                        {
+                            const auto from = chunk->channel[ch].begin() + offset;
+                            lane.data[ch].insert (lane.data[ch].end(), from + skip, from + chunk->used);
+                        }
+                        offset += chunk->stride;
                     }
-                    m.spare.push_back (msg.chunk);
+                    m.spare.push_back (chunk);
                 }
                 break;
             case SongRecMsg::Type::Ended:
-            {
-                if (m.active)
-                {
-                    songRecDrainLiveBins();
-                    songDrainLoopEvents();
-                }
-                SongRecording r;
-                r.songTrack = m.active ? m.track : m.requestedTrack;
-                r.start = m.active ? m.start : 0;
-                r.end = msg.end;
-                if (m.active)
-                {
-                    r.endSample = msg.endSample;
-                    r.loopsDropped = msg.loopsDropped;
-                    for (auto span : m.loops)
-                    {
-                        if (span.end < 0 || span.end > r.endSample)
-                            span.end = r.endSample;   // still playing at the end: closed there
-                        span.start = std::max (span.start, r.start);
-                        if (span.end > span.start)
-                            r.loops.push_back (span);
-                    }
-                }
-                m.loops.clear();
-                if (m.active && ! m.data[0].empty())
-                {
-                    auto take = std::make_shared<SongTake>();
-                    if (m.stereo)
-                    {
-                        const auto len = std::min (m.data[0].size(), m.data[1].size());
-                        m.data[0].resize (len);
-                        m.data[1].resize (len);
-                        take->channels.push_back (std::move (m.data[0]));
-                        take->channels.push_back (std::move (m.data[1]));
-                    }
-                    else
-                    {
-                        take->channels.push_back (std::move (m.data[0]));
-                    }
-                    r.take = std::move (take);
-                }
-                m.finished.push_back (std::move (r));
-                m.data[0].clear();
-                m.data[1].clear();
-                m.active = false;
-                songRecRequested.store (false);
+                finishSongRecording (msg);
                 break;
-            }
         }
     }
     if (m.active)
@@ -4693,6 +4764,63 @@ void Engine::serviceSongRecorder()
     }
     if (songRecRequested.load() || m.active)
         songRecTopUp();
+}
+
+void Engine::finishSongRecording (const SongRecMsg& msg)
+{
+    auto& m = songRecMsg;
+    if (m.active)
+    {
+        songRecDrainLiveBins();
+        songDrainLoopEvents();
+    }
+    const auto group = songRecMask.load();
+    for (auto bits = group; bits != 0; bits &= bits - 1)
+    {
+        SongRecording r;
+        r.songTrack = std::countr_zero (bits);
+        r.moreTracks = (bits & (bits - 1)) != 0;
+        r.start = m.active ? m.start : 0;
+        r.end = msg.end;
+        r.endSample = msg.endSample;
+        if (m.active && bits == group)
+        {
+            r.loopsDropped = msg.loopsDropped;
+            for (auto span : m.loops)
+            {
+                if (span.end < 0 || span.end > r.endSample)
+                    span.end = r.endSample;
+                span.start = std::max (span.start, r.start);
+                if (span.end > span.start)
+                    r.loops.push_back (span);
+            }
+        }
+        auto& lane = m.lanes[(size_t) r.songTrack];
+        if (m.active && msg.length > 0)
+        {
+            auto take = std::make_shared<SongTake>();
+            const auto channels = (m.stereoMask & songTrackBit (r.songTrack)) != 0 ? 2u : 1u;
+            for (size_t ch = 0; ch < channels; ++ch)
+            {
+                // Faster inputs have an extra tail while we wait for the slowest one.
+                lane.data[ch].resize ((size_t) msg.length);
+                take->channels.push_back (std::move (lane.data[ch]));
+            }
+            if (const auto tail = msg.length % m.binSamples; tail != 0)
+            {
+                float peak = 0.0f;
+                for (const auto& channel : take->channels)
+                    for (auto i = msg.length - tail; i < msg.length; ++i)
+                        peak = std::max (peak, std::abs (channel[(size_t) i]));
+                lane.peaks.push_back (peak);
+            }
+            r.take = std::move (take);
+        }
+        m.finished.push_back (std::move (r));
+    }
+    m.loops.clear();
+    m.active = false;
+    songRecRequested.store (false);
 }
 
 void Engine::songDrainLoopEvents()
@@ -4729,76 +4857,67 @@ bool Engine::pollSongRecording (SongRecording& out)
 
 SongRecordStatus Engine::songRecordStatus() const noexcept
 {
+    const auto mask = songRecMask.load();
+    return mask != 0 ? songRecordStatus (std::countr_zero (mask)) : SongRecordStatus {};
+}
+
+SongRecordStatus Engine::songRecordStatus (int st) const noexcept
+{
     SongRecordStatus s;
+    if ((songRecMask.load() & songTrackBit (st)) == 0)
+        return s;
     s.active = songRecActive.load();
     s.requested = songRecRequested.load();
-    s.songTrack = songRecTrackStatus.load();
+    s.songTrack = st;
     s.start = songRecStartStatus.load();
     s.length = songRecLengthStatus.load();
     return s;
 }
 
-void Engine::startSongRecordNow (int st) noexcept
+void Engine::startSongRecordNow (uint32_t mask) noexcept
 {
-    if (songRec.state != SongRecAudio::State::Idle)
+    if (songRec.state != SongRecAudio::State::Idle || mask == 0 || ! songRecRequested.load())
         return;
-    SongRecMsg refused;
-    refused.type = SongRecMsg::Type::Ended;
-    refused.end = SongRecordEnd::Cancelled;
-    if (st < 0 || st >= numSongTracksValue.load (std::memory_order_relaxed))
+    if ((mask >> numSongTracksValue.load (std::memory_order_relaxed)) != 0)
     {
+        SongRecMsg refused;
+        refused.type = SongRecMsg::Type::Ended;
+        refused.end = SongRecordEnd::Cancelled;
         songRecMsgs.push (refused);
         return;
     }
     songRec = {};
     songRec.state = SongRecAudio::State::Armed;
-    songRec.track = st;
-    songPlayer.play();   // the song transport runs while it records
+    songRec.mask = mask;
+    songPlayer.play();
 }
 
 void Engine::endSongRecord (SongRecordEnd reason) noexcept
 {
     if (songRec.state == SongRecAudio::State::Idle)
         return;
-    const bool started = songRec.state == SongRecAudio::State::Recording;
-    if (started)
+
+    // The return queue holds more than the entire chunk pool plus one start and end.
+    // Even when servicing stalls there is space for the partial group and its end.
+    if (songRec.chunk != nullptr)
     {
-        // the last, partial peak bin joins the live view
-        const auto bin = songRec.written / std::max (1, songRec.binSamples);
-        if (songRec.written % std::max (1, songRec.binSamples) != 0)
-        {
-            songRecLiveBins[(size_t) (bin % kSongLiveBins)].store (songRec.binPeak, std::memory_order_relaxed);
-            songRecLiveCount.store (bin + 1, std::memory_order_release);
-            if (songRec.chunk != nullptr && songRec.fill > 0)
-                songRec.chunk->peaks[(size_t) std::min ((songRec.fill - 1) / songRec.binSamples, SongRecChunk::kBins - 1)] = songRec.binPeak;
-        }
-        if (songRec.chunk != nullptr)
-        {
-            if (songRec.fill > 0)
-            {
-                songRec.chunk->used = songRec.fill;
-                SongRecMsg m;
-                m.type = SongRecMsg::Type::Chunk;
-                m.chunk = songRec.chunk;
-                songRecMsgs.push (m);
-            }
-            else
-            {
-                songRecFree.push (songRec.chunk);   // untouched: give it back
-            }
-        }
+        songRec.chunk->used = songRec.fill;
+        SongRecMsg partial;
+        partial.type = SongRecMsg::Type::Chunk;
+        partial.chunk = songRec.chunk;
+        songRecMsgs.push (partial);
     }
     SongRecMsg m;
     m.type = SongRecMsg::Type::Ended;
     m.end = reason;
-    m.length = songRec.written;
-    m.endSample = started ? songRec.start + songRec.written : 0;
+    m.length = songRec.length();
+    m.endSample = songRec.start + m.length;
     m.loopsDropped = songCap.dropped;
     songCap.active = false;
-    songRecMsgs.push (m);
-    songRecLengthStatus.store (songRec.written);
+    songRecLengthStatus.store (m.length);
     songRecActive.store (false);
     songRec = {};
+    songRecMsgs.push (m);
 }
 
 int64_t Engine::loopReadIndex (const Slot& c, int64_t p) const noexcept
@@ -4854,35 +4973,39 @@ void Engine::songCaptureScan (int64_t songSample) noexcept
         }
 }
 
-void Engine::songRecordChunk (int st, const float* x0, const float* x1, int n) noexcept
+void Engine::songRecordChunk (int n) noexcept
 {
     const int64_t p0 = songPlayer.audioPosition();
     if (songRec.state == SongRecAudio::State::Armed)
     {
         songRec.state = SongRecAudio::State::Recording;
         songRec.start = songRec.expected = p0;
-        songRec.stereo = songTracks[(size_t) st].stereoInput.load (std::memory_order_relaxed);
+        for (auto bits = songRec.mask; bits != 0; bits &= bits - 1)
+        {
+            const auto st = std::countr_zero (bits);
+            const auto index = (size_t) st;
+            // An instrument was generated in this callback, so it has no device input latency.
+            const bool instrument = songInstruments[index].active != nullptr;
+            if (instrument || songTracks[index].stereoInput.load (std::memory_order_relaxed))
+                songRec.stereoMask |= songTrackBit (st);
+            songRec.latency[index] = instrument ? std::max (0, latency.outputSamples) : latencySamples;
+            songRec.longestLatency = std::max (songRec.longestLatency, songRec.latency[index]);
+        }
         songRecLiveCount.store (0, std::memory_order_release);
-        songRecTrackStatus.store (st);
         songRecStartStatus.store (p0);
         songRecLengthStatus.store (0);
         songRecActive.store (true);
         SongRecMsg m;
         m.type = SongRecMsg::Type::Started;
-        m.songTrack = st;
         m.start = p0;
-        m.stereo = songRec.stereo;
-        if (! songRecMsgs.push (m))
-        {
-            songRec.state = SongRecAudio::State::Idle;
-            songRecActive.store (false);
-            return;
-        }
+        m.stereoMask = songRec.stereoMask;
+        m.latency = songRec.latency;
+        songRecMsgs.push (m);
     }
 
     if (p0 != songRec.expected)
     {
-        endSongRecord (SongRecordEnd::Located);   // the playhead jumped: the take stops where it was
+        endSongRecord (SongRecordEnd::Located);
         return;
     }
     if (! songPlayer.audioPlaying())
@@ -4890,74 +5013,81 @@ void Engine::songRecordChunk (int st, const float* x0, const float* x1, int n) n
         endSongRecord (SongRecordEnd::TransportStopped);
         return;
     }
-    if (songRec.stopPending || (! songPlayer.isPlaying() && ! songRec.stopRequested))
+    if (! songRec.stopRequested && (songRec.stopPending || ! songPlayer.isPlaying()))
     {
-        songRec.stopRequested = true;   // punch-out (or a transport stop) lands at this chunk's start
+        songRec.stopRequested = true;
         songRec.stopAt = p0;
-        songRec.stopPending = false;
     }
 
-    // Input that arrives at song position P was played against position P - L (the same
-    // compensation LOOPER recording uses): it is written at take sample (P - L) - start, and
-    // capture goes on for L samples after the punch-out.
-    const int64_t latencyShift = latencySamples;
-    for (int i = 0; i < n; ++i)
+    // Store all lanes in the same physical chunk. Their shared timeline advances only as
+    // far as the slowest input has arrived. The message thread trims the heads and tails.
+    const auto remaining = songRec.stopRequested ? songRec.stopAt + songRec.longestLatency - p0 : (int64_t) n;
+    const int toWrite = (int) std::clamp<int64_t> (remaining, 0, n);
+    for (int off = 0; off < toWrite;)
     {
-        const int64_t t = p0 + i - latencyShift;
-        if (songRec.stopRequested && t >= songRec.stopAt)
-        {
-            endSongRecord (SongRecordEnd::Punched);
-            return;
-        }
-        const int64_t j = t - songRec.start;
-        if (j < 0)
-            continue;
-
         if (songRec.chunk == nullptr)
         {
             if (! songRecFree.pop (songRec.chunk))
             {
-                songRec.chunk = nullptr;
-                endSongRecord (SongRecordEnd::Starved);   // no free chunk: stop cleanly, never glitch
-                return;
-            }
-            songRec.fill = 0;
-            songRec.chunk->peaks.fill (0.0f);
-            songRec.binSamples = songRec.chunk->binSamples;
-            songRec.chunkSamples = (int) songRec.chunk->channel[0].size();
-        }
-        auto& chunk = *songRec.chunk;
-        chunk.channel[0][(size_t) songRec.fill] = x0[i];
-        if (songRec.stereo)
-            chunk.channel[1][(size_t) songRec.fill] = x1[i];
-        songRec.binPeak = std::max (songRec.binPeak, std::max (std::abs (x0[i]), songRec.stereo ? std::abs (x1[i]) : 0.0f));
-        ++songRec.fill;
-        ++songRec.written;
-        if (songRec.written % songRec.binSamples == 0)
-        {
-            const auto bin = songRec.written / songRec.binSamples - 1;
-            chunk.peaks[(size_t) ((songRec.fill - 1) / songRec.binSamples)] = songRec.binPeak;
-            songRecLiveBins[(size_t) (bin % kSongLiveBins)].store (songRec.binPeak, std::memory_order_relaxed);
-            songRecLiveCount.store (bin + 1, std::memory_order_release);
-            songRec.binPeak = 0.0f;
-        }
-        if (songRec.fill >= songRec.chunkSamples)
-        {
-            chunk.used = songRec.fill;
-            SongRecMsg m;
-            m.type = SongRecMsg::Type::Chunk;
-            m.chunk = songRec.chunk;
-            songRec.chunk = nullptr;
-            songRec.fill = 0;
-            if (! songRecMsgs.push (m))
-            {
                 endSongRecord (SongRecordEnd::Starved);
                 return;
             }
+            songRec.chunk->stride = songChunkStride (songRec.chunk->binSamples, songRec.mask);
+            songRec.fill = 0;
+        }
+        auto& chunk = *songRec.chunk;
+        const int count = std::min (toWrite - off, chunk.stride - songRec.fill);
+        int base = songRec.fill;
+        for (auto bits = songRec.mask; bits != 0; bits &= bits - 1)
+        {
+            const auto st = std::countr_zero (bits);
+            const auto index = (size_t) st;
+            const bool stereo = (songRec.stereoMask & songTrackBit (st)) != 0;
+            const auto& dry = songRecInputs[index];
+            const auto* left = dry[0].data() + off;
+            const auto* right = dry[1].data() + off;
+            std::copy_n (left, count, chunk.channel[0].data() + base);
+            if (stereo)
+                std::copy_n (right, count, chunk.channel[1].data() + base);
+            base += chunk.stride;
+
+            auto& peak = songRec.binPeak[index];
+            const auto start = songRec.captured - songRec.latency[index];
+            for (int i = (int) std::clamp<int64_t> (-start, 0, count); i < count;)
+            {
+                const auto bin = (start + i) / chunk.binSamples;
+                const int until = (int) std::min<int64_t> (count, (bin + 1) * chunk.binSamples - start);
+                for (; i < until; ++i)
+                {
+                    peak = std::max (peak, std::abs (left[i]));
+                    if (stereo)
+                        peak = std::max (peak, std::abs (right[i]));
+                }
+                if (start + i == (bin + 1) * chunk.binSamples)
+                {
+                    songRecLiveBins[index][(size_t) (bin % kSongLiveBins)].store (peak, std::memory_order_relaxed);
+                    peak = 0.0f;
+                }
+            }
+        }
+        songRec.fill += count;
+        songRec.captured += count;
+        off += count;
+        songRecLiveCount.store (songRec.length() / chunk.binSamples, std::memory_order_release);
+        if (songRec.fill == chunk.stride)
+        {
+            chunk.used = songRec.fill;
+            SongRecMsg msg;
+            msg.type = SongRecMsg::Type::Chunk;
+            msg.chunk = &chunk;
+            songRecMsgs.push (msg);
+            songRec.chunk = nullptr;
         }
     }
     songRec.expected = p0 + n;
-    songRecLengthStatus.store (songRec.written, std::memory_order_relaxed);
+    songRecLengthStatus.store (songRec.length(), std::memory_order_relaxed);
+    if (songRec.stopRequested && remaining <= n)
+        endSongRecord (SongRecordEnd::Punched);
 }
 
 void Engine::syncBusRouting() noexcept
@@ -5286,6 +5416,8 @@ const float* Engine::trackInput (int track) const noexcept
 
 const float* Engine::songTrackInput (int st) const noexcept
 {
+    if (songInstruments[(size_t) st].active != nullptr)
+        return nullptr;
     const auto& params = songTracks[(size_t) st];
     const auto channel = params.inputChannel.load (std::memory_order_relaxed);
     if (const auto* left = inPtr (channel))
@@ -5336,7 +5468,8 @@ void Engine::render (int offset, int numSamples) noexcept
     {
         // the volume pedal swells the live track: its input channel(s), or its instrument
         const auto& live = songLive >= 0 ? songTracks[(size_t) songLive] : tracks[(size_t) selTrack];
-        const bool instrumentLive = songLive < 0 && liveInstrument (selTrack) != nullptr;
+        const bool instrumentLive = songLive >= 0 ? songInstruments[(size_t) songLive].active != nullptr
+                                                  : liveInstrument (selTrack) != nullptr;
         pedalChannel = instrumentLive ? -1 : live.inputChannel.load (std::memory_order_relaxed);
         pedalChannel2 = ! instrumentLive && live.stereoInput.load (std::memory_order_relaxed) ? pedalChannel + 1 : -1;
     }
@@ -5369,8 +5502,10 @@ void Engine::render (int offset, int numSamples) noexcept
             const auto songCount = numSongTracksValue.load (std::memory_order_relaxed);
             for (int st = 0; st < songCount; ++st)
                 renderSongTrack (st, off, n);
-            if (songRec.state != SongRecAudio::State::Idle && songRec.track >= songCount)
-                endSongRecord (SongRecordEnd::Cancelled);   // its strip went away
+            if ((songRec.mask >> songCount) != 0)
+                endSongRecord (SongRecordEnd::Cancelled);   // a strip went away
+            else if (songRec.mask != 0)
+                songRecordChunk (n);
             songPlayer.setHoldOpen (songRec.state != SongRecAudio::State::Idle);
             songCaptureScan (songPlayer.audioPosition());
         }
@@ -5395,6 +5530,7 @@ void Engine::render (int offset, int numSamples) noexcept
         clock += n;
         done += n;
     }
+    songPlayer.endBlock();   // publish a locate even when stopped, before the next punch
 }
 
 void Engine::process (const float* const* inputs, int numInputs,
@@ -5428,6 +5564,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     snapshotChains (busChains);
     snapshotChains (outputChains);
     snapshotChains (instrumentSlots);
+    snapshotChains (songInstruments);
     snapshotChains (trackInserts);
     snapshotChains (replayInserts);
     snapshotChains (busInserts);
@@ -5447,6 +5584,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     hostTempo (busChains);
     hostTempo (outputChains);
     hostTempo (instrumentSlots);
+    hostTempo (songInstruments);
     hostTempo (trackInserts);
     hostTempo (replayInserts);
     hostTempo (busInserts);

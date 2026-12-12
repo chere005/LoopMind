@@ -246,6 +246,13 @@ public:
     {
         fbvPerformance.setTunerActive (false);
         audioRunning.store (false);
+        // The callback is quiescent. Return its last partial chunk even if
+        // the device stays disconnected and prepare() never follows.
+        if (songRec.state != SongRecAudio::State::Idle)
+        {
+            songPlayer.stop();
+            endSongRecord (SongRecordEnd::TransportStopped);
+        }
     }
     double getSampleRate() const noexcept { return sampleRateAtomic.load(); }
 
@@ -299,6 +306,11 @@ public:
         (prepared here, released once the audio thread is done with the old one). Null makes
         it an audio track again. */
     void setTrackInstrument (int track, std::unique_ptr<Instrument> instrument);
+    /** Song sources render stereo audio through the same monitor/recorder as a physical input.
+        The hardware input remains configured and returns when the sound is cleared (-1). */
+    void setSongInstrumentPreset (int st, int preset);
+    Instrument* getSongInstrument (int st) const noexcept;
+    bool songInputIsStereo (int st) const noexcept;
     Instrument* getTrackInstrument (int track) const noexcept;
     /** Which keyboard plays the track: 0 = all keyboards (it follows the selection), else a
         midiDeviceId(): that device always plays it. */
@@ -379,12 +391,23 @@ public:
     /** The monitor chain (edit its slots like a LOOPER track's chain with updateSlot). Any thread. */
     InputProcessor* getSongTrackChain (int st) const noexcept;
     InputProcessor* getSongTrackPlaybackChain (int st) const noexcept;
-    /** Loop: the live LOOPER track monitors the input, song strips never do. Song: only the
-        selected song strip monitors (when its MON is on); the LOOPER live monitor is off. Any thread. */
+    /** Loop: the live LOOPER track monitors the input. Song: selected and armed strips
+        with MON on monitor their inputs. The LOOPER live monitor is off. Any thread. */
     void setAppMode (AppMode m) noexcept                      { appModeValue.store ((uint8_t) m); }
     AppMode appMode() const noexcept                          { return (AppMode) appModeValue.load(); }
     void setSelectedSongTrack (int st) noexcept               { selectedSongTrackValue.store (std::clamp (st, 0, kMaxSongTracks - 1)); }
     int selectedSongTrack() const noexcept                    { return selectedSongTrackValue.load(); }
+    /** Armed strips for monitoring. The mask passed at punch-in is frozen separately. */
+    void setSongArmMask (uint32_t mask) noexcept              { songArmMaskValue.store (mask); }
+    uint32_t songArmMask() const noexcept                     { return songArmMaskValue.load(); }
+    /** Current Song performance destinations. A pedal punch can override the armed set. */
+    uint32_t songPerformanceMask() const noexcept
+    {
+        if (songRecRequested.load())
+            return songRecMask.load();
+        const auto arms = songArmMask();
+        return arms != 0 ? arms : songTrackBit (selectedSongTrack());
+    }
 
     /** Punch in on song track `st` at the song position (the song transport starts if stopped).
         False (nothing happens) when a take is already running or requested, or `st` is not a
@@ -392,6 +415,9 @@ public:
         command; input arriving at position P is placed at P minus the input + output latency
         and the calibration, exactly like LOOPER recording. Message thread. */
     bool startSongRecord (int st);
+    /** One punch for all set bits (bit 0 = track 0). Reject empty masks or any missing
+        strip without starting a partial group. Message thread. */
+    bool startSongRecordMask (uint32_t mask);
     /** Punch out at the song position (the take keeps capturing for the latency, then ends).
         Message thread. */
     void stopSongRecord();
@@ -416,16 +442,17 @@ public:
     {
         return appMode() == AppMode::Song ? numSongTracksValue.load() : transportStatus.numTracks.load();
     }
-    /** Where the running take is. Any thread. */
+    /** Shared position of the punch (lowest track) or progress of a specific strip. Any thread. */
     SongRecordStatus songRecordStatus() const noexcept;
-    /** Peaks of the take so far, one per songRecordPeakBinSamples() samples, for drawing the growing
-        take. Valid after serviceSongRecorder(). Message thread. */
+    SongRecordStatus songRecordStatus (int st) const noexcept;
     /** The LOOPER loops heard so far in the running take (open spans end at -1). Valid after
         serviceSongRecorder(). Message thread. */
     const std::vector<SongLoopSpan>& songRecordLoops() const noexcept { return songRecMsg.loops; }
-    const std::vector<float>& songRecordPeaks() const noexcept { return songRecMsg.peaks; }
+    /** Peaks of the lowest recorded strip or of the specified strip, after serviceSongRecorder(). */
+    const std::vector<float>& songRecordPeaks() const noexcept { return songRecordPeaks (songRecordStatus().songTrack); }
+    const std::vector<float>& songRecordPeaks (int st) const noexcept;
     int songRecordPeakBinSamples() const noexcept             { return songRecMsg.binSamples; }
-    int songRecordChunkSamples() const noexcept               { return songRecMsg.chunkSamples; }
+    int songRecordChunkSamples() const noexcept;
 
     // ---- any thread -------------------------------------------------------------
     TrackParams& trackParams (int track) noexcept           { return tracks[(size_t) track]; }
@@ -453,7 +480,7 @@ public:
         guitar. Every route that flips a track's MON (the header, the mixer, the board's new live
         track, a saved project) goes through here or through enforceMonitorRule. Message thread. */
     void setTrackMonitor (int track, bool on) noexcept;
-    /** The same rule among the SONG strips (their MON switches; only the selected one is heard). */
+    /** The same rule among the SONG strips (their MON switches). */
     void setSongTrackMonitor (int songTrack, bool on) noexcept;
     /** The user picks a track's record input (the header's or the mixer's input menu). A track that moves
         to an input no other track monitors starts monitoring it (as every track did before the rule);
@@ -928,12 +955,12 @@ private:
     void prepareLoopMix (bool anySolo) noexcept;
     void renderTrack (int t, int offset, int numSamples) noexcept;
     void renderSongTrack (int st, int offset, int numSamples) noexcept;
-    void songRecordChunk (int st, const float* x0, const float* x1, int n) noexcept;
+    void songRecordChunk (int n) noexcept;
     void endSongRecord (SongRecordEnd) noexcept;
     void songCaptureScan (int64_t songSample) noexcept;
     int64_t loopReadIndex (const Slot&, int64_t p) const noexcept;
     void songDrainLoopEvents();
-    void startSongRecordNow (int st) noexcept;
+    void startSongRecordNow (uint32_t mask) noexcept;
     void resetSongRecorder();
     void renderReplayFx (int track, int scene, const FxAutomation*, float* left, float* right, int numSamples) noexcept;
     void selectReplayScene (int track, int scene) noexcept;
@@ -1219,6 +1246,7 @@ private:
     std::array<ChainSlot, kMixerBusCount> busChains {};
     std::array<ChainSlot, kMixerOutputCount> outputChains {};
     std::array<ChainSlot, kMaxTracks> instrumentSlots {};
+    std::array<ChainSlot, kMaxSongTracks> songInstruments {};
     std::array<ChainSlot, kMaxTracks> trackInserts {}, replayInserts {};
     std::array<ChainSlot, kMixerBusCount> busInserts {};
     std::array<ChainSlot, kMixerOutputCount> outputInserts {};
@@ -1245,6 +1273,7 @@ private:
         void setValue (KeyTarget, int param, float value01) noexcept override;
         void action (Action) noexcept override;
         bool requestPadsTrack() noexcept override;
+        bool songPerformance (const uint8_t*, int size, bool pad) noexcept override;
         void boardMidi (const uint8_t* data, int size) noexcept override;
         Engine& e;
     };
@@ -1298,6 +1327,7 @@ private:
     bool songSoloActive = false;   // audio thread: a running song strip is soloed
     std::atomic<uint8_t> appModeValue { (uint8_t) AppMode::Loop };
     std::atomic<int> selectedSongTrackValue { 0 };
+    std::atomic<uint32_t> songArmMaskValue { 0 };
     std::array<TrackParams, kMaxSongTracks> songTracks {};
     std::array<ChainSlot, kMaxSongTracks> songMonitorChains {}, songPlaybackChains {};
     struct SongStrip
@@ -1316,23 +1346,28 @@ private:
     SpscFifo<SongRecChunk*, 32> songRecFree;        // message -> audio: empty chunks
     SpscFifo<SongRecMsg, 64> songRecMsgs;           // audio -> message: start / filled chunks / end
     SpscFifo<SongPadEvent, 32> songPadEvents;       // audio -> message: board A-D presses in Song mode
-    std::array<std::atomic<float>, kSongLiveBins> songRecLiveBins {};   // peak per bin of the running take (ring)
+    std::array<std::array<std::atomic<float>, kSongLiveBins>, kMaxSongTracks> songRecLiveBins {};
     std::atomic<int64_t> songRecLiveCount { 0 };    // bins completed in the running take
     std::atomic<bool> songRecActive { false }, songRecRequested { false };
-    std::atomic<int> songRecTrackStatus { -1 };
+    std::atomic<uint32_t> songRecMask { 0 };   // one immutable group from request through delivery
+    uint64_t songRecEpoch = 0;                // invalidate queued commands on device restart
     std::atomic<int64_t> songRecStartStatus { 0 }, songRecLengthStatus { 0 };
     // audio thread
     struct SongRecAudio
     {
         enum class State : uint8_t { Idle, Armed, Recording } state = State::Idle;
-        int track = -1;
-        int64_t start = 0, expected = 0, written = 0, stopAt = 0;
-        bool stereo = false, stopRequested = false, stopPending = false;
+        uint32_t mask = 0, stereoMask = 0;
+        int64_t start = 0, expected = 0, captured = 0, stopAt = 0;
+        std::array<int64_t, kMaxSongTracks> latency {};
+        int64_t longestLatency = 0;
+        int64_t length() const noexcept { return std::max<int64_t> (0, captured - longestLatency); }
+        bool stopRequested = false, stopPending = false;
         SongRecChunk* chunk = nullptr;
-        int fill = 0, chunkSamples = 0, binSamples = 0, binFill = 0;
-        float binPeak = 0.0f;
+        int fill = 0;
+        std::array<float, kMaxSongTracks> binPeak {};
     };
     SongRecAudio songRec;
+    std::array<StereoBuffer, kMaxSongTracks> songRecInputs {};
     // loops that play while a take runs (audio thread: the audible flags; message thread: the spans)
     static constexpr int kSongLoopEvents = 1024;
     SpscFifo<SongLoopEvent, kSongLoopEvents> songLoopEvents;   // audio -> message
@@ -1349,11 +1384,15 @@ private:
         std::vector<std::unique_ptr<SongRecChunk>> store;   // every chunk ever made
         std::vector<SongRecChunk*> spare;                   // owned here, not in flight
         bool active = false;
-        int requestedTrack = -1, track = -1;
+        uint32_t stereoMask = 0;
         int64_t start = 0;
-        bool stereo = false;
-        std::array<std::vector<float>, 2> data;
-        std::vector<float> peaks;
+        struct Lane
+        {
+            int64_t skip = 0;  // input latency still to trim from the head
+            std::array<std::vector<float>, 2> data;
+            std::vector<float> peaks;
+        };
+        std::array<Lane, kMaxSongTracks> lanes;
         int64_t liveHave = 0;
         std::vector<SongRecording> finished;                // oldest first
         std::vector<SongLoopSpan> loops;                    // spans of the running take (open ones end at -1)
@@ -1361,6 +1400,7 @@ private:
     SongRecMessageSide songRecMsg;
     void songRecTopUp();
     void songRecDrainLiveBins();
+    void finishSongRecording (const SongRecMsg&);
 
     // ---- status
     std::array<std::array<SlotStatus, kMaxScenes>, kMaxTracks> status {};

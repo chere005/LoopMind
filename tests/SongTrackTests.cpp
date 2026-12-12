@@ -174,6 +174,205 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
+        beginTest ("Song monitor follows armed inputs together and honours each MON switch");
+        {
+            Rig r (8000.0, 5.0, 0, 1);
+            r.source = [] (int64_t, int ch) { return ch == 0 ? 0.25f : 0.5f; };
+            publish (r, {}, 2);
+            auto& engine = *r.engine;
+            engine.setSongTrackInput (0, 0, false);
+            engine.setSongTrackInput (1, 1, false);
+            engine.setSongTrackMonitor (0, true);
+            engine.setSongTrackMonitor (1, true);
+            engine.setAppMode (AppMode::Song);
+            engine.setSongArmMask (3u);
+            expectWithinAbsoluteError (level (r), 0.75f, 0.001f);
+            engine.setSongTrackMonitor (1, false);
+            expectWithinAbsoluteError (level (r), 0.25f, 0.001f);
+            engine.setSongTrackMonitor (1, true);
+            engine.setSelectedSongTrack (1);
+            engine.setSongArmMask (0);
+            expectWithinAbsoluteError (level (r), 0.5f, 0.001f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("Song avoids monitoring the same input twice when stereo and mono routes overlap");
+        {
+            Rig r;
+            auto& engine = *r.engine;
+            engine.setNumSongTracks (3);
+            engine.setSongTrackInput (0, 0, true);
+            engine.setSongTrackInput (1, 0, false);
+            engine.setSongTrackInput (2, 1, false);
+            engine.setSongTrackMonitor (0, true);
+            expect (! engine.songTrackParams (1).monitor.load() && ! engine.songTrackParams (2).monitor.load());
+            engine.setSongTrackMonitor (2, true);
+            engine.setSongTrackMonitor (1, true);
+            expect (! engine.songTrackParams (0).monitor.load());
+            expect (engine.songTrackParams (1).monitor.load() && engine.songTrackParams (2).monitor.load());
+        }
+
+        beginTest ("one sparse punch records independent mono and stereo lanes across chunks with sample-exact latency");
+        {
+            Rig r (8000.0, 5.0, 0, 1);
+            r.sizes = { 31, 192, 512, 729 };
+            r.source = [] (int64_t clock, int ch) { return (ch == 0 ? 1.0f : -2.0f) * (float) (clock + 1); };
+            publish (r, {}, 8);
+            auto& engine = *r.engine;
+            engine.setSongTrackInput (1, 0, false);
+            engine.setSongTrackInput (3, 1, false);
+            engine.setSongTrackInput (7, 0, true);
+            engine.setSongTrackMonitor (3, false);
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 37, 0.0, 53);
+            r.post (Command::Type::SetCalibration, 0, 0, 0, 1.25);   // +10 samples, 100 total
+            engine.song().locate (5123);
+            r.block (91);
+            expectEquals (engine.song().position(), (int64_t) 5123, "the stopped transport shows the next punch position");
+            const auto first = r.clock + 100;
+            const auto mask = songTrackBit (1) | songTrackBit (3) | songTrackBit (7);
+            expect (! engine.startSongRecordMask (0));
+            expect (! engine.startSongRecordMask (mask | songTrackBit (8)));
+            expect (engine.startSongRecordMask (mask));
+            expect (! engine.startSongRecord (2));
+            expect (engine.songRecordStatus (3).requested && ! engine.songRecordStatus (0).requested);
+            const int64_t length = 2 * engine.songRecordChunkSamples() + 217;
+            r.run (length);
+            expect (engine.songRecordStatus (7).active && ! engine.songRecordStatus (2).active);
+            expectEquals (engine.songRecordStatus().songTrack, 1);
+            expectEquals (engine.songRecordStatus (3).length, length - 100);
+            expect (engine.songRecordPeaks (0).empty() && ! engine.songRecordPeaks (7).empty());
+            engine.stopSongRecord();
+            r.block (99);
+            expect (engine.songRecordStatus().active);
+            r.block (31);
+            SongRecording rec;
+            for (int st : { 1, 3, 7 })
+            {
+                expect (engine.pollSongRecording (rec));
+                expectEquals (rec.songTrack, st);
+                expectEquals (rec.start, (int64_t) 5123);
+                expectEquals (rec.endSample, rec.start + length);
+                expect (rec.moreTracks == (st != 7) && rec.end == SongRecordEnd::Punched);
+                const auto channels = st == 7 ? 2 : 1;
+                expect (rec.take && rec.take->numChannels() == channels && rec.take->length() == length);
+                if (! rec.take || rec.take->numChannels() != channels || rec.take->length() != length)
+                    continue;
+                int wrong = 0;
+                for (int ch = 0; ch < channels; ++ch)
+                    for (int64_t i = 0; i < length; ++i)
+                        if (std::abs (rec.take->channels[(size_t) ch][(size_t) i] - r.source (first + i, st == 3 ? 1 : ch)) > 1.0e-6f)
+                            ++wrong;
+                expectEquals (wrong, 0);
+                const auto& peaks = engine.songRecordPeaks (st);
+                const auto bin = engine.songRecordPeakBinSamples();
+                expectEquals ((int64_t) peaks.size(), (length + bin - 1) / bin);
+                if (! peaks.empty())
+                    expectEquals (peaks.back(), (st == 1 ? 1.0f : 2.0f) * (float) (first + length));
+            }
+            expect (! engine.pollSongRecording (rec) && ! engine.songRecordStatus().requested);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("all song tracks starve together, preserving their common prefix, then another punch succeeds");
+        {
+            Rig r (8000.0, 5.0, 0, 1);
+            publish (r, {}, kMaxSongTracks);
+            r.sizes = { 512 };
+            r.autoService = false;
+            auto& engine = *r.engine;
+            expect (engine.startSongRecordMask ((1u << kMaxSongTracks) - 1u));
+            const auto capacity = 6 * engine.songRecordChunkSamples();
+            r.run (capacity + 1);
+            expect (! engine.songRecordStatus().active && engine.songRecordStatus().requested);
+            engine.serviceSongRecorder();
+            SongRecording rec;
+            for (int st = 0; st < kMaxSongTracks; ++st)
+            {
+                expect (engine.pollSongRecording (rec));
+                expectEquals (rec.songTrack, st);
+                expect (rec.moreTracks == (st + 1 < kMaxSongTracks));
+                expect (rec.end == SongRecordEnd::Starved && rec.take && rec.take->length() == capacity);
+            }
+            r.autoService = true;
+            expect (engine.startSongRecord (2));
+            r.run (700);
+            engine.stopSongRecord();
+            r.block (64);
+            expect (engine.pollSongRecording (rec) && rec.songTrack == 2 && rec.take && rec.take->length() == 700);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("disconnecting or re-preparing before service preserves every recorded channel");
+        for (int restart = 0; restart < 3; ++restart)
+        {
+            Rig r (8000.0, 5.0, 0, 1);
+            auto& engine = *r.engine;
+            publish (r, {}, 2);
+            engine.setSongTrackInput (0, 0, false);
+            engine.setSongTrackInput (1, 1, false);
+            r.source = [] (int64_t, int ch) { return ch == 0 ? 0.25f : -0.5f; };
+            r.autoService = false;
+            expect (engine.startSongRecordMask (3));
+            const auto length = engine.songRecordChunkSamples() + 137;
+            r.run (length);
+            if (restart == 0)
+            {
+                engine.audioStopped();
+                engine.service();
+            }
+            else
+            {
+                if (restart == 1)
+                {
+                    engine.stopSongRecord();
+                    r.block (64);
+                }
+                engine.prepare (r.sr * 2, 4096, r.numIn, r.numOut);
+            }
+            SongRecording a, b;
+            expect (engine.pollSongRecording (a) && engine.pollSongRecording (b));
+            expect (a.moreTracks && ! b.moreTracks && a.take && b.take);
+            expect (a.end == (restart == 1 ? SongRecordEnd::Punched : SongRecordEnd::TransportStopped));
+            expect (a.end == b.end && a.start == b.start);
+            if (a.take && b.take && a.take->length() > 0 && b.take->length() > 0)
+            {
+                expectEquals (a.take->length(), (int64_t) length);
+                expectEquals (b.take->length(), (int64_t) length);
+                expectEquals (a.take->channels.front().back(), 0.25f);
+                expectEquals (b.take->channels.front().back(), -0.5f);
+            }
+            expect (! engine.songRecordStatus().requested && ! engine.pollSongRecording (a));
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a device restart cancels the pending group and a repeated punch captures each loop only once");
+        {
+            Rig r (8000.0, 5.0, 0, 1);
+            auto& engine = *r.engine;
+            publish (r, {}, 2);
+            expect (engine.startSongRecordMask (3));
+            engine.prepare (r.sr, 4096, r.numIn, r.numOut);
+            SongRecording a, b;
+            expect (engine.pollSongRecording (a) && engine.pollSongRecording (b));
+            expect (a.moreTracks && ! b.moreTracks && ! a.take && ! b.take);
+            expect (a.end == SongRecordEnd::Cancelled && b.end == SongRecordEnd::Cancelled);
+            r.block (64);
+            expect (! engine.songRecordStatus().active && ! engine.songRecordStatus().requested);
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            std::vector<float> loop (8000, 0.25f);
+            const float* data[] { loop.data() };
+            expect (engine.installClip (0, 0, data, 1, (int64_t) loop.size()));
+            r.block (64);
+            r.post (Command::Type::Launch, 0, 0);
+            expect (engine.startSongRecordMask (3));
+            r.run (512);
+            engine.stopSongRecord();
+            r.block (64);
+            expect (engine.pollSongRecording (a) && engine.pollSongRecording (b));
+            expect (a.take && b.take && a.loops.size() == 1 && b.loops.empty());
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
         beginTest ("a punched take starts at the punch-in song position, contains the input, and is aligned for latency");
         {
             Rig r;   // 48 kHz; the source is the clock ramp (sample at clock c has value c + 1)

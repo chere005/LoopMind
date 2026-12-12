@@ -2153,7 +2153,8 @@ public:
     {
         beginTest ("thirteen tiles, the display, the pedal and the strip: inside the pane, apart, mode and rack independent");
         {
-            for (const auto& [w, h] : { std::pair { 1440, 760 }, std::pair { 1000, 520 }, std::pair { 2560, 1100 }, std::pair { 720, 420 } })
+            for (const auto& [w, h] : { std::pair { 1440, 760 }, std::pair { 1000, 520 }, std::pair { 2560, 1100 },
+                                       std::pair { 720, 420 }, std::pair { 480, 220 }, std::pair { 480, 400 }, std::pair { 600, 280 } })
             {
                 const auto layout = PedalboardLayout::compute (w, h);
                 const PedalboardLayout::Box pane { 0, 0, w, h };
@@ -2178,6 +2179,8 @@ public:
                     expect (layout.cells[(size_t) s].isEmpty());
                 // the strip is reserved below the tiles at a usable height, empty or not
                 expect (layout.strip.h >= 60 && layout.strip.y > layout.cells[(size_t) BoardSlot::Tap].bottom());
+                expect (tiles[0].w >= 74 && tiles[0].h >= 36); // switch badge and action in the Studio stack
+                expect (layout.pedal.h >= 70 && layout.wah.h >= 40);
                 expect (inside (layout.strip) && inside (layout.pedal) && inside (layout.wah) && inside (layout.display));
                 // the same pane always gives the same layout (no mode, no rack count goes in), and
                 // the rack's item widths never reach outside the strip

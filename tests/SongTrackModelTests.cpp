@@ -3,6 +3,7 @@
 // from the LOOPER, and taking a finished recording.
 
 #include "TestRig.h"
+#include "instruments/Instrument.h"
 #include "model/Project.h"
 #include "model/SongModel.h"
 
@@ -262,6 +263,144 @@ public:
             const auto ids = song.addScene (0, 8000);
             expectEquals ((int) ids.size(), 2);
             expectEquals (song.numTracks(), 2, "a SONG track is added for the second loop");
+        }
+
+        beginTest ("record arms follow tracks across deletion and undo, independently of selection and edits");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            expect (! song.startArmedRecording());
+            song.addTrack ("A");
+            song.addTrack ("B");
+            song.addTrack ("C");
+            int changes = 0;
+            song.onChanged = [&changes] { ++changes; };
+            expect (! song.toggleArm (-1) && ! song.toggleArm (3));
+            expect (song.toggleArm (1) && song.toggleArm (2));
+            song.selectTrack (0);
+            expectEquals (changes, 0, "arming does not dirty the project");
+            expectEquals ((int) song.armedMask(), 6);
+            expect (song.removeTrack (1));
+            expect (song.isArmed (1) && ! song.isArmed (2));
+            expect (song.toggleArm (1));   // C turned off since the deletion
+            expect (song.undo());
+            expect (song.isArmed (1) && ! song.isArmed (2), "B returns armed, C stays off");
+            expect (song.redo());
+            expectEquals ((int) song.armedMask(), 0);
+            expectEquals (song.addTrack ("D"), 2);
+            expect (song.toggleArm (2));
+            expect (song.undo());
+            expectEquals ((int) song.armedMask(), 0);
+            expect (song.redo() && song.isArmed (2));
+            song.projectLoaded();
+            expectEquals ((int) r.engine->songArmMask(), 0);
+        }
+
+        beginTest ("changing between audio and keys preserves existing clips, undo and one monitor per hardware input");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            song.addTrack ("Guitar");
+            song.addTrack ("Keys");
+            const auto original = constItem (1, 1000, 800, 0.3f);
+            const auto id = song.insert (original);
+            song.selectTrack (0);
+            r.engine->setSongTrackMonitor (0, true);
+            auto& guitar = r.engine->songTrackParams (0);
+            const auto& keys = r.engine->songTrackParams (1);
+            expect (guitar.monitor.load() && ! keys.monitor.load());
+            expect (song.toggleArm (1));
+            const auto preset = InstrumentPresets::defaultIndex();
+            expect (! song.setInstrumentPreset (1, InstrumentPresets::count()));
+            expect (song.setInstrumentPreset (1, preset));
+            expect (r.engine->getSongInstrument (1) != nullptr && guitar.monitor.load() && keys.monitor.load());
+            expect (song.find (id) && song.find (id)->take == original.take);
+            expect (song.setInstrumentPreset (1, -1));
+            expect (r.engine->getSongInstrument (1) == nullptr && guitar.monitor.load() && ! keys.monitor.load());
+            guitar.volume.store (0.37f);
+            expect (song.undo() && r.engine->getSongInstrument (1) != nullptr);
+            expectEquals (guitar.volume.load(), 0.37f);
+            expect (song.undo() && r.engine->getSongInstrument (1) == nullptr);
+            expectEquals (guitar.volume.load(), 0.37f);
+            expect (guitar.monitor.load() && ! keys.monitor.load());
+            expect (song.redo() && r.engine->getSongInstrument (1) != nullptr);
+            expect (song.isArmed (1) && song.find (id) && song.find (id)->take == original.take);
+        }
+
+        beginTest ("nonadjacent armed tracks land together, Undo takes the group, a pedal hold takes only its lane");
+        {
+            Rig r (48000.0, 5.0, 0, 2);
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            song.addTrack ("Left");
+            song.addTrack ("Unarmed");
+            song.addTrack ("Right");
+            song.selectTrack (1);
+            r.engine->setAppMode (AppMode::Song);
+            r.source = [] (int64_t, int channel) { return channel == 0 ? 0.5f : -0.25f; };
+            r.engine->songTrackParams (0).inputChannel.store (0);
+            r.engine->songTrackParams (2).inputChannel.store (1);
+            expect (song.toggleArm (0) && song.toggleArm (2));
+            int changes = 0;
+            song.onChanged = [&changes] { ++changes; };
+            r.engine->song().locate (4000);
+            expect (song.startArmedRecording());
+            expect (! song.toggleArm (1) && ! song.removeTrack (1) && ! song.undo());
+            expect (! song.setInstrumentPreset (0, InstrumentPresets::defaultIndex()));
+            r.run (4096);
+            expect (! song.startArmedRecording());
+            expect (! song.toggleArm (0) && song.addTrack() == -1);
+            const auto finish = [&]
+            {
+                r.engine->stopSongRecord();
+                r.run (1024);
+                song.serviceRecording();
+            };
+            song.beginGesture();
+            finish();
+            expect (song.items().empty(), "a punch waits for the active drag to finish");
+            song.endGesture();
+            song.serviceRecording();
+            expectEquals (changes, 1, "publish once for the group");
+            expectEquals ((int) song.items().size(), 2);
+            if (song.items().size() == 2)
+            {
+                const auto& a = song.items()[0];
+                const auto& b = song.items()[1];
+                expect (a.track == 0 && b.track == 2);
+                expect (a.start == 4000 && b.start == a.start && a.length > 0 && a.length == b.length);
+                if (a.take && b.take && a.take->length() > 0 && b.take->length() > 0)
+                {
+                    expectWithinAbsoluteError (a.take->channels[0][0], 0.5f, 1e-6f);
+                    expectWithinAbsoluteError (b.take->channels[0][0], -0.25f, 1e-6f);
+                }
+                else
+                    expect (false, "each armed track has audio");
+            }
+            expect (song.undo() && song.items().empty());
+            expect (song.redo() && song.items().size() == 2);
+            expect (! song.undoLastTake (1));
+            expect (song.undoLastTake (2));
+            expect (song.items().size() == 1 && song.items()[0].track == 0);
+            expect (song.startArmedRecording());
+            r.run (2048);
+            song.discardNextTake (0);
+            finish();
+            expect (song.items().size() == 2 && song.items().back().track == 2);
+            expect (song.toggleArm (0) && song.toggleArm (2));
+            expect (song.startArmedRecording());
+            r.run (2048);
+            finish();
+            expect (song.items().size() == 3 && song.items().back().track == 1, "no arms uses the selection");
+            expect (song.toggleArm (0) && song.toggleArm (2) && song.startArmedRecording());
+            r.run (2048);
+            song.projectLoaded();   // closing the old project must not land its punch on the new lanes
+            r.run (1024);
+            song.serviceRecording();
+            expect (song.items().size() == 3 && song.armedMask() == 0);
+            expectEquals (r.callbackAllocations, 0LL);
         }
 
         beginTest ("a finished take becomes an item at its punch-in on its song track, one undo step; hold undoes it");

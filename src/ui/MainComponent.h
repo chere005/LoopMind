@@ -73,7 +73,8 @@ private:
     void updateChannelNames();
     /** The input a new track starts on (remembered choice, else the live track's, else In 1). */
     TrackInput newTrackInput() const;
-    void trackInputChosen (int channel, bool stereo);    void showSettings();
+    void trackInputChosen (int channel, bool stereo);
+    void showSettings();
     void showMidiPanel();
     void showMixer (int track = -1);
     void showMixerSongTrack (int songTrack);
@@ -84,8 +85,7 @@ private:
     void showMetronome();
     void showAbout();
     void toggleBoard();
-    /** LOOPER or PEDALBOARD: the board mode (what the footswitches do). A single board view
-        on screen follows it (PaneLayout::boardModeChanged); other panes stay. */
+    /** Board mode controls the footswitches independently of the named layouts. */
     void setBoardMode (BoardMode);
     void showModeView();
     /** LOOP | SONG (F12, and followWork): what Play, Record, space and the board's A-D act on.
@@ -94,11 +94,14 @@ private:
     /** The mode follows the work: a click in a pane, a drop on the Song, a SONG track selected
         (AppModeFocus.h). Never while anything records; silent; the edge and the Record label show it. */
     void followWork (WorkFocus);
-    /** Song mode's Record (button, R, the board's A-D): punch in on SONG track `track` (-1: the selected one),
-        or punch out when a take runs. Adds a track when there is none. */
+    /** Record and R punch the armed set or the selected track. An unarmed A-D
+        switch punches its own track. A second press ends the whole take. */
     void songRecordToggle (int track = -1);
     void handleSongPad (const Engine::SongPadEvent&);
-    /** The panes (LOOPER / SONG / KEYS / PEDALBOARD / EDIT, any combination): the top bar's toggles, F6 / F10 / F8 / F7 / F11. */
+    /** The panes (LOOPER / SONG / KEYS / PEDALBOARD / EDIT, any combination): the pane buttons, F6 / F10 / F8 / F7 / F11. */
+    void selectLayout (PanePreset, bool reset = false);
+    void focusPane (Pane);
+    void revealTarget();
     void togglePane (Pane);
     void setPanes (const PaneLayout&);
     void showLayoutMenu (juce::Component& target);
@@ -107,7 +110,6 @@ private:
     /** The footer board: shown or hidden (FooterBoard, the LoopMind menu's Board submenu). */
     void updateFooter();
     void layoutToast();
-    static constexpr int kTopBarHeight = 62;
     void installInstrumentHooks();
     void attachKeyboards();   // a profile (layout + learned map) for every connected keyboard
     void applyDeviceMetronomeRoutes();
@@ -115,6 +117,7 @@ private:
     void layoutGrid();
     void prepareSnapshotDemo();
     int fillSnapshotSong();   // --panel song-demo / panes-song: a few items on the timeline
+    bool canChangeProject();
     void newProject();
     void openProject();
     void saveProject (bool saveAs, std::function<void (bool saved)> done = {});

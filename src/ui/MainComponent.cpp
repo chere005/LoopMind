@@ -12,6 +12,7 @@
 #include "../stems/StemModelFile.h"
 #include "../stems/StemSplitter.h"
 
+#include <bit>
 #include <mutex>
 
 namespace lm
@@ -123,6 +124,12 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     transportBar.onInputMonitorLevelChanged = [this] (float v) { settings.inputMonitorLevel = v; };
     transportBar.onMasterVolumeChanged = [this] { mixerEdited = true; };
     transportBar.onPaneToggle = [this] (Pane p) { togglePane (p); };
+    transportBar.onPreset = [this] (PanePreset p) { selectLayout (p); };
+    transportBar.onResetSplit = [this] { selectLayout (panes.getLayout().preset(), true); };
+    transportBar.onRestore = [this] { focusPane (Pane::Count); };
+    transportBar.onBoardMode = [this] { setBoardMode (otherBoardMode (engine.fbv().mode())); };
+    transportBar.onRevealTarget = [this] { revealTarget(); };
+    panes.onFocus = [this] (Pane pane) { focusPane (pane); };
     transportBar.onLayoutMenu = [this] (juce::Component& target) { showLayoutMenu (target); };
     addAndMakeVisible (transportBar);
 
@@ -195,7 +202,13 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     board.onClose = [this] { board.setVisible (false); };
     tuner.onClose = [this] { postAction (Action::DismissTuner); };
     boardStrip.onToggleBoardMode = [this] { setBoardMode (otherBoardMode (engine.fbv().mode())); };
-    keys.onClose = [this] { togglePane (Pane::Keys); };
+    keys.onClose = [this]
+    {
+        if (panes.getLayout().focused == Pane::Keys)
+            focusPane (Pane::Count);
+        else
+            togglePane (Pane::Keys);
+    };
     keys.onEdited = [this] { mixerEdited = true; saveSettings(); };
     keys.preferredKeyboard = [this] { return settings.lastKeyboard; };
     keys.onKeyboardPlayed = [this] (const juce::String& name)
@@ -218,8 +231,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     // the main area: any combination of the Looper, Keys and Pedalboard (saved last time).
     // Each has a usable minimum size: a pane given less scrolls.
     panes.setContent (Pane::Looper, looperPane, {}, { 420, 240 });
-    panes.setContent (Pane::Pedalboard, pedalboard, { 600, 280 }, { 600, 240 });
-    panes.setContent (Pane::Keys, keys, { 600, 400 }, { 600, 240 });
+    panes.setContent (Pane::Pedalboard, pedalboard, { 480, 220 }, { 480, 220 });
+    panes.setContent (Pane::Keys, keys, { 480, 220 }, { 480, 220 });
     panes.setContent (Pane::Song, songView, {}, { 480, 175 });
     panes.setContent (Pane::Edit, stemEditor, { 480, 190 }, { 480, 190 });
     song.onChanged = [this]
@@ -231,17 +244,29 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     songView.onMessage = [this] (const juce::String& message) { showError (message); };
     songView.onEditItem = [this] (int id)
     {
-        if (! panes.getLayout().isVisible (Pane::Edit))
-            togglePane (Pane::Edit);   // the same path as F11
+        if (! panes.isPaneShown (Pane::Edit))
+            togglePane (Pane::Edit);
         stemEditor.showItem (id);
     };
     stemEditor.snapMode = [this] { return songView.snapSetting(); };
     stemEditor.stopAtEndWanted = [this] { return songView.stopsAtEnd(); };
     stemEditor.onClose = [this]
     {
-        if (panes.getLayout().isVisible (Pane::Edit))
-            togglePane (Pane::Edit);   // the same path as F11
+        if (panes.getLayout().focused == Pane::Edit)
+            focusPane (Pane::Count);
+        else if (panes.isPaneShown (Pane::Edit))
+            togglePane (Pane::Edit);
     };
+    panes.setAction (Pane::Looper, "Add to Multitrack", "Copy the loop to the selected Multitrack lane at the playhead, using Snap", [this]
+    {
+        const auto& ts = engine.transport();
+        songView.addLoopAtPlayhead (ts.selectedTrack.load(), ts.selectedScene.load());
+    });
+    panes.setAction (Pane::Song, "Edit clip", "Open the selected Multitrack clip in the editor", [this]
+    {
+        if (songView.selection().size() == 1)
+            songView.onEditItem (songView.selection().front());
+    });
     panes.onLayoutChanged = [this]
     {
         settings.panes = panes.getLayout();
@@ -477,7 +502,8 @@ void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
 
     const auto oldRate = engine.getSampleRate();
     const auto newRate = device->getCurrentSampleRate();
-    bool anyClip = false;
+    // A Song-only project can have takes even when every Looper cell is empty.
+    bool anyClip = engine.getNumSongTracks() > 0;
     for (int t = 0; t < kMaxTracks; ++t)
         for (int s = 0; s < kMaxScenes; ++s)
             anyClip = anyClip || engine.slotStatus (t, s).getState() != ClipState::Empty;
@@ -486,8 +512,8 @@ void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
 
     if (anyClip && newRate > 0 && std::abs (newRate - oldRate) > 0.5)
     {
-        // clips are in old-rate samples: stop, then resample them on the message thread
-        // (timerCallback) once the stop has been applied by the audio thread
+        // Install any interrupted punch before resampling from the old rate.
+        engine.song().stop();
         Command stop;
         stop.type = Command::Type::StopAll;
         engine.post (stop);
@@ -646,6 +672,24 @@ void MainComponent::timerCallback()
     transportBar.refresh (deviceManager.getCpuUsage(), engine.takePeakLoad(), engine.overloadCount(), latencyText, midiRouter.getSummary(),
                           ! midiRouter.isAnyWantedDisconnected() && ! midiRouter.getWantedNames().isEmpty(),
                           juce::jmax (input.peakLeft.load(), input.peakRight.load()));
+    const auto track = engine.transport().selectedTrack.load(), scene = engine.transport().selectedScene.load();
+    if (engine.appMode() == AppMode::Song)
+    {
+        const auto targets = engine.songPerformanceMask();
+        const auto count = std::popcount (targets);
+        const auto first = std::countr_zero (targets);
+        const auto label = engine.songRecordStatus().requested ? " tracks recording" : " tracks armed";
+        transportBar.setTargetName (count > 1 ? juce::String (count) + label
+                                             : song.numTracks() > 0 ? song.trackName (first) : juce::String ("New track"));
+    }
+    else
+        transportBar.setTargetName (project.trackNames[(size_t) track] + " / " + project.sceneNames[(size_t) scene]);
+    if (panes.isPaneShown (Pane::Looper) && panes.isPaneShown (Pane::Song))
+    {
+        const auto state = engine.slotStatus (track, scene).getState();
+        panes.setActionEnabled (Pane::Looper, state == ClipState::Playing || state == ClipState::Stopped);
+        panes.setActionEnabled (Pane::Song, songView.selection().size() == 1);
+    }
     if (gridTracks != engine.transport().numTracks.load() || gridScenes != engine.transport().numScenes.load())
         layoutGrid();
     grid.refresh();
@@ -673,9 +717,10 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
 
     if (mods.isCommandDown())
     {
-        // the SONG and EDIT views have their own undo history; everywhere else it is the looper's
+        // Record and the track arm buttons leave keyboard focus where it was.
         const auto* focused = getCurrentlyFocusedComponent();
-        if (focused != nullptr && (songView.owns (focused) || stemEditor.isParentOf (focused) || focused == &stemEditor))
+        if (engine.appMode() == AppMode::Song
+            || (focused != nullptr && (songView.owns (focused) || stemEditor.isParentOf (focused) || focused == &stemEditor)))
         {
             if (code == 'Z' && mods.isShiftDown()) { song.redo(); return true; }
             if (code == 'Z') { song.undo(); return true; }
@@ -723,7 +768,14 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (engine.appMode() == AppMode::Song)
     {
         if (code == juce::KeyPress::homeKey)                { songView.rewind(); return true; }
-        // Song mode: the song transport; R punches in / out on the selected SONG track
+        // The Song arm buttons keep focus on the previous control. A Delete
+        // that didn't reach the timeline must never fall through to ClearSlot.
+        if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)
+        {
+            if (panes.isPaneShown (Pane::Song))
+                songView.keyPressed (key);
+            return true;
+        }
         if (code == juce::KeyPress::spaceKey || ch == 'P') { songView.togglePlay(); return true; }
         if (code == juce::KeyPress::escapeKey)              { engine.song().stop(); return true; }
         if (ch == 'R')                                      { songRecordToggle(); return true; }
@@ -1105,20 +1157,18 @@ void MainComponent::setAppMode (bool songMode, bool announce)
         engine.stopSongRecord();   // a take never outlives the mode it was started in
     engine.setAppMode (mode);
     song.selectTrack (song.selectedTrack());
-    if (songMode && ! panes.getLayout().isVisible (Pane::Song))
-    {
-        auto layout = panes.getLayout();
-        layout.toggle (Pane::Song);   // the switch shows what it controls
-        setPanes (layout);
-    }
+    // Only an explicit mode switch reveals its target. Restoring the saved mode on
+    // launch must not add Song to a saved Studio or Perform layout.
+    if (announce)
+        revealTarget();
     if (! snapshotMode && settings.songMode != songMode)
     {
         settings.songMode = songMode;
         saveSettings();
     }
     if (announce)
-        showError (songMode ? "SONG mode: Play, Record and the board's A-D act on the SONG tracks"
-                            : "LOOP mode: Play, Record and the board's A-D act on the Looper");
+        showError (songMode ? "Play, Record and the board's A-D now control Multitrack"
+                            : "Play, Record and the board's A-D now control Loops");
     panes.setActiveEdge (songMode ? Pane::Song : Pane::Looper, songMode ? Palette::recording : Palette::playing);
     songView.repaint();
     boardStrip.refresh();
@@ -1156,13 +1206,18 @@ void MainComponent::songRecordToggle (int track)
     }
     if (song.numTracks() == 0)
         song.addTrack();
-    if (track < 0)
-        track = song.selectedTrack();
+    if (track < 0 || song.isArmed (track))
+    {
+        if (! song.startArmedRecording())
+            showError ("Could not start Multitrack recording");
+        songView.repaint();
+        return;
+    }
     if (track == song.numTracks())
         song.addTrack();   // the next new track: its empty switch adds and records on it
     if (track < 0 || track >= song.numTracks())
     {
-        showError ("No SONG track " + juce::String (track + 1) + " (add one with + Track)");
+        showError ("No Multitrack lane " + juce::String (track + 1) + " (add one with + Track)");
         return;
     }
     song.selectTrack (track);
@@ -1180,8 +1235,8 @@ void MainComponent::handleSongPad (const Engine::SongPadEvent& pad)
         return;
     }
     // hold: take that track's last take back (a take this press started or ended, or the last one recorded)
-    const auto status = engine.songRecordStatus();
-    if ((status.active || status.requested) && status.songTrack == pad.songTrack)
+    const auto status = engine.songRecordStatus (pad.songTrack);
+    if (status.active || status.requested)
     {
         engine.stopSongRecord();
         song.discardNextTake (pad.songTrack);
@@ -1190,13 +1245,12 @@ void MainComponent::handleSongPad (const Engine::SongPadEvent& pad)
     else if (song.undoLastTake (pad.songTrack))
         showError ("Last take on " + song.trackName (pad.songTrack) + " undone");
     else
-        showError ("Nothing to undo on " + (pad.songTrack < song.numTracks() ? song.trackName (pad.songTrack) : "Song " + juce::String (pad.songTrack + 1)));
+        showError ("Nothing to undo on " + (pad.songTrack < song.numTracks() ? song.trackName (pad.songTrack) : "Track " + juce::String (pad.songTrack + 1)));
 }
 
 void MainComponent::showModeView()
 {
-    // the board mode changed (Tab, FUNCTION 2, the screen): a single board view follows it,
-    // other panes stay where they are; the footswitches follow the mode whatever is on screen
+    // A named layout stays put. The footswitches follow the board mode in any layout.
     if (const auto mode = engine.fbv().mode(); mode != shownMode)
     {
         shownMode = mode;
@@ -1207,6 +1261,38 @@ void MainComponent::showModeView()
     }
     transportBar.setPanes (panes.getLayout());
     boardStrip.refresh();   // the transport bar's mode mark follows on the next tick
+}
+
+void MainComponent::selectLayout (PanePreset preset, bool reset)
+{
+    auto layout = panes.getLayout();
+    if (preset == PanePreset::Custom)
+        layout.centreAll();
+    else if (preset == PanePreset::Focus && engine.appMode() == AppMode::Song && layout.isShown (Pane::Song))
+        layout.setFocus (Pane::Song);
+    else
+        layout.applyPreset (preset, reset);
+    setPanes (layout);
+}
+
+void MainComponent::focusPane (Pane pane)
+{
+    auto layout = panes.getLayout();
+    layout.setFocus (pane);
+    setPanes (layout);
+}
+
+void MainComponent::revealTarget()
+{
+    const auto pane = engine.appMode() == AppMode::Song ? Pane::Song : Pane::Looper;
+    if (panes.isPaneShown (pane))
+        return;
+    if (panes.getLayout().focused != Pane::Count)
+        focusPane (pane);
+    else if (panes.getLayout().preset() != PanePreset::Custom)
+        selectLayout (PanePreset::Arrange);
+    else
+        togglePane (pane);
 }
 
 void MainComponent::togglePane (Pane pane)
@@ -1225,7 +1311,7 @@ void MainComponent::setPanes (const PaneLayout& layout)
     panes.setLayout (layout);
     transportBar.setPanes (layout);
     resized();   // the board strip gives the views more room when several are up
-    if (layout.isVisible (Pane::Keys) && tuner.isVisible())
+    if (layout.isShown (Pane::Keys) && tuner.isVisible())
         tuner.toFront (false);
     if (! snapshotMode && ! (settings.panes == layout))
     {
@@ -1237,6 +1323,8 @@ void MainComponent::setPanes (const PaneLayout& layout)
 void MainComponent::cycleArrangement()
 {
     auto layout = panes.getLayout();
+    if (layout.focused != Pane::Count)
+        return;   // preserve the underlying split while only one pane is shown
     layout.arrangement = (PaneArrangement) (((int) layout.arrangement + 1) % (int) PaneArrangement::Count);
     setPanes (layout);
     showError (juce::String ("Views: ") + paneArrangementName (layout.arrangement));
@@ -1246,30 +1334,18 @@ void MainComponent::showLayoutMenu (juce::Component& target)
 {
     const auto layout = panes.getLayout();
     juce::PopupMenu menu;
-    menu.addSectionHeader ("Arrange the views");
+    menu.addSectionHeader ("Arrangement    F5");
     for (int a = 0; a < (int) PaneArrangement::Count; ++a)
         menu.addItem (10 + a, paneArrangementName ((PaneArrangement) a), true, (int) layout.arrangement == a);
-    menu.addItem (20, "Centre the dividers");
-    menu.addSeparator();
-    menu.addSectionHeader ("One view, full size");
-    for (int p = 0; p < kPaneCount; ++p)
-        menu.addItem (30 + p, juce::String (paneName ((Pane) p)) + " only", true,
-                      layout.visibleCount() == 1 && layout.isVisible ((Pane) p));
-    menu.addItem (40, "All three");
     const juce::Component::SafePointer<MainComponent> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target), [safe] (int result)
     {
         if (safe == nullptr || result == 0)
             return;
         auto l = safe->panes.getLayout();
-        if (result >= 10 && result < 10 + (int) PaneArrangement::Count)
-            l.arrangement = (PaneArrangement) (result - 10);
-        else if (result == 20)
-            l.centreAll();
-        else if (result >= 30 && result < 30 + kPaneCount)
-            l.showOnly ((Pane) (result - 30));
-        else if (result == 40)
-            l.visible = { true, true, true };
+        if (l.focused != Pane::Count || result < 10 || result >= 10 + (int) PaneArrangement::Count)
+            return;
+        l.arrangement = (PaneArrangement) (result - 10);
         safe->setPanes (l);
     });
 }
@@ -1375,7 +1451,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         boardController.loadStartupSound (true);
         engine.setBoardMode (which == "pedalboard" ? BoardMode::Pedalboard : BoardMode::Loop);
         showModeView();
-        if (which != "pedalboard")   // LOOPER mode: the Pedalboard pane stays up showing the LOOPER switches
+        // Keep this fixture on the Pedalboard alone, independent of the startup workspace.
         {
             auto layout = panes.getLayout();
             layout.showOnly (Pane::Pedalboard);
@@ -1456,7 +1532,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         while (song.numTracks() > 0)
             song.removeTrack (0);
         song.addTrack ("Vocal take");
-        song.addTrack ("Looper print with a long name");
+        song.addTrack ("Loop print with a long name");
         song.addTrack ("Bass");
         const double rate = 48000.0;
         const int n = (int) (rate * 6.0);
@@ -1550,7 +1626,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         resized();
         return createComponentSnapshot (getLocalBounds());
     }
-    if (which.startsWith ("panes") || which == "song-demo" || which == "stem-demo" || which == "stem-edit")
+    const bool layoutDemo = which.startsWith ("layout-");
+    if (layoutDemo || which.startsWith ("panes") || which == "song-demo" || which == "stem-demo" || which == "stem-edit")
     {
         // --panel panes-looper-pedalboard-keys[-row|-stack][-fullfooter|-compactfooter][-message]: the views on
         // screen together (the footer board as chosen, a status message up); track 4
@@ -1560,16 +1637,17 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         for (const auto& token : juce::StringArray::fromTokens (which == "song-demo" ? juce::String ("-looper-song-row")
                                                                                           : which == "stem-demo" ? juce::String ("-song-edit-stack")
                                                                                           : which == "stem-edit" ? juce::String ("-edit")
+                                                                                          : layoutDemo ? which
                                                                                           : which.fromFirstOccurrenceOf ("panes", false, false), "-", ""))
         {
             for (int p = 0; p < kPaneCount; ++p)
-                if (token.equalsIgnoreCase (paneName ((Pane) p)))
+                if (token.equalsIgnoreCase (paneId ((Pane) p)) || token.equalsIgnoreCase (paneName ((Pane) p)))
                     layout.visible[(size_t) p] = true;
             if (token == "row") layout.arrangement = PaneArrangement::Row;
             if (token == "stack") layout.arrangement = PaneArrangement::Stack;
             if (token == "fullfooter") settings.footerBoard = FooterBoard::Full;
             if (token == "compactfooter") settings.footerBoard = FooterBoard::Hidden;
-            if (token == "message") showError ("One view stays on screen: show another view before hiding LOOPER");
+            if (token == "message") showError ("Show another view before hiding Loops");
             if (token == "tempo")   // Tempo mode with a one-bar count-in (the Count button shows)
             {
                 Command c;
@@ -1581,7 +1659,13 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                 engine.post (c);
             }
         }
-        if (layout.visibleCount() == 0)
+        if (layoutDemo)
+        {
+            const auto preset = which.contains ("perform") ? PanePreset::Perform
+                                : which.contains ("studio") ? PanePreset::Studio : PanePreset::Arrange;
+            layout.applyPreset (preset);
+        }
+        else if (layout.visibleCount() == 0)
             layout.showOnly (Pane::Looper);
         ProjectIO::installTrackChains (engine, project);
         boardController.projectChanged();
@@ -1596,10 +1680,26 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         for (int i = 0; i < 4; ++i)
             engine.process (nullptr, 0, nullptr, 0, 128);
         setPanes (layout);
-        if (layout.isVisible (Pane::Song) || layout.isVisible (Pane::Edit))
+        const bool focusEditor = which.contains ("focus-editor");
+        const bool recorded = which.contains ("takes");
+        const bool multiTake = layoutDemo && (which.contains ("armed") || which.contains ("recording") || recorded);
+        if (multiTake)
+        {
+            while (song.numTracks() > 0)
+                song.removeTrack (0);
+            song.addTrack ("Guitar");
+            song.addTrack ("Room mic");
+            song.addTrack ("Keys");
+            song.addTrack ("Bass and octave doubles");
+            song.addClip (0, 0, 0, 0, song.barSamples());
+            song.addClip (3, 1, 2, 0, song.barSamples());
+            song.addClip (1, 0, 3, 0, 4 * song.barSamples());
+            songView.locate (song.barSamples());
+        }
+        else if (layout.isVisible (Pane::Song) || layout.isVisible (Pane::Edit) || focusEditor || which.contains ("focus-song"))
         {
             const auto faded = fillSnapshotSong();
-            if (layout.isVisible (Pane::Edit))
+            if (layout.isVisible (Pane::Edit) || focusEditor)
             {
                 // the faded Keys item, with a gain below 0 dB, in the editor
                 if (const auto* it = song.find (faded))
@@ -1675,6 +1775,63 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             for (int i = 0; i < 4; ++i)
                 engine.process (nullptr, 0, nullptr, 0, 128);
         }
+        if (layoutDemo)
+        {
+            if (multiTake)
+            {
+                setAppMode (true, false);
+                engine.setSongTrackInput (0, 0, false);
+                engine.setSongTrackInput (1, 1, false);
+                song.setInstrumentPreset (2, InstrumentPresets::indexOf ("ep-tine"));
+                song.toggleArm (0);
+                song.toggleArm (1);
+                song.toggleArm (2);
+                song.selectTrack (2);
+                engine.setSongTrackMonitor (0, true);
+                engine.setSongTrackMonitor (1, true);
+                engine.process (nullptr, 0, nullptr, 0, 128);
+                engine.song().locate (song.barSamples());
+                engine.process (nullptr, 0, nullptr, 0, 128);
+                if (which.contains ("recording") || recorded)
+                {
+                    songRecordToggle();
+                    std::array<float, 512> a {}, b {};
+                    const float* in[] { a.data(), b.data() };
+                    for (int i = 0; i < 260; ++i)
+                    {
+                        const uint8_t key[3] { (uint8_t) (i % 32 == 0 ? 0x90 : 0x80), (uint8_t) (55 + i / 32), 96 };
+                        if (i % 16 == 0) engine.pushKeyboardMidi (1, key, 3);
+                        for (size_t j = 0; j < a.size(); ++j)
+                        {
+                            a[j] = 0.6f * std::sin ((float) j * 0.1f) * std::exp (-0.12f * (float) (i % 24));
+                            b[j] = 0.4f * std::cos ((float) j * 0.2f) * std::exp (-0.09f * (float) (i % 40));
+                        }
+                        engine.process (in, 2, nullptr, 0, (int) a.size());
+                        engine.service();
+                    }
+                    if (recorded)
+                    {
+                        songRecordToggle();
+                        engine.process (in, 2, nullptr, 0, (int) a.size());
+                        engine.service();
+                        song.serviceRecording();
+                    }
+                }
+                songView.refreshNow();
+            }
+            if (which.contains ("songtarget")) setAppMode (true, false);
+            if (which.endsWith ("-board")) board.setVisible (true);
+            if (which.contains ("focus"))
+            {
+                selectLayout (PanePreset::Focus);
+                const auto view = which.contains ("focus-song") ? Pane::Song
+                                : which.contains ("focus-pedalboard") ? Pane::Pedalboard
+                                : which.contains ("focus-keys") ? Pane::Keys
+                                : focusEditor ? Pane::Edit : Pane::Looper;
+                togglePane (view);
+                if (which.contains ("restore")) focusPane (Pane::Count);
+            }
+        }
         timerCallback();
         keys.refreshNow();
         resized();
@@ -1691,8 +1848,16 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     std::unique_ptr<juce::Component> panel;
     if (which == "midi")
         panel = std::make_unique<MidiLearnPanel> (engine);
-    else if (which == "mixer" || which == "mixer-stream" || which == "mixer-instrument")
+    else if (which == "mixer" || which == "mixer-stream" || which == "mixer-instrument" || which == "mixer-song")
     {
+        if (which == "mixer-song")
+        {
+            song.addTrack ("Room microphone");
+            song.addTrack ("Tine piano with a long track name");
+            engine.setSongTrackInput (0, 1, false);
+            song.setInstrumentPreset (1, InstrumentPresets::indexOf ("ep-tine"));
+            setAppMode (true, false);
+        }
         auto preview = std::make_unique<MixerPanel> (engine, project, deviceManager);
         juce::BigInteger enabledInputs;
         enabledInputs.setRange (0, 8, true);
@@ -1709,6 +1874,12 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             project.trackNames[1] = "Mono lead";
             preview->setSize (1240, 820);
             preview->selectStrip (MixerStripKind::Track, 1);
+            preview->refreshFromProject();
+        }
+        if (which == "mixer-song")
+        {
+            preview->setSize (1240, 820);
+            preview->selectStrip (MixerStripKind::SongTrack, 1);
             preview->refreshFromProject();
         }
         if (which == "mixer-stream")
@@ -1779,7 +1950,7 @@ void MainComponent::prepareSnapshotDemo()
 {
     constexpr int demoTracks = 4;
     engine.setMaxClipSeconds (5.0);
-    engine.prepare (48000.0, 128, 0, 0);
+    engine.prepare (48000.0, 512, 2, 0);
     Command gridSize;
     gridSize.type = Command::Type::SetGridSize;
     gridSize.track = demoTracks;
@@ -1883,10 +2054,25 @@ void MainComponent::saveSettings()
 }
 
 //==============================================================================
+bool MainComponent::canChangeProject()
+{
+    const auto take = engine.songRecordStatus();
+    if (take.active || take.requested)
+    {
+        showError ("Stop Multitrack recording before saving or changing projects");
+        return false;
+    }
+    song.serviceRecording();
+    return true;
+}
+
 void MainComponent::newProject()
 {
+    if (! canChangeProject())
+        return;
     auto reset = [this]
     {
+        if (! canChangeProject()) return;
         Command c;
         c.type = Command::Type::ResetAll;
         engine.post (c);
@@ -1926,12 +2112,13 @@ void MainComponent::newProject()
     }
 
     juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "New project",
-                                        "Discard the current session's loops and mixer settings?", "Discard", "Cancel", this,
+                                        "Discard the current loops, Multitrack lanes and mixer settings?", "Discard", "Cancel", this,
                                         juce::ModalCallbackFunction::create ([reset] (int r) { if (r == 1) reset(); }));
 }
 
 void MainComponent::openProject()
 {
+    if (! canChangeProject()) return;
     chooser = std::make_unique<juce::FileChooser> ("Open LoopMind project",
                                                    juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
                                                    "*.loopmind");
@@ -1944,33 +2131,43 @@ void MainComponent::openProject()
 
 void MainComponent::openProjectFile (const juce::File& f)
 {
+    if (! f.existsAsFile() || ! canChangeProject())
+        return;
+    juce::String err;
+    // An accepted manifest replaces the engine's tracks even if an audio file is
+    // missing. Reset Song selection, arming and history in that case as well.
+    auto loaded = std::make_unique<ProjectInfo>();
+    const bool complete = ProjectIO::load (engine, *loaded, f.getParentDirectory(), err, newTrackInput());
+    if (loaded->folder == juce::File())
     {
-        if (! f.existsAsFile())
-            return;
-        juce::String err;
-        if (! ProjectIO::load (engine, project, f.getParentDirectory(), err, newTrackInput()))
-            showError ("Open: " + err);
-        else
-        {
-            freshTracksFollowInput = false;   // the project's tracks keep their saved inputs
-            song.projectLoaded();
-            boardController.projectChanged();
-            selectMixerTrack (0);
-            mixerEdited = false;
-            markSessionSaved();
-            for (int i = 0; i < kMetronomeRouteCount; ++i)
-                engine.postMetronomeRoute (i, settings.metronomeRoutes[(size_t) i]);
-            auto message = "Opened " + f.getParentDirectory().getFileName();
-            if (! project.fxNotes.isEmpty())   // an older project: effects with no slot in the track chain
-                message << " - " << project.fxNotes.joinIntoString ("; ");
-            showError (message);
-        }
+        showError ("Open: " + err);
+        return;
     }
+    project = std::move (*loaded);
+    freshTracksFollowInput = false;
+    song.projectLoaded();
+    boardController.projectChanged();
+    selectMixerTrack (0);
+    mixerEdited = false;
+    markSessionSaved();
+    for (int i = 0; i < kMetronomeRouteCount; ++i)
+        engine.postMetronomeRoute (i, settings.metronomeRoutes[(size_t) i]);
+    auto message = "Opened " + f.getParentDirectory().getFileName();
+    if (! complete)
+        message << " - " << err;
+    if (! project.fxNotes.isEmpty())
+        message << " - " << project.fxNotes.joinIntoString ("; ");
+    showError (message);
 }
 
 void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> done)
 {
     const auto finished = [done] (bool saved) { if (done) done (saved); };
+    if (! canChangeProject())
+    {
+        finished (false);
+        return;
+    }
     if (pendingRateFrom > 0.0)
     {
         showError ("Converting clips to the new sample rate - save again in a moment");
@@ -2001,7 +2198,7 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
                           [this, finished] (const juce::FileChooser& fc)
     {
         auto folder = fc.getResult();
-        if (folder == juce::File())
+        if (folder == juce::File() || ! canChangeProject())
         {
             finished (false);
             return;
@@ -2046,8 +2243,9 @@ update::SessionState MainComponent::updateSession() const
 {
     const auto& ts = engine.transport();
     update::SessionState state;
-    state.transportRunning = ts.running.load() || ts.stopping.load();
-    state.recording = ts.countingIn.load();
+    const auto take = engine.songRecordStatus();
+    state.transportRunning = ts.running.load() || ts.stopping.load() || engine.song().isPlaying();
+    state.recording = ts.countingIn.load() || take.active || take.requested;
     bool anyClip = false;
     for (int t = 0; t < kMaxTracks; ++t)
         for (int s = 0; s < kMaxScenes; ++s)
@@ -2129,10 +2327,10 @@ void MainComponent::layoutToast()
 void MainComponent::resized()
 {
     auto r = getLocalBounds();
-    transportBar.setBounds (r.removeFromTop (kTopBarHeight));
+    transportBar.setBounds (r.removeFromTop (TransportBar::kHeight));
     // the board strip is the instructions: big enough to read from the floor
     // (with several views up it keeps its readable minimum, so the views get the room;
-    // hidden beside the Pedalboard pane, which already shows every switch)
+    // hidden in Arrange and beside the Pedalboard when the footer is automatic)
     boardStrip.setVisible (! footerBoardHidden (settings.footerBoard, panes.getLayout()));
     const auto stripShare = panes.getLayout().visibleCount() > 1 ? 26 : 36;
     if (boardStrip.isVisible())
@@ -2146,7 +2344,7 @@ void MainComponent::resized()
         auto& badge = updates->badge();
         const auto width = juce::jlimit (150, 360, juce::GlyphArrangement::getStringWidthInt (uiFont (Type::body),
                                                                                            badge.getButtonText()) + 28);
-        badge.setBounds (getWidth() - width - 12, kTopBarHeight + 4, width, 24);
+        badge.setBounds (getWidth() - width - 12, TransportBar::kHeight + 4, width, 24);
     }
     if (toast.isVisible())
         layoutToast();

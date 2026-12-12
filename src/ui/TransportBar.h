@@ -8,13 +8,8 @@
 
 namespace lm
 {
-/** The top bar, one row in three groups. Left: the LoopMind menu (project files, Mixer, Audio
-    settings, MIDI / FBV, Plugins, Metronome, About), the recording mode (its menu holds the first
-    loop length, quantize, count-in and the recording presets) and the click. Centre, on the bar's
-    middle: Play, Record, the position, the tempo and the meter. Right: the live input and master
-    level, then the view toggles. CPU and the scene's loop sit in the room between. The app mode
-    (Loop / Song) has no switch here: it follows the work (AppModeFocus.h), F12 toggles it, and
-    the Record label shows it. */
+/** Transport above the layout presets. The transport target, board mode and visible
+    panes are independent. Changing a layout never issues an engine command. */
 class TransportBar : public juce::Component
 {
 public:
@@ -36,14 +31,15 @@ public:
     std::function<void (float)> onInputMonitorLevelChanged;
     /** The OUT slider moved the master level (the project is edited: it is saved with it). */
     std::function<void()> onMasterVolumeChanged;
-    /** A view toggle (LOOPER | KEYS | PEDALBOARD) was clicked: show or hide that pane. */
+    static constexpr int kHeight = 104;
+    std::function<void (PanePreset)> onPreset;
     std::function<void (Pane)> onPaneToggle;
-    /** The Layout button: the arrangement menu. */
+    std::function<void()> onResetSplit, onRestore, onBoardMode, onRevealTarget;
     std::function<void (juce::Component&)> onLayoutMenu;
-    /** Song mode: Play / Stop runs the song transport, Record punches in / out on the selected SONG track. */
+    /** Song mode: Play / Stop runs the song transport, Record punches the armed tracks or falls back to the selected track. */
     std::function<void()> onSongPlay, onSongRecord;
-    /** The panes on screen (the toggles light up) and the board mode (marked under its view). */
     void setPanes (const PaneLayout&);
+    void setTargetName (const juce::String& name);
 
     /** The LoopMind menu and the recording menu (also for the snapshots). */
     juce::PopupMenu appMenu() const;
@@ -65,10 +61,26 @@ private:
     juce::TextButton countIn { "No count" };
     int lastCountIn = 1;   // the bars a click turns the count-in back on to
     bool songShown = false;
-    juce::TextButton looperView { "LOOPER" }, pedalboardView { "PEDALBOARD" }, keysView { "KEYS" }, songView { "SONG" }, editView { "EDIT" };
-    MenuButton layoutButton { {}, MenuButton::Glyph::Chevron };
+    std::unique_ptr<juce::LookAndFeel> layoutPickerLook;
+    juce::ComboBox layoutPicker;
+    struct PaneButton final : juce::TextButton
+    {
+        PaneButton (Pane p, const char* key)
+            : juce::TextButton (paneName (p)), pane (p), shortcut (key) {}
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+        const Pane pane;
+        const juce::String shortcut;
+        bool exclusive = false;
+    };
+    PaneButton looper { Pane::Looper, "F6" }, songPane { Pane::Song, "F10" },
+               pedalsPane { Pane::Pedalboard, "F7" }, keysPane { Pane::Keys, "F8" }, editor { Pane::Edit, "F11" };
+    const std::array<PaneButton*, 5> paneButtons { &looper, &songPane, &pedalsPane, &keysPane, &editor };
+    MenuButton layoutButton;
+    juce::TextButton resetSplit { "Reset split" }, boardMode, revealTarget;
+    juce::Rectangle<int> targetBounds, layoutLabel, panesLabel;
+    juce::String targetName;
     PaneLayout shownPanes;
-    BoardMode markedMode = BoardMode::Loop;
+    void layoutWorkspaceBar();
     juce::Slider tempo { juce::Slider::IncDecButtons, juce::Slider::TextBoxLeft };
     juce::Slider inputMonitor { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Label inputMonitorLabel { {}, "IN" };

@@ -19,21 +19,30 @@ constexpr int kPaneCount = (int) Pane::Count;
 
 /** How the visible panes share the main area. Two groups: the main group (Looper, Song) and the
     tool group (Pedalboard, Keys, Edit), each in that order.
-      Columns: main group on the left (Looper | Song), tool group on the right, stacked.
+      Columns: tools stack on the right, or sit below Looper and Song if a third column won't fit.
       Row:     every pane side by side (wide windows).
       Stack:   every pane above the next (narrow, tall windows).
     One visible pane always fills the area. */
 enum class PaneArrangement : uint8_t { Columns, Row, Stack, Count };
 
-const char* paneName (Pane) noexcept;               // "LOOPER", "KEYS", "PEDALBOARD", "SONG", "EDIT"
+/** Focus shows one pane over the previous named or custom layout. */
+enum class PanePreset : uint8_t { Perform, Arrange, Studio, Focus, Custom };
+
+const char* paneName (Pane) noexcept;   // user-facing name in every layout
+const char* paneId (Pane) noexcept;     // stable project, settings and snapshot identifier
 const char* paneArrangementName (PaneArrangement) noexcept;
+const char* panePresetName (PanePreset) noexcept;
 
 /** Which views are up, how they are arranged, and where the dividers sit. Independent of the
     board mode (LOOPER / PEDALBOARD decides what the footswitches do): hiding the pane of the
     active board mode changes nothing on the board. Saved in AppSettings ("panes"). */
 struct PaneLayout
 {
+    PaneLayout() = default;
+    explicit PaneLayout (PanePreset p) { applyPreset (p); }
+
     std::array<bool, kPaneCount> visible { true, false, false, false, false };
+    Pane focused = Pane::Count;
     PaneArrangement arrangement = PaneArrangement::Columns;
     /** Main / tool divider: the main group's share (Columns / Row: width; Stack: height). */
     double mainSplit = 0.58;
@@ -43,21 +52,29 @@ struct PaneLayout
     std::array<double, kPaneCount> weights { 1.0, 1.0, 1.0, 1.0, 1.0 };
 
     static constexpr double kMinSplit = 0.15, kMaxSplit = 0.85;
+    static constexpr double kArrangeSplit = 0.46, kStudioSplit = 0.48;
 
     /** The groups, each in screen order: Looper | Song, and Pedalboard / Keys / Edit. */
     static constexpr std::array<Pane, 2> kMainGroup { Pane::Looper, Pane::Song };
     static constexpr std::array<Pane, 3> kToolGroup { Pane::Pedalboard, Pane::Keys, Pane::Edit };
     static bool isMainPane (Pane p) noexcept { return p == Pane::Looper || p == Pane::Song; }
 
+    /** The underlying layout, including the panes that Restore will bring back. */
     bool isVisible (Pane p) const noexcept { return p < Pane::Count && visible[(size_t) p]; }
     int visibleCount() const noexcept;
-    /** Show or hide a pane. Hiding the last visible one is refused (false): one view stays up. */
+    /** Focus can show any pane. Pane::Count restores the layout and its dividers. */
+    void setFocus (Pane p) noexcept { focused = p < Pane::Count ? p : Pane::Count; }
+    bool isShown (Pane p) const noexcept { return focused < Pane::Count ? focused == p : isVisible (p); }
+    PanePreset preset() const noexcept;
+    /** Recall this preset's last dividers, or only its factory positions on reset. Custom is a no-op. */
+    void applyPreset (PanePreset, bool reset = false) noexcept;
+    /** In Focus, switch to this pane. Otherwise show or hide it, keeping at least one pane visible. */
     bool toggle (Pane);
     bool setVisible (Pane, bool);
     void showOnly (Pane);
     /** The main / tool divider and the Pedalboard / Keys one (weights follow the second). */
     void setSplits (double main, double stack) noexcept;
-    void setMainSplit (double main) noexcept { mainSplit = std::isfinite (main) ? std::clamp (main, kMinSplit, kMaxSplit) : mainSplit; }
+    void setMainSplit (double main) noexcept;
     /** Drag the divider between neighbours `a` and `b`: `a` gets `fraction` of their joint weight. */
     void setPairSplit (Pane a, Pane b, double fraction) noexcept;
     /** Double-click a divider between `a` and `b`: equal shares. */
@@ -65,10 +82,8 @@ struct PaneLayout
     /** Every divider back to its default. */
     void centreAll() noexcept;
 
-    /** The board mode changed (Tab, FUNCTION 2, the board strip). With exactly one of the
-        Looper / Pedalboard panes up, that single board view follows the new mode, as the one
-        view did before panes existed. With both (or neither) up, nothing moves. Keys are never
-        touched. */
+    /** Named layouts stay put on a board mode change. In custom layouts with just
+        Looper as a board view it can give way to Pedalboard. */
     void boardModeChanged (BoardMode now);
 
     juce::var toVar() const;
@@ -76,18 +91,24 @@ struct PaneLayout
     static PaneLayout fromVar (const juce::var&, BoardMode legacyMode = BoardMode::Loop);
 
     bool operator== (const PaneLayout&) const = default;
+
+private:
+    // Custom arrangements share the same panes but their divider changes stay local.
+    double arrangeSplit = kArrangeSplit;
+    double studioSplit = kStudioSplit, studioStack = 0.5;
+    void rememberPresetSplits() noexcept;
 };
 
 /** The footer board strip (the switches and what they do now, read from the floor).
-      Auto:    the full board, hidden while the Pedalboard pane is up: it already shows
-               every switch.
-      Full:    always the full board.
+      Auto:    hide the board in Arrange, when combining both main panes with tools,
+               or when the Pedalboard pane already shows the switches.
+      Full:    the full board. Focus temporarily hides the strip for every setting.
       Hidden:  never (the B key / Board in the LoopMind menu shows the full board).
     Saved in AppSettings ("footerBoard"; Hidden is "compact", its id before 2.6); settings
     without it are Auto. */
 enum class FooterBoard : uint8_t { Auto, Full, Hidden, Count };
 
-const char* footerBoardName (FooterBoard) noexcept;    // "Auto (compact beside the Pedalboard)", ...
+const char* footerBoardName (FooterBoard) noexcept;
 const char* footerBoardId (FooterBoard) noexcept;      // "auto", "full", "compact"
 FooterBoard footerBoardFromId (const juce::String&) noexcept;   // unknown: Auto
 /** Is the footer strip hidden for these panes? */

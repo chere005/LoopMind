@@ -52,6 +52,8 @@ public:
     void rewind() { locate (0); scrollTo (0); }
     /** The song changed (any edit, undo, load): prune the selection and repaint. */
     void songChanged();
+    /** Sync controls and playhead for a snapshot taken between timer ticks. */
+    void refreshNow() { songChanged(); timerCallback(); }
     /** Move the song's playhead (also shown at once while stopped). */
     void locate (int64_t sample);
     void setSelection (std::vector<int> ids);
@@ -85,6 +87,8 @@ public:
     void loopDragExit();
     /** Drop it at `screenPos`: true if it landed (the new items are then selected). */
     bool loopDrop (const juce::var& what, juce::Point<int> screenPos);
+    /** The Looper header's Add to Song button uses the same printing and snap rules as drag and drop. */
+    void addLoopAtPlayhead (int track, int scene);
 
     /** Audio files dropped from the desktop (wav, aif, aiff, flac, ogg, mp3, m4a): decoded on a
         worker thread, then one item per file at the drop lane and snapped place, end to end. */
@@ -162,7 +166,7 @@ private:
     void paintGhosts (juce::Graphics&);
     void paintPlayhead (juce::Graphics&);
     /** The take being recorded, growing in red on its lane (Engine::songRecordPeaks). */
-    void paintRecording (juce::Graphics&);
+    void paintRecording (juce::Graphics&, int track);
     /** While a take runs: the LOOPER loops heard so far, as outlined boxes growing to the playhead on their scene's lane. */
     void paintCaptureSpans (juce::Graphics&);
     void repaintHeaders();
@@ -212,7 +216,7 @@ private:
     juce::ScrollBar hbar { false }, vbar { true };
     juce::Component headerHost;   // clipped to the name column; the headers scroll inside it
     std::array<std::unique_ptr<TrackHeader>, kMaxSongTracks> headers;
-    juce::TextButton addTrackButton { "+ Track" };
+    juce::TextButton addTrackButton { "+ Track" }, armFirst { "R" };
     int shownTracks = 0, headerTick = 0;
 
     // layout (set by resized)

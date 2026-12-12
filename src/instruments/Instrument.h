@@ -27,9 +27,9 @@ struct InstrumentPresetInfo
     int variant;             // the engine's patch index
     std::array<const char*, kInstrumentMacros> macroNames;
     std::array<float, kInstrumentMacros> macroDefaults;
-    /** Output trim in dB, measured so that every preset's velocity-100 triad is about as loud as a
-        monitored guitar (tests/MonitorTests.cpp, "MonitorLevels"): the pianos were 20 dB under it.
-        Applied before the output's soft knee. Pads banks keep 0. */
+    /** Factory output trim before the linked stereo peak guard. MonitorLevels
+        compares velocity-100 triads with a clean guitar. Pads balance individual
+        voices so changing banks cannot change the level of a ringing tail. */
     float trimDb;
 };
 

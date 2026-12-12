@@ -5,13 +5,54 @@ namespace lm
 {
 namespace
 {
-constexpr int kDividerSize = 8;
+constexpr int kDividerSize = 10;
+constexpr int kPaneHeader = 32;
 }
 
 //==============================================================================
 class PaneArea::Holder final : public juce::Component
 {
 public:
+    void setup (Pane p, PaneArea& owner)
+    {
+        pane = p;
+        for (auto* button : { &focus, &action })
+        {
+            button->setWantsKeyboardFocus (false);
+            button->setMouseClickGrabsKeyboardFocus (false);
+            button->setColour (juce::TextButton::textColourOffId, Palette::textDim);
+            addChildComponent (*button);
+        }
+        focus.onClick = [this, &owner]
+        {
+            if (owner.onFocus) owner.onFocus (pane);
+        };
+    }
+
+    void updateHeader (bool canFocus, bool isFocused, bool showActions)
+    {
+        fullSize = isFocused;
+        focus.setVisible (canFocus && ! fullSize);
+        focus.setButtonText ("Focus");
+        focus.setTitle ("Focus " + juce::String (paneName (pane)));
+        focus.setTooltip ("Show just this pane in Focus. Restore layout brings the others back.");
+        action.setVisible (showActions && action.onClick != nullptr);
+        resized();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        if (fullSize)
+            return;
+        auto header = getLocalBounds().removeFromTop (kPaneHeader);
+        g.setColour (Palette::panel);
+        g.fillRect (header);
+        g.setColour (Palette::text);
+        g.setFont (uiFont (Type::body, true));
+        g.drawText (paneName (pane), header.reduced (13, 0),
+                    juce::Justification::centredLeft);
+    }
+
     void set (juce::Component& c, juce::Point<int> scrollMinimum)
     {
         content = &c;
@@ -33,7 +74,16 @@ public:
     {
         if (content == nullptr)
             return;
-        const auto r = getLocalBounds();
+        auto r = getLocalBounds();
+        auto header = r.removeFromTop (fullSize ? 0 : kPaneHeader).reduced (6, 2);
+        if (focus.isVisible())
+            focus.setBounds (header.removeFromRight (80));
+        header.removeFromRight (5);
+        if (action.isVisible())
+        {
+            const int width = pane == Pane::Looper ? 150 : 105;
+            action.setBounds (header.getWidth() >= width + 96 ? header.removeFromRight (width) : juce::Rectangle<int>());
+        }
         if (! scrolls)
         {
             content->setBounds (r);
@@ -54,11 +104,13 @@ public:
     }
 
     juce::Component* content = nullptr;
+    Pane pane = Pane::Count;
+    juce::TextButton focus, action;
 
 private:
     juce::Viewport viewport;
     juce::Point<int> minimum;
-    bool scrolls = false;
+    bool scrolls = false, fullSize = false;
 };
 
 //==============================================================================
@@ -101,6 +153,11 @@ public:
     {
         owner.dragDivider (index, e.getEventRelativeTo (&owner).getPosition(), false);
     }
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        if (e.mouseWasDraggedSinceMouseDown() && owner.onLayoutChanged)
+            owner.onLayoutChanged();
+    }
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
         owner.dragDivider (index, e.getEventRelativeTo (&owner).getPosition(), true);
@@ -115,9 +172,11 @@ private:
 //==============================================================================
 PaneArea::PaneArea()
 {
-    for (auto& holder : holders)
+    for (int i = 0; i < kPaneCount; ++i)
     {
+        auto& holder = holders[(size_t) i];
         holder = std::make_unique<Holder>();
+        holder->setup ((Pane) i, *this);
         addChildComponent (*holder);
         holder->addMouseListener (this, true);   // every child counts
     }
@@ -136,18 +195,34 @@ void PaneArea::setContent (Pane pane, juce::Component& content, juce::Point<int>
     if (pane >= Pane::Count)
         return;
     holders[(size_t) pane]->set (content, scrollMinimum);
-    splitMinimums[(size_t) pane] = splitMinimum;
-    content.setVisible (layout.isVisible (pane));
+    splitMinimums[(size_t) pane] = splitMinimum.translated (0, kPaneHeader);
+    content.setVisible (isPaneShown (pane));
 }
 
-void PaneArea::setLayout (const PaneLayout& l)
+void PaneArea::setAction (Pane pane, const juce::String& label, const juce::String& hint, std::function<void()> callback)
 {
-    layout = l;
+    auto& button = holders[(size_t) pane]->action;
+    button.setButtonText (label);
+    button.setTooltip (hint);
+    button.onClick = std::move (callback);
+}
+
+void PaneArea::setActionEnabled (Pane pane, bool enabled)
+{
+    holders[(size_t) pane]->action.setEnabled (enabled);
+}
+
+void PaneArea::setLayout (const PaneLayout& next)
+{
+    layout = next;
+    const bool arrange = isPaneShown (Pane::Looper) && isPaneShown (Pane::Song);
     for (int p = 0; p < kPaneCount; ++p)
     {
-        const bool show = layout.isVisible ((Pane) p);
+        const bool show = isPaneShown ((Pane) p);
         auto& holder = *holders[(size_t) p];
         holder.setVisible (show);
+        if (show)
+            holder.updateHeader (layout.visibleCount() > 1, layout.focused == (Pane) p, arrange);
         if (holder.content != nullptr)
             holder.content->setVisible (show);   // its timers stop while it is hidden
     }
@@ -170,7 +245,7 @@ void PaneArea::setActiveEdge (Pane pane, juce::Colour colour)
 
 void PaneArea::paintOverChildren (juce::Graphics& g)
 {
-    if (activeEdge >= Pane::Count || ! layout.isVisible (Pane::Looper) || ! layout.isVisible (Pane::Song))
+    if (activeEdge >= Pane::Count || ! isPaneShown (Pane::Looper) || ! isPaneShown (Pane::Song))
         return;
     const auto bounds = holders[(size_t) activeEdge]->getBounds().toFloat();
     if (bounds.isEmpty())
@@ -186,7 +261,10 @@ void PaneArea::mouseDown (const juce::MouseEvent& e)
     for (int p = 0; p < kPaneCount; ++p)
         if (holders[(size_t) p].get() == e.originalComponent || holders[(size_t) p]->isParentOf (e.originalComponent))
         {
-            onPaneMouseDown ((Pane) p);
+            // A header command changes the view, not the transport target.
+            const auto& holder = *holders[(size_t) p];
+            if (e.originalComponent != &holder.focus && e.originalComponent != &holder.action)
+                onPaneMouseDown ((Pane) p);
             return;
         }
 }
@@ -240,21 +318,28 @@ void PaneArea::layoutGroup (juce::Rectangle<int> area, const std::vector<Pane>& 
 
 void PaneArea::resized()
 {
-    for (auto& divider : dividers)
-        divider->setVisible (false);
-    for (auto& holder : holders)
-        holder->setBounds ({});
-
-    // Columns: main group left, tool group right (tools stacked); Row: all side by side; Stack: all stacked
-    const bool outerHorizontal = layout.arrangement != PaneArrangement::Stack;
-    const bool mainHorizontal = layout.arrangement != PaneArrangement::Stack;
-    const bool toolHorizontal = layout.arrangement == PaneArrangement::Row;
+    if (const auto focused = layout.focused; focused != Pane::Count)
+    {
+        for (auto& divider : dividers)
+            divider->setVisible (false);
+        holders[(size_t) focused]->setBounds (getLocalBounds());
+        return;
+    }
 
     std::vector<Pane> mainPanes, toolPanes;
     for (auto p : PaneLayout::kMainGroup)
         if (layout.isVisible (p)) mainPanes.push_back (p);
     for (auto p : PaneLayout::kToolGroup)
         if (layout.isVisible (p)) toolPanes.push_back (p);
+
+    // When adding tools to Arrange, keep both main panes usable. On narrow
+    // windows the tools share a row below them. An explicit Row or Stack wins.
+    const bool toolsBelow = layout.arrangement == PaneArrangement::Columns && mainPanes.size() == 2
+                            && ! toolPanes.empty()
+                            && getWidth() < groupMinimum (mainPanes, true).x + kDividerSize + groupMinimum (toolPanes, false).x;
+    const bool mainHorizontal = layout.arrangement != PaneArrangement::Stack;
+    const bool outerHorizontal = mainHorizontal && ! toolsBelow;
+    const bool toolHorizontal = layout.arrangement == PaneArrangement::Row || toolsBelow;
 
     int next = 0;
     auto area = getLocalBounds();
@@ -279,11 +364,14 @@ void PaneArea::resized()
         layoutGroup (area, mainPanes, mainHorizontal, next);
     else
         layoutGroup (area, toolPanes, toolHorizontal, next);
+
+    for (int i = next; i < kMaxDividers; ++i)
+        dividers[(size_t) i]->setVisible (false);
 }
 
 void PaneArea::dragDivider (int which, juce::Point<int> at, bool reset)
 {
-    if (which < 0 || which >= kMaxDividers)
+    if (layout.focused != Pane::Count || which < 0 || which >= kMaxDividers)
         return;
     const auto link = links[(size_t) which];
     const auto extent = (link.horizontal ? link.region.getWidth() : link.region.getHeight()) - kDividerSize;
@@ -292,12 +380,12 @@ void PaneArea::dragDivider (int which, juce::Point<int> at, bool reset)
     const auto offset = (link.horizontal ? at.x - link.region.getX() : at.y - link.region.getY()) - kDividerSize / 2;
     const auto fraction = (double) offset / (double) extent;
     if (link.b == Pane::Count)
-        layout.setMainSplit (reset ? PaneLayout().mainSplit : fraction);
+        layout.setMainSplit (reset ? (layout.preset() == PanePreset::Studio ? PaneLayout::kStudioSplit : PaneLayout().mainSplit) : fraction);
     else if (reset)
         layout.resetPair (link.a, link.b);
     else
         layout.setPairSplit (link.a, link.b, fraction);
     resized();
-    if (onLayoutChanged) onLayoutChanged();
+    if (reset && onLayoutChanged) onLayoutChanged();
 }
 } // namespace lm

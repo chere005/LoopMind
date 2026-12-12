@@ -1,6 +1,7 @@
 #include "KeysBoard.h"
 #include "LoopMindLookAndFeel.h"
 #include "../model/InstrumentTracks.h"
+#include "../model/SongModel.h"
 #include "../engine/VolumeLaw.h"
 
 namespace lm
@@ -262,11 +263,30 @@ void KeysDiagram::timerCallback()
 
 void KeysDiagram::resized() { layout(); }
 
+void KeysDiagram::setKeyboardOnly (bool only, bool toSong)
+{
+    if (keyboardOnly == only && songNotes == toSong)
+        return;
+    keyboardOnly = only;
+    songNotes = toSong;
+    layout();
+    repaint();
+}
+
 void KeysDiagram::layout()
 {
     const auto& l = engine.keyboardHub().layoutOf (profile);
     shownLayout = engine.keyboardHub().getLayout (profile);
     auto r = getLocalBounds().toFloat().reduced (4.0f);
+    if (keyboardOnly)
+    {
+        body = r;
+        stripArea = r.removeFromLeft (42.0f);
+        keyArea = r;
+        controlRects = {};
+        padArea = {};
+        return;
+    }
     const auto aspect = l.style == KeyboardStyle::MiniLab ? 2.2f : 2.5f;
     const bool keyStep = l.style == KeyboardStyle::KeyStep37 || l.style == KeyboardStyle::KeyStep;
     if (r.getWidth() / std::max (1.0f, r.getHeight()) > aspect)
@@ -622,16 +642,19 @@ void KeysDiagram::paintKeyboard (juce::Graphics& g, double now, float unit)
     const auto& hub = engine.keyboardHub();
     const auto& l = hub.layoutOf (profile);
     const auto focus = hub.getFocusTrack();
-    const auto* keysInstrument = focus >= 0 ? engine.getTrackInstrument (focus) : nullptr;
-    g.setColour (Palette::text);
-    g.setFont (uiFont (std::max (Type::minimumUi, Type::body * unit), true));
-    const auto title = keysInstrument != nullptr
-                           ? "KEYS PLAY: " + trackLabel (project, focus) + "  -  " + juce::String::fromUTF8 (keysInstrument->displayName())
-                           : juce::String ("KEYS: no instrument track (a track's input: Instrument, or right-click it: Make this an instrument track)");
-    if (l.style == KeyboardStyle::MiniLab)
-        drawFitted (g, title, rel (body, 0.62f, 0.575f, 0.36f, 0.06f).toNearestInt(), juce::Justification::centredRight, 1);
-    else
-        drawFitted (g, title, rel (body, 0.025f, 0.575f, 0.95f, 0.06f).toNearestInt(), juce::Justification::centredLeft, 1);
+    if (! keyboardOnly)
+    {
+        const auto* keysInstrument = focus >= 0 ? engine.getTrackInstrument (focus) : nullptr;
+        g.setColour (Palette::text);
+        g.setFont (uiFont (std::max (Type::minimumUi, Type::body * unit), true));
+        const auto title = keysInstrument != nullptr
+                               ? "KEYS PLAY: " + trackLabel (project, focus) + "  -  " + juce::String::fromUTF8 (keysInstrument->displayName())
+                               : juce::String ("KEYS: no instrument track (a track's input: Instrument, or right-click it: Make this an instrument track)");
+        if (l.style == KeyboardStyle::MiniLab)
+            drawFitted (g, title, rel (body, 0.62f, 0.575f, 0.36f, 0.06f).toNearestInt(), juce::Justification::centredRight, 1);
+        else
+            drawFitted (g, title, rel (body, 0.025f, 0.575f, 0.95f, 0.06f).toNearestInt(), juce::Justification::centredLeft, 1);
+    }
 
     // pitch / mod: wheels or touch strips
     const auto bend = (float) hub.getPitchBend (profile) / 16383.0f;
@@ -684,12 +707,12 @@ void KeysDiagram::paintKeyboard (juce::Graphics& g, double now, float unit)
             const auto r = keyRects[(size_t) (n - firstNote)];
             juce::Colour fill = isBlack (n) ? juce::Colour (0xff1c1f26) : juce::Colour (0xffd9dce4);
             if (noteLit && shownNote == n)
-                fill = focus >= 0 ? Palette::track (focus) : Palette::accent;
+                fill = ! songNotes && focus >= 0 ? Palette::track (focus) : Palette::accent;
             g.setColour (fill);
             g.fillRect (r.reduced (0.8f, 0.0f));
             g.setColour (Palette::background);
             g.drawRect (r, 1.0f);
-            if (n % 12 == 0 && pass == 0)
+            if (n % 12 == 0 && pass == 0 && whiteW >= 15.0f && r.getHeight() >= 44.0f)
             {
                 g.setColour (juce::Colour (0xff60646e));
                 g.setFont (uiFont (std::max (Type::minimumUi, Type::caption * unit)));
@@ -750,6 +773,11 @@ void KeysDiagram::paintKeyStepExtras (juce::Graphics& g, float unit)
 void KeysDiagram::paint (juce::Graphics& g)
 {
     const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (keyboardOnly)
+    {
+        paintKeyboard (g, now, 1.0f);
+        return;
+    }
     const auto& hub = engine.keyboardHub();
     const auto& l = hub.layoutOf (profile);
     const auto unit = body.getHeight() / 420.0f;
@@ -987,9 +1015,17 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
         addAndMakeVisible (c);
     tools.setTooltip ("Pad sounds, learn the pads, a pads track, this keyboard's default mapping");
     tools.onClick = [this] { showToolsMenu(); };
+    controls.setClickingTogglesState (true);
+    controls.setComponentID ("compact-control");
+    controls.setTooltip ("Switch between the instrument and the keyboard's control assignments");
+    controls.onClick = [this] { resized(); };
+    addChildComponent (controls);
+    songDestination.setColour (juce::Label::textColourId, Palette::accent);
+    songDestination.setMinimumHorizontalScale (Type::minimumScale);
+    addChildComponent (songDestination);
     picker.onEdited = [this] { if (onEdited) onEdited(); };
     picker.onHeightChanged = [this] { resized(); };
-    close.setTooltip ("Hide the Keys view (F8 or the KEYS toggle shows it again)");
+    close.setTooltip ("Hide the Keys view (F8 or the Keys pane button shows it again)");
     heading.setFont (uiFont (Type::headline, true));
     heading.setText ("Keys", juce::dontSendNotification);
     status.setFont (uiFont (Type::body));
@@ -1099,22 +1135,46 @@ void KeysOverlay::paint (juce::Graphics& g) { g.fillAll (Palette::background); }
 
 void KeysOverlay::resized()
 {
-    auto r = getLocalBounds().reduced (16, 10);
-    auto header = r.removeFromTop (44);
-    tools.setBounds (header.removeFromRight (juce::jlimit (150, 190, header.getWidth() / 4)).reduced (2, 6));
-    layoutBox.setBounds (header.removeFromRight (juce::jlimit (120, 170, header.getWidth() / 5)).reduced (2, 9));
+    const bool shortPane = getHeight() < 390;
+    const bool tight = shortPane || getWidth() < 680;
+    const bool toSong = songDestination.isVisible();
+    auto r = tight ? getLocalBounds().reduced (6, 4) : getLocalBounds().reduced (16, 10);
+    auto header = r.removeFromTop (tight ? 32 : 44);
+    heading.setFont (uiFont (tight ? Type::label : Type::headline, true));
+    tools.setButtonText (tight ? "Tools" : "Pads & mapping");
+    tools.setVisible (! toSong);
+    if (tools.isVisible())
+        tools.setBounds (header.removeFromRight (tight ? 84 : juce::jlimit (150, 190, header.getWidth() / 4)).reduced (2, tight ? 2 : 6));
+    controls.setVisible (shortPane && ! toSong);
+    if (controls.isVisible())
+        controls.setBounds (header.removeFromRight (84).reduced (2, 2));
+    const auto boxWidth = tight ? juce::jlimit (118, 180, (header.getWidth() - 60) / 2) : juce::jlimit (120, 170, header.getWidth() / 5);
+    layoutBox.setBounds (header.removeFromRight (boxWidth).reduced (2, tight ? 2 : 9));
     if (deviceBox.isVisible())
-        deviceBox.setBounds (header.removeFromRight (juce::jlimit (140, 220, header.getWidth() / 3)).reduced (2, 9));
+        deviceBox.setBounds (header.removeFromRight (tight ? boxWidth : juce::jlimit (140, 220, header.getWidth() / 3)).reduced (2, tight ? 2 : 9));
     heading.setBounds (header);
 
     r.removeFromTop (4);
-
-    // the instrument picker of the keys' track
-    // (it comes first: the diagram takes what is left, down to a small keyboard)
-    picker.setBounds (r.removeFromTop (juce::jmin (picker.preferredHeight (r.getWidth()), juce::jmax (90, r.getHeight() - 120))));
-    r.removeFromTop (4);
-    status.setBounds (r.removeFromTop (22));
-    r.removeFromTop (4);
+    // The live keys stay full width in a short pane. Controls gives the whole
+    // space to the hardware diagram for mapping, without changing the instrument.
+    const bool mapping = controls.isVisible() && controls.getToggleState();
+    picker.setVisible (! toSong && ! mapping);
+    diagram.setKeyboardOnly (toSong || (shortPane && ! mapping), toSong);
+    if (toSong)
+    {
+        songDestination.setFont (uiFont (tight ? Type::body : Type::label, true));
+        songDestination.setBounds (r.removeFromTop (tight ? 24 : 30));
+    }
+    else if (! mapping)
+    {
+        const int preferred = picker.preferredHeight (r.getWidth());
+        const bool menu = shortPane || getWidth() < 600 || preferred > r.getHeight() - 180;
+        picker.setBounds (r.removeFromTop (menu ? picker.compactHeight() : preferred));
+        r.removeFromTop (4);
+    }
+    status.setFont (uiFont (tight ? Type::small : Type::body));
+    status.setBounds (r.removeFromTop (toSong ? juce::jlimit (38, 128, r.getHeight() / 3) : (tight ? 18 : 22)));
+    r.removeFromTop (2);
     diagram.setBounds (r);
 }
 
@@ -1212,16 +1272,61 @@ void KeysOverlay::timerCallback()
     if (layoutBox.getSelectedId() != hub.getLayout (p) + 1)
         layoutBox.setSelectedId (hub.getLayout (p) + 1, juce::dontSendNotification);
 
+    // Use the same punch / arm / selection mask as the audio thread. A mask
+    // containing only audio tracks leaves the keyboard routed to the Looper.
+    juce::StringArray destinations, sounds;
+    if (engine.appMode() == AppMode::Song)
+    {
+        const auto mask = engine.songPerformanceMask();
+        for (int t = 0; t < engine.getNumSongTracks(); ++t)
+        {
+            if ((mask & songTrackBit (t)) == 0) continue;
+            if (const auto* inst = engine.getSongInstrument (t))
+            {
+                destinations.add (juce::String (t + 1));
+                sounds.add (SongNames::songTrack (project, t) + "  /  " + juce::String::fromUTF8 (inst->displayName()));
+            }
+        }
+    }
+    if (songDestination.isVisible() != ! destinations.isEmpty())
+    {
+        songDestination.setVisible (! destinations.isEmpty());
+        resized();
+    }
+    if (songDestination.isVisible())
+    {
+        const auto prefix = destinations.size() == 1 ? "Keys to Multitrack lane " : "Keys to Multitrack lanes ";
+        songDestination.setText (prefix + destinations.joinIntoString (", "), juce::dontSendNotification);
+        songDestination.setTooltip (sounds.joinIntoString ("\n"));
+    }
+
     const auto deviceName = shownIndex >= 0 ? names[shownIndex] : juce::String();
     diagram.deviceName = devices.empty() ? juce::String ("No keyboard connected") : deviceName;
-    heading.setText (devices.empty() ? juce::String ("Keys") : "Keys  -  " + deviceName, juce::dontSendNotification);
+    heading.setText (devices.empty() || heading.getWidth() < 220 ? juce::String ("MIDI") : "MIDI  -  " + deviceName, juce::dontSendNotification);
 
     const auto& layout = hub.layoutOf (p);
     juce::String text;
-    if (const auto learning = hub.getControlLearn (p); learning >= 0 && learning < layout.numControls)
+    if (songDestination.isVisible())
+    {
+        text = sounds.joinIntoString (juce::String::fromUTF8 ("   \xc2\xb7   "));
+        if (devices.empty()) text << "  /  No keyboard connected";
+    }
+    else if (const auto learning = hub.getControlLearn (p); learning >= 0 && learning < layout.numControls)
         text = "Move or press " + juce::String (layout.controls[(size_t) learning].name) + " on the keyboard...";
     else if (hub.isPadLearning (p))
         text = "Hit the pads in order: " + juce::String (hub.getPadLearnProgress (p)) + " learned";
+    else if (controls.isVisible() && ! controls.getToggleState())
+    {
+        const auto track = InstrumentTracks::keysTrack (engine);
+        text = "Track " + juce::String (track + 1);
+        const auto name = trackLabel (project, track);
+        if (name != text)
+            text << "  -  " << name;
+        if (engine.getTrackInstrument (track) == nullptr)
+            text << "  /  Choose an instrument";
+        if (devices.empty())
+            text << "  /  No keyboard connected";
+    }
     else if (devices.empty())
         text = "Plug in a USB MIDI keyboard: it is enabled automatically. Click a control to change it.";
     else
