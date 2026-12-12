@@ -6,7 +6,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 include("${CMAKE_CURRENT_LIST_DIR}/../../cmake/LoopMindMacTarget.cmake")   # macOS 14.0 minimum
-project(LoopMindStack VERSION 1.2.0 LANGUAGES C CXX)
+project(LoopMindStack VERSION 1.3.0 LANGUAGES C CXX)
 
 if(PROJECT_IS_TOP_LEVEL)
     set(CMAKE_CXX_STANDARD 20)
@@ -39,6 +39,9 @@ juce_add_plugin(LoopMindStack
     BUNDLE_ID com.loopmind.stack
     VERSION ${PROJECT_VERSION}
     COPY_PLUGIN_AFTER_BUILD FALSE)
+
+include("${LOOPMIND_ROOT}/cmake/ThirdPartyNotices.cmake")
+loopmind_generate_plugin_notices(stack)
 
 target_sources(LoopMindStack PRIVATE
     src/StackGroup.cpp

@@ -72,6 +72,10 @@ $built = (Get-Item $exe).VersionInfo.ProductVersion
 if ($built -and -not $built.StartsWith($Version)) { Fail "build\ holds LoopMind $built, not $Version (rebuild without -SkipBuild)" }
 
 # ---- installer -------------------------------------------------------------------------------
+$license = Join-Path $artefacts 'Licenses\LoopMind.txt'
+if (-not (Test-Path $license) -or (Get-FileHash $license).Hash -ne (Get-FileHash (Join-Path $script:RepoRoot 'LICENSE')).Hash) {
+    Fail 'The packaged license is missing or stale. Rebuild without -SkipBuild.'
+}
 $makensis = Get-MakeNsis
 if (-not $makensis) {
     Fail ("NSIS (makensis.exe) not found. Install it per-user without admin: unzip the portable NSIS 3 zip " +

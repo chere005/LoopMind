@@ -833,9 +833,12 @@ node ../MindSuite/tools/check-icons.mjs --root .
 ## Licence
 
 [LoopMind copyright](COPYRIGHT.txt) and the third-party notices are accessible
-from **About LoopMind**. The `ThirdPartyNotices.txt` file ships in
+from **About LoopMind**. The Windows installer shows the licence before installation.
+`LoopMind.txt` and `ThirdPartyNotices.txt` ship in
 `LoopMind.app/Contents/Resources/Licenses` on macOS and in the `Licenses`
-folder beside the executable on Windows and Linux.
+folder beside the executable on Windows and Linux. The Stack and Pedalboard
+ZIP archives each include `LICENSE.txt` and `ThirdPartyNotices.txt` beside
+`Install.txt`. The notices link to the plugin's source for that release.
 
 The AK cabinets are impulse responses from **AK-SPKRS by Adventure Kid**
 (https://www.adventurekid.se/akrt/free-reverb-impulse-responses/), licensed under
