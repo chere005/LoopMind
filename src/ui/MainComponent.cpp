@@ -1833,6 +1833,13 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             }
         }
         timerCallback();
+        // Preview the warning colours without stressing a real audio device.
+        if (which.contains ("cpu-high") || which.contains ("cpu-overload"))
+        {
+            const bool overloaded = which.contains ("cpu-overload");
+            transportBar.refresh (0.42, overloaded ? 1.1f : 0.85f, overloaded ? 1u : 0u,
+                                  latencyShort(), midiRouter.getSummary(), false, 0.0f);
+        }
         keys.refreshNow();
         resized();
         return createComponentSnapshot (getLocalBounds());

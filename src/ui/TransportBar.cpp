@@ -11,6 +11,9 @@ namespace lm
 {
 namespace
 {
+constexpr int cpuWidth = 44, cpuGap = 6;
+constexpr int cpuTopMinWidth = 1200;
+
 // Use the same 22 x 16 pane diagram in the menu and the closed picker.
 juce::Path layoutDiagram (PanePreset preset)
 {
@@ -233,16 +236,15 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     countIn.setComponentID ("compact-control");
     revealTarget.setComponentID ("compact-control");
     position.setJustificationType (juce::Justification::centred);
-    for (auto* label : { &cpu, &latency, &midi })
+    cpu.setButtonText ("CPU");
+    cpu.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+    cpu.onClick = [this] { if (onSettings) onSettings(); };
+    for (auto* label : { &latency, &midi })
     {
         label->setFont (monoFont (Type::caption));
         label->setColour (juce::Label::textColourId, Palette::textDim);
         label->setMinimumHorizontalScale (Type::minimumScale);
         label->setBorderSize ({ 0, 2, 0, 2 });
-    }
-    // CPU over MIDI and the device, on one left edge; MIDI opens the MIDI settings, the rest the audio settings
-    for (auto* label : { &cpu, &latency, &midi })
-    {
         label->setJustificationType (juce::Justification::centredLeft);
         label->setMouseCursor (juce::MouseCursor::PointingHandCursor);
         label->addMouseListener (this, false);
@@ -407,7 +409,7 @@ void TransportBar::mouseUp (const juce::MouseEvent& e)
     {
         if (e.eventComponent == &midi && onMidi)
             onMidi();
-        else if ((e.eventComponent == &cpu || e.eventComponent == &latency) && onSettings)
+        else if (e.eventComponent == &latency && onSettings)
             onSettings();
     }
     if (e.eventComponent == &countIn && e.mods.isPopupMenu())
@@ -568,32 +570,7 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     position.setText (counter, juce::dontSendNotification);
     position.setColour (juce::Label::textColourId, ! songMode && ts.countingIn.load() ? Palette::recording : Palette::text);
     meterLevel = juce::jmax (inputPeak, meterLevel * 0.85f);
-    // CPU: the device manager's average, the audio callback's peak load (held, decaying) and a
-    // warning while dropouts happen: at a 32-sample buffer one slow callback is an audible crackle.
-    loadShown = juce::jmax (peakLoad, loadShown * 0.9f);
-    const auto now = juce::Time::getMillisecondCounterHiRes();
-    if (overloads < overloadsSeen)
-        overloadsSeen = 0;   // the device restarted
-    if (overloads > overloadsSeen)
-        lastOverloadMs = now;
-    overloadsSeen = overloads;
-    const bool recentOverload = now - lastOverloadMs < 5000.0;
-    juce::String cpuText ("CPU " + juce::String (juce::roundToInt (cpuUsage * 100.0)) + "%  peak "
-                          + juce::String (juce::roundToInt (loadShown * 100.0f)) + "%");
-    cpuShort = "CPU " + juce::String (juce::roundToInt (cpuUsage * 100.0)) + "%";
-    if (recentOverload)
-    {
-        cpuText = "OVERLOAD  peak " + juce::String (juce::roundToInt (loadShown * 100.0f)) + "%";
-        cpuShort = "OVERLOAD";
-    }
-    cpuFull = cpuText;
-    cpu.setText (cpuText, juce::dontSendNotification);
-    cpu.setColour (juce::Label::textColourId, recentOverload ? Palette::recording
-                                               : loadShown > 0.8f ? juce::Colours::orange : Palette::text);
-    cpu.setTooltip ("Audio processing load: average, and the slowest recent callback against its time budget.\n"
-                    + juce::String (overloads) + " overloads (dropouts, heard as crackle) since the audio device started."
-                    + (overloads > 0 ? "\nRaise the buffer size in Audio Settings, or use fewer amp models / replayed effect chains."
-                                     : juce::String()));
+    cpu.refresh (cpuUsage, peakLoad, overloads);
     latency.setText (latencyText, juce::dontSendNotification);
     latency.setTooltip (latencyText);
     midi.setText (midiText, juce::dontSendNotification);
@@ -601,6 +578,47 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     midi.setColour (juce::Label::textColourId, midiOk ? Palette::playing : Palette::textDim);
     layoutStatus();
     repaint();
+}
+
+void TransportBar::CpuButton::refresh (double average, float peak, uint32_t overloads)
+{
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    const auto current = load.update (average, peak, overloads, now);
+    recentPeak = juce::jmax (recentPeak, peak);
+    if (current == level && now < nextTooltipMs)
+        return;
+
+    level = current;
+    const auto state = level == CpuLoad::Level::Overload ? "Recent CPU overload"
+                     : level == CpuLoad::Level::High ? "High CPU load" : "Normal CPU load";
+    setTitle (juce::String (state) + ". Open Audio Settings");
+    setTooltip (juce::String (state) + "\nAudio processing averaged " + juce::String (juce::roundToInt (average * 100.0))
+                + "% of the available time and peaked at " + juce::String (juce::roundToInt (recentPeak * 100.0f)) + "%.\n"
+                + juce::String (overloads) + (overloads == 1 ? " overload" : " overloads") + " since the audio device started.\n"
+                + (overloads > 0 ? "Click to increase the buffer size in Audio Settings." : "Click to open Audio Settings."));
+    recentPeak = 0.0f;
+    nextTooltipMs = now + 1500.0;
+    repaint();
+}
+
+void TransportBar::CpuButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    // The outline stays neutral. Only the letters change colour.
+    const auto chip = getLocalBounds().withSizeKeepingCentre (34, 22).toFloat().reduced (0.5f);
+    g.setColour (down ? Palette::line : Palette::panelLight);
+    g.fillRoundedRectangle (chip, 4.0f);
+    g.setColour (Palette::textQuiet.withAlpha (over ? 0.85f : 0.48f));
+    g.drawRoundedRectangle (chip, 4.0f, 1.0f);
+    for (float offset : { -5.0f, 0.0f, 5.0f })
+    {
+        const float y = chip.getCentreY() + offset;
+        g.drawLine (chip.getX() - 3.0f, y, chip.getX(), y, 1.5f);
+        g.drawLine (chip.getRight(), y, chip.getRight() + 3.0f, y, 1.5f);
+    }
+    g.setColour (level == CpuLoad::Level::Overload ? juce::Colour (0xffe38c8c)
+                 : level == CpuLoad::Level::High ? juce::Colour (0xffd9bf77) : Palette::textDim);
+    g.setFont (uiFont (Type::small, true));
+    g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
 }
 
 void TransportBar::paint (juce::Graphics& g)
@@ -713,6 +731,9 @@ void TransportBar::layoutWorkspaceBar()
         row.removeFromRight (6);
     }
     resetSplit.setBounds (row.removeFromRight (focus ? 146 : 100));
+    // Keep the CPU indicator available even with the count-in on a compact window.
+    if (getWidth() < cpuTopMinWidth)
+        cpu.setBounds (row.removeFromRight (cpuWidth + 2 * cpuGap).reduced (cpuGap, 0));
     row.removeFromRight (wide ? 28 : 12);
     const auto font = uiFont (Type::body, true);
     int spare = row.getWidth();
@@ -802,7 +823,8 @@ void TransportBar::resized()
     const int leftW = brandW + 8 + (songShown ? 0 : freeW + 4 + (countIn.isVisible() ? countW : 0)) + clickW;
 
     const int left = row.getX(), right = row.getRight();
-    const int leftLimit = left + leftW + gap;
+    const int cpuSpace = getWidth() >= cpuTopMinWidth ? cpuWidth + cpuGap : 0;
+    const int leftLimit = left + leftW + gap + cpuSpace;
     const int boardX = right - ioW - gap - boardW;
     const int x = juce::jlimit (leftLimit, juce::jmax (leftLimit, boardX - 112 - 2 * gap - centreW),
                                 (getWidth() - centreW) / 2);
@@ -849,10 +871,12 @@ void TransportBar::resized()
         timeSig.setBounds (c.removeFromLeft (meterW).reduced (2, 0));
     }
 
-    // the status lines in the room between the groups: CPU over MIDI and the device (messages pop
-    // up under the bar: MainComponent), preferably beside the menu; the scene's loop right of the centre
-    constexpr int statusMin = 140, statusMax = 340, sceneMin = 160, sceneMax = 300;
-    auto leftRoom = row.withX (left + leftW).withRight (x - gap);
+    if (cpuSpace > 0)
+        cpu.setBounds (x - cpuSpace, row.getY() + 4, cpuWidth, 34);
+
+    // Place MIDI and device details beside the menu when there is room.
+    constexpr int statusMin = 100, statusMax = 340, sceneMin = 160, sceneMax = 300;
+    auto leftRoom = row.withX (left + leftW).withRight (x - gap - cpuSpace);
     auto rightRoom = row.withX (targetBounds.getRight() + gap).withRight (boardX - gap);
     leftRoom.setWidth (juce::jmax (0, leftRoom.getWidth()));
     rightRoom.setWidth (juce::jmax (0, rightRoom.getWidth()));
@@ -875,24 +899,17 @@ void TransportBar::resized()
 
 void TransportBar::layoutStatus()
 {
-    // never a truncated fragment: a text that does not fit is hidden (CPU and the device matter
-    // more than the MIDI line)
-    const auto widthOf = [] (const juce::Label& l, const juce::String& t) { return juce::GlyphArrangement::getStringWidthInt (l.getFont(), t) + 14; };
-    const auto need = [&widthOf] (const juce::Label& l) { return widthOf (l, l.getText()); };
-    auto status = statusArea;
-    const auto top = status.removeFromTop (status.getHeight() / 2);
-    cpu.setText (widthOf (cpu, cpuFull) <= top.getWidth() ? cpuFull : cpuShort, juce::dontSendNotification);
-    cpu.setVisible (cpu.getText().isNotEmpty() && need (cpu) <= top.getWidth());
-    cpu.setBounds (top);
-    const auto width = status.getWidth();
-    const auto latencyNeed = need (latency), midiNeed = need (midi);
-    const bool showLatency = latency.getText().isNotEmpty() && latencyNeed <= width;
-    const bool showMidi = midi.getText().isNotEmpty() && midiNeed + (showLatency ? latencyNeed : 0) <= width;
-    latency.setVisible (showLatency);
-    midi.setVisible (showMidi);
-    if (showMidi)
-        midi.setBounds (status.removeFromLeft (midiNeed));
-    if (showLatency)
-        latency.setBounds (status.removeFromLeft (latencyNeed));
+    const auto fits = [this] (const juce::Label& label)
+    {
+        return label.getText().isNotEmpty()
+            && juce::GlyphArrangement::getStringWidthInt (label.getFont(), label.getText()) + 4 <= statusArea.getWidth();
+    };
+    midi.setVisible (fits (midi));
+    latency.setVisible (fits (latency));
+    auto area = statusArea;
+    if (midi.isVisible())
+        midi.setBounds (area.removeFromTop (latency.isVisible() ? area.getHeight() / 2 : area.getHeight()));
+    if (latency.isVisible())
+        latency.setBounds (area);
 }
 } // namespace lm

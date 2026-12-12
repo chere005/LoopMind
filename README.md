@@ -523,8 +523,14 @@ Open **Mixer** (X; X again closes it) to choose each track's input, trim, output
 
 **Top bar.** The first row holds the LoopMind menu, click, transport, position,
 tempo, time signature, current target, board mode and levels. Loops mode also shows
-Free / Tempo and the count-in when applicable. CPU, MIDI and device details appear
+Free / Tempo and the count-in when applicable. MIDI and device details appear
 when space allows. The second row holds [layouts and panes](#layouts-and-panes).
+
+The **CPU** icon shows the audio processing load. Its letters turn yellow when
+processing uses at least 80% of the time available for an audio block and red
+when it uses the full time or overruns. Hover for the average, recent peak and
+overload count. Click to open Audio Settings. In compact windows the icon sits
+beside the layout controls.
 
 **IN** shows the selected track's input meter above the monitor level. **OUT** controls
 the same master level as the mixer's **Master** strip and fader 9 on an Oxygen keyboard.

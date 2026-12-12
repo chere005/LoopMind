@@ -2,6 +2,7 @@
 
 #include "../engine/Engine.h"
 #include "../model/PaneLayout.h"
+#include "CpuLoad.h"
 #include "LoopMindLookAndFeel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -87,16 +88,23 @@ private:
     /** The master level, kept in step with the mixer's Master strip and fader 9 (the engine holds it). */
     juce::Slider masterVolume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::Label masterVolumeLabel { {}, "OUT" };
-    juce::Label position, cpu, latency, midi, sceneLoop;
+    struct CpuButton final : juce::TextButton
+    {
+        void refresh (double average, float peak, uint32_t overloads);
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+
+        CpuLoad load;
+        CpuLoad::Level level = CpuLoad::Level::Normal;
+        double nextTooltipMs = 0.0;
+        float recentPeak = 0.0f;
+    };
+    CpuButton cpu;
+    juce::Label position, latency, midi, sceneLoop;
     juce::Rectangle<int> statusArea;
-    juce::String cpuFull, cpuShort;   // CPU text by room: with the peak, or just the average
-    /** CPU over MIDI and the device: whole texts only, the least important hidden when they do not fit. */
+    /** Show the MIDI and audio device descriptions when they fit. */
     void layoutStatus();
     juce::Rectangle<int> meterBounds;
     float meterLevel = 0.0f;
-    float loadShown = 0.0f;
-    uint32_t overloadsSeen = 0;
-    double lastOverloadMs = -1.0e9;
     int litBeat = -1;
     int beatCount = 4;
     bool playing = false;
