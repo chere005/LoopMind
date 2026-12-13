@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "../model/LoopStack.h"
 #include "../midi/BoardKeys.h"
 #include "../midi/MidiDuplicateFilter.h"
 #include "MidiLearnPanel.h"
@@ -141,6 +142,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     grid.onProjectEdited = [this] { mixerEdited = true; };
+    grid.onLayoutChanged = [this] { layoutGrid(); };
     songView.onEditSongTrackFx = [this] (int songTrack) { showMixerSongTrack (songTrack); };
     songView.onProjectEdited = [this] { mixerEdited = true; };
     song.onMessage = [this] (const juce::String& m) { showError (m); };
@@ -728,7 +730,11 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
             if (code == 'Z' && mods.isShiftDown()) { song.redo(); return true; }
             if (code == 'Z') { song.undo(); return true; }
             if (code == 'Y') { song.redo(); return true; }
+            if (code == 'C' || code == 'V') return false;   // Copy loop / Paste loop belong to Loops
         }
+        // Copy loop / Paste loop on the selected cell (Loops)
+        if (code == 'C' && ! mods.isShiftDown() && ! mods.isAltDown()) { grid.copySelectedLoop(); return true; }
+        if (code == 'V' && ! mods.isShiftDown() && ! mods.isAltDown()) { grid.pasteToSelectedLoop(); return true; }
         if (code == 'Z' && mods.isShiftDown()) { postAction (Action::Redo); return true; }
         if (code == 'Z') { postAction (Action::Undo); return true; }
         if (code == 'Y') { postAction (Action::Redo); return true; }
@@ -1591,6 +1597,67 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         resized();
         return createComponentSnapshot (getLocalBounds());
     }
+    if (which == "loop-stack" || which == "loop-stack-two")
+    {
+        // six tracks with long names; scene 1 (six loops, one muted) collapsed into one stack on track 1, and
+        // scene 2 (two loops) copied as a stack to track 2, scene 4. loop-stack opens the six, loop-stack-two the two.
+        constexpr int tracks = 6;
+        Command grid6;
+        grid6.type = Command::Type::ResetAll;
+        engine.post (grid6);
+        grid6.type = Command::Type::SetGridSize;
+        grid6.track = tracks;
+        grid6.scene = kDefaultSceneCount;
+        engine.post (grid6);
+        ProjectIO::resetMixer (engine);
+        project = ProjectInfo();
+        song.projectLoaded();
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        const char* names[] = { "Fingerpicked guitar", "Electric bass and octave doubles", "Hand percussion",
+                                "Room and harmonics", "Synth pad with a very long name", "Vocal" };
+        for (int t = 0; t < tracks; ++t)
+            project.trackNames[(size_t) t] = names[t];
+        ProjectIO::installTrackChains (engine, project);
+        std::vector<float> sample (72000);
+        const float* channels[] { sample.data() };
+        for (int t = 0; t < tracks; ++t)
+            for (int sc = 0; sc < 2; ++sc)
+            {
+                if (sc == 1 && t > 1)
+                    continue;
+                const double base = 82.4 * (1.0 + 0.3 * t + 0.2 * sc);
+                const auto len = (size_t) (t == 2 ? 36000 : 72000);   // the percussion repeats twice
+                for (size_t i = 0; i < len; ++i)
+                {
+                    const auto time = (double) i / 48000.0;
+                    sample[i] = (float) (0.6 * std::exp (-4.0 * std::fmod (time, 0.12 + 0.09 * t)) * std::sin (juce::MathConstants<double>::twoPi * time * base));
+                }
+                engine.installClip (t, sc, channels, 1, (int64_t) len);
+            }
+        engine.trackParams (3).mute.store (true);
+        engine.trackParams (1).volume.store (0.7f);
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        juce::String error;
+        LoopStacks::dropScene (engine, project, 0, 0, 0, error);
+        LoopStacks::dropScene (engine, project, 1, 1, 3, error);
+        for (int i = 0; i < 4; ++i)
+            engine.process (nullptr, 0, nullptr, 0, 128);
+        engine.postAction (Action::LaunchScene);
+        for (int i = 0; i < 60; ++i)
+            engine.process (nullptr, 0, nullptr, 0, 128);
+        PaneLayout layout;
+        layout.visible.fill (false);
+        layout.visible[(size_t) Pane::Looper] = true;
+        setPanes (layout);
+        timerCallback();
+        if (which == "loop-stack")
+            grid.setStackExpanded (0, 0, true);
+        else
+            grid.setStackExpanded (1, 3, true);
+        timerCallback();
+        resized();
+        return createComponentSnapshot (getLocalBounds());
+    }
     if (which == "song-capture")
     {
         // a take running with two LOOPER loops launched during it: their boxes grow on the scene's lane
@@ -2334,7 +2401,8 @@ void MainComponent::layoutGrid()
     gridTracks = engine.transport().numTracks.load();
     gridScenes = engine.transport().numScenes.load();
     const auto bar = gridViewport.getScrollBarThickness();
-    const auto minimum = GridComponent::minimumContentSize (gridTracks, gridScenes);
+    auto minimum = GridComponent::minimumContentSize (gridTracks, gridScenes);
+    minimum.y += grid.expandedHeight();   // the members of expanded loop stacks
     auto width = gridViewport.getWidth();
     auto height = gridViewport.getHeight();
     if (minimum.x > width || (minimum.y > height && minimum.x > width - bar)) height -= bar;

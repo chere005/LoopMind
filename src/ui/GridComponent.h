@@ -4,10 +4,13 @@
 #include "LoopRegionEditor.h"
 #include "../engine/Engine.h"
 #include "../model/Project.h"
+#include "../model/LoopStack.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
+#include <map>
 #include <memory>
+#include <set>
 
 namespace lm
 {
@@ -24,6 +27,17 @@ public:
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
                           const juce::BigInteger& activeInputs);
     static juce::Point<int> minimumContentSize (int tracks, int scenes);
+    /** Height the expanded loop stacks add under their rows (add it to minimumContentSize). */
+    int expandedHeight() const noexcept;
+    /** The expanded stacks changed the rows' heights: lay the grid out again. */
+    std::function<void()> onLayoutChanged;
+
+    /** Copy loop / Paste loop on the selected cell (Cmd+C / Cmd+V). */
+    void copySelectedLoop();
+    void pasteToSelectedLoop();
+    /** Show or hide a loop stack's members under its cell. */
+    void setStackExpanded (int track, int scene, bool expand);
+    bool isStackExpanded (int track, int scene) const { return expanded.count ({ track, scene }) != 0; }
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -57,6 +71,7 @@ public:
 
 private:
     struct Cell { int track = -1, scene = -1; bool valid() const { return track >= 0 && scene >= 0; } };
+    struct StackStrip;
     struct Wave
     {
         uint32_t version = 0xffffffffu;
@@ -67,6 +82,22 @@ private:
     int sceneHeaderAt (juce::Point<int> p) const;
     juce::Rectangle<float> cellBounds (int t, int s) const;
     juce::Rectangle<float> sceneBounds (int s) const;
+    float rowTop (int t) const;
+    /** The stack mark at the top right of a loop stack's cell (click: expand / collapse). */
+    juce::Rectangle<float> stackMarkBounds (int t, int s) const;
+    /** The members' drawer under an expanded stack's cell. */
+    juce::Rectangle<float> drawerBounds (int t, int s) const;
+    void paintStackMembers (juce::Graphics&, const LoopStack&, juce::Rectangle<float> area);
+    /** After a UI tick: flattened stacks reported, remixes started, member rows laid out. */
+    void serviceStacks();
+    void layoutStackStrips();
+    void startRemix (int t, int s);
+    /** A scene header dropped on a cell: a loop stack there (in its own column: the scene collapses). */
+    void dropSceneOnCell (int scene, Cell target);
+    void runSceneDrop (int scene, Cell target);
+    void copyLoop (Cell c);
+    void pasteLoop (Cell c);
+    void memberEdited (int t, int s, int index, float volume, float pan, bool muted);
     void paintCell (juce::Graphics&, int t, int s, double now);
     void updateWave (int t, int s);
     void showCellMenu (Cell c);
@@ -102,7 +133,13 @@ private:
     juce::TextButton addTrack { "+ Track" }, addScene { "+ Scene" }, removeTrack { "-Track" }, removeScene { "-Scene" };
     juce::TextButton sceneSwitchButton;   // dropdown next to + Scene: when a launched scene takes over
     juce::TextButton oneLoopButton { "1 Loop" };   // next to them: duplicate the selected scene as one merged loop
-    bool merging = false;   // a merge is rendering
+    bool merging = false;   // a merge or a scene drop is rendering
+    LoopStacks::Clipboard clipboard;   // Copy loop
+    std::set<std::pair<int, int>> expanded;   // loop stacks shown with their members (view state)
+    std::array<int, kMaxTracks> rowExtra {};  // height under each row for its expanded stacks
+    std::map<std::pair<int, int>, std::vector<std::unique_ptr<StackStrip>>> strips;
+    std::map<const LoopStack*, std::vector<std::array<float, SlotStatus::waveformBins>>> memberPeaks;
+    static constexpr int kSubRow = 34, kDrawerWidth = 280;
     void showSceneSwitchMenu();
     void setSceneSwitch (SceneSwitch value);
     std::unique_ptr<juce::FileChooser> chooser;
@@ -115,6 +152,8 @@ private:
     Cell pressCell, dragTarget, fileDropTarget;
     bool dragging = false;
     int pressScene = -1;          // a scene header pressed (launches on release unless dragged out)
+    bool sceneDrag = false;       // that header is being dragged over the grid (dragTarget = the cell under it)
+    bool pressOnStackMark = false;  // the press was on a stack's mark: expand / collapse on release
     bool externalDrag = false;    // the press became a drag into another view (the SONG)
     bool leftViewport (const juce::MouseEvent&) const;
     /** Drag a clip cell (scene < 0 is not used) or a scene header (track < 0) to the SONG view. */

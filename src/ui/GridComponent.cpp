@@ -1,5 +1,6 @@
 #include "GridComponent.h"
 #include "LoopMindLookAndFeel.h"
+#include "VolumeSlider.h"
 #include "../model/SceneMerge.h"
 
 namespace lm
@@ -42,6 +43,100 @@ namespace
         return "";
     }
 }
+
+/** One member of an expanded loop stack, under its cell: its source track, volume, pan and mute
+    (the SONG stack's member controls). */
+struct GridComponent::StackStrip : juce::Component
+{
+    StackStrip (GridComponent& g, int t, int s, int i) : grid (g), track (t), scene (s), index (i)
+    {
+        configureTrackVolumeSlider (volume);
+        volume.setPopupDisplayEnabled (true, false, nullptr);
+        volume.setTooltip ("This loop's volume in the stack (double-click for 0 dB)");
+        volume.onValueChange = [this] { edit(); };
+        addAndMakeVisible (volume);
+
+        pan.setLookAndFeel (&sharedPanKnobLookAndFeel());
+        pan.setRange (-100.0, 100.0, 1.0);
+        pan.setDoubleClickReturnValue (true, 0.0);
+        pan.setPopupDisplayEnabled (true, false, nullptr);
+        pan.textFromValueFunction = [] (double v)
+        {
+            const auto n = (int) std::lround (v);
+            return n == 0 ? juce::String ("C") : (n < 0 ? "L " : "R ") + juce::String (std::abs (n));
+        };
+        pan.setTitle ("Pan");
+        pan.setTooltip ("This loop's pan in the stack. Double-click to centre.");
+        pan.onValueChange = [this] { edit(); };
+        addAndMakeVisible (pan);
+
+        mute.setClickingTogglesState (true);
+        mute.setColour (juce::TextButton::buttonOnColourId, Palette::muted);
+        mute.setColour (juce::TextButton::textColourOnId, Palette::background);
+        mute.setTooltip ("Mute this loop of the stack");
+        mute.onClick = [this] { edit(); };
+        addAndMakeVisible (mute);
+
+        for (auto* c : getChildren())
+            c->setWantsKeyboardFocus (false);
+    }
+
+    ~StackStrip() override { pan.setLookAndFeel (nullptr); }
+
+    void edit()
+    {
+        if (! updating)
+            grid.memberEdited (track, scene, index, VolumeLaw::faderToGain (volume.getValue()),
+                               (float) (pan.getValue() / 100.0), mute.getToggleState());
+    }
+
+    void refresh (const LoopStackMember& m)
+    {
+        const juce::ScopedValueSetter<bool> quiet (updating, true);
+        name = m.name.isNotEmpty() ? m.name : "Loop " + juce::String (index + 1);
+        colour = m.sourceTrack >= 0 ? Palette::track (m.sourceTrack) : Palette::textDim;
+        if (! volume.isMouseButtonDown())
+            volume.setValue (VolumeLaw::gainToFader (m.volume), juce::dontSendNotification);
+        if (! pan.isMouseButtonDown())
+            pan.setValue ((double) m.pan * 100.0, juce::dontSendNotification);
+        mute.setToggleState (m.muted, juce::dontSendNotification);
+        setTitle (name);
+        repaint();
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.setColour (Palette::line);
+        g.drawHorizontalLine (getHeight() - 1, 6.0f, (float) getWidth() - 6.0f);
+        g.setColour (colour);
+        g.fillRoundedRectangle (juce::Rectangle<float> (6.0f, 6.0f, 3.0f, (float) getHeight() - 12.0f), 1.5f);
+        g.setColour (mute.getToggleState() ? Palette::textQuiet : Palette::text);
+        g.setFont (uiFont (Type::caption, true));
+        drawFitted (g, name, nameArea, juce::Justification::centredLeft, 1);
+    }
+
+    void resized() override
+    {
+        // one row, as a SONG stack member: name, volume, pan, M
+        auto r = getLocalBounds().withTrimmedLeft (14).withTrimmedRight (6);
+        nameArea = r.removeFromLeft (juce::jlimit (60, 120, r.getWidth() * 2 / 5));
+        mute.setBounds (r.removeFromRight (22).withSizeKeepingCentre (22, 20));
+        r.removeFromRight (4);
+        pan.setBounds (r.removeFromRight (24).withSizeKeepingCentre (24, 24));
+        r.removeFromRight (4);
+        volume.setBounds (r.withSizeKeepingCentre (r.getWidth(), 22));
+    }
+
+    GridComponent& grid;
+    const int track, scene, index;
+    bool updating = false;
+    juce::String name;
+    juce::Colour colour { Palette::textDim };
+    juce::Rectangle<int> nameArea;
+    juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
+    juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
+    juce::TextButton mute { "M" };
+};
 
 GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), project (info)
 {
@@ -99,6 +194,7 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
 GridComponent::~GridComponent()
 {
     importPool.removeAllJobs (true, 10000);
+    strips.clear();
 }
 
 GridComponent::Occupancy GridComponent::occupancy (int t, int s) const
@@ -148,6 +244,8 @@ void GridComponent::dropClip (Cell from, Cell to, bool copy)
     names[(size_t) to.track][(size_t) to.scene] = names[(size_t) from.track][(size_t) from.scene];
     if (! copy)
         names[(size_t) from.track][(size_t) from.scene] = {};
+    // a loop stack follows its clip (LoopStacks::service gives the copy its own); what was here goes
+    project.loopStacks[(size_t) to.track][(size_t) to.scene] = nullptr;
     post (Command::Type::Select, to.track, to.scene);
     if (onProjectEdited) onProjectEdited();
 }
@@ -196,6 +294,7 @@ void GridComponent::importInBackground (Cell target, const juce::File& file)
                 return;
             }
             self->project.clipNames[(size_t) target.track][(size_t) target.scene] = file.getFileNameWithoutExtension();
+            self->project.loopStacks[(size_t) target.track][(size_t) target.scene] = nullptr;   // replaced
             if (truncated && self->onError)
                 self->onError (file.getFileName() + " was longer than the max loop length and was cut to "
                                + juce::String ((double) (*data)[0].size() / rate, 0) + " s.");
@@ -265,6 +364,7 @@ void GridComponent::refresh()
         for (int s = 0; s < numScenes; ++s)
             updateWave (t, s);
 
+    serviceStacks();
     repaint();
 }
 
@@ -299,9 +399,46 @@ void GridComponent::updateWave (int t, int s)
     wave.version = version;
 }
 
+float GridComponent::rowTop (int t) const
+{
+    auto y = (float) sceneRowHeight;
+    for (int i = 0; i < t && i < kMaxTracks; ++i)
+        y += cellH + (float) rowExtra[(size_t) i];
+    return y;
+}
+
 juce::Rectangle<float> GridComponent::cellBounds (int t, int s) const
 {
-    return { (float) headerWidth + (float) s * cellW, (float) sceneRowHeight + (float) t * cellH, cellW, cellH };
+    return { (float) headerWidth + (float) s * cellW, rowTop (t), cellW, cellH };
+}
+
+juce::Rectangle<float> GridComponent::stackMarkBounds (int t, int s) const
+{
+    // beside the state word; in a narrow cell (compact) on the name line under it, so the state stays whole
+    auto r = cellBounds (t, s).reduced (4.0f).reduced (10.0f, 8.0f);
+    auto top = r.removeFromTop (21.0f);
+    if (top.getWidth() < 80.0f)
+        return r.removeFromTop (18.0f).removeFromRight (36.0f);
+    return top.removeFromRight (juce::jmin (54.0f, top.getWidth() * 0.55f));
+}
+
+juce::Rectangle<float> GridComponent::drawerBounds (int t, int s) const
+{
+    // under the cell, at least kDrawerWidth wide (over the empty band of the cells beside it)
+    const auto c = cellBounds (t, s).reduced (4.0f, 0.0f);
+    const auto width = juce::jmin ((float) getWidth() - 8.0f, juce::jmax (c.getWidth(), (float) kDrawerWidth));
+    auto x = c.getX();
+    if (x + width > (float) getWidth() - 4.0f)
+        x = juce::jmax ((float) headerWidth, (float) getWidth() - 4.0f - width);
+    return { x, c.getBottom() - 2.0f, width, (float) rowExtra[(size_t) t] - 2.0f };
+}
+
+int GridComponent::expandedHeight() const noexcept
+{
+    int h = 0;
+    for (int t = 0; t < numTracks; ++t)
+        h += rowExtra[(size_t) t];
+    return h;
 }
 
 juce::Rectangle<float> GridComponent::sceneBounds (int s) const
@@ -314,10 +451,15 @@ GridComponent::Cell GridComponent::cellAt (juce::Point<int> p) const
     if (p.x < headerWidth || p.y < sceneRowHeight)
         return {};
     const auto s = (int) ((float) (p.x - headerWidth) / cellW);
-    const auto t = (int) ((float) (p.y - sceneRowHeight) / cellH);
-    if (t < 0 || t >= numTracks || s < 0 || s >= numScenes)
+    if (s < 0 || s >= numScenes)
         return {};
-    return { t, s };
+    for (int t = 0; t < numTracks; ++t)
+    {
+        const auto top = rowTop (t);
+        if ((float) p.y >= top && (float) p.y < top + cellH)
+            return { t, s };   // (the members under an expanded stack are not a cell)
+    }
+    return {};
 }
 
 int GridComponent::sceneHeaderAt (juce::Point<int> p) const
@@ -343,14 +485,16 @@ void GridComponent::resized()
 
     headerWidth = juce::jlimit (minHeaderWidth, 242, juce::jmin (getWidth() / 5, getWidth() - minCellWidth * numScenes));
     cellW = juce::jmax ((float) minCellWidth, (float) (getWidth() - headerWidth) / (float) juce::jmax (1, numScenes));
-    cellH = juce::jlimit ((float) minCellHeight, 190.0f, (float) (getHeight() - sceneRowHeight) / (float) juce::jmax (1, numTracks));
+    cellH = juce::jlimit ((float) minCellHeight, 190.0f,
+                          (float) (getHeight() - sceneRowHeight - expandedHeight()) / (float) juce::jmax (1, numTracks));
 
     for (int t = 0; t < kMaxTracks; ++t)
     {
         auto& h = *headers[(size_t) t];
         h.setVisible (t < numTracks);
-        h.setBounds (0, sceneRowHeight + (int) ((float) t * cellH), headerWidth, (int) cellH);
+        h.setBounds (0, (int) rowTop (t), headerWidth, (int) cellH);
     }
+    layoutStackStrips();
 
     // the corner keeps its size: two rows hold + Track, + Scene, the scene switch and the one-loop duplicate
     auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (4, 4);
@@ -412,9 +556,40 @@ void GridComponent::paint (juce::Graphics& g)
         drawFitted (g, project.sceneNames[(size_t) s], text, juce::Justification::centredLeft, 1);
     }
 
+    // under a row with expanded stacks: the members' drawer below each open stack
+    for (int t = 0; t < numTracks; ++t)
+    {
+        if (rowExtra[(size_t) t] <= 0)
+            continue;
+        const auto band = juce::Rectangle<float> (0.0f, rowTop (t) + cellH, (float) getWidth(), (float) rowExtra[(size_t) t]);
+        g.setColour (Palette::panel);
+        g.fillRect (band);
+        for (const auto& [t2, s2] : expanded)
+        {
+            if (t2 != t)
+                continue;
+            const auto drawer = drawerBounds (t, s2);
+            g.setColour (Palette::cellEmpty.brighter (0.06f));
+            g.fillRoundedRectangle (drawer, 8.0f);
+            g.setColour (Palette::line.brighter (0.25f));
+            g.drawRoundedRectangle (drawer, 8.0f, 1.0f);
+        }
+    }
+
     for (int t = 0; t < numTracks; ++t)
         for (int s = 0; s < numScenes; ++s)
             paintCell (g, t, s, now);
+
+    if (sceneDrag && dragTarget.valid())
+    {
+        g.setColour (Palette::accent);
+        g.drawRoundedRectangle (cellBounds (dragTarget.track, dragTarget.scene).reduced (4.0f), 8.0f, 4.0f);
+        if (pressScene >= 0)
+        {
+            g.setColour (Palette::accent.withAlpha (0.5f));
+            g.drawRoundedRectangle (sceneBounds (pressScene).reduced (4.0f, 6.0f), 6.0f, 2.0f);
+        }
+    }
 
     if (dragging && pressCell.valid() && dragTarget.valid())
     {
@@ -461,6 +636,43 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
     else
     {
         auto status = contents.removeFromTop (21.0f);
+        const auto* stack = LoopStacks::find (project, t, s);
+        if (stack != nullptr && stack->tag == 0)
+            stack = nullptr;   // not bound to this clip yet
+        if (stack != nullptr)
+        {
+            // the stack mark: three offset tiles, the member count, open / closed (the SONG stack's triangle)
+            const auto mark = stackMarkBounds (t, s);
+            if (mark.getY() < status.getBottom())
+                status.removeFromRight (mark.getWidth() + 2.0f);
+            const bool open = isStackExpanded (t, s);
+            g.setColour (open ? Palette::accent.withAlpha (0.28f) : Palette::line.brighter (0.15f));
+            g.fillRoundedRectangle (mark, 5.0f);
+            auto m = mark.reduced (5.0f, mark.getHeight() > 19.0f ? 3.0f : 2.0f);
+            const auto icon = m.removeFromLeft (14.0f).withSizeKeepingCentre (14.0f, 13.0f);
+            g.setColour (Palette::text);
+            for (int i = 2; i >= 0; --i)
+            {
+                const auto tile = juce::Rectangle<float> (icon.getX() + (float) i * 2.0f, icon.getY() + (float) (2 - i) * 3.0f, 10.0f, 6.5f);
+                g.setColour (Palette::cellEmpty);
+                g.fillRoundedRectangle (tile.expanded (0.8f), 1.5f);
+                g.setColour (Palette::text);
+                g.drawRoundedRectangle (tile, 1.5f, 1.1f);
+            }
+            if (m.getWidth() >= 24.0f)   // a narrow cell keeps the icon and the count
+            {
+                const auto tri = m.removeFromRight (9.0f);
+                juce::Path p;
+                const auto c = tri.getCentre();
+                if (open)
+                    p.addTriangle (c.x - 4.0f, c.y - 2.0f, c.x + 4.0f, c.y - 2.0f, c.x, c.y + 3.0f);
+                else
+                    p.addTriangle (c.x - 2.0f, c.y - 4.0f, c.x - 2.0f, c.y + 4.0f, c.x + 3.0f, c.y);
+                g.fillPath (p);
+            }
+            g.setFont (monoFont (Type::caption));
+            drawFitted (g, juce::String ((int) stack->members.size()), m.toNearestInt(), juce::Justification::centred, 1);
+        }
         g.setColour (colour.brighter (0.15f));
         g.setFont (uiFont (Type::body, true));
         drawFitted (g, stateLabel (state, pending, st, muted, ts.mutePending[(size_t) t].load()), status.toNearestInt(), juce::Justification::centredLeft, 1);
@@ -505,11 +717,13 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
         }
         g.setColour (Palette::textDim);
         const auto layers = st.layerCount.load();
-        if (layers > 0)
+        if (layers > 0 && stack == nullptr)
         {
             g.setFont (uiFont (Type::small));
             drawFitted (g, juce::String (layers) + (layers == 1 ? " layer" : " layers"), details.removeFromTop (14.0f).toNearestInt(), juce::Justification::centredLeft, 1);
         }
+        // a stack's members take the room a layer count has (a stack is one layer), down to the length
+        const auto stackWaves = stack != nullptr ? details.removeFromTop (details.getHeight() - 15.0f) : juce::Rectangle<float>();
         g.setFont (monoFont (Type::small));
         drawFitted (g, length, details.toNearestInt(), juce::Justification::centredLeft, 1);
 
@@ -518,9 +732,16 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
         {
             g.setColour (Palette::text);
             g.setFont (uiFont (Type::small, true));
-            drawFitted (g, name, contents.removeFromTop (18.0f).toNearestInt(), juce::Justification::centredLeft, 1);
+            auto line = contents.removeFromTop (18.0f);
+            if (stack != nullptr && stackMarkBounds (t, s).getY() >= line.getY())
+                line.removeFromRight (stackMarkBounds (t, s).getWidth() + 2.0f);   // the mark sits on this line
+            drawFitted (g, name, line.toNearestInt(), juce::Justification::centredLeft, 1);
         }
-        if (len > 0 && state != ClipState::Recording)
+        if (stack != nullptr && len > 0)
+        {
+            paintStackMembers (g, *stack, contents.withRight (stackWaves.getRight()).withBottom (stackWaves.getBottom()).reduced (0.0f, 2.0f));
+        }
+        else if (len > 0 && state != ClipState::Recording)
         {
             const auto waveform = contents.reduced (0.0f, 5.0f);
             const auto& peaks = waves[(size_t) t][(size_t) s].peaks;
@@ -541,6 +762,62 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
         g.drawRoundedRectangle (r.expanded (2.0f), 9.0f, 3.0f);
         g.setColour (Palette::selected);
         g.drawRoundedRectangle (r, 8.0f, 1.6f);
+    }
+}
+
+void GridComponent::paintStackMembers (juce::Graphics& g, const LoopStack& stack, juce::Rectangle<float> area)
+{
+    // each member's waveform as a thin strip in its source track's colour, dimmed when muted (as in SONG)
+    auto& peaks = memberPeaks[&stack];
+    if (peaks.size() != stack.members.size())
+    {
+        peaks.assign (stack.members.size(), {});
+        for (size_t i = 0; i < stack.members.size(); ++i)
+        {
+            const auto& m = stack.members[i];
+            if (m.audio == nullptr || m.audio->empty() || m.length <= 0)
+                continue;
+            auto& bins = peaks[i];
+            const auto n = std::min<int64_t> (m.length, (int64_t) (*m.audio)[0].size());
+            for (int64_t k = 0; k < n; ++k)
+            {
+                auto& b = bins[(size_t) (k * (int64_t) bins.size() / std::max<int64_t> (1, n))];
+                for (const auto& ch : *m.audio)
+                    b = std::max (b, std::abs (ch[(size_t) k]));
+            }
+            const auto top = *std::max_element (bins.begin(), bins.end());
+            const auto scale = top > 1.0f ? 1.0f / top : juce::jmax (1.0f, 0.30f / juce::jmax (0.004f, top));
+            for (auto& b : bins)
+                b = juce::jmin (1.0f, b * scale);
+        }
+    }
+    const auto count = (int) stack.members.size();
+    if (count == 0 || area.getHeight() < 2.0f)
+        return;
+    const auto rowH = area.getHeight() / (float) count;
+    for (int i = 0; i < count; ++i)
+    {
+        const auto& m = stack.members[(size_t) i];
+        const auto strip = juce::Rectangle<float> (area.getX(), area.getY() + (float) i * rowH, area.getWidth(), rowH).reduced (0.0f, 0.5f);
+        // a member shorter than the stack repeats on its own period: draw it at its share of the width
+        const auto share = stack.length > 0 ? juce::jlimit (0.05f, 1.0f, (float) m.length / (float) stack.length) : 1.0f;
+        const auto& bins = peaks[(size_t) i];
+        const auto width = strip.getWidth() * share / (float) bins.size();
+        g.setColour (Palette::track (m.sourceTrack >= 0 ? m.sourceTrack : i).withAlpha (m.muted ? 0.3f : 0.9f));
+        for (float x0 = 0.0f; x0 < strip.getWidth() - 0.5f; x0 += strip.getWidth() * share)
+            for (size_t b = 0; b < bins.size(); ++b)
+            {
+                const auto x = strip.getX() + x0 + (float) b * width;
+                if (x >= strip.getRight())
+                    break;
+                const auto h = juce::jmax (1.0f, bins[b] * strip.getHeight());
+                g.fillRect (x, strip.getCentreY() - h * 0.5f, juce::jmax (0.5f, width * 0.65f), h);
+            }
+        if (i > 0)
+        {
+            g.setColour (juce::Colours::black.withAlpha (0.25f));
+            g.fillRect (strip.getX(), strip.getY() - 0.5f, strip.getWidth(), 1.0f);
+        }
     }
 }
 
@@ -602,9 +879,13 @@ void GridComponent::mouseDown (const juce::MouseEvent& e)
 {
     dragging = false;
     externalDrag = false;
+    sceneDrag = false;
     pressScene = -1;
     pressCell = cellAt (e.getPosition());
     dragTarget = {};
+    pressOnStackMark = pressCell.valid() && ! e.mods.isPopupMenu()
+                       && LoopStacks::find (project, pressCell.track, pressCell.scene) != nullptr
+                       && stackMarkBounds (pressCell.track, pressCell.scene).contains (e.position);
 
     if (pressCell.valid())
     {
@@ -638,12 +919,22 @@ void GridComponent::mouseDrag (const juce::MouseEvent& e)
     }
     if (pressScene >= 0)
     {
-        if (e.getDistanceFromDragStart() > 8 && leftViewport (e))
+        if (e.getDistanceFromDragStart() <= 8 || columnIsEmpty (pressScene))
+            return;   // an empty scene is not dragged anywhere
+        if (leftViewport (e))
         {
+            sceneDrag = false;
+            dragTarget = {};
             startExternalDrag (-1, pressScene, sceneBounds (pressScene));
             if (externalDrag)
                 mouseDrag (e);
+            return;
         }
+        // over the grid: a cell takes the scene as a loop stack
+        sceneDrag = true;
+        dragTarget = cellAt (e.getPosition());
+        setMouseCursor (dragTarget.valid() ? juce::MouseCursor::CopyingCursor : juce::MouseCursor::NormalCursor);
+        repaint();
         return;
     }
     if (! pressCell.valid())
@@ -679,6 +970,16 @@ void GridComponent::mouseUp (const juce::MouseEvent& e)
     {
         const auto scene = pressScene;
         pressScene = -1;
+        if (sceneDrag)
+        {
+            sceneDrag = false;
+            dragTarget = {};
+            setMouseCursor (juce::MouseCursor::NormalCursor);
+            if (const auto target = cellAt (e.getPosition()); target.valid())
+                dropSceneOnCell (scene, target);
+            repaint();
+            return;
+        }
         if (sceneHeaderAt (e.getPosition()) == scene)
         {
             post (Command::Type::Select, engine.transport().selectedTrack.load(), scene);
@@ -712,6 +1013,10 @@ void GridComponent::mouseUp (const juce::MouseEvent& e)
                 }
             }
         }
+    }
+    else if (pressOnStackMark)
+    {
+        setStackExpanded (pressCell.track, pressCell.scene, ! isStackExpanded (pressCell.track, pressCell.scene));
     }
     else
     {
@@ -758,6 +1063,20 @@ void GridComponent::showCellMenu (Cell c)
     m.addItem (4, "Double length", hasClip && state != ClipState::Overdubbing);
     m.addItem (5, "Rename...", state != ClipState::Empty);
     m.addItem (8, "Fix loop region...", state == ClipState::Playing || state == ClipState::Stopped);
+    m.addSeparator();
+    {
+        juce::PopupMenu::Item copy ("Copy loop"), paste ("Paste loop");
+        copy.itemID = 10;
+        copy.isEnabled = state == ClipState::Playing || state == ClipState::Stopped;
+        copy.shortcutKeyDescription = juce::KeyPress ('c', juce::ModifierKeys::commandModifier, 0).getTextDescriptionWithIcons();
+        paste.itemID = 11;
+        paste.isEnabled = ! clipboard.empty() && occupancy (c.track, c.scene) != Occupancy::Busy;
+        paste.shortcutKeyDescription = juce::KeyPress ('v', juce::ModifierKeys::commandModifier, 0).getTextDescriptionWithIcons();
+        m.addItem (copy);
+        m.addItem (paste);
+    }
+    if (LoopStacks::find (project, c.track, c.scene) != nullptr)
+        m.addItem (12, isStackExpanded (c.track, c.scene) ? "Collapse stack" : "Expand stack");
     m.addSeparator();
     m.addItem (6, "Export WAV...", hasClip);
     m.addItem (7, "Import audio file...", state == ClipState::Empty || state == ClipState::Stopped);
@@ -833,6 +1152,9 @@ void GridComponent::showCellMenu (Cell c)
             }
             case 8: openRegionEditor (c); return;   // marks the project edited once it changes the loop
             case 9: post (Command::Type::Overdub, c.track, c.scene); break;
+            case 10: copyLoop (c); return;
+            case 11: pasteLoop (c); return;   // marks the project edited once it pasted
+            case 12: setStackExpanded (c.track, c.scene, ! isStackExpanded (c.track, c.scene)); return;
             default: break;
         }
         if (result != 0 && onProjectEdited)
@@ -1063,6 +1385,263 @@ void GridComponent::duplicateScene (int scene)
     if (copied == 0 && onError)
         onError ("Nothing to copy: the scene's loops are still recording.");
     if (onProjectEdited) onProjectEdited();
+}
+
+//==============================================================================
+// Loop stacks and Copy loop (docs/DESIGN.md "Loop stacks")
+//==============================================================================
+void GridComponent::dropSceneOnCell (int scene, Cell target)
+{
+    if (merging)
+    {
+        if (onError) onError ("A merge is still rendering.");
+        return;
+    }
+    if (target.scene == scene)
+    {
+        // its own column: the scene collapses into this one cell (its loops become the stack's members)
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                          .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                          .withTitle ("Stack scene in one loop?")
+                                          .withMessage ("Put every loop of " + project.sceneNames[(size_t) scene] + " into one stack on "
+                                                        + project.trackNames[(size_t) target.track]
+                                                        + "? The other tracks' loops leave the scene; each stays in the stack with its level.")
+                                          .withButton ("Stack")
+                                          .withButton ("Cancel")
+                                          .withAssociatedComponent (this),
+                                      [safe = juce::Component::SafePointer<GridComponent> (this), scene, target] (int result)
+        {
+            if (result == 1 && safe != nullptr)
+                safe->runSceneDrop (scene, target);
+        });
+        return;
+    }
+    switch (occupancy (target.track, target.scene))
+    {
+        case Occupancy::Empty: runSceneDrop (scene, target); break;
+        case Occupancy::Busy:
+            if (onError) onError ("That slot is recording or overdubbing - drop it somewhere else.");
+            break;
+        case Occupancy::Occupied:
+        {
+            juce::Component::SafePointer<GridComponent> safe (this);
+            confirmReplace ("Replace the clip in " + project.trackNames[(size_t) target.track] + " / "
+                                + project.sceneNames[(size_t) target.scene] + " with a stack of " + project.sceneNames[(size_t) scene] + "?",
+                            [safe, scene, target] { if (auto* self = safe.getComponent()) self->runSceneDrop (scene, target); });
+            break;
+        }
+    }
+}
+
+void GridComponent::runSceneDrop (int scene, Cell target)
+{
+    juce::String error;
+    auto prepared = LoopStacks::prepareDrop (engine, project, scene, target.track, target.scene, error);
+    if (prepared == nullptr)
+    {
+        if (onError) onError (error);
+        return;
+    }
+    const std::shared_ptr<LoopStacks::SceneDrop> job (std::move (prepared));
+    merging = true;
+    repaint();
+    juce::Component::SafePointer<GridComponent> safe (this);
+    importPool.addJob ([safe, job]
+    {
+        LoopStacks::renderDrop (*job);
+        juce::MessageManager::callAsync ([safe, job]
+        {
+            auto* self = safe.getComponent();
+            if (self == nullptr)
+                return;
+            self->merging = false;
+            juce::String err;
+            if (! LoopStacks::commitDrop (self->engine, self->project, *job, err))
+            {
+                if (self->onError) self->onError (err);
+                return;
+            }
+            const auto& p = *job->prepared;
+            const auto count = (int) job->stack->members.size();
+            auto note = juce::String (count) + (count == 1 ? " loop" : " loops") + " of " + job->name + " stacked on "
+                        + self->project.trackNames[(size_t) job->track]
+                        + (job->inPlace ? juce::String() : " in " + self->project.sceneNames[(size_t) job->scene])
+                        + (p.targetResets && job->inPlace ? "; its fader and pan went back to 0 dB, centre" : "")
+                        + (p.targetMuted && ! job->inPlace ? "; that track is muted" : "")
+                        + (p.pluginsDry ? "; a track with replay plug-ins came in without them" : "") + ".";
+            if (self->onError) self->onError (note);
+            if (self->onProjectEdited) self->onProjectEdited();
+            self->repaint();
+        });
+    });
+}
+
+void GridComponent::copyLoop (Cell c)
+{
+    juce::String error;
+    if (! LoopStacks::copyLoop (engine, project, c.track, c.scene, clipboard, error))
+    {
+        if (onError) onError (error);
+        return;
+    }
+    if (onError) onError ("Copied " + project.trackNames[(size_t) c.track] + " / " + project.sceneNames[(size_t) c.scene] + ".");
+}
+
+void GridComponent::pasteLoop (Cell c)
+{
+    if (clipboard.empty())
+    {
+        if (onError) onError ("Copy a loop first.");
+        return;
+    }
+    const auto paste = [safe = juce::Component::SafePointer<GridComponent> (this), c]
+    {
+        auto* self = safe.getComponent();
+        if (self == nullptr)
+            return;
+        juce::String error;
+        if (! LoopStacks::pasteLoop (self->engine, self->project, self->clipboard, c.track, c.scene, error))
+        {
+            if (self->onError) self->onError (error);
+            return;
+        }
+        self->post (Command::Type::Select, c.track, c.scene);
+        if (self->onProjectEdited) self->onProjectEdited();
+        self->repaint();
+    };
+    switch (occupancy (c.track, c.scene))
+    {
+        case Occupancy::Empty: paste(); break;
+        case Occupancy::Busy:
+            if (onError) onError ("That slot is recording or overdubbing - not replaced.");
+            break;
+        case Occupancy::Occupied:
+            confirmReplace ("Replace the clip in " + project.trackNames[(size_t) c.track] + " / "
+                                + project.sceneNames[(size_t) c.scene] + " with the copied loop?", paste);
+            break;
+    }
+}
+
+void GridComponent::copySelectedLoop()
+{
+    const auto& ts = engine.transport();
+    copyLoop ({ ts.selectedTrack.load(), ts.selectedScene.load() });
+}
+
+void GridComponent::pasteToSelectedLoop()
+{
+    const auto& ts = engine.transport();
+    pasteLoop ({ ts.selectedTrack.load(), ts.selectedScene.load() });
+}
+
+void GridComponent::setStackExpanded (int track, int scene, bool expand)
+{
+    if (expand && LoopStacks::find (project, track, scene) != nullptr)
+        expanded.insert ({ track, scene });
+    else
+        expanded.erase ({ track, scene });
+    serviceStacks();
+    repaint();
+}
+
+void GridComponent::memberEdited (int t, int s, int index, float volume, float pan, bool muted)
+{
+    if (LoopStacks::setMember (project, t, s, index, volume, pan, muted))
+    {
+        startRemix (t, s);
+        if (onProjectEdited) onProjectEdited();
+        repaint();
+    }
+}
+
+void GridComponent::startRemix (int t, int s)
+{
+    const auto stack = project.loopStacks[(size_t) t][(size_t) s];
+    if (stack == nullptr || ! stack->needsRemix())
+        return;   // one at a time per stack: the next tick picks up what changed meanwhile
+    stack->rendering = true;
+    const auto revision = stack->revision;
+    auto settings = std::make_shared<LoopStack> (*stack);   // the members' audio is shared, never changed
+    juce::Component::SafePointer<GridComponent> safe (this);
+    importPool.addJob ([safe, stack, settings, revision, t, s]
+    {
+        auto left = std::make_shared<std::vector<float>>(), right = std::make_shared<std::vector<float>>();
+        LoopStacks::renderMix (*settings, *left, *right);
+        juce::MessageManager::callAsync ([safe, stack, revision, t, s, left, right]
+        {
+            stack->rendering = false;
+            if (auto* self = safe.getComponent())
+                LoopStacks::installRemix (self->engine, self->project, t, s, stack, revision, *left, *right);
+        });
+    });
+}
+
+void GridComponent::serviceStacks()
+{
+    std::vector<std::pair<int, int>> flattened;
+    LoopStacks::service (engine, project, &flattened);
+    for (const auto& [t, s] : flattened)
+        if (onError)
+            onError (project.trackNames[(size_t) t] + " / " + project.sceneNames[(size_t) s]
+                     + ": its audio was edited, so the stack is one loop now.");
+
+    std::set<const LoopStack*> live;
+    for (int t = 0; t < numTracks; ++t)
+        for (int s = 0; s < numScenes; ++s)
+            if (const auto* st = LoopStacks::find (project, t, s))
+            {
+                live.insert (st);
+                if (st->needsRemix())
+                    startRemix (t, s);
+            }
+    std::erase_if (memberPeaks, [&live] (const auto& entry) { return live.count (entry.first) == 0; });
+    std::erase_if (expanded, [this] (const auto& cell)
+    {
+        const auto* st = LoopStacks::find (project, cell.first, cell.second);
+        return st == nullptr || st->tag == 0 || cell.first >= numTracks || cell.second >= numScenes;
+    });
+
+    std::array<int, kMaxTracks> extra {};
+    for (const auto& [t, s] : expanded)
+        extra[(size_t) t] = std::max (extra[(size_t) t], (int) LoopStacks::find (project, t, s)->members.size() * kSubRow + 10);
+    if (extra != rowExtra)
+    {
+        rowExtra = extra;
+        resized();
+        if (onLayoutChanged) onLayoutChanged();
+    }
+    else
+    {
+        layoutStackStrips();
+    }
+}
+
+void GridComponent::layoutStackStrips()
+{
+    std::erase_if (strips, [this] (const auto& entry) { return expanded.count (entry.first) == 0; });
+    for (const auto& cell : expanded)
+    {
+        const auto* st = LoopStacks::find (project, cell.first, cell.second);
+        if (st == nullptr)
+            continue;
+        auto& list = strips[cell];
+        if (list.size() != st->members.size())
+        {
+            list.clear();
+            for (int i = 0; i < (int) st->members.size(); ++i)
+            {
+                list.push_back (std::make_unique<StackStrip> (*this, cell.first, cell.second, i));
+                addAndMakeVisible (*list.back());
+            }
+        }
+        const auto d = drawerBounds (cell.first, cell.second);
+        for (int i = 0; i < (int) list.size(); ++i)
+        {
+            list[(size_t) i]->setBounds (juce::Rectangle<float> (d.getX() + 2.0f, d.getY() + 3.0f + (float) (i * kSubRow),
+                                                                 d.getWidth() - 4.0f, (float) kSubRow).toNearestInt());
+            list[(size_t) i]->refresh (st->members[(size_t) i]);
+        }
+    }
 }
 
 bool GridComponent::isInterestedInFileDrag (const juce::StringArray& files)
