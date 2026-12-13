@@ -477,9 +477,10 @@ edited in the mixer and captured by FX automation like the others.
   header column (name, input, arm, monitor, vol/pan/mute/solo).
 - Each cell shows state colour, a progress ring/bar of the playhead, and a
   mini waveform. Click = the one-switch cycle; right-click menu = clear, duplicate,
-  halve/double length, rename, export WAV.
+  halve/double length, rename, export WAV, Copy loop / Paste loop.
 - Drag a clip to another cell = move; Alt/Option-drag = copy. Drop WAV/AIFF files
-  from the OS onto a cell to import.
+  from the OS onto a cell to import. Drag a scene header onto a cell = a loop stack
+  (below).
 - Transport bar: play/stop, tempo, time sig, metronome, count-in, quantize,
   free/tempo mode, CPU and latency read-out.
 - Keyboard shortcuts mirror the footswitch actions.
@@ -511,6 +512,25 @@ edited in the mixer and captured by FX automation like the others.
 - Level and pan: each loop is scaled by its track's level and balance relative to the target track's (the first track with a loop), because the clip plays on that track and its fader and pan apply again. A target whose fader or pan is below 0.05 (about -26 dB on a side) cannot be divided out: in place it goes back to 0 dB, centre; a duplicate lets the level through as it is. A muted target (or one a solo silences) is unmuted (and soloed when a solo is active) in place, so the merged loop is heard; the duplicate only says so.
 - Replay effects: every loop is printed through its own replay stack (what the SONG view prints for a dragged-in loop) and the result is installed with `legacyPrintedFx`, the flag an older printed take carries, so the target track's replay rack is skipped for it. The alternative, printing the target dry and leaving its rack on, would run that rack over a mix of the other tracks. Overdubs on the merged clip are heard without replay effects, as on any printed take.
 - Not undoable: LoopMind has no scene-level undo (Clear scene and clip moves are not undoable either) and a clip's undo buffer holds overdub layers only; the in-place merge asks first and the duplicate keeps the original.
+
+## Loop stacks
+
+Sean, 2026-12-12: "add copy loop and dragging a scene to a single loop track similar to the collapsing behavior in multitrack.. but it just becomes a single track square.. it takes the level that each track had, and can also be expanded to adjust each loop level similar to the stacked track as well".
+
+A loop stack is a scene folded into one loop cell, the LOOPER's form of the SONG view's scene stack (SONG-TRACKS.md).
+
+- **Making one.** Drag a scene header (not an empty scene) and drop it on a cell. Leaving the grid still drags it into SONG. Dropped on a cell in the scene's own column, the scene collapses in place after a confirmation: its loops become the stack's members and leave their tracks. Dropped elsewhere, the stack is a copy and the scene stays as it is: an empty cell takes it, an occupied one asks "Replace clip?" (the grid's rule for every drop), a recording one refuses. `LoopStacks::prepareDrop` / `renderDrop` (import thread) / `commitDrop`, like SceneMerge.
+- **Members and levels.** `SceneMerge::prepare` with `Options { targetTrack = the drop's track, keepSilent }`: every loop of the scene, printed through its track's replay effects for that scene (`SceneMerge::printSource`, layers averaged), with its track's fader and pan. A loop that was muted or silenced by a solo comes in muted. The mix is SceneMerge's (the same `addRepeating`, the same gains against the target's fader and pan when the stack is made: `refLeft` / `refRight`), so a stack and "Duplicate scene as one loop" of the same scene are equal sample for sample (test `LoopStackDrop`). The length is the longest member; shorter ones repeat on their own period. In place, the target's fader / mute follow SceneMerge's in-place rules and the stack keeps playing if the scene was.
+- **The cell.** The clip is the mix, installed with `legacyPrintedFx` (the target's replay rack does not run again) and `ClipBuffer::stackTag`. To the engine it is one loop: launch, stop, mute, the press cycle, FBV and keys, scene follow, Merge scene, Duplicate scene as one loop, drag into SONG (it arrives as one item, its mix), the target track's fader, pan, output and live effects. The cell shows a stack mark (three tiles, the member count, a triangle) and each member's waveform as a strip in its source track's colour.
+- **Expanding.** Click the mark (or the menu's Expand stack) to open a drawer under the cell, one row per member: source track name and colour, volume (the track fader law), pan and M, the SONG stack's member controls. The row grows by the drawer; the view state is not saved.
+- **A member edit.** `LoopStacks::setMember` bumps the stack's revision. The grid renders the new mix on its import thread (`renderMix`, the members' audio is shared and never changes) and `Engine::fadeSwapClip` installs it: a `FadeSwap` command swaps the clip's buffers in place (state, anchor and phase unchanged) and crossfades from the old buffer over 10 ms with the loop-region fade (`startRegionFade`, `retireAfterRegionFade`). Nothing is mixed live on the audio thread and it allocates nothing. One render per stack at a time; a refused swap (the clip changed meanwhile) renders again.
+- **Following the clip.** `LoopStacks::service` (each UI tick) binds a posted mix once the slot shows its tag, gives a copy of a stack's clip (Alt-drag, move, Duplicate, Duplicate scene, compaction) its own copy of the stack, and drops the stack of a cleared or replaced cell. An edit of the audio (overdub, Fix loop region, Halve / Double length, an undo) or a device rate change makes it a plain loop, with a status message.
+- **Not undoable**, like the grid's other clip edits (SceneMerge); nothing is lost by a collapse, the members live in the stack.
+- **Project file.** A stack's clip entry carries `"stack": { refLeft, refRight, sourceScene, members: [{ name, sourceTrack, file, length, exactLength?, volume, pan, mute }] }`, the members as their own WAVs next to the clip's. The format version stays 1: the key is additive. A LoopMind older than 3.7.0 ignores it and plays the clip's WAV, the mix, as a plain printed loop; if it saves the project, the stack's members are dropped and their WAVs are left in the audio folder.
+
+## Copy loop
+
+The cell menu's **Copy loop** keeps an independent copy of the loop (its audio, length and exact period, layer count, recorded effect changes, printed flag, name; a stack with its members); **Paste loop** installs it on any cell, which then plays it through its own track. Cmd/Ctrl+C and Cmd/Ctrl+V do the same on the selected cell in Loops. An occupied cell asks "Replace clip?", a recording one refuses. Option-drag already copies a loop (a plain drag moves it). Not undoable, like the other clip edits.
 
 ## Monitoring (one track per input)
 

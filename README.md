@@ -93,6 +93,10 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | MonitorLevels | a monitored keys track at defaults is about as loud as the monitored guitar, the track fader scales it (also above 0 dB), the guitar's live input does not follow the fader |
 | MonitorRule | one monitoring track per input on every route (MON button, board and keyboard mappings, auto-monitor on select, input menus, timeline tracks, project load); instruments keep monitoring beside the guitar |
 | MergeScene | merge a scene to one loop: sums with level / pan / mute, the length rules, others cleared, duplicate leaves the original, replay effects not applied twice |
+| LoopStackDrop | a scene dropped on a cell: the stack's mix equals SceneMerge's sample for sample (levels, pan, replay effects; muted loops kept muted), collapse in place sounds as the scene did and keeps playing, a copy leaves the scene, unequal lengths repeat on their own period, a stack of one, empty and recording scenes refused, a target fader divided out |
+| LoopStackMembers | a member's level and mute change only that member while it plays: same phase, never stopped, a 10 ms crossfade with no step, no callback allocation; a refused swap renders again; overdub or double length flattens it; copy, move and duplicate scene give each copy its own stack |
+| LoopStackFile | members' audio, levels, pans, mutes and names round trip and still edit, member files replaced on save; a project without stacks loads unchanged; with the stack key removed (an older LoopMind) the mix loads as a printed loop |
+| CopyLoop | Copy / Paste loop: independent audio with its length, exact period, layers and name, played through the destination track; a stack pastes as its own stack; paste replaces, a recording slot refuses |
 | MasterVolume | master level round trip (engine, transport OUT, mixer Master, fader 9, project file, up to +12 dB) |
 | SceneLoops | each scene's first loop sets its own length and BPM; the click follows the active scene; launching a scene waits for the playing scene's boundary; scene loops save, and older projects take each scene's shortest clip |
 | DeviceSettings | every device change (inputs, rate, buffer) saves once it settles; a restart restores exactly that rate, buffer and input mask; a change made by the driver is saved too; a fallback device never replaces the chosen one |
@@ -442,9 +446,15 @@ track: pressing a track switch moves the pedal to that track.
 
 - Click a cell = the one-switch cycle: empty → record → play → mute → unmute … (press mode OVERDUB: → overdub → play …)
 - Right-click a cell: overdub (record another layer), clear, duplicate, halve / double length, rename, export WAV,
-  import audio. Drag a clip to move it, **Alt**-drag to copy. Drop WAV/AIFF/FLAC/OGG
+  import audio, **Copy loop** and **Paste loop** (also Cmd/Ctrl+C and Cmd/Ctrl+V on the selected cell).
+  Drag a clip to move it, **Alt**-drag to copy. Drop WAV/AIFF/FLAC/OGG
   files from the OS onto a cell to import (several files fill the following scenes).
 - Click a scene header to launch the scene; right-click to rename.
+- **Loop stacks.** Drag a scene header onto a cell to put the whole scene in that one cell. On a cell in
+  the scene's own column, the scene collapses into it; anywhere else it is a copy and the scene stays.
+  Each loop keeps the level, pan and effects its track gave it, so the stack sounds as the scene did.
+  Click the stack mark at the cell's top right to open it: each loop gets its own volume, pan and M, and
+  changes are heard while it plays. Overdubbing or editing the stack's audio makes it a plain loop.
 - The white outline marks the selected slot for the footswitch and keyboard. Each explicit record action targets its cell directly.
 - Free mode (the default): each scene's first loop sets that scene's length and tempo,
   later takes are phase-locked whole loops (see [Loop lengths](#loop-lengths-per-scene)).
@@ -698,6 +708,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | 1–8 | Press to record / play / mute (or overdub) on track N in the selected scene. Hold 600 ms to undo that track's last layer or clear its only layer. |
 | S | Stop the selected Loops track, or split at the playhead in the Multitrack pane |
 | Esc | Close the tuner or board if open. Otherwise stop the song in Multitrack mode or all loops in Loops mode |
+| Ctrl+C / Ctrl+V (Cmd on macOS) | Copy the selected loop / paste it on the selected cell (Loops) |
 | Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / redo timeline edits when Multitrack is active or when Multitrack or Track has focus, otherwise undo / redo a loop layer |
 | ↑ ↓ | previous / next track |
 | ← → | previous / next scene |
