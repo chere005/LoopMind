@@ -5981,8 +5981,11 @@ void Engine::publish() noexcept
     ts.masterLength.store (masterLength, rl);
     for (size_t t = 0; t < muteAt.size(); ++t)
         ts.mutePending[t].store (muteAt[t] < 0 ? 0 : muteTo[t] ? 1 : 2, rl);
-    if (selTrack >= 0 && selTrack < numTracks && liveInstrument (selTrack) == nullptr)
-        audioLiveTrack = selTrack;   // the audio track that was live last (liveInputTrack)
+    // The audio track that was live last (liveInputTrack). A track that has just been given an instrument (its slot's current
+    // set, this block's chain snapshot taken before) is not one: checking `current` too keeps it from replacing the real one.
+    if (selTrack >= 0 && selTrack < numTracks && liveInstrument (selTrack) == nullptr
+        && instrumentSlots[(size_t) selTrack].current.load() == nullptr)
+        audioLiveTrack = selTrack;
     ts.selectedTrack.store (selTrack, rl);
     ts.liveTrack.store (liveInputTrack(), rl);
     ts.selectedScene.store (selScene, rl);
