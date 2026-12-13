@@ -1635,7 +1635,7 @@ void Engine::cycle (int t, int s) noexcept
         case ClipState::Empty:
             requestRecord (t, s);
             if (! overdubMode && (tracks[(size_t) t].mute.load (std::memory_order_relaxed) || muteAt[(size_t) t] >= 0))
-                scheduleMute (t, false, c.state == ClipState::ArmedRecord && c.pending != Pending::None ? c.fireAt : pos);
+                scheduleMute (t, s, false, c.state == ClipState::ArmedRecord && c.pending != Pending::None ? c.fireAt : pos);
             break;
         case ClipState::ArmedRecord: c.state = ClipState::Empty; c.pending = Pending::None; c.needsBuffers = false; break;
         case ClipState::Recording:
@@ -1652,14 +1652,14 @@ void Engine::cycle (int t, int s) noexcept
             break;
         case ClipState::Overdubbing: endOverdub (c); break;   // (an overdub started from the clip menu)
         case ClipState::Stopped:
-            requestPlay (t, s);
+            launchScene (s, t);
             if (! overdubMode && (tracks[(size_t) t].mute.load (std::memory_order_relaxed) || muteAt[(size_t) t] >= 0))
-                scheduleMute (t, false, c.pending == Pending::Play ? c.fireAt : pos);
+                scheduleMute (t, s, false, c.pending == Pending::Play ? c.fireAt : pos);
             break;
     }
 }
 
-void Engine::scheduleMute (int t, bool muted, int64_t at) noexcept
+void Engine::scheduleMute (int t, int scene, bool muted, int64_t at) noexcept
 {
     const auto index = (size_t) t;
     if (! running || stopping || at <= pos)
@@ -1670,6 +1670,7 @@ void Engine::scheduleMute (int t, bool muted, int64_t at) noexcept
     }
     muteAt[index] = at;
     muteTo[index] = muted;
+    muteScene[index] = scene;
 }
 
 void Engine::pressMute (int t) noexcept
@@ -1688,12 +1689,7 @@ void Engine::pressMute (int t) noexcept
         const auto unit = timing == MuteTiming::NextBeat ? g.beatLength() : g.barLength();
         at = g.ceilToGrid (pos, unit);
     }
-    scheduleMute (t, muted, at);
-}
-
-void Engine::cancelPendingMutes() noexcept
-{
-    muteAt.fill (-1);
+    scheduleMute (t, activeScene, muted, at);
 }
 
 void Engine::startOverdubCommand (int t, int s) noexcept
@@ -1720,6 +1716,7 @@ bool Engine::restoreTentativeMute (int t) noexcept
     tracks[(size_t) t].mute.store (saved.muted, std::memory_order_relaxed);
     muteAt[(size_t) t] = saved.at;
     muteTo[(size_t) t] = saved.to;
+    muteScene[(size_t) t] = saved.scene;
     return true;
 }
 
@@ -1729,6 +1726,9 @@ void Engine::requestRecord (int t, int s) noexcept
     const bool haveBuffers = c.audio != nullptr || takeFromPool (c.audio, c.undo);
 
     const auto earliest = ensureRunning (true);
+    // Arming owns the scene immediately, even during a count-in or a wait for buffers.
+    selScene = s;
+    takeScene (s);
     const auto at = quantizedStart (earliest);
 
     // armed either way: if the pool ran dry the press is kept and retried at the next
@@ -1754,8 +1754,6 @@ void Engine::requestRecord (int t, int s) noexcept
 
 void Engine::startRecord (int t, int s) noexcept
 {
-    stopOthersOnTrack (t, s);
-
     auto& c = slot (t, s);
     const auto lat = recordLatencyFor (t);
     const auto stereo = tracks[(size_t) t].stereoInput.load() || liveInstrument (t) != nullptr;
@@ -1994,7 +1992,8 @@ void Engine::requestPlay (int t, int s) noexcept
 void Engine::startPlay (int t, int s) noexcept
 {
     selectReplayScene (t, -1);
-    stopOthersOnTrack (t, s);
+    if (s != activeScene)
+        takeScene (s);
     auto anchor = pos;
     auto phase = gridPhase (pos);
     if (mode == LoopMode::Free)
@@ -2061,23 +2060,15 @@ void Engine::stopClip (Slot& c) noexcept
     c.pending = Pending::None;
 }
 
-void Engine::stopOthersOnTrack (int t, int exceptScene) noexcept
+void Engine::takeScene (int s) noexcept
 {
-    for (int s = 0; s < kMaxScenes; ++s)
+    stopClipsExcept (s);
+    if (s != activeScene)
     {
-        if (s == exceptScene)
-            continue;
-
-        auto& o = slot (t, s);
-        switch (o.state)
-        {
-            case ClipState::Playing:
-            case ClipState::Overdubbing: stopClip (o); break;
-            case ClipState::Recording:   forceEndRecord (t, s); break;
-            case ClipState::ArmedRecord: o.state = ClipState::Empty; o.pending = Pending::None; o.needsBuffers = false; break;
-            case ClipState::Stopped:     o.pending = Pending::None; break;
-            case ClipState::Empty:       break;
-        }
+        sceneOrigin[(size_t) s] = pos;
+        if (mode == LoopMode::Free)
+            origin = pos;
+        activateScene (s);
     }
 }
 
@@ -2109,13 +2100,19 @@ void Engine::stopTrack (int t) noexcept
     }
 }
 
-void Engine::stopAll() noexcept
+void Engine::stopClipsExcept (int scene) noexcept
 {
-    cancelPendingMutes();   // like every pending launch / stop: nothing lands after Stop all
+    // Close takes with their latency tails, keeping the transport and the destination intact.
+    if (scene != activeScene)
+        tentativeMute.track = -1;
     for (int t = 0; t < kMaxTracks; ++t)
     {
+        if (muteScene[(size_t) t] != scene)
+            muteAt[(size_t) t] = -1;
         for (int s = 0; s < kMaxScenes; ++s)
         {
+            if (s == scene)
+                continue;
             auto& c = slot (t, s);
             switch (c.state)
             {
@@ -2129,7 +2126,11 @@ void Engine::stopAll() noexcept
             c.pending = Pending::None;
         }
     }
+}
 
+void Engine::stopAll() noexcept
+{
+    stopClipsExcept (-1);
     if (! running)
     {
         stopping = false;
@@ -2173,19 +2174,28 @@ void Engine::finishStop() noexcept
     closeCaptureWindows();   // pos is back at 0: no window from the old timeline may reopen
 }
 
-void Engine::launchScene (int s) noexcept
+void Engine::launchScene (int s, int onlyTrack) noexcept
 {
-    bool requested = false;
+    if (s < 0 || s >= numScenes || onlyTrack >= numTracks)
+        return;
+    // The latest launch wins, including selecting an empty scene for the next recording.
+    // The old scene keeps playing until the first destination clip actually starts.
+    selScene = s;
     for (int t = 0; t < numTracks; ++t)
-        if (slot (t, s).state == ClipState::Stopped && slot (t, s).length > 0)
+    {
+        for (int other = 0; other < numScenes; ++other)
         {
-            requestPlay (t, s);
-            requested = true;
+            auto& c = slot (t, other);
+            if (other != s && c.pending == Pending::Play)
+            {
+                c.pending = Pending::None;
+                if (muteScene[(size_t) t] == other)
+                    muteAt[(size_t) t] = -1;
+            }
         }
-    // every clip of the scene already plays: launching it still makes it the active scene
-    // (its loop length and tempo drive the click)
-    if (! requested && mode == LoopMode::Free && s != activeScene && sceneRunning (s, false))
-        activateScene (s);
+        if (onlyTrack < 0 || t == onlyTrack)
+            requestPlay (t, s);
+    }
 }
 
 void Engine::undoLayer (int t, int s, bool redo) noexcept
@@ -2640,16 +2650,6 @@ void Engine::addTrack() noexcept
     uiRequests.push (request);
 }
 
-void Engine::launchBoardScene (int s) noexcept
-{
-    if (s < 0 || s >= numScenes)
-        return;
-    // the scene's clips start at the playing scene's next loop boundary (launchScene); an
-    // empty scene becomes the selected one, so the next A-D press records its own first loop
-    selScene = s;
-    launchScene (s);
-}
-
 void Engine::pageSwitches (int step) noexcept
 {
     auto value = boardSwitches();
@@ -2704,9 +2704,27 @@ bool Engine::togglePluginSlot (int pluginSlot, Action source) noexcept
     return true;
 }
 
+void Engine::requestPresetSwitch (int pageSlot) noexcept
+{
+    // building a stack allocates: the message thread recalls the preset on the live track
+    UiRequest request;
+    request.action = Action::StompSwitch;
+    request.track = selTrack;
+    request.scene = selScene;
+    request.bank = boardBank;
+    request.effect = kPresetSwitchEffect;
+    request.instance = pageSlot;
+    uiRequests.push (request);
+}
+
 void Engine::toggleStomp (BoardMode boardMode, BoardSlot boardSlot) noexcept
 {
     const auto code = stompAssignment (boardMode, boardSlot);
+    if (BoardStomps::isScene (code))
+    {
+        launchScene (BoardStomps::sceneIndex (code));
+        return;
+    }
     if (BoardStomps::isPedal (code))
     {
         aimPedal (BoardStomps::pedalAim (code));   // GAIN / WHAMMY / DLY TIME / WAH
@@ -2729,15 +2747,7 @@ void Engine::toggleStomp (BoardMode boardMode, BoardSlot boardSlot) noexcept
     }
     if (BoardStomps::isPreset (code))
     {
-        // building a stack allocates: the message thread recalls the preset on the live track
-        UiRequest request;
-        request.action = Action::StompSwitch;
-        request.track = selTrack;
-        request.scene = selScene;
-        request.bank = boardBank;
-        request.effect = kPresetSwitchEffect;
-        request.instance = BoardStomps::presetSlot (code);
-        uiRequests.push (request);
+        requestPresetSwitch (BoardStomps::presetSlot (code));
         return;
     }
     if (! BoardStomps::isChain (code))
@@ -3025,6 +3035,12 @@ void Engine::doAction (Action a) noexcept
         case Action::PageSwitchesUp:   pageSwitches (1); break;
         case Action::PageSwitchesDown: pageSwitches (-1); break;
         case Action::StompSwitch: break;   // needs the board switch it came from (handleMidi)
+        case Action::PagePreset1:
+        case Action::PagePreset2:
+        case Action::PagePreset3:
+        case Action::PagePreset4:
+            requestPresetSwitch (pagePresetIndex (a));
+            break;
         case Action::UndoLive: undoOrClear (selTrack, selScene); break;
         case Action::AimPedalWah:
         case Action::AimPedalWhammy:
@@ -3073,7 +3089,7 @@ void Engine::doAction (Action a) noexcept
         case Action::FcbScene2:
         case Action::FcbScene3:
         case Action::FcbScene4:
-            launchBoardScene (Fcb1010Profile::kPageSize * fcbPages().scenePage + (int) a - (int) Action::FcbScene1);
+            launchScene (Fcb1010Profile::kPageSize * fcbPages().scenePage + (int) a - (int) Action::FcbScene1);
             break;
         case Action::ToggleFcbTrackPage:
         case Action::ToggleFcbScenePage:
@@ -3347,7 +3363,7 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         if (slot != BoardSlot::None && ! hit.target.isContinuous())
         {
             const auto deadline = clock + (int64_t) std::llround (kHoldSeconds * sampleRate);
-            // a stompbox with a hold (PEDALBOARD BANK: presets, FUNCTION 1: undo, TAP: tuner)
+            // a stompbox with a hold (PEDALBOARD A-D and BANK: presets, FUNCTION 1: undo, TAP: tuner)
             // switches on the release, so holding never flips the effect as well
             tapOnRelease = hit.mapping.supportsHold()
                         && (tapWaitsForRelease (hold) || (hold != Action::Count && (hit.target.getAction() == Action::StompSwitch
@@ -3404,7 +3420,7 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         }
         else if (abIndex >= 0 && switches.scenes)
         {
-            launchBoardScene (abBase + abIndex);
+            launchScene (abBase + abIndex);
         }
         else
         {
@@ -3420,7 +3436,7 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
                 before = this->slot (holdTrack, selScene);
                 const auto index = (size_t) holdTrack;
                 muteBefore = { holdTrack, clock + (int64_t) std::llround (kHoldSeconds * sampleRate) + maxBlock,
-                               tracks[index].mute.load (std::memory_order_relaxed), muteAt[index], muteTo[index] };
+                               tracks[index].mute.load (std::memory_order_relaxed), muteAt[index], muteTo[index], muteScene[index] };
             }
             if (songPads)
                 songPadEvents.push ({ SongPadEvent::Kind::Press, abBase + abIndex });
@@ -3492,9 +3508,9 @@ void Engine::handleCommand (const Command& c) noexcept
             if (c.i64 >= 0 && c.i64 < kNumActions)
                 doAction ((Action) c.i64);
             break;
-        case Command::Type::Cycle:       if (validSlot) cycle (c.track, c.scene); break;
+        case Command::Type::Cycle:       if (validSlot && c.track < numTracks && c.scene < numScenes) cycle (c.track, c.scene); break;
         case Command::Type::Overdub:     if (validSlot) startOverdubCommand (c.track, c.scene); break;
-        case Command::Type::Launch:      if (validSlot) requestPlay (c.track, c.scene); break;
+        case Command::Type::Launch:      if (validSlot) launchScene (c.scene, c.track); break;
         case Command::Type::StopTrack:   if (validSlot) stopTrack (c.track); break;
         case Command::Type::StopAll:     stopAll(); break;
         case Command::Type::LaunchScene: if (validSlot) launchScene (c.scene); break;

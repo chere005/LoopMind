@@ -90,10 +90,16 @@ enum class Action : uint8_t
     FcbScene4,
     ToggleFcbScenePage, // the FCB's own scene page: 1-4 <-> 5-8
     ToggleSceneSwitch,  // scene switch: at the end of the loop <-> immediately (FBV TAP in LOOPER)
+    PagePreset1,        // current preset page, independent of the legacy FX / preset banks
+    PagePreset2,
+    PagePreset3,
+    PagePreset4,
     Count
 };
 
 constexpr int kNumActions = (int) Action::Count;
+constexpr bool isPagePreset (Action a) noexcept { return a >= Action::PagePreset1 && a <= Action::PagePreset4; }
+constexpr int pagePresetIndex (Action a) noexcept { return (int) a - (int) Action::PagePreset1; }
 
 /** What the pedal in its WAH position plays (FbvPerformance::pedalAim). Wah is the default;
     the others are "aimed" by a switch (Action::AimPedal*, BoardStomps pedal codes) and
@@ -226,7 +232,7 @@ inline const char* actionName (Action a)
         case Action::ToggleSwitchMode: return "A-D: tracks / scenes";
         case Action::PageSwitchesUp: return "A-D: next four";
         case Action::PageSwitchesDown: return "A-D: previous four";
-        case Action::StompSwitch: return "Effect on this switch (live track)";
+        case Action::StompSwitch: return "Assigned scene, effect or preset";
         case Action::UndoLive: return "Undo layer on the live track (clear if one)";
         case Action::NextPreset: return "Next FX preset (live track)";
         case Action::PrevPreset: return "Previous FX preset (live track)";
@@ -249,6 +255,10 @@ inline const char* actionName (Action a)
         case Action::FcbScene4: return "FCB: launch scene 4 (8 on page 2)";
         case Action::ToggleFcbScenePage: return "FCB: scenes 1-4 / 5-8";
         case Action::ToggleSceneSwitch: return "Scene switch: at loop end / immediately";
+        case Action::PagePreset1: return "Preset 1 of page (live track)";
+        case Action::PagePreset2: return "Preset 2 of page (live track)";
+        case Action::PagePreset3: return "Preset 3 of page (live track)";
+        case Action::PagePreset4: return "Preset 4 of page (live track)";
         case Action::Count:           break;
     }
     return "?";
@@ -334,6 +344,10 @@ inline const char* actionId (Action a)
         case Action::FcbScene4: return "fcbScene4";
         case Action::ToggleFcbScenePage: return "toggleFcbScenePage";
         case Action::ToggleSceneSwitch: return "toggleSceneSwitch";
+        case Action::PagePreset1: return "pagePreset1";
+        case Action::PagePreset2: return "pagePreset2";
+        case Action::PagePreset3: return "pagePreset3";
+        case Action::PagePreset4: return "pagePreset4";
         case Action::Count:           break;
     }
     return "";

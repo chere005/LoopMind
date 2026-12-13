@@ -22,19 +22,19 @@ The pedals send their position as the CC value, Min 0 (heel) to Max 127 (toe).
 
 | Control (FBV Control) | MIDI Command | Value (CC #) | Port | Channel | Switch Mode | Min | Max | LoopMind |
 |---|---|---|---|---|---|---|---|---|
-| FUNCTION1 | MIDI CC | 20 | 1 | 1 | Momentary | 0 | 127 | Undo last layer on the live track; hold = redo |
-| FUNCTION2 | MIDI CC | 21 | 1 | 1 | Momentary | 0 | 127 | Stop all / play all; hold = show the board |
-| BANK UP | MIDI CC | 22 | 1 | 1 | Momentary | 0 | 127 | Next FX preset bank |
-| BANK DOWN | MIDI CC | 23 | 1 | 1 | Momentary | 0 | 127 | Previous FX preset bank |
-| STOMP | MIDI CC | 24 | 1 | 1 | Momentary | 0 | 127 | FX preset 1 of the bank on the live track |
-| MODULATION | MIDI CC | 25 | 1 | 1 | Momentary | 0 | 127 | FX preset 2 |
-| DELAY | MIDI CC | 26 | 1 | 1 | Momentary | 0 | 127 | FX preset 3 |
-| REVERB | MIDI CC | 27 | 1 | 1 | Momentary | 0 | 127 | FX preset 4 |
-| A | MIDI CC | 28 | 1 | 1 | Momentary | 0 | 127 | Track 1: record / close loop / overdub / play; hold = undo (or clear) |
-| B | MIDI CC | 29 | 1 | 1 | Momentary | 0 | 127 | Track 2 (same as A) |
-| C | MIDI CC | 30 | 1 | 1 | Momentary | 0 | 127 | Track 3 (same as A) |
-| D | MIDI CC | 31 | 1 | 1 | Momentary | 0 | 127 | Track 4 (same as A) |
-| TAP | MIDI CC | 32 | 1 | 1 | Momentary | 0 | 127 | Tap tempo; hold = tuner |
+| FUNCTION1 | MIDI CC | 20 | 1 | 1 | Momentary | 0 | 127 | Add a track in LOOPER, aim Whammy in PEDALBOARD. Hold to undo. |
+| FUNCTION2 | MIDI CC | 21 | 1 | 1 | Momentary | 0 | 127 | Tap to change modes. Hold to stop or play all in LOOPER, or cycle the live track in PEDALBOARD. |
+| BANK UP | MIDI CC | 22 | 1 | 1 | Momentary | 0 | 127 | Next track page in LOOPER. In PEDALBOARD tap for Gain or hold for the next preset. |
+| BANK DOWN | MIDI CC | 23 | 1 | 1 | Momentary | 0 | 127 | Previous track page in LOOPER, hold for Mute / Overdub. In PEDALBOARD tap for Delay Time or hold for the previous preset. |
+| STOMP | MIDI CC | 24 | 1 | 1 | Momentary | 0 | 127 | Scene 1 in LOOPER, Tremolo in PEDALBOARD |
+| MODULATION | MIDI CC | 25 | 1 | 1 | Momentary | 0 | 127 | Scene 2 in LOOPER, Chorus in PEDALBOARD |
+| DELAY | MIDI CC | 26 | 1 | 1 | Momentary | 0 | 127 | Scene 3 in LOOPER, Delay in PEDALBOARD |
+| REVERB | MIDI CC | 27 | 1 | 1 | Momentary | 0 | 127 | Scene 4 in LOOPER, Reverb in PEDALBOARD |
+| A | MIDI CC | 28 | 1 | 1 | Momentary | 0 | 127 | First track on the page in LOOPER. In PEDALBOARD tap for Auto-Funk or hold for preset 1. |
+| B | MIDI CC | 29 | 1 | 1 | Momentary | 0 | 127 | Second track in LOOPER. In PEDALBOARD tap for Phaser or hold for preset 2. |
+| C | MIDI CC | 30 | 1 | 1 | Momentary | 0 | 127 | Third track in LOOPER. In PEDALBOARD tap for Compressor or hold for preset 3. |
+| D | MIDI CC | 31 | 1 | 1 | Momentary | 0 | 127 | Fourth track in LOOPER. In PEDALBOARD tap for Drive 2 or hold for preset 4. |
+| TAP | MIDI CC | 32 | 1 | 1 | Momentary | 0 | 127 | Switch scene timing in LOOPER, Drive 1 in PEDALBOARD. Hold for the tuner. |
 | TOE SWITCH | MIDI CC | 33 | 1 | 1 | Momentary | 0 | 127 | Pedal between wah and volume |
 | PEDAL (wah position) | MIDI CC | 34 | 1 | 1 | – | 0 | 127 | Wah on the live track (volume if its sound has no wah) |
 | PEDAL (volume position) | MIDI CC | 35 | 1 | 1 | – | 0 | 127 | Live track volume |
@@ -42,8 +42,9 @@ The pedals send their position as the CC value, Min 0 (heel) to Max 127 (toe).
 
 ## Notes
 
-- Every switch must be **Momentary**: LoopMind's 600 ms holds (undo, redo, board,
-  tuner) need the release message.
+- Set every switch to **Momentary** so LoopMind receives the release message.
+- In PEDALBOARD, hold A–D for 600 ms to recall a sound from the current preset page.
+  The first page has Clean, Crunch, Lead and Ambient. A short tap toggles the effect on release.
 - All rows on **Port 1**. The board also shows up as further MIDI ports on Windows;
   LoopMind drops copies of a message that arrive on more than one of them.
 - If the board sends anything LoopMind does not know (for example the FBV-Default

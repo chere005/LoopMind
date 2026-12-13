@@ -302,9 +302,9 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("The app's output headroom trims every output by 1.5 dB, so 3 unity loops stay out of the limiter's knee");
+        beginTest ("The app's output headroom trims every output by 4.5 dB, so 3 unity loops stay out of the limiter's knee");
         {
-            expectWithinAbsoluteError (EngineConfig {}.outputHeadroomDb, -1.5f, 1.0e-6f);
+            expectWithinAbsoluteError (EngineConfig {}.outputHeadroomDb, -4.5f, 1.0e-6f);
             Rig r (48000, 0.1, 0, 4, true, true, EngineConfig {}.outputHeadroomDb);
             silenceMonitors (r);
             r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
@@ -315,15 +315,15 @@ public:
                 expect (r.engine->installClip (t, 0, samples, 1, (int64_t) loop.size()));
             r.post (CommandType::Launch, 0, 0);
             r.run (16000);
-            expectWithinAbsoluteError (r.out[0][0], 0.3f * 0.841395f, 1.0e-4f);   // -1.5 dB, linear
+            expectWithinAbsoluteError (r.out[0][0], 0.3f * 0.595662f, 1.0e-4f);   // -4.5 dB, linear
             r.post (CommandType::Launch, 1, 0);
             r.post (CommandType::Launch, 2, 0);
             r.run (16000);
-            expectWithinAbsoluteError (r.out[0][0], 0.9f * 0.841395f, 1.0e-4f);   // 0.757: under the -1 dBFS knee
+            expectWithinAbsoluteError (r.out[0][0], 0.9f * 0.595662f, 1.0e-4f);   // 0.536: under the -1 dBFS knee
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("The live monitor sits 1 dB over the loops: +1 dB lift less the 1.5 dB output headroom");
+        beginTest ("The live monitor stays at unity, 4.5 dB above each loop");
         {
             const auto liveOut = [] (float headroomDb, float liftDb)
             {
@@ -335,9 +335,33 @@ public:
             const auto exact = liveOut (0.0f, 0.0f);
             expect (exact > 0.01f, juce::String (exact));
             const EngineConfig app;
-            expectWithinAbsoluteError (app.liveMonitorLiftDb, 1.0f, 1.0e-6f);
+            expectWithinAbsoluteError (app.liveMonitorLiftDb, 4.5f, 1.0e-6f);
             const auto lifted = liveOut (app.outputHeadroomDb, app.liveMonitorLiftDb);
-            expectWithinAbsoluteError (lifted / exact, 0.944061f, 1.0e-3f);   // -0.5 dB net; loops get -1.5 dB
+            expectWithinAbsoluteError (lifted / exact, 1.0f, 1.0e-3f);
+        }
+
+        beginTest ("three playing loops leave room for a live fourth track without changing its dry recording");
+        {
+            const EngineConfig app;
+            Rig r (48000, 2.0, 0, 4, true, true, app.outputHeadroomDb, app.liveMonitorLiftDb);
+            silenceMonitors (r);
+            r.engine->trackParams (3).monitor.store (true);
+            r.source = [] (int64_t, int) { return 0.3f; };
+            std::array<float, 480> samples;
+            samples.fill (0.3f);
+            const float* data[] { samples.data() };
+            for (int t = 0; t < 3; ++t)
+                expect (r.engine->installClip (t, 0, data, 1, (int64_t) samples.size()));
+            r.post (CommandType::Select, 3, 0);
+            r.post (CommandType::LaunchScene, 0, 0);
+            r.cycle (3, 0);
+            r.run (16000);
+            const auto mix = r.out[0][0];
+            logMessage ("Three loops plus live at 0.3 each, output " + juce::String (mix, 4));
+            expectWithinAbsoluteError (mix, 0.3f + 0.9f * 0.595662f, 1.0e-4f);
+            expectLessThan (mix, 0.89125f);   // below the -1 dBFS limiter knee
+            expectWithinAbsoluteError (r.sample (3, 0, 12000), 0.3f, 1.0e-6f);
+            expectEquals (r.callbackAllocations, 0LL);
         }
 
         beginTest ("Click bypasses output inserts and follows the physical output fader");

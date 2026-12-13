@@ -21,8 +21,7 @@ namespace lm
     switch's name badge chooses what it does, a rack effect's badge puts it on a switch, and the
     LOOPER switches menu in the header sets LOOPER's four quick switches; "?" explains the board.
     LOOPER: the same thirteen cells with what each switch does in LOOPER mode (A-D the tracks they
-    press and their state, BANK, FUNCTION 1, TAP, and the four quick switches: by default presets
-    1-4 of the preset page, named, the live one lit; an empty one says how to save one), and the
+    press and their state, BANK, FUNCTION 1, TAP, and the four quick switches for scenes 1-4), and the
     preset list in the strip (click one to recall it, the arrows page); clicking a switch presses
     it as the footswitch does. The header's Save preset / Save as
     default keep the live sound and the switch assignments (FxPresets, BoardController).
@@ -43,7 +42,7 @@ public:
     std::function<void()> onAssignmentsChanged;
     /** The FUNCTION 2 box was clicked: switch the board mode (LOOPER <-> PEDALBOARD). */
     std::function<void()> onToggleBoardMode;
-    /** A LOOPER-mode switch pressed (true) / released with the mouse: the app sends the footswitch's
+    /** A switch pressed (true) / released with the mouse: the app sends the footswitch's
         own message for the slot (the same path as the computer keys). */
     std::function<void (BoardSlot, bool down)> onBoardSlot;
 
@@ -52,12 +51,12 @@ public:
     /** Is a chain / plugin code on no PEDALBOARD switch (so it sits in the rack)? A WHAMMY
         pedal target counts as the Whammy's switch. */
     bool inRack (int code) const;
+    void refresh();
 
 private:
     class Stomp;
     class LooperSwitch;
     void timerCallback() override;
-    void refresh();
     void showSwitchMenu (BoardMode, BoardSlot, juce::Component& target);
     /** What `slot` switches in `mode`, as menu items (ids from `base`); see switchChosen. */
     juce::PopupMenu switchMenu (BoardMode, BoardSlot, int base) const;
@@ -66,7 +65,7 @@ private:
     void showHelp();
     /** The board mode changed (or at first show): which cells show, the rack, the title. */
     void applyMode();
-    /** A mouse press / release on a LOOPER switch (released again when the mode changes). */
+    /** A mouse press / release on a board switch (released again when the mode changes). */
     void pressSlot (BoardSlot, bool down);
     void savePresetDialog();
     void saveDefaultDialog();

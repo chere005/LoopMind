@@ -29,7 +29,7 @@ void setGate (lm::FxStackConfig& stack, bool on)
 {
     for (auto& slot : stack)
         if (slot.type == lm::FxType::Amp)
-            slot.values[lm::AmpParam::Gate] = on ? lm::kAmpGateDefault : 0.0f;
+            slot.values[lm::AmpParam::Gate] = on ? 5.0f : 0.0f;
 }
 
 bool writeWav (const juce::File& file, const Stereo& audio, double rate)

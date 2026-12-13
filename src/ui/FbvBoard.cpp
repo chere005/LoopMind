@@ -104,8 +104,13 @@ int nextSwitchPage (const Engine& engine, int step)
     return to == page ? -1 : to;
 }
 
-juce::String holdText (const Engine& engine, Action hold)
+juce::String holdText (const Engine& engine, const BoardController* controller, Action hold)
 {
+    if (isPagePreset (hold))
+    {
+        const auto code = BoardStomps::presetCode (pagePresetIndex (hold));
+        return "Hold for " + (controller != nullptr ? controller->stompName (code) : BoardStomps::name (code));
+    }
     if (hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4) return engine.appMode() == AppMode::Song ? "hold: undo take" : "hold: undo";
     const auto& ts = engine.transport();
     const auto switches = engine.boardSwitches();
@@ -169,32 +174,47 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
     const auto abIndex = mode == BoardMode::Loop ? Engine::switchIndex (slot, target) : -1;
     const auto switches = engine.boardSwitches();
     const auto abBase = 4 * Engine::switchPage (switches, engine.boardTracks(), ts.numScenes.load());
-    text.hold = entry.supportsHold() || ! entry.valid ? holdText (engine, entry.holdFor (mode)) : juce::String();
-    if (abIndex >= 0 && switches.scenes)
+    text.hold = entry.supportsHold() || ! entry.valid ? holdText (engine, controller, entry.holdFor (mode)) : juce::String();
+    const auto assignment = target == Target::action (Action::StompSwitch) ? engine.stompAssignment (mode, slot) : BoardStomps::kNone;
+    const bool pagedScene = abIndex >= 0 && switches.scenes;   // optional learned A-D mode
+    if (pagedScene || BoardStomps::isScene (assignment))
     {
-        // SCENES: the switch launches scene 4 * page + 1.. at the playing scene's loop end
-        text.hold = {};
-        const auto s = abBase + abIndex;
+        if (pagedScene)
+            text.hold = {};
+        const auto s = pagedScene ? abBase + abIndex : BoardStomps::sceneIndex (assignment);
         if (s >= ts.numScenes.load())
         {
             text.meaning = "-";
             text.colour = Palette::textDim;
             return text;
         }
-        text.detail = controller != nullptr ? controller->projectInfo().sceneNames[(size_t) s] : "Scene " + juce::String (s + 1);
-        bool playing = false, queued = false, hasLoops = false;
+        text.detail = "Scene " + juce::String (s + 1);
+        if (controller != nullptr)
+        {
+            const auto& name = controller->projectInfo().sceneNames[(size_t) s];
+            if (name.isNotEmpty() && name != text.detail)
+                text.detail = juce::String (s + 1) + dot + name;
+        }
+        bool playing = false, queued = false, hasLoops = false, armed = false, recording = false;
         for (int t = 0; t < ts.numTracks.load(); ++t)
         {
             const auto& status = engine.slotStatus (t, s);
             const auto state = status.getState();
-            playing = playing || state == ClipState::Playing || state == ClipState::Overdubbing || state == ClipState::Recording;
+            playing = playing || state == ClipState::Playing || state == ClipState::Overdubbing;
+            armed = armed || state == ClipState::ArmedRecord;
+            recording = recording || state == ClipState::Recording;
             queued = queued || status.getPending() == Pending::Play;
             hasLoops = hasLoops || state != ClipState::Empty;
         }
         text.active = s == scene;
-        if (queued)
+        if (armed || recording)
         {
-            text.meaning = "QUEUED" + dot + "starts at loop end";
+            text.meaning = recording ? "RECORDING" : "ARMED";
+            text.colour = Palette::recording;
+        }
+        else if (queued)
+        {
+            text.meaning = "QUEUED";
             text.colour = Palette::overdubbing;
         }
         else if (playing)
@@ -209,7 +229,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
         }
         else
         {
-            text.meaning = text.active ? "empty" + dot + "A-D TRACKS records here" : "empty" + dot + "press to SELECT";
+            text.meaning = text.active ? "Ready to record" : "Empty";
             text.colour = Palette::textDim;
         }
         return text;
@@ -349,7 +369,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
         case Action::PlayStopAll: text.meaning = anythingRuns (engine) ? "Stop all" : "Play all"; break;
         case Action::StompSwitch:
         {
-            const auto code = engine.stompAssignment (mode, slot);
+            const auto code = assignment;
             if (code == BoardStomps::kNone)
             {
                 text.meaning = "-";

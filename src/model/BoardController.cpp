@@ -353,6 +353,11 @@ juce::String BoardController::stompName (int code) const
 
 int BoardController::stompState (int code) const
 {
+    if (BoardStomps::isScene (code))
+    {
+        const auto scene = BoardStomps::sceneIndex (code);
+        return scene >= engine.transport().numScenes.load() ? -1 : (scene == liveScene() ? 1 : 0);
+    }
     if (BoardStomps::isPreset (code))
     {
         // lit: the live track plays this preset; -1: the page has no preset there
@@ -387,6 +392,14 @@ int BoardController::stompState (int code) const
 
 void BoardController::toggleStomp (int code)
 {
+    if (BoardStomps::isScene (code))
+    {
+        Command launch;
+        launch.type = Command::Type::LaunchScene;
+        launch.scene = BoardStomps::sceneIndex (code);
+        engine.post (launch);
+        return;
+    }
     const auto track = liveTrack();
     const auto scene = liveScene();
     if (BoardStomps::isPedal (code))

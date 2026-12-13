@@ -461,7 +461,7 @@ public:
             }
             mapping.fromVar (entryJson ("loopmind-7", "tapDelay"));   // this version's own file is not migrated again
             expect (tapEntry().target == Target::action (Action::TapDelay));
-            expectEquals (mapping.toVar().getProperty ("profile", {}).toString(), juce::String ("loopmind-7"));
+            expectEquals (mapping.toVar().getProperty ("profile", {}).toString(), juce::String ("loopmind-8"));
 
             MidiMapping fresh;   // no saved mapping: the built-in TAP
             MidiMatch hits[4];

@@ -23,7 +23,7 @@ using namespace lmtest;
 float dB (double v) { return (float) (20.0 * std::log10 (std::max (1.0e-9, v))); }
 
 /** The app's own balance: the output headroom and the live monitor lift it ships with. */
-constexpr float kAppHeadroomDb = -1.5f, kAppLiftDb = 1.0f;
+const float kAppHeadroomDb = EngineConfig {}.outputHeadroomDb, kAppLiftDb = EngineConfig {}.liveMonitorLiftDb;
 
 struct Levels
 {

@@ -45,13 +45,11 @@ struct EngineConfig
     /** Soft-limit the hardware outputs above -1 dBFS (the sum of unity loops can go over).
         Sample-exact tests that write counters through the outputs turn it off. */
     bool outputLimiter = true;
-    /** Fixed trim on every hardware output pair, before the limiter: three or four unity loops
-        summed sat in the limiter's knee and sounded muffled (Sean, 2026-12-06). Tests use 0. */
-    float outputHeadroomDb = -1.5f;
-    /** Lift on the live input monitor (after its effects, never what is recorded), so the
-        live guitar sits ever so slightly above the loops: +1 dB here less the 1.5 dB output
-        headroom leaves it 0.5 dB under its old level and 1 dB over the loops. Tests use 0. */
-    float liveMonitorLiftDb = 1.0f;
+    /** Leave room for several summed loops before the hardware output limiter. */
+    float outputHeadroomDb = -4.5f;
+    /** Restore the live monitor to unity after the output trim. Three independent loops
+        add about 4.8 dB of power. This lift never changes what is recorded. */
+    float liveMonitorLiftDb = 4.5f;
     /** Frozen replay: a playing loop whose track rack has effects on is rendered through a
         copy of that rack off the audio thread, then replayed from the wet render, so a
         replayed loop costs almost nothing. The live replay rack plays until the render is
@@ -62,9 +60,9 @@ struct EngineConfig
         renders them synchronously. */
     bool asyncFreeze = true;
     double freezeIdleSeconds = 0.3;
-    /** Loop passes rendered before the kept one cover at least this long, so delay and
-        reverb tails wrap the loop seam as they do in live replay. */
-    double freezePreRollSeconds = 10.0;
+    /** Allow the amp input leveller to settle on repeated picks as well as letting
+        delay and reverb tails wrap the seam. High-gain Lead needs more than 10 s. */
+    double freezePreRollSeconds = 12.0;
 };
 
 /** What the transport, the Record button and the live monitor act on (docs/SONG-TRACKS.md). */
@@ -614,7 +612,7 @@ public:
     /** A toe-switch CC this soon after a pedal CC already switched the mode is only a hint. */
     static constexpr double kToeHintSeconds = 0.3;
 
-    /** FBV banks for STOMP / MODULATION / DELAY / REVERB: 0 = presets 1-4, 1..3 = effect
+    /** Legacy FX banks for user mappings: 0 = presets 1-4, 1..3 = effect
         switches on the live track (bankEffect), 4+ = the remaining presets, four per bank.
         Instance kWahLatch = the wah latched on (the pedal drives it without the toe switch). */
     static constexpr int kFirstEffectsBank = 1;
@@ -634,8 +632,8 @@ public:
     void setBoardBankCount (int banks) noexcept { boardBankCount.store (std::max (1, banks)); }
     int getBoardBankCount() const noexcept { return boardBankCount.load(); }
     /** Board A-D: TRACKS (record / play / mute a track) or SCENES (launch a scene), each
-        mode with its own page of four (A = 4 * page + 1). HOLD FUNCTION 2 switches the mode,
-        HOLD BANK pages. The audio thread changes it; the message thread restores and saves it. */
+        with its own page of four. BANK pages the tracks. ToggleSwitchMode remains available
+        to learned mappings for the older paged scene controls. */
     struct BoardSwitches
     {
         bool scenes = false;
@@ -841,12 +839,13 @@ private:
     void startOverdub (Slot& c) noexcept;
     void endOverdub (Slot& c) noexcept;
     void stopClip (Slot& c) noexcept;
-    void stopOthersOnTrack (int t, int exceptScene) noexcept;
+    void stopClipsExcept (int scene) noexcept;
+    void takeScene (int s) noexcept;
     void stopTrack (int t) noexcept;
     void stopAll() noexcept;
     void finishStop() noexcept;
     void closeCaptureWindows() noexcept;
-    void launchScene (int s) noexcept;
+    void launchScene (int s, int onlyTrack = -1) noexcept;
     void undoLayer (int t, int s, bool redo) noexcept;
     void undoOrClear (int t, int s) noexcept;
     void playStopAll() noexcept;
@@ -854,8 +853,7 @@ private:
     bool restoreTentativeDub (int t, int s) noexcept;
     // press to mute: a track's mute, now or on the grid (muteAt), faded by muteGain
     void pressMute (int t) noexcept;
-    void scheduleMute (int t, bool muted, int64_t at) noexcept;
-    void cancelPendingMutes() noexcept;
+    void scheduleMute (int t, int scene, bool muted, int64_t at) noexcept;
     void startOverdubCommand (int t, int s) noexcept;
     void installUndo (const Command& c) noexcept;
     void requestWrap (int t, int s) noexcept;
@@ -917,7 +915,6 @@ private:
     void stepBoardBank (int step) noexcept;
     void cycleTrack (int t) noexcept;
     void addTrack() noexcept;
-    void launchBoardScene (int s) noexcept;
     void pageSwitches (int step) noexcept;
     static uint32_t packSwitches (BoardSwitches v) noexcept
     {
@@ -929,8 +926,9 @@ private:
         return { (v & 1u) != 0, (int) ((v >> 8) & 0xffu), (int) ((v >> 16) & 0xffu) };
     }
     void toggleBankEffect (FxType type, int instance, Action source) noexcept;
-    /** A board switch with Action::StompSwitch: its assigned chain slot, plugin, pedal target or preset on the live track. */
+    /** A board switch with Action::StompSwitch: its assigned scene, effect, pedal target or preset. */
     void toggleStomp (BoardMode mode, BoardSlot slot) noexcept;
+    void requestPresetSwitch (int pageSlot) noexcept;
     bool togglePluginSlot (int pluginSlot, Action source) noexcept;
     void tapDelay() noexcept;
     void setPedalWah (bool wah) noexcept;
@@ -1111,6 +1109,7 @@ private:
         bool muted = false;           // TrackParams::mute before the press
         int64_t at = -1;              // its pending change before the press (muteAt / muteTo)
         bool to = false;
+        int scene = -1;
     };
     TentativeMute tentativeMute;
     bool restoreTentativeMute (int t) noexcept;
@@ -1120,6 +1119,7 @@ private:
     std::atomic<uint8_t> sceneSwitchState { (uint8_t) SceneSwitch::LoopEnd };
     std::array<int64_t, kMaxTracks> muteAt = [] { std::array<int64_t, kMaxTracks> a {}; a.fill (-1); return a; }();   // transport position of a pending press mute, or -1
     std::array<bool, kMaxTracks> muteTo {};          // what it sets TrackParams::mute to
+    std::array<int, kMaxTracks> muteScene {};        // a pending mute belongs to the scene that requested it
     std::array<Ramp, kMaxTracks> muteGain = [] { std::array<Ramp, kMaxTracks> a {}; for (auto& r : a) r.current = 1.0f; return a; }();   // 1 = audible, 0 = muted (linear, kMuteFadeSeconds)
     float muteStep = 0.002f;
     std::vector<int64_t> tentativeIndex;

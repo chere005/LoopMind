@@ -20,7 +20,7 @@ struct BoardSwitchText
     LoopMind-profile entry (with the slot's edited action, if any). */
 MappingEntry effectiveBoardEntry (const MidiMapping&, BoardSlot);
 BoardSwitchText describeBoardSwitch (const Engine&, const BoardController*, BoardSlot);
-/** "A–D: TRACKS 5–8" / "A–D: SCENES 1–4": what A-D act on (HOLD FUNCTION 2, HOLD BANK). */
+/** The A-D page. A user mapping can still enable the older A-D scene mode. */
 juce::String switchModeText (const Engine&);
 /** "LOOPER - A-D: TRACKS 1-4" or "PEDALBOARD": the board mode (tap FUNCTION 2, Tab). */
 juce::String boardModeText (const Engine&);

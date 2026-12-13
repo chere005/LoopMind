@@ -222,7 +222,7 @@ public:
 
     void runTest() override
     {
-        // Each alone sits at unity against bypass (measured -0.04 / -0.03 dB) and the two are
+        // Each alone sits at unity against bypass and the two are
         // matched; the Tube Screamer model passes the lows clean under its 720 Hz hump, so the
         // second drive still lifts the stack: about +1.5 dB over one alone.
         beginTest ("Drive 1 / Drive 2: each alone about unity, matched; both on 1-2 dB over one");

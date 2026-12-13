@@ -94,7 +94,7 @@ public:
                 const auto floor = floorRmsDb (kRate, floorDb, note.size());
                 for (const auto& preset : presets)
                 {
-                    const auto on = windowsDb (soak::renderWithPedal (preset.stack, input, kRate, 32, 1.0f));
+                    const auto on = windowsDb (soak::renderWithPedal (withGate (preset.stack, 5.0f), input, kRate, 32, 1.0f));
                     const auto off = windowsDb (soak::renderWithPedal (withGate (preset.stack, 0.0f), input, kRate, 32, 1.0f));
                     double worst = 0.0, until = 0.0;
                     for (size_t w = (size_t) ((soak::kNoteStart + 0.3) * kRate) / kWindow; w < on.size(); ++w)
@@ -116,7 +116,7 @@ public:
             // Over the soak hum the gate does act at the very end of the tail: the same place at any pedal.
             auto input = soak::sustainedNote (kRate, 14.0, -18.0f);
             soak::addNoiseFloor (input, kRate, -62.0f);
-            const auto& crunch = presets[1].stack;
+            const auto crunch = withGate (presets[1].stack, 5.0f);
             const auto closes = [&] (float pedal)
             {
                 const auto gain = VolumeLaw::pedalToGain (pedal);
@@ -153,12 +153,12 @@ public:
                     return 10.0 * std::log10 (std::max (1.0e-20, sum / kRate));
                 };
                 const auto off = lastSecond (withGate (preset.stack, 0.0f));
-                const auto on = lastSecond (preset.stack);
+                const auto on = lastSecond (withGate (preset.stack, 5.0f));
                 const auto strong = lastSecond (withGate (preset.stack, 10.0f));
                 logMessage (preset.name + ": hum gap " + juce::String (off, 1) + " dBFS off, " + juce::String (on, 1)
-                            + " at the default, " + juce::String (strong, 1) + " at 10");
-                expectLessThan (on, off - 12.0, preset.name + ": the default gate barely turns the hum down");
-                expectLessThan (strong, on - 3.0, preset.name + ": Gate 10 is not stronger than the default");
+                            + " at 5, " + juce::String (strong, 1) + " at 10");
+                expectLessThan (on, off - 12.0, preset.name + ": Gate 5 barely turns the hum down");
+                expectLessThan (strong, on - 3.0, preset.name + ": Gate 10 is not stronger than Gate 5");
             }
         }
 
@@ -168,6 +168,7 @@ public:
             expectEquals (info.numParameters, 8);
             expectEquals (juce::String (info.parameters[AmpParam::Gate].name), juce::String ("Gate"));
             expect (info.parameters[AmpParam::Gate].offAtMinimum && ! info.parameters[AmpParam::Gate].hidden);
+            expectEquals (kAmpGateDefault, 0.0f);
             expectEquals (info.parameters[AmpParam::Gate].initial, kAmpGateDefault);
             expect (info.parameters[AmpParam::Model].hidden, "Model keeps its index");
             expectEquals (defaultFxSlot (FxType::Amp).values[AmpParam::Gate], kAmpGateDefault);

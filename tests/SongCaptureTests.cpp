@@ -80,9 +80,9 @@ struct Fixture
     SongModel song;
     std::vector<juce::String> messages;
     // what the scenario saw (song samples)
-    int64_t punchIn = 0, launch1 = 0, switchPost = 0, stopTrack2 = 0;
+    int64_t punchIn = 0, launch1 = 0, switchPost = 0;
 
-    /** punch in, launch scene 1, later scene 2, stop track 2's loop, punch out. */
+    /** punch in, launch scene 1, later scene 2, punch out. */
     void scenario (bool launchFirst)
     {
         r.engine->song().locate (1000);
@@ -104,10 +104,7 @@ struct Fixture
         switchPost = songPos();
         r.post (Command::Type::LaunchScene, 0, 1);
         runUntil ([this] { return r.state (0, 1) == ClipState::Playing && r.state (0, 0) == ClipState::Stopped; });
-        blocks (20);
-        stopTrack2 = songPos();
-        r.post (Command::Type::StopTrack, 1);
-        blocks (30);
+        blocks (50);
         r.engine->stopSongRecord();
     }
     void expect (bool b) { ok = ok && b; }
@@ -163,8 +160,8 @@ public:
                     expect (c->start > f.switchPost, "waited for the loop end");
                     expectEquals ((c->start - a->start) % kLoopA, (int64_t) 0);   // a whole number of loop passes
                 }
-                // track 2's loop stopped on its stop
-                expectEquals (b->end, f.stopTrack2);
+                // Track 2 has no replacement, but its span ends on the very same sample.
+                expectEquals (b->end, c->start);
                 // scene 2's loop was still playing at the punch-out: closed there
                 expectEquals (c->end, rec.endSample);
                 expectEquals (rec.endSample, rec.start + rec.take->length());
@@ -269,7 +266,7 @@ public:
             expectEquals (m00->start, f.launch1);
             expectEquals (m10->start, f.launch1);
             expectEquals (m00->end(), m01->start);
-            expectEquals (m10->end(), f.stopTrack2);
+            expectEquals (m10->end(), m01->start);
             expectEquals (m00->offset, (int64_t) 0);
             expect (m00->printed && m10->printed && m01->printed);
             expect (m00->take != nullptr && m00->take->length() == kLoopA);

@@ -309,6 +309,8 @@ public:
         if (knobsShown && labelsShown)
             for (int i = 0; i < knobCount; ++i)
                 drawFitted (g, shownLabels[(size_t) i], labelBounds[(size_t) i], juce::Justification::centred, 1);
+        if (BoardStomps::isScene (code))
+            return;   // the note shows the scene's actual playback state
         if (BoardStomps::isPreset (code) && ! compact && ! restBounds.isEmpty())
         {
             // a preset switch: playing / press to recall, or the empty slot and how to fill it
@@ -471,14 +473,14 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        // LOOPER: the footswitch itself (press now, release with the mouse: holds work)
-        if (mode == BoardMode::Loop && ! compact && ! e.mods.isPopupMenu())
+        // A-D need both edges in PEDALBOARD too, so a hold never toggles the effect.
+        if (usesFootswitch() && ! e.mods.isPopupMenu())
             owner.pressSlot (slot, true);
     }
 
     void mouseUp (const juce::MouseEvent& e) override
     {
-        if (mode == BoardMode::Loop && ! compact)
+        if (usesFootswitch())
         {
             owner.pressSlot (slot, false);
             return;
@@ -488,6 +490,11 @@ public:
     }
 
 private:
+    bool usesFootswitch() const noexcept
+    {
+        return ! compact && (mode == BoardMode::Loop || (slot >= BoardSlot::A && slot <= BoardSlot::D));
+    }
+
     juce::String badgeTip() const
     {
         return "Choose what " + slotLabel (slot) + " does in " + boardModeName (mode) + " mode";
@@ -675,12 +682,12 @@ PedalboardView::PedalboardView (Engine& e, BoardController& c) : engine (e), con
         auto& parent = code == TrackSlot::Wah ? static_cast<juce::Component&> (*this) : rackContents;
         parent.addChildComponent (*rack[(size_t) code]);
     }
-    looperSwitches.setTooltip ("Choose what STOMP, MODULATION, DELAY and REVERB do in LOOPER mode (presets 1-4 of the page, or an effect)");
+    looperSwitches.setTooltip ("Assign scenes, effects or presets to STOMP, MODULATION, DELAY and REVERB in LOOPER mode");
     looperSwitches.onClick = [this] { showLooperSwitchesMenu(); };
     prevPage.setButtonText (juce::String::fromUTF8 ("\xe2\x97\x80"));
     nextPage.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xb6"));
-    prevPage.setTooltip ("Previous preset page: the presets STOMP, MODULATION, DELAY and REVERB recall");
-    nextPage.setTooltip ("Next preset page: the presets STOMP, MODULATION, DELAY and REVERB recall");
+    prevPage.setTooltip ("Previous preset page for A-D holds in PEDALBOARD mode");
+    nextPage.setTooltip ("Next preset page for A-D holds in PEDALBOARD mode");
     prevPage.onClick = [this] { controller.setPresetPage (controller.presetPage() - 1); refresh(); };
     nextPage.onClick = [this] { controller.setPresetPage (controller.presetPage() + 1); refresh(); };
     for (auto* button : { &prevPage, &nextPage })
@@ -746,6 +753,12 @@ juce::PopupMenu PedalboardView::switchMenu (BoardMode mode, BoardSlot slot, int 
     const auto current = engine.stompAssignment (mode, slot);
     juce::PopupMenu menu;
     menu.addSectionHeader (slotLabel (slot) + " in " + boardModeName (mode) + " switches");
+    if (mode == BoardMode::Loop)
+    {
+        for (int code = BoardStomps::kSceneBase; code < BoardStomps::kCount; ++code)
+            menu.addItem (base + code + 1, BoardStomps::name (code), true, code == current);
+        menu.addSeparator();
+    }
     for (int code = 0; code < BoardStomps::kPluginBase; ++code)
         menu.addItem (base + code + 1, BoardStomps::name (code), true, code == current);
     menu.addSeparator();
@@ -759,7 +772,7 @@ juce::PopupMenu PedalboardView::switchMenu (BoardMode mode, BoardSlot slot, int 
     for (int code = BoardStomps::kPedalBase; code < BoardStomps::kPresetBase; ++code)
         menu.addItem (base + code + 1, BoardStomps::name (code), true, code == current);
     menu.addSectionHeader ("Recall a preset of the page (live track)");
-    for (int code = BoardStomps::kPresetBase; code < BoardStomps::kCount; ++code)
+    for (int code = BoardStomps::kPresetBase; code < BoardStomps::kSceneBase; ++code)
         menu.addItem (base + code + 1, BoardStomps::name (code) + ": " + controller.stompName (code), true, code == current);
     menu.addSeparator();
     menu.addItem (base + 1000, "Nothing", true, current == BoardStomps::kNone);
@@ -821,8 +834,9 @@ void PedalboardView::showHelp()
                                           "\xe2\x80\xa2 Effects on no switch sit in the rack below; their + puts them on a switch.\n"
                                           "\xe2\x80\xa2 Hold BANK \xe2\x96\xb2 / \xe2\x96\xbc: next / previous preset. Hold FUNCTION 1: undo.\n"
                                           "\xe2\x80\xa2 Hold FUNCTION 2: record / overdub the live track. Tap FUNCTION 2 or Tab: LOOPER.\n"
-                                          "\xe2\x80\xa2 In LOOPER mode STOMP, MODULATION, DELAY and REVERB recall presets 1-4 of the preset page "
-                                          "(the list below them; its arrows page). Save preset adds the live sound to the list.\n"
+                                          "\xe2\x80\xa2 In PEDALBOARD, tap A-D for effects or hold for presets 1-4 of the current page.\n"
+                                          "\xe2\x80\xa2 In LOOPER, STOMP, MODULATION, DELAY and REVERB select scenes 1-4. "
+                                          "A-D control tracks. The arrows below the board change the preset page.\n"
                                           "\xe2\x80\xa2 LOOPER switches (top right): what STOMP, MODULATION, DELAY and REVERB do in LOOPER mode."))
                                       .withButton ("OK")
                                       .withAssociatedComponent (this),
@@ -1043,7 +1057,9 @@ void PedalboardView::refresh()
         const auto slot = box->getSlot();
         const auto entry = effectiveBoardEntry (engine.mapping(), slot);
         const auto target = entry.targetFor (mode);
-        const auto note = holdNote (entry.holdFor (mode));
+        const auto note = ! entry.supportsHold() && entry.valid ? juce::String()
+                        : isPagePreset (entry.holdFor (mode)) ? describeBoardSwitch (engine, &controller, slot).hold
+                        : holdNote (entry.holdFor (mode));
         if (target.isContinuous() || target.getAction() != Action::StompSwitch)
         {
             // remapped in the MIDI panel to something that is no stompbox
@@ -1053,6 +1069,13 @@ void PedalboardView::refresh()
         }
         const auto code = engine.stompAssignment (mode, slot);
         box->setCode (code);
+        if (BoardStomps::isScene (code))
+        {
+            const auto text = describeBoardSwitch (engine, &controller, slot);
+            box->show (nullptr, controller.stompState (code), text.detail.isEmpty() ? BoardStomps::name (code) : text.detail,
+                       slotLabel (slot), text.meaning);
+            continue;
+        }
         auto sticker = code == BoardStomps::kNone ? juce::String ("-")
                      : BoardStomps::isPlugin (code) ? controller.stompName (code) : BoardStomps::sticker (code);
         auto noteText = BoardStomps::isPedal (code) && note.isEmpty() ? juce::String ("pedal target") : note;
@@ -1062,8 +1085,9 @@ void PedalboardView::refresh()
             const auto index = controller.presetForSwitch (BoardStomps::presetSlot (code));
             sticker = index >= 0 ? controller.stompName (code) : juce::String ("NO PRESET");
             const auto page = "page " + juce::String (controller.presetPage() + 1);
-            noteText = index >= 0 ? "preset " + juce::String (index + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + page
-                                  : page + ": slot " + juce::String (BoardStomps::presetSlot (code) + 1) + " empty";
+            if (note.isEmpty())
+                noteText = index >= 0 ? "preset " + juce::String (index + 1) + juce::String::fromUTF8 (" \xc2\xb7 ") + page
+                                      : page + ": slot " + juce::String (BoardStomps::presetSlot (code) + 1) + " empty";
         }
         box->show (fxFor (box->effectCode()), code == BoardStomps::kNone ? -1 : controller.stompState (code), sticker,
                    slotLabel (slot), noteText);
@@ -1377,14 +1401,21 @@ void PedalboardView::paintPresetStrip (juce::Graphics& g) const
         g.setFont (uiFont (Type::body, true));
         drawFitted (g, name, area.removeFromTop (juce::jmin (22, area.getHeight() / 2)), juce::Justification::centredLeft, 1);
         // the switch that recalls it (on the page), else where it is in the list
-        const auto switchName = onPage ? slotLabel (BoardStomps::kQuickSlots[(size_t) (chip.index - firstOnPage)]) : juce::String();
+        juce::String switchName;
+        if (onPage)
+        {
+            const auto slot = (BoardSlot) ((int) BoardSlot::A + chip.index - firstOnPage);
+            const auto entry = effectiveBoardEntry (engine.mapping(), slot);
+            if (entry.supportsHold() && entry.fxHold == defaultBoardHold (slot, BoardMode::Pedalboard))
+                switchName = "Hold " + slotLabel (slot) + " in Pedals";
+        }
         juce::String where = "preset " + juce::String (chip.index + 1);
         if (switchName.isNotEmpty())
             where << juce::String::fromUTF8 (" \xc2\xb7 ") << switchName;
         if (live)
             where << juce::String::fromUTF8 (" \xc2\xb7 PLAYING");
-        if (area.getWidth() < 132 && onPage)
-            where = shortSlotLabel (switchName) + (live ? "  Live" : "");
+        if (area.getWidth() < 132 && switchName.isNotEmpty())
+            where = switchName;
         g.setColour (live ? gold : onPage ? Palette::textDim : Palette::textQuiet);
         g.setFont (uiFont (Type::caption));
         drawFitted (g, where, area.removeFromTop (16), juce::Justification::centredLeft, 1);

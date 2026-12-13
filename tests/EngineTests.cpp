@@ -606,7 +606,7 @@ public:
         for (int i = 0; i < 128; ++i)
             expectEquals (r.out[0][(size_t) i], ramp[(size_t) ((blockStart + i - r.anchor (0, 0)) % len)]);
 
-        beginTest ("launch scene 2 stops the other clip on track 1 only");
+        beginTest ("launch scene 2 stops all of scene 1 at the bar");
         r.runTo (30000);
         r.post (Command::Type::LaunchScene, 0, 1);
         r.run (128);
@@ -616,14 +616,16 @@ public:
         expect (r.state (0, 1) == ClipState::Playing);
         expectEquals ((juce::int64) r.anchor (0, 1), (juce::int64) 96000);
         expect (r.state (0, 0) == ClipState::Stopped);
-        expect (r.state (1, 0) == ClipState::Playing); // track 2 has no clip in scene 2
+        expect (r.state (1, 0) == ClipState::Stopped); // track 2 has no clip in scene 2
+        expectEquals (r.engine->transport().activeScene.load(), 1);
         r.block (128);
         expectEquals (r.out[0][0], 2.0f);
 
-        beginTest ("launching a single clip stops the others on its track");
+        beginTest ("launching a single clip takes over without starting its neighbours");
         r.post (Command::Type::Launch, 0, 0);
         r.runTo (2 * 96000);
         expect (r.state (0, 0) == ClipState::Playing);
+        expect (r.state (1, 0) == ClipState::Stopped);
         expect (r.state (0, 1) == ClipState::Stopped);
 
         beginTest ("stop all");
@@ -669,6 +671,71 @@ public:
                 expect (f.state (0, 1) == ClipState::Playing);
                 expect (f.state (0, 0) == ClipState::Stopped);
             }
+            expectEquals (f.callbackAllocations, 0LL);
+        }
+
+        beginTest ("arming another scene stops every track before a quantized start, cancelling stale arms and launches");
+        {
+            Rig f (1000, 8.0);
+            f.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            f.post (Command::Type::SetTempo, 0, 0, 0, 120.0);
+            f.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Bar);
+            std::vector<float> samples (2000, 0.125f);
+            const float* data[] { samples.data() };
+            for (int track : { 0, 1 })
+                expect (f.engine->installClip (track, 0, data, 1, 2000));
+            expect (f.engine->installClip (0, 1, data, 1, 2000));
+            f.post (Command::Type::LaunchScene, 0, 0);
+            f.run (100);
+            f.cycleNow (1, 0);
+            f.cycleNow (2, 0);
+            expect (f.state (1, 0) == ClipState::Overdubbing);
+            expect (f.state (2, 0) == ClipState::ArmedRecord);
+            f.post (Command::Type::LaunchScene, 0, 1);
+            f.run (10);
+            expect (f.slot (0, 1).getPending() == Pending::Play);
+            f.cycleNow (3, 2);
+            expect (f.state (3, 2) == ClipState::ArmedRecord);
+            expectEquals (f.engine->transport().activeScene.load(), 2);
+            expectEquals (f.engine->transport().selectedScene.load(), 2);
+            expect (f.state (0, 0) == ClipState::Stopped && f.state (1, 0) == ClipState::Stopped);
+            expect (f.state (2, 0) == ClipState::Empty && f.slot (0, 1).getPending() == Pending::None);
+            f.cycleNow (1, 2);
+            f.runTo (2100);
+            expect (f.state (3, 2) == ClipState::Recording && f.state (1, 2) == ClipState::Recording);
+            expect (f.state (0, 1) == ClipState::Stopped && f.state (2, 0) == ClipState::Empty);
+            expectEquals (f.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the last queued scene wins regardless of track order, then a single clip can take over");
+        {
+            Rig f (1000, 4.0);
+            std::vector<float> samples (400, 0.125f);
+            const float* data[] { samples.data() };
+            expect (f.engine->installClip (0, 0, data, 1, 400));
+            expect (f.engine->installClip (1, 1, data, 1, 400));
+            for (int track : { 2, 3 })
+                expect (f.engine->installClip (track, 2, data, 1, 400));
+            f.post (Command::Type::LaunchScene, 0, 0);
+            f.run (100);
+            f.post (Command::Type::LaunchScene, 0, 1);
+            f.post (Command::Type::LaunchScene, 0, 2);
+            f.run (1);
+            expect (f.slot (1, 1).getPending() == Pending::None);
+            expect (f.state (0, 0) == ClipState::Playing);
+            f.runTo (401);
+            expect (f.state (0, 0) == ClipState::Stopped && f.state (1, 1) == ClipState::Stopped);
+            expect (f.state (2, 2) == ClipState::Playing && f.state (3, 2) == ClipState::Playing);
+            f.engine->setSceneSwitch (SceneSwitch::Immediate);
+            f.post (Command::Type::Launch, 1, 1);
+            f.block (1);
+            expect (f.state (1, 1) == ClipState::Playing);
+            expect (f.state (2, 2) == ClipState::Stopped && f.state (3, 2) == ClipState::Stopped);
+            f.cycleNow (0, 1);
+            f.run (150);
+            f.cycleNow (2, 3);
+            expect (f.state (1, 1) == ClipState::Stopped && f.state (0, 1) == ClipState::Stopped);
+            expect (f.length (0, 1) > 0 && f.state (2, 3) == ClipState::Recording);
             expectEquals (f.callbackAllocations, 0LL);
         }
 

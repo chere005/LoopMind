@@ -132,8 +132,8 @@ constexpr std::array<Reflection, 8> roomLeft {{ { 3.1f, 0.85f }, { 7.3f, -0.74f 
 constexpr std::array<Reflection, 8> roomRight {{ { 4.4f, -0.82f }, { 8.9f, 0.72f }, { 13.6f, 0.62f }, { 19.1f, -0.53f },
                                                  { 25.7f, 0.45f }, { 32.2f, -0.38f }, { 39.9f, 0.31f }, { 47.3f, 0.26f } }};
 constexpr float kRoomMaxMs = 60.0f;
-constexpr float kDrive1LevelDb = -12.9f;   // Drive 1 / Drive 2 alone at unity loudness vs bypass (DriveLevels)
-constexpr float kDrive2LevelDb = -13.7f;
+constexpr float kDrive1LevelDb = -14.6f;   // Drive 1 / Drive 2 alone at unity loudness vs bypass (DriveLevels)
+constexpr float kDrive2LevelDb = -15.2f;
 
 float bounded (float value, float minimum, float maximum, float fallback) noexcept
 {
@@ -1245,9 +1245,9 @@ FxSlotConfig driveInstance (int which) noexcept
     // Level-matched pair (see FxLevelTests): Drive 1 a little cleaner than Drive 2.
     auto config = defaultFxSlot (FxType::Drive);
     if (which <= 0)
-        config.values = { 14.0f, 4200.0f, kDrive1LevelDb };
+        config.values = { 26.0f, 3600.0f, kDrive1LevelDb };
     else
-        config.values = { 18.0f, 4800.0f, kDrive2LevelDb };
+        config.values = { 32.0f, 3600.0f, kDrive2LevelDb };
     return config;
 }
 

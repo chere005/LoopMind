@@ -771,7 +771,7 @@ void PedalboardEditor::showAssignMenu (BoardSlot slot, juce::Component& target)
     for (int code = BoardStomps::kPedalBase; code < BoardStomps::kPresetBase; ++code)
         menu.addItem (kAssignBase + code, BoardStomps::name (code), true, current == code);
     menu.addSeparator();
-    for (int code = BoardStomps::kPresetBase; code < BoardStomps::kCount; ++code)
+    for (int code = BoardStomps::kPresetBase; code < BoardStomps::kSceneBase; ++code)
         menu.addItem (kAssignBase + code, BoardStomps::name (code), true, current == code);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&target), [this, slot] (int result)
     {

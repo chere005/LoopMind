@@ -27,13 +27,12 @@ LOOPER with the Loops transport target (for the Multitrack target see [Multitrac
 
 | Switch | Press | Hold (600 ms) |
 |---|---|---|
-| A–D (TRACKS) | tracks 1–4 (or the page's four) in the current scene: empty → record, recording → close loop and play, playing → overdub, overdubbing → play; the track becomes live | undo that track's last layer; one layer left → clear |
-| A–D (SCENES) | launch scene 1–4 (or the page's four) at the playing scene's loop end; an empty scene becomes selected | – |
-| STOMP / MODULATION / DELAY / REVERB | quick effects on the live track: Drive 1 / Drive 2 / Delay / Reverb (reassignable) | – |
-| BANK ▲ / ▼ | A–D page up / down by four | BANK ▲: A–D TRACKS ↔ SCENES |
+| A–D | Record, close or mute the track on the current page. In Overdub mode a press on a playing loop starts an overdub. | Undo the last layer, or clear the only layer |
+| STOMP / MODULATION / DELAY / REVERB | Launch scenes 1–4 at loop end or immediately. Selecting an empty scene keeps the current one playing until you arm a track. | – |
+| BANK ▲ / ▼ | Page A–D by four tracks | BANK ▼ toggles Mute / Overdub |
 | FUNCTION 1 | add a live empty track (records nothing) | undo the live track's last layer |
 | FUNCTION 2 | switch to PEDALBOARD | stop all / play all |
-| TAP | delay time | tuner |
+| TAP | Switch scene timing between loop end and immediate | tuner |
 | Pedal | input volume (VOL) or the live track's wah (WAH) | – |
 | Toe switch | pedal wah ↔ volume | – |
 | PEDAL 2 | live track volume | – |
@@ -47,11 +46,11 @@ PEDALBOARD (the player's Logic Pro pedalboard on the same board, sticker = the L
 | back | FUNCTION 2 | LOOPER | switch to LOOPER | record / close / overdub / play the live track's loop |
 | middle | BANK ▼ | DLY TIME | pedal target: the pedal sets the delay time, 100–800 ms; again: back to the wah | previous preset |
 | middle | STOMP / MODULATION / DELAY / REVERB | TREM / CHORUS / DELAY / REVERB | Tremolo / Chorus / Delay / Reverb | – |
-| front | A / B / C / D | AUTO FUNK / PHASER / COMP / DRIVE 2 | Auto-Funk / Phaser / Compressor / Drive 2 | – |
+| front | A / B / C / D | AUTO FUNK / PHASER / COMP / DRIVE 2 | Auto-Funk / Phaser / Compressor / Drive 2 on release | Presets 1–4 of the current page |
 | front | TAP | DRIVE 1 | Drive 1 (on the release) | tuner |
 | | pedal, toe switch, PEDAL 2 | | VOL: input volume; WAH: the wah or the aimed target / VOL ↔ WAH / loop volume | – |
 
-FUNCTION 2 is the one deliberate difference from Logic (there: WAH): it stays the mode switch so one tap changes mode the same way in both modes, and the toe switch already plays the wah. With FUNCTION 1 now the WHAMMY, recording in PEDALBOARD is HOLD FUNCTION 2: the hold fires exactly 600 ms after the press, so start and close are equally late and the loop is exactly press to press (stop / play all stays HOLD FUNCTION 2 in LOOPER). Presets stay on HOLD BANK ▲ / ▼; GAIN and DLY TIME act on the release.
+FUNCTION 2 is the one deliberate difference from Logic (there: WAH): it stays the mode switch so one tap changes mode the same way in both modes, and the toe switch already plays the wah. With FUNCTION 1 now the WHAMMY, recording in PEDALBOARD is HOLD FUNCTION 2: the hold fires exactly 600 ms after the press, so start and close are equally late and the loop is exactly press to press (stop / play all stays HOLD FUNCTION 2 in LOOPER). Hold A–D to recall presets directly or hold BANK ▲ / ▼ to step through them. Short taps on these switches act on release.
 
 - **Screen.** Click **FBV Looper** or **FBV Pedals** in the top bar, press **Tab** or tap **FUNCTION 2** to switch board modes. Open the Pedalboard pane with **F7**. It mirrors the thirteen footswitches in three rows (back BANK ▲ / FUNCTION 1 / FUNCTION 2 and the live track and preset where the display is; middle BANK ▼ / STOMP / MODULATION / DELAY / REVERB; front A / B / C / D / TAP), each with its name badge, sticker (GAIN, WHAMMY, LOOPER, DLY TIME, TREM, CHORUS, DELAY, REVERB, AUTO FUNK, PHASER, COMP, DRIVE 2, DRIVE 1), LED, hold and the effect's key knobs; the pedal at the right with VOL / WAH, "→ GAIN" (the target) and its value. Effects on no switch (Wah, Amp, Cab, EQs, Room, plugins) sit in a compact rack strip below, still clickable and with knobs. Click a switch to do what pressing it does; click its name badge to choose what it does (an effect, a plugin insert, a pedal target or nothing); a rack effect's "+" badge puts it on a switch; buttons at the bottom set LOOPER's quick switches. The footer strip uses the same stickers ("AUTO FUNK ON", "PEDAL → GAIN", the pedal "→ GAIN 18.0 dB"). The mode and assignments persist; 1.1.0 settings move to this layout once (switches on the 1.1.0 defaults take the new ones, edited ones stay).
 

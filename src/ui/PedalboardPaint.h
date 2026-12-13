@@ -61,6 +61,8 @@ inline void drawBigName (juce::Graphics& g, const juce::String& text, juce::Rect
     pedal target takes the colour of the effect it plays. */
 inline juce::Colour stompColour (int code)
 {
+    if (BoardStomps::isScene (code))
+        return Palette::accent;
     if (BoardStomps::isPreset (code))
         return juce::Colour (0xfff6c560);   // presets: one gold for the four
     if (BoardStomps::isPedal (code))

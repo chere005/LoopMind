@@ -418,7 +418,8 @@ bool MidiMapping::isMapped (const uint8_t* data, int size) const noexcept
     return slot != BoardSlot::None && factoryEntry (slot).valid;
 }
 
-static constexpr const char* kProfileId = "loopmind-7";
+static constexpr const char* kProfileId = "loopmind-8";
+static constexpr const char* kBeforeSceneButtonsProfileId = "loopmind-7";
 // loopmind-6 and older (LoopMind 2.4.0 and before): LOOPER's TAP was the two-tap delay time
 // (TapDelay). Left on that built-in action it becomes the scene-switch toggle; an edited TAP stays.
 // loopmind-5 and older: BANK DOWN had no LOOPER hold. Left on its built-in page-down tap, it
@@ -493,6 +494,7 @@ Target firstPedalboardTarget (BoardSlot slot) noexcept
 Action firstPedalboardHold (BoardSlot slot) noexcept
 {
     if (slot == BoardSlot::Function2) return Action::PlayStopAll;
+    if (slot >= BoardSlot::A && slot <= BoardSlot::D) return Action::Count;
     return defaultBoardHold (slot, BoardMode::Pedalboard);
 }
 
@@ -577,7 +579,8 @@ void MidiMapping::fromVar (const juce::var& v)
     const bool beforeSwitchModes = ! legacy && (beforePedalFix || profile == kBeforeSwitchModesProfileId);
     const bool beforeTwoModes = ! legacy && (beforeSwitchModes || profile == kBeforeTwoModesProfileId);
     const bool beforeLogicLayout = ! legacy && ! beforeTwoModes && profile == kBeforeLogicLayoutProfileId;
-    const bool beforeSceneSwitchTap = ! legacy && profile != kProfileId;
+    const bool beforeSceneButtons = ! legacy && profile != kProfileId;
+    const bool beforeSceneSwitchTap = beforeSceneButtons && profile != kBeforeSceneButtonsProfileId;
     const bool beforePressMode = beforeLogicLayout || (! legacy && ! beforeTwoModes && profile == kBeforePressModeProfileId);
     const auto savedTarget = [beforeTwoModes] (BoardSlot slot, BoardMode mode)
     {
@@ -694,6 +697,14 @@ void MidiMapping::fromVar (const juce::var& v)
             e.fxTarget = defaultBoardTarget (e.boardSlot, BoardMode::Pedalboard);
             e.fxHold = defaultBoardHold (e.boardSlot, BoardMode::Pedalboard);
         }
+
+        // Keep learned CCs and custom actions. Only replace the previous built-in pairs.
+        if (beforeSceneButtons && e.boardSlot == BoardSlot::BankUp && e.loopHold == Action::ToggleSwitchMode
+            && e.target == defaultBoardTarget (e.boardSlot, BoardMode::Loop))
+            e.loopHold = Action::Count;
+        if (beforeSceneButtons && e.boardSlot >= BoardSlot::A && e.boardSlot <= BoardSlot::D
+            && e.fxHold == Action::Count && e.fxTarget == Target::action (Action::StompSwitch))
+            e.fxHold = defaultBoardHold (e.boardSlot, BoardMode::Pedalboard);
 
         setEntry (idx++, e);
     }

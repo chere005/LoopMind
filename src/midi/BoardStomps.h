@@ -15,7 +15,7 @@ namespace lm
     Amp, Cab, EQ 1, EQ 2, Phaser, Chorus, Tremolo, Delay, Room, Reverb), 16..19 the track's user
     plugin inserts 1-4, 20..23 the pedal targets (PedalAim: WAH, WHAMMY, GAIN, DLY TIME: the
     switch aims the pedal's WAH position, Action::AimPedal*), 24..27 presets 1-4 of the preset
-    page (the switch recalls that preset on the live track), -1 nothing. Each board mode has
+    page, 28..31 scenes 1-4, -1 nothing. Each board mode has
     its own table: in LOOPER the four "quick" switches (STOMP / MODULATION / DELAY / REVERB), in
     PEDALBOARD every footswitch but FUNCTION 2. The tables live in the engine (atomics, read on
     the audio thread) and are saved in the app settings by id ("drive1", "plugin2",
@@ -27,18 +27,21 @@ namespace BoardStomps
     constexpr int kNumPlugins = 4;
     constexpr int kPedalBase = kPluginBase + kNumPlugins;
     /** 24..27: recall preset 1-4 of the preset page on the live track (BoardController::presetPage:
-        the page of the preset list, factory then user, that the live track's preset is on). LOOPER's
-        four quick switches default to them (LoopMind 1.8). */
+        the page of the preset list, factory then user, that the live track's preset is on). */
     constexpr int kPresetBase = kPedalBase + kNumPedalAims;
     constexpr int kNumPresetSwitches = 4;
-    constexpr int kCount = kPresetBase + kNumPresetSwitches;
+    constexpr int kSceneBase = kPresetBase + kNumPresetSwitches;
+    constexpr int kCount = kSceneBase + 4;
 
     using Table = std::array<std::array<int, kNumBoardSlots>, 2>;   // [BoardMode][BoardSlot]
 
     inline bool isPlugin (int code) noexcept { return code >= kPluginBase && code < kPedalBase; }
     inline bool isChain (int code) noexcept { return code >= 0 && code < kPluginBase; }
     inline bool isPedal (int code) noexcept { return code >= kPedalBase && code < kPresetBase; }
-    inline bool isPreset (int code) noexcept { return code >= kPresetBase && code < kCount; }
+    inline bool isPreset (int code) noexcept { return code >= kPresetBase && code < kSceneBase; }
+    inline bool isScene (int code) noexcept { return code >= kSceneBase && code < kCount; }
+    inline int sceneIndex (int code) noexcept { return code - kSceneBase; }
+    inline int sceneCode (int scene) noexcept { return kSceneBase + scene; }
     /** 0..3: which of the page's four presets a preset code recalls. */
     inline int presetSlot (int code) noexcept { return juce::jlimit (0, kNumPresetSwitches - 1, code - kPresetBase); }
     inline int presetCode (int pageSlot) noexcept { return kPresetBase + juce::jlimit (0, kNumPresetSwitches - 1, pageSlot); }
@@ -100,6 +103,8 @@ namespace BoardStomps
             return pedalIds[code - kPedalBase];
         if (isPreset (code))
             return "preset" + juce::String (presetSlot (code) + 1);
+        if (isScene (code))
+            return "scene" + juce::String (sceneIndex (code) + 1);
         return "none";
     }
 
@@ -115,6 +120,8 @@ namespace BoardStomps
     /** "Drive 1", "EQ 2", "Plugin 3", "Pedal: Gain", "Preset 2", "-". */
     inline juce::String name (int code)
     {
+        if (isScene (code))
+            return "Scene " + juce::String (sceneIndex (code) + 1);
         if (isPreset (code))
             return "Preset " + juce::String (presetSlot (code) + 1);
         if (isPlugin (code))
@@ -207,8 +214,7 @@ namespace BoardStomps
         }
     }
 
-    /** Defaults. LOOPER quick switches: presets 1-4 of the preset page (the effects are on the
-        PEDALBOARD switches). PEDALBOARD: the
+    /** Defaults. LOOPER quick switches launch scenes 1-4. PEDALBOARD: the
         player's Logic Pro pedalboard on the same board (docs/DESIGN.md):
             back row    BANK UP GAIN (pedal target)   FUNCTION 1 WHAMMY (pedal target)
             middle row  BANK DOWN DLY TIME (pedal target)  STOMP Tremolo  MODULATION Chorus
@@ -220,14 +226,7 @@ namespace BoardStomps
     {
         if (mode == BoardMode::Loop)
         {
-            switch (slot)
-            {
-                case BoardSlot::Stomp:      return presetCode (0);
-                case BoardSlot::Modulation: return presetCode (1);
-                case BoardSlot::Delay:      return presetCode (2);
-                case BoardSlot::Reverb:     return presetCode (3);
-                default:                    return kNone;
-            }
+            return isStompSlot (mode, slot) ? sceneCode ((int) slot - (int) BoardSlot::Stomp) : kNone;
         }
         switch (slot)
         {
@@ -256,13 +255,14 @@ namespace BoardStomps
         return table;
     }
 
-    /** The settings' "layout": "logic-presets" = the Logic-pedalboard defaults and LOOPER's preset
+    /** The settings' "layout": "logic-scenes" for direct scenes, "logic-presets" = the Logic-pedalboard defaults and LOOPER's preset
         switches (LoopMind 1.8); "logic" = the Logic-pedalboard defaults with LOOPER's four quick
         effects (LoopMind 1.2-1.7); none = LoopMind 1.1.0 and older. */
-    inline constexpr const char* kLayoutId = "logic-presets";
+    inline constexpr const char* kLayoutId = "logic-scenes";
+    inline constexpr const char* kPresetLayoutId = "logic-presets";
     inline constexpr const char* kLogicLayoutId = "logic";
 
-    /** Settings form: { "layout": "logic-presets", "looper": { "stomp": "preset1", ... },
+    /** Settings form: { "layout": "logic-scenes", "looper": { "stomp": "scene1", ... },
         "pedalboard": { "a": "autoFunk", "bankUp": "pedalGain", ... } }. */
     inline juce::var toVar (const Table& table)
     {
@@ -279,18 +279,14 @@ namespace BoardStomps
         return juce::var (root);
     }
 
-    /** Missing entries keep their defaults. Settings saved before the Logic layout (no
-        "layout"): a PEDALBOARD switch still on its 1.1.0 default takes the new default, an
-        edited one is kept. Settings (and presets: their switch tables come through here too)
-        saved before the preset switches ("logic" or none): a LOOPER quick switch still on its
-        1.7.0 effect (STOMP Drive 1, MODULATION Drive 2, DELAY Delay, REVERB Reverb) takes its
-        preset, an edited one is kept. */
+    /** Settings and saved presets share this migration. Replace only the defaults of
+        the layout they came from, leaving edited assignments alone. */
     inline Table fromVar (const juce::var& v)
     {
         auto table = defaults();
         const auto layout = v.getProperty ("layout", "").toString();
-        const bool beforeLogicLayout = layout != kLayoutId && layout != kLogicLayoutId;
-        const bool beforePresetSwitches = layout != kLayoutId;
+        const bool beforePresetSwitches = layout != kLayoutId && layout != kPresetLayoutId;
+        const bool beforeLogicLayout = beforePresetSwitches && layout != kLogicLayoutId;
         for (int m = 0; m < 2; ++m)
         {
             const auto modeObject = v.getProperty (m == 0 ? "looper" : "pedalboard", {});
@@ -303,8 +299,13 @@ namespace BoardStomps
                 const auto code = fromId (modeObject.getProperty (key, {}).toString());
                 if (beforeLogicLayout && m == (int) BoardMode::Pedalboard && code == legacyPedalboardDefault (slot))
                     continue;   // the 1.1.0 default: the new one
-                if (beforePresetSwitches && m == (int) BoardMode::Loop && code == legacyLooperDefault (slot))
-                    continue;   // the 1.7.0 quick effect: the preset switch
+                if (m == (int) BoardMode::Loop && layout != kLayoutId)
+                {
+                    const auto previous = beforePresetSwitches ? legacyLooperDefault (slot)
+                                                               : presetCode (s - (int) BoardSlot::Stomp);
+                    if (code == previous)
+                        continue;   // original quick effect or preset: use the scene button
+                }
                 table[(size_t) m][(size_t) s] = code;
             }
         }

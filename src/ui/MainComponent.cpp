@@ -1459,6 +1459,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         }
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
+        pedalboard.refresh();   // the snapshot precedes the board's first timer tick
         resized();
         return createComponentSnapshot (getLocalBounds());
     }

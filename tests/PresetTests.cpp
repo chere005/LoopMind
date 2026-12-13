@@ -369,8 +369,8 @@ public:
             expect (isTrackChain (chain));
             if (isTrackChain (chain))
             {
-                expect (chain[TrackSlot::Drive1].bypassed && chain[TrackSlot::Drive1].values[0] == 10.0f);
-                expect (! chain[TrackSlot::Drive2].bypassed && chain[TrackSlot::Drive2].values[0] == 20.0f);
+                expect (chain[TrackSlot::Drive1].bypassed && chain[TrackSlot::Drive1].values[DriveParam::Drive] == 10.0f);
+                expect (! chain[TrackSlot::Drive2].bypassed && chain[TrackSlot::Drive2].values[DriveParam::Drive] == 20.0f);
                 expect (! chain[TrackSlot::Compressor].bypassed && chain[TrackSlot::Compressor].values[0] == -28.0f);
                 expect (! chain[TrackSlot::Amp].bypassed && ! chain[TrackSlot::Reverb].bypassed);
                 expectEquals (chain[TrackSlot::Delay].values[0], 410.0f);
@@ -453,7 +453,7 @@ public:
             const std::map<juce::String, std::vector<int>> on {
                 { "Clean", { TrackSlot::Compressor, TrackSlot::Amp, TrackSlot::Cab, TrackSlot::Eq1, TrackSlot::Eq2, TrackSlot::Room, TrackSlot::Reverb } },
                 { "Crunch", { TrackSlot::Amp, TrackSlot::Cab, TrackSlot::Eq1, TrackSlot::Eq2, TrackSlot::Room, TrackSlot::Reverb } },
-                { "Lead", { TrackSlot::Drive1, TrackSlot::Amp, TrackSlot::Cab, TrackSlot::Eq1, TrackSlot::Eq2, TrackSlot::Delay, TrackSlot::Room, TrackSlot::Reverb } },
+                { "Lead", { TrackSlot::Amp, TrackSlot::Cab, TrackSlot::Eq1, TrackSlot::Eq2, TrackSlot::Delay, TrackSlot::Room, TrackSlot::Reverb } },
                 { "Ambient", { TrackSlot::Compressor, TrackSlot::Amp, TrackSlot::Cab, TrackSlot::Chorus, TrackSlot::Delay, TrackSlot::Room, TrackSlot::Reverb } } };
             for (const auto& preset : FxPresets::factory())
             {
@@ -468,6 +468,21 @@ public:
                 expect (on.count (preset.name) == 1 && active == on.at (preset.name), preset.name);
                 // the slots it leaves off keep their defaults
                 expect (chain[TrackSlot::Phaser] == trackChain()[TrackSlot::Phaser], preset.name);
+                expect (chain[TrackSlot::Drive1] == trackChain()[TrackSlot::Drive1], preset.name);
+                expect (chain[TrackSlot::Drive2] == trackChain()[TrackSlot::Drive2], preset.name);
+                expectEquals (chain[TrackSlot::Drive1].values[DriveParam::Drive], 26.0f);
+                expectEquals (chain[TrackSlot::Drive2].values[DriveParam::Drive], 32.0f);
+                expectEquals (chain[TrackSlot::Drive1].values[DriveParam::Tone], 3600.0f);
+                expectEquals (chain[TrackSlot::Drive2].values[DriveParam::Tone], 3600.0f);
+                const auto& amp = chain[TrackSlot::Amp].values;
+                if (preset.name == "Crunch")
+                {
+                    expectEquals (amp[AmpParam::Gain], 7.5f);
+                    expectEquals (amp[AmpParam::Bass], 4.5f);
+                    expectEquals (amp[AmpParam::Mid], 7.0f);
+                }
+                if (preset.name == "Lead")
+                    expectEquals (amp[AmpParam::Gain], 8.5f);
                 r.run (256);
             }
             expectEquals (r.callbackAllocations, 0LL);

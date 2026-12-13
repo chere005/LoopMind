@@ -204,7 +204,7 @@ public:
             expectEquals ((int) function2.binding.number, 21);
             const auto generic = restored.findTargetEntry (Target::action (Action::StopAll));
             expect (generic >= 0 && restored.getEntry (generic).valid);
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-7");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-8");
 
             // loopmind-2 settings: switches still on the former built-in FUNCTION / BANK actions
             // move through the one-mode layout to the two-mode one; an edited one is kept
@@ -223,7 +223,7 @@ public:
             expect (entry (BoardSlot::Function2).holdFor (BoardMode::Loop) == Action::PlayStopAll);
             expect (entry (BoardSlot::Function2).holdFor (BoardMode::Pedalboard) == Action::Cycle);
             expect (entry (BoardSlot::BankUp).target == Target::action (Action::PageSwitchesUp));
-            expect (entry (BoardSlot::BankUp).holdFor (BoardMode::Loop) == Action::ToggleSwitchMode);
+            expect (entry (BoardSlot::BankUp).holdFor (BoardMode::Loop) == Action::Count);
             expect (entry (BoardSlot::BankUp).targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
             expect (entry (BoardSlot::BankUp).holdFor (BoardMode::Pedalboard) == Action::NextPreset);
             expect (entry (BoardSlot::BankDown).target == Target::action (Action::StopAll));
@@ -243,7 +243,7 @@ public:
             expect (entry (BoardSlot::BankDown).target == Target::action (Action::PageSwitchesDown));
             expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::TogglePressMode);   // loopmind-6: hold = MUTE / OVERDUB
             expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Pedalboard) == Action::PrevPreset);
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-7");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-8");
 
             // loopmind-4 (LoopMind 1.1.0): learned switches still on the first PEDALBOARD layout's
             // press and hold (FUNCTION 1 records, HOLD FUNCTION 2 stops all, TAP delay time) take the
@@ -265,7 +265,7 @@ public:
             expect (entry (BoardSlot::Tap).targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
             expect (entry (BoardSlot::Tap).holdFor (BoardMode::Pedalboard) == Action::ShowTuner);
             expect (entry (BoardSlot::A).targetFor (BoardMode::Pedalboard) == Target::action (Action::StopAll));   // edited: kept
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-7");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-8");
 
             // loopmind-4 (1.1.0) and loopmind-5 (Logic layout): BANK DOWN on its built-in page-down
             // tap gains the press-mode hold; an edited BANK DOWN keeps its own (no) hold
@@ -276,7 +276,7 @@ public:
                     + R"({"board":"bankDown","target":"pageSwitchesDown","fxTarget":"stompSwitch","loopHold":"","fxHold":"prevPreset","valid":true,"type":1,"channel":1,"number":47,"trigger":"press"}]})"));
                 expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::TogglePressMode, profile);
                 expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Pedalboard) == Action::PrevPreset, profile);
-                expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-7");
+                expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-8");
                 restored.fromVar (juce::JSON::parse (head
                     + R"({"board":"bankDown","target":"stopAll","fxTarget":"stompSwitch","loopHold":"","fxHold":"prevPreset","valid":true,"type":1,"channel":1,"number":47,"trigger":"press"}]})"));
                 expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::Count, profile);
@@ -547,7 +547,8 @@ public:
             expectEquals ((int) Action::FcbTrack1, 65);
             expectEquals ((int) Action::ToggleFcbScenePage, 74);
             expectEquals ((int) Action::ToggleSceneSwitch, 75);
-            expectEquals (kNumActions, 76);
+            expectEquals ((int) Action::PagePreset1, 76);
+            expectEquals (kNumActions, 80);
             expectEquals ((int) Continuous::LiveTrackFader, 7);
             expectEquals ((int) Continuous::MasterFader, 8);
             expectEquals (juce::String (actionId (Action::ToggleSceneSwitch)), juce::String ("toggleSceneSwitch"));
@@ -618,7 +619,7 @@ public:
             expect (defaultBoardHold (BoardSlot::Stomp, BoardMode::Loop) == Action::Count);
             expect (defaultBoardTarget (BoardSlot::BankUp, BoardMode::Loop) == Target::action (Action::PageSwitchesUp));
             expect (defaultBoardTarget (BoardSlot::BankDown, BoardMode::Loop) == Target::action (Action::PageSwitchesDown));
-            expect (defaultBoardHold (BoardSlot::BankUp, BoardMode::Loop) == Action::ToggleSwitchMode);
+            expect (defaultBoardHold (BoardSlot::BankUp, BoardMode::Loop) == Action::Count);
             expect (defaultBoardHold (BoardSlot::BankDown, BoardMode::Loop) == Action::TogglePressMode);
             expect (defaultBoardTarget (BoardSlot::Function1, BoardMode::Loop) == Target::action (Action::AddTrack));
             expect (defaultBoardHold (BoardSlot::Function1, BoardMode::Loop) == Action::Undo);
@@ -640,7 +641,7 @@ public:
             expect (defaultBoardHold (BoardSlot::Function2, BoardMode::Pedalboard) == Action::Cycle);
             expect (defaultBoardHold (BoardSlot::BankUp, BoardMode::Pedalboard) == Action::NextPreset);
             expect (defaultBoardHold (BoardSlot::BankDown, BoardMode::Pedalboard) == Action::PrevPreset);
-            expect (defaultBoardHold (BoardSlot::A, BoardMode::Pedalboard) == Action::Count);
+            expect (defaultBoardHold (BoardSlot::A, BoardMode::Pedalboard) == Action::PagePreset1);
             expect (defaultBoardTarget (BoardSlot::Tap, BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
             expect (defaultBoardHold (BoardSlot::Tap, BoardMode::Pedalboard) == Action::ShowTuner);
             expect (defaultBoardTarget (BoardSlot::ExpressionPedal, BoardMode::Pedalboard) == Target::continuous (Continuous::LivePedal));
@@ -1057,7 +1058,7 @@ public:
             expectEquals (full.callbackAllocations, 0LL);
         }
 
-        beginTest ("SCENES: A-D launch scenes at the playing scene's loop end; an empty scene is selected; holds do nothing");
+        beginTest ("LOOPER: direct scenes switch at loop end, and A records into an empty scene immediately");
         {
             Rig rig (1000, 4, 0, 2);
             auto& engine = *rig.engine;
@@ -1072,15 +1073,11 @@ public:
             rig.run (10);
             expect (rig.state (1, 1) == ClipState::Stopped);
 
-            ccAt (rig, 22, 127);   // HOLD BANK UP: A-D = SCENES
-            rig.run (650);
-            ccAt (rig, 22, 0);
-            expect (engine.boardSwitches().scenes);
+            expect (! engine.boardSwitches().scenes);
             rig.run (100);
-
             const auto lengthOne = engine.transport().sceneLength[0].load();
             expect (lengthOne >= 400 && lengthOne < 420);
-            ccAt (rig, 29, 127);   // B: scene 2, queued for scene 1's loop end
+            ccAt (rig, 25, 127);   // MODULATION: scene 2, queued for scene 1's loop end
             expectEquals (engine.transport().selectedScene.load(), 1);
             expect (rig.state (1, 1) == ClipState::Stopped && rig.slot (1, 1).getPending() == Pending::Play);
             int64_t waited = 0;
@@ -1091,24 +1088,24 @@ public:
             }
             expect (rig.state (1, 1) == ClipState::Playing);
             expect (waited > 1 && waited <= lengthOne);
-            rig.run (700);   // a hold in SCENES does nothing: no undo, no clear
-            ccAt (rig, 29, 0);
+            rig.run (700);
+            ccAt (rig, 25, 0);
             expect (rig.state (1, 1) == ClipState::Playing);
-            expect (rig.state (0, 0) != ClipState::Empty);
+            expect (rig.state (0, 0) == ClipState::Stopped);
 
-            press (rig, 30);   // C: scene 3 is empty: it becomes the selected scene, nothing starts
+            press (rig, 26);   // DELAY selects empty scene 3
             expectEquals (engine.transport().selectedScene.load(), 2);
+            expect (rig.state (1, 1) == ClipState::Playing);
             expect (rig.state (0, 2) == ClipState::Empty && rig.state (1, 2) == ClipState::Empty);
-
-            ccAt (rig, 22, 127);   // back to TRACKS: A records scene 3's own first loop
-            rig.run (650);
-            ccAt (rig, 22, 0);
-            press (rig, 28);
+            press (rig, 28);   // A still addresses track 1
             expect (rig.state (0, 2) == ClipState::Recording);
+            expect (rig.state (1, 1) == ClipState::Stopped);
+            expectEquals (engine.transport().activeScene.load(), 2);
+            expectEquals ((int) engine.transport().masterLength.load(), 0);
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("LOOPER: tap BANK pages A-D by four and clamps; A then acts on track 5; hold BANK UP toggles TRACKS / SCENES");
+        beginTest ("LOOPER: tap BANK pages A-D by four and clamps; A then acts on track 5; holding BANK UP stays on tracks");
         {
             Rig rig (1000, 4, 0, 4);
             auto& engine = *rig.engine;
@@ -1125,7 +1122,7 @@ public:
                 return Engine::switchPage (engine.boardSwitches(), ts.numTracks.load(), ts.numScenes.load());
             };
             ccAt (rig, 22, 127);
-            expectEquals (page(), 0);   // BANK UP holds: the tap waits for the release
+            expectEquals (page(), 1);   // no hold: pages immediately
             ccAt (rig, 22, 0);
             expectEquals (page(), 1);   // tracks 5-8 (4 tracks: 5-8 are the empty switches that add one)
             expectEquals (engine.transport().boardBank.load(), 0);   // no FX bank moves
@@ -1148,16 +1145,12 @@ public:
             expectEquals (page(), 0);
             expectEquals (engine.transport().boardBank.load(), 0);
 
-            hold (22);         // HOLD BANK UP: SCENES (8 scenes = two pages)
-            expect (engine.boardSwitches().scenes);
-            expectEquals (page(), 0);
-            press (rig, 22);
-            press (rig, 22);
-            expectEquals (page(), 1);
-            expectEquals (engine.boardSwitches().scenePage, 1);
-            expectEquals (engine.boardSwitches().trackPage, 0);   // each A-D mode keeps its own page
-            hold (22);         // back to TRACKS
+            hold (22);   // pages once, never turns A-D into scene switches
             expect (! engine.boardSwitches().scenes);
+            expectEquals (page(), 1);
+            press (rig, 27);   // REVERB stays scene 4 on any track page
+            expectEquals (engine.transport().selectedScene.load(), 3);
+            expectEquals (page(), 1);
             // HOLD BANK DOWN: the track press MUTE <-> OVERDUB, without paging
             engine.setPressMode (PressMode::Mute);
             press (rig, 22);
@@ -1483,7 +1476,7 @@ public:
             ccAt (rig, cc, 0);
         };
 
-        beginTest ("PEDALBOARD (Logic layout): each switch's default; stompboxes switch on the live track, TAP on the release");
+        beginTest ("PEDALBOARD (Logic layout): each switch's default; stompboxes switch on the live track, A-D and TAP on release");
         {
             Board board;
             auto& engine = board.engine;
@@ -1507,7 +1500,7 @@ public:
                 const auto cc = (int) FbvLoopMindProfile::ccFor (slot);
                 const auto before = controller.stompState (code);
                 expect (before == 0 || before == 1);
-                const bool waits = slot == BoardSlot::Tap;   // TAP holds for the tuner: it switches on the release
+                const bool waits = slot == BoardSlot::Tap || (slot >= BoardSlot::A && slot <= BoardSlot::D);
                 ccAt (rig, cc, 127);
                 controller.update();
                 expectEquals (controller.stompState (code), waits ? before : 1 - before, BoardStomps::name (code));
@@ -1776,6 +1769,29 @@ public:
             expectEquals (board.rig.callbackAllocations, 0LL);
         }
 
+        beginTest ("PEDALBOARD A-D hold fires once at 600 ms, without a stomp on either edge");
+        {
+            Board board;
+            auto& rig = board.rig;
+            auto& engine = board.engine;
+            for (int n = 0; n < 4; ++n)
+            {
+                Engine::UiRequest request;
+                ccAt (rig, 28 + n, 127);
+                rig.run (598);
+                expect (! engine.popUiRequest (request));
+                rig.block (1);
+                expect (engine.popUiRequest (request));
+                expectEquals (request.effect, Engine::kPresetSwitchEffect);
+                expectEquals (request.instance, n);
+                expectEquals (request.track, 0);
+                rig.run (700);
+                ccAt (rig, 28 + n, 0);
+                expect (! engine.popUiRequest (request));
+            }
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
         beginTest ("PEDALBOARD: HOLD BANK UP / DOWN steps the live track's preset and wraps; no stomp flips, the pedal stays aimed");
         {
             Rig rig (1000, 4);
@@ -1811,7 +1827,7 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("LOOPER: STOMP / MOD / DELAY / REVERB recall presets 1-4; reassigned to an effect they switch it");
+        beginTest ("LOOPER: STOMP / MOD / DELAY / REVERB select scenes 1-4 without changing the live sound");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
@@ -1824,11 +1840,12 @@ public:
             expect (engine.fbv().mode() == BoardMode::Loop);
             for (int n = 0; n < 4; ++n)
             {
-                expectEquals (engine.stompAssignment (BoardMode::Loop, BoardStomps::kQuickSlots[(size_t) n]), BoardStomps::presetCode (n));
+                expectEquals (engine.stompAssignment (BoardMode::Loop, BoardStomps::kQuickSlots[(size_t) n]), BoardStomps::sceneCode (n));
                 press (rig, 24 + n);
                 controller.update();
-                expectEquals (controller.presetPosition (0, 0), n);
-                expectEquals (controller.soundName (0, 0), FxPresets::factory()[(size_t) n].name);
+                expectEquals (engine.transport().selectedScene.load(), n);
+                expectEquals (controller.stompState (BoardStomps::sceneCode (n)), 1);
+                expectEquals (controller.soundName (0, 0), FxPresets::factory()[0].name);
             }
             engine.setStompAssignment (BoardMode::Loop, BoardSlot::Stomp, TrackSlot::Phaser);
             const auto drive = controller.stompState (TrackSlot::Drive1);
@@ -1891,13 +1908,13 @@ public:
             expectEquals (pedalboard (BoardSlot::Modulation), BoardStomps::kNone);        // edited: kept
             expectEquals (pedalboard (BoardSlot::Reverb), BoardStomps::kPluginBase);      // edited: kept
             expectEquals (table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Stomp], (int) TrackSlot::Phaser);   // LOOPER edited: kept
-            expectEquals (table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Modulation], BoardStomps::presetCode (1));   // on its 1.1.0 effect: the preset
+            expectEquals (table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Modulation], BoardStomps::sceneCode (1));   // on its 1.1.0 effect: the scene
 
             // saved again, it is the new layout: a switch set to a 1.1.0 default now stays
             auto edited = table;
             edited[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::A] = TrackSlot::Drive1;
             const auto again = BoardStomps::toVar (edited);
-            expectEquals (again.getProperty ("layout", {}).toString(), juce::String ("logic-presets"));
+            expectEquals (again.getProperty ("layout", {}).toString(), juce::String ("logic-scenes"));
             expect (BoardStomps::fromVar (again) == edited);
 
             // through the settings file
@@ -1919,8 +1936,7 @@ BoardKeysTest boardKeysTest;
 FbvTwoModesTest fbvTwoModesTest;
 
 //==============================================================================
-/** LOOPER's STOMP / MODULATION / DELAY / REVERB recall presets 1-4 of the preset page on the
-    live track (LoopMind 1.8; before, they switched Drive 1, Drive 2, Delay and Reverb). */
+/** Preset pages are shared by PEDALBOARD holds and custom preset assignments. */
 class LooperPresetsTest : public juce::UnitTest
 {
 public:
@@ -1952,7 +1968,13 @@ public:
             expect (FxPresets::saveUser (folder, "Mine B", mineB, error, nullptr, {}, oldBoard), error);
         }
 
-        beginTest ("LOOPER: switch N recalls preset N of the page on the live track, lit; other tracks untouched");
+        const auto holdPreset = [] (Rig& rig, int n)
+        {
+            ccAt (rig, 28 + n, 127);
+            rig.run (650);
+            ccAt (rig, 28 + n, 0);
+        };
+        beginTest ("PEDALBOARD: hold A-D for the page's presets, leaving other tracks untouched");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
@@ -1962,13 +1984,13 @@ public:
             controller.loadStartupSound();
             rig.block (1);
             controller.update();
-            expect (engine.fbv().mode() == BoardMode::Loop);
+            engine.setBoardMode (BoardMode::Pedalboard);
             expectEquals (controller.presetPageCount(), 2);
             expectEquals (controller.presetPage(), 0);
             const auto otherTrack = project.trackFx[1];
             for (int n = 0; n < 4; ++n)
             {
-                press (rig, 24 + n);   // STOMP, MODULATION, DELAY, REVERB
+                holdPreset (rig, n);
                 controller.update();
                 expectEquals (controller.presetPosition (0, 0), n);
                 expectEquals (controller.soundName (0, 0), FxPresets::factory()[(size_t) n].name);
@@ -1979,25 +2001,25 @@ public:
             expect (project.trackFx[1] == otherTrack, "only the live track changes");
             expect (rig.state (0, 0) == ClipState::Empty);
             expectEquals (engine.transport().selectedTrack.load(), 0);
-            expect (engine.fbv().mode() == BoardMode::Loop);
+            expect (engine.fbv().mode() == BoardMode::Pedalboard);
 
             // the page's presets: the screen pages, the switches follow
             controller.setPresetPage (1);
             expectEquals (controller.stompName (BoardStomps::presetCode (0)), juce::String ("Mine A"));
             expectEquals (controller.stompState (BoardStomps::presetCode (2)), -1);
             expectEquals (controller.stompName (BoardStomps::presetCode (2)), juce::String ("no preset"));
-            press (rig, 24);
+            holdPreset (rig, 0);
             controller.update();
             expectEquals (controller.soundName (0, 0), juce::String ("Mine A"));
             expectEquals (controller.presetPage(), 1);
             expectEquals (controller.stompState (BoardStomps::presetCode (0)), 1);
 
-            // a preset saved by 1.7.0 with LOOPER's quick effects: recalling it keeps the preset switches
-            press (rig, 25);
+            // a preset saved by 1.7.0 with LOOPER's quick effects: recalling it keeps the scene switches
+            holdPreset (rig, 1);
             controller.update();
             expectEquals (controller.soundName (0, 0), juce::String ("Mine B"));
             for (int n = 0; n < 4; ++n)
-                expectEquals (engine.stompAssignment (BoardMode::Loop, BoardStomps::kQuickSlots[(size_t) n]), BoardStomps::presetCode (n));
+                expectEquals (engine.stompAssignment (BoardMode::Loop, BoardStomps::kQuickSlots[(size_t) n]), BoardStomps::sceneCode (n));
 
             // the page follows the preset the live track plays (a step from PEDALBOARD's hold BANK)
             controller.stepPreset (1, 0, 0);   // wraps to Clean
@@ -2007,29 +2029,30 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("LOOPER: an empty preset slot changes nothing and says how to save one");
+        beginTest ("PEDALBOARD: an empty preset slot changes nothing and says how to save one");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
             ProjectInfo project;
             ProjectIO::installTrackChains (engine, project);
             BoardController controller (engine, project, folder);
+            engine.setBoardMode (BoardMode::Pedalboard);
             juce::StringArray messages;
             controller.onStatus = [&messages] (const juce::String& m) { messages.add (m); };
             controller.loadStartupSound();
             rig.block (1);
             controller.update();
             controller.setPresetPage (1);
-            press (rig, 24);
+            holdPreset (rig, 0);
             controller.update();
             const auto stack = project.trackFx[0];
             const auto table = engine.stompAssignments();
             int changes = 0;
             controller.onFxChanged = [&changes] { ++changes; };
             messages.clear();
-            press (rig, 26);   // DELAY: slot 3 of page 2, empty
+            holdPreset (rig, 2);   // C: slot 3 of page 2, empty
             controller.update();
-            press (rig, 27);   // REVERB: slot 4, empty
+            holdPreset (rig, 3);   // D: slot 4, empty
             controller.update();
             expectEquals (changes, 0);
             expect (project.trackFx[0] == stack);
@@ -2050,7 +2073,7 @@ public:
             expect (project.trackFx[0] == stack);
         }
 
-        beginTest ("PEDALBOARD unchanged: its switches keep the Logic layout and toggle effects, not presets");
+        beginTest ("PEDALBOARD taps keep their effects and custom assignments");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
@@ -2076,7 +2099,7 @@ public:
                 expect (after == position || after == -1, "no preset recalled");   // an edited sound is "Custom"
             }
             expectEquals (engine.stompAssignment (BoardMode::Pedalboard, BoardSlot::Stomp), (int) TrackSlot::Tremolo);
-            expectEquals (engine.stompAssignment (BoardMode::Loop, BoardSlot::Stomp), BoardStomps::presetCode (0));
+            expectEquals (engine.stompAssignment (BoardMode::Loop, BoardSlot::Stomp), BoardStomps::sceneCode (0));
             // the mapping is as in 1.7.0: STOMP's action in both modes is the switch's assignment
             expect (defaultBoardTarget (BoardSlot::Stomp, BoardMode::Loop) == Target::action (Action::StompSwitch));
             expect (defaultBoardTarget (BoardSlot::Stomp, BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
@@ -2089,7 +2112,35 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("1.7.0 settings: LOOPER switches still on Drive 1 / Drive 2 / Delay / Reverb become preset switches, edited ones stay");
+        beginTest ("3.4 defaults migrate once while edited switch assignments, actions and learned CCs survive");
+        {
+            const auto saved = juce::JSON::parse (R"({"layout":"logic-presets","looper":{"stomp":"preset1","modulation":"preset4","delay":"delay","reverb":"preset4"},"pedalboard":{"a":"phaser"}})");
+            auto table = BoardStomps::fromVar (saved);
+            auto& loop = table[(size_t) BoardMode::Loop];
+            expectEquals (loop[(size_t) BoardSlot::Stomp], BoardStomps::sceneCode (0));
+            expectEquals (loop[(size_t) BoardSlot::Modulation], BoardStomps::presetCode (3));
+            expectEquals (loop[(size_t) BoardSlot::Delay], (int) TrackSlot::Delay);
+            expectEquals (loop[(size_t) BoardSlot::Reverb], BoardStomps::sceneCode (3));
+            expectEquals (table[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::A], (int) TrackSlot::Phaser);
+            loop[(size_t) BoardSlot::Stomp] = BoardStomps::presetCode (0);
+            expect (BoardStomps::fromVar (BoardStomps::toVar (table)) == table);
+
+            MidiMapping mapping;
+            mapping.fromVar (juce::JSON::parse (R"({"profile":"loopmind-7","entries":[
+                {"board":"a","target":"cycleTrack1","fxTarget":"stompSwitch","fxHold":"","valid":true,"type":1,"channel":1,"number":51},
+                {"board":"b","target":"cycleTrack2","fxTarget":"stompSwitch","fxHold":"undo","valid":true,"type":1,"channel":1,"number":52},
+                {"board":"bankUp","target":"pageSwitchesUp","loopHold":"toggleSwitchMode","valid":true,"type":1,"channel":1,"number":53}]})"));
+            const auto entry = [&] (BoardSlot slot) { return mapping.getEntry (mapping.findBoardEntry (slot)); };
+            expectEquals ((int) entry (BoardSlot::A).binding.number, 51);
+            expect (entry (BoardSlot::A).fxHold == Action::PagePreset1);
+            expect (entry (BoardSlot::B).fxHold == Action::Undo);
+            expect (entry (BoardSlot::BankUp).loopHold == Action::Count);
+            mapping.setHold (mapping.findBoardEntry (BoardSlot::A), Action::Count, BoardMode::Pedalboard);
+            mapping.fromVar (mapping.toVar());
+            expect (entry (BoardSlot::A).fxHold == Action::Count);
+        }
+
+        beginTest ("1.7.0 settings: LOOPER switches still on Drive 1 / Drive 2 / Delay / Reverb become scene switches, edited ones stay");
         {
             // LoopMind 1.2-1.7 wrote layout "logic" and every switch
             const auto saved = juce::JSON::parse (R"({"layout":"logic","looper":{"stomp":"drive1","modulation":"chorus","delay":"delay","reverb":"none"},)"
@@ -2097,9 +2148,9 @@ public:
                 R"("modulation":"chorus","delay":"delay","reverb":"reverb","a":"autoFunk","b":"phaser","c":"compressor","d":"drive1","tap":"drive1"}})");
             const auto table = BoardStomps::fromVar (saved);
             const auto looper = [&table] (BoardSlot slot) { return table[(size_t) BoardMode::Loop][(size_t) slot]; };
-            expectEquals (looper (BoardSlot::Stomp), BoardStomps::presetCode (0));           // was Drive 1: preset 1
+            expectEquals (looper (BoardSlot::Stomp), BoardStomps::sceneCode (0));           // was Drive 1: scene 1
             expectEquals (looper (BoardSlot::Modulation), (int) TrackSlot::Chorus);          // edited: kept
-            expectEquals (looper (BoardSlot::Delay), BoardStomps::presetCode (2));           // was Delay: preset 3
+            expectEquals (looper (BoardSlot::Delay), BoardStomps::sceneCode (2));           // was Delay: scene 3
             expectEquals (looper (BoardSlot::Reverb), BoardStomps::kNone);                   // edited (nothing): kept
             for (const auto slot : BoardStomps::kPedalboardSlots)   // PEDALBOARD exactly as saved (D edited to Drive 1)
                 expectEquals (table[(size_t) BoardMode::Pedalboard][(size_t) slot],
@@ -2125,11 +2176,11 @@ public:
             file.deleteFile();
             expect (restored.boardStomps == table);
 
-            // a 1.7.0 mapping (profile loopmind-6; saved now as loopmind-7) loads unchanged: its STOMP entry is the switch's assignment
+            // a 1.7.0 mapping (profile loopmind-6; saved now as loopmind-8) loads unchanged: its STOMP entry is the switch's assignment
             MidiMapping mapping;
             mapping.bind (Target::action (Action::StompSwitch), { MidiBinding::Type::CC, 1, 60, TriggerMode::Press }, BoardSlot::Stomp);
             auto mappingVar = mapping.toVar();
-            expectEquals (mappingVar.getProperty ("profile", {}).toString(), juce::String ("loopmind-7"));
+            expectEquals (mappingVar.getProperty ("profile", {}).toString(), juce::String ("loopmind-8"));
             MidiMapping loaded;
             loaded.fromVar (mappingVar);
             const auto entry = loaded.getEntry (loaded.findBoardEntry (BoardSlot::Stomp));
@@ -2297,7 +2348,7 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("A-D start on TRACKS even when an older settings file saved SCENES; hold BANK UP: SCENES select scenes and record nothing");
+        beginTest ("A-D start on TRACKS even when an older settings file saved SCENES; the middle row selects scenes and records nothing");
         {
             Rig rig (1000, 4);
             apply (*rig.engine, settingsFrom (R"({ "midiMappings": { "profile": "loopmind-6", "entries": [] },
@@ -2310,11 +2361,8 @@ public:
             board.press (28);   // close it
             rig.run (1200);
 
-            board.send (22, 127);   // HOLD BANK UP: SCENES
-            rig.run (700);
-            board.send (22, 0);
-            expect (rig.engine->boardSwitches().scenes);
-            board.press (29);   // B: scene 2 is empty, so it becomes the selected scene
+            board.press (25);   // MODULATION: scene 2 is empty
+            expect (! rig.engine->boardSwitches().scenes);
             rig.run (1200);
             expectEquals (rig.engine->transport().selectedScene.load(), 1);
             for (int t = 0; t < 4; ++t)

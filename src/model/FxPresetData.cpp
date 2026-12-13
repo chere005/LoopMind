@@ -55,7 +55,6 @@ FxSlotConfig effect (FxType type, std::initializer_list<float> values, float mix
     return slot;
 }
 
-FxSlotConfig drive (float db, float toneHz, float levelDb) { return effect (FxType::Drive, { db, toneHz, levelDb }, 0.5f); }
 FxSlotConfig chorus (float hz, float depthMs, float feedback, float mix) { return effect (FxType::Chorus, { hz, depthMs, feedback }, mix); }
 FxSlotConfig delay (float ms, float feedback, float dampingHz, float mix) { return effect (FxType::Delay, { ms, feedback, dampingHz }, mix); }
 FxSlotConfig reverb (float size, float damping, float mix) { return effect (FxType::Reverb, { size, damping, 1.0f }, mix); }
@@ -92,10 +91,10 @@ std::vector<FxPreset> makeFactory()
                      cab (kUserIrCabinet, 90.0f, 10000.0f, kAkUs80s, 0.5f, mesa),
                      eq (0.0f, 200.0f, -4.0f, 1.0f), eq (0.0f, 2800.0f, 4.5f, 0.0f),
                      room (0.35f, 0.9f, 6500.0f, 0.25f), reverb (0.5f, 0.45f, 0.18f) } },
-        { "Crunch", { amp (1, 5.5f, 3.0f, 6.0f, 6.5f, 2.3f), cab (kAkUk80s, 80.0f, 10000.0f, kAkUkVintage, 0.5f),
+        { "Crunch", { amp (1, 7.5f, 4.5f, 7.0f, 6.5f, 2.0f), cab (kAkUk80s, 80.0f, 10000.0f, kAkUkVintage, 0.5f),
                       eq (0.0f, 190.0f, -5.0f, 1.0f), eq (0.0f, 1700.0f, 6.0f, 0.0f),
                       room (0.3f, 0.9f, 5500.0f, 0.22f), reverb (0.4f, 0.5f, 0.12f) } },
-        { "Lead", { drive (0.0f, 5000.0f, 0.0f), amp (2, 6.0f, 4.0f, 6.5f, 5.5f, 0.4f), cab (kAkUkModern, 100.0f, 9500.0f, kAkUsModernWarm, 0.5f),
+        { "Lead", { amp (2, 8.5f, 4.0f, 6.5f, 5.5f, 1.1f), cab (kAkUkModern, 100.0f, 9500.0f, kAkUsModernWarm, 0.5f),
                     eq (2.0f, 190.0f, 0.0f, 1.0f), eq (0.0f, 1700.0f, 2.0f, 0.0f), delay (380.0f, 0.32f, 3500.0f, 0.22f),
                     room (0.35f, 0.9f, 5000.0f, 0.22f), reverb (0.55f, 0.5f, 0.18f) } },
         { "Ambient", { comp (-30.0f, 4.0f, 0.1f, 200.0f, 0.0f, 1.0f), amp (0, 4.0f, 4.0f, 5.5f, 6.5f, 3.8f), cab (0, 80.0f, 11000.0f, 1, 0.5f),

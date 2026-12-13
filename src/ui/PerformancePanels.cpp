@@ -72,8 +72,7 @@ void BoardStrip::paint (juce::Graphics& g)
     g.setColour (Palette::line);
     g.drawHorizontalLine (0, 0.0f, (float) getWidth());
 
-    // the board mode (tap FUNCTION 2) and, in LOOPER, what A-D act on (hold BANK UP switches
-    // tracks / scenes, tap BANK pages), boxed at the right of the headline
+    // The board mode and current A-D page are boxed at the right of the headline.
     auto line = headline;
     const auto font = uiFont ((float) headline.getHeight() * 0.8f, true);
     auto modeText = boardModeText (engine);

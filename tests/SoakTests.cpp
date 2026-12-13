@@ -39,9 +39,11 @@ public:
             expectLessThan (r.peak, 2.0f, preset.name + " peaks far above full scale");
             expectLessThan (r.growthDb, 3.0, preset.name + " gets louder cycle after cycle");
             expectLessThan (r.gapLastDb - r.gapFirstDb, 3.0, preset.name + ": noise in the gaps builds up");
-            // -62 dBFS hum and hiss stay on the input in the gaps: the amp gate (keyed on the
-            // chain input) must hold them down whatever the pre-amp compressor make-up does
-            expectLessThan (r.gapLastDb, -55.0, preset.name + ": hum and hiss come through in the gaps");
+            // The factory gate is off. Exercise hum suppression separately with it enabled.
+            auto gated = preset.stack;
+            gated[TrackSlot::Amp].values[AmpParam::Gate] = 5.0f;
+            const auto quiet = soak::run (gated, {}, prog, { 2.0 * prog.seconds(), 32, true, false });
+            expectLessThan (quiet.gapLastDb, -55.0, preset.name + ": Gate 5 passes noise in the gaps");
         }
 
         beginTest ("every effect at extreme settings (and the whole board at once) stays finite and does not build up");

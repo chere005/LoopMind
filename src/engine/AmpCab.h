@@ -48,7 +48,7 @@ inline constexpr int kNumAmpVoicings = (int) std::size (kAmpVoicingNames);
 inline constexpr int kNamVoicing = 5;
 inline constexpr int kNumNativeVoicings = kNamVoicing;
 /** The amp input gate's default amount (AmpParam::Gate, 0 = off .. 10). */
-inline constexpr float kAmpGateDefault = 5.0f;
+inline constexpr float kAmpGateDefault = 0.0f;
 
 /** A guitar amp is a mono device: the amp runs once on the mono sum of its input and
     writes the result to every channel (width comes after the cabinet).

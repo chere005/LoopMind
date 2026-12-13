@@ -68,7 +68,7 @@ private:
     Engine& engine;
     std::unique_ptr<FreezeJob> job;
     std::unique_ptr<MixerFxPlayback> rack;
-    double preRoll = 10.0;
+    double preRoll = EngineConfig {}.freezePreRollSeconds;
     std::atomic<bool> working { false };
 };
 
@@ -453,7 +453,7 @@ void Engine::serviceFreeze()
 struct Engine::ReplayPrint
 {
     FreezeJob job;
-    double preRollSeconds = 10.0;
+    double preRollSeconds = EngineConfig {}.freezePreRollSeconds;
 };
 
 std::shared_ptr<Engine::ReplayPrint> Engine::beginReplayPrint (int track, int scene, const FxStackConfig& stack)
