@@ -3,6 +3,8 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <cstdio>
+
 class LoopMindApplication : public juce::JUCEApplication
 {
 public:
@@ -50,6 +52,11 @@ public:
             if (! juce::PNGImageFormat().writeImageToStream (image, png)
                 || ! target.replaceWithData (png.getData(), png.getDataSize()))
                 setApplicationReturnValue (1);
+            if (const auto& problem = preview.snapshotProblem(); problem.isNotEmpty())
+            {
+                std::fprintf (stderr, "LoopMind --snapshot: %s\n", problem.toRawUTF8());
+                setApplicationReturnValue (1);   // the panel's own layout check failed
+            }
             quit();
             return;
         }

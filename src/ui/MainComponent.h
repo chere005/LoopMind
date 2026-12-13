@@ -51,8 +51,12 @@ public:
 
     /** Developer aid: render a dialog panel ("midi" or "settings") or a view off-screen. */
     juce::Image snapshotPanel (const juce::String& which);
+    /** What the last snapshotPanel found wrong with its own layout (empty: nothing); --snapshot
+        then exits with 1, so a ctest run catches it. */
+    const juce::String& snapshotProblem() const noexcept { return snapshotIssue; }
 
 private:
+    juce::String snapshotIssue;
     // audio device callback (audio thread -> engine)
     void audioDeviceIOCallbackWithContext (const float* const* inputs, int numInputs,
                                            float* const* outputs, int numOutputs, int numSamples,

@@ -38,6 +38,8 @@ public:
     /** Show or hide a loop stack's members under its cell. */
     void setStackExpanded (int track, int scene, bool expand);
     bool isStackExpanded (int track, int scene) const { return expanded.count ({ track, scene }) != 0; }
+    /** An open stack's members' drawer, in grid coordinates (empty if it is not open). */
+    juce::Rectangle<int> stackDrawerArea (int track, int scene) const;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -91,6 +93,8 @@ private:
     /** After a UI tick: flattened stacks reported, remixes started, member rows laid out. */
     void serviceStacks();
     void layoutStackStrips();
+    /** Scroll the viewport the grid is in so an opened stack's drawer (and its cell, if both fit) is on screen. */
+    void revealStack (int t, int s);
     void startRemix (int t, int s);
     /** A scene header dropped on a cell: a loop stack there (in its own column: the scene collapses). */
     void dropSceneOnCell (int scene, Cell target);

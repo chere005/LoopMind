@@ -5,6 +5,7 @@
 #include "model/LoopStack.h"
 #include "model/Project.h"
 #include "model/SceneMerge.h"
+#include "ui/ScrollReveal.h"
 
 #include <juce_core/juce_core.h>
 
@@ -366,6 +367,31 @@ public:
             expectWithinAbsoluteError (s.clip (2, 2, 0)[3], 0.1f, 1.0e-6f);
             expectWithinAbsoluteError (s.clip (3, 3, 0)[3], 0.3f, 1.0e-6f, "the other copy keeps its own levels");
             expect (! s.stack (3, 3)->members[0].muted);
+        }
+
+        beginTest ("an opened stack's drawer is scrolled on screen, with its cell when both fit (--compact grid)");
+        {
+            // the --compact window's grid shows 284 px of a six-track grid (rows 104 px under a 50 px
+            // scene row); track 2's two-loop drawer (76 px) opens under its row at 258
+            constexpr int view = 284, row = 50 + 104, drawerTop = row + 104, drawerEnd = drawerTop + 76;
+            const auto two = drawerRevealRange (row, drawerTop, drawerEnd, view);
+            expect (two.start == row && two.end == drawerEnd, "both fit: the cell and the drawer");
+            const auto y = scrollToShow (0, view, two.start, two.end);
+            expect (y > 0 && drawerTop >= y && drawerEnd <= y + view && row >= y);
+            expectEquals (scrollToShow (y, view, two.start, two.end), y, "already on screen: no scroll");
+            // track 1's six-loop drawer (212 px) under its 104 px cell does not fit with it: the drawer alone
+            const auto six = drawerRevealRange (50, 152, 364, view);
+            expect (six.start == 152 && six.end == 364);
+            const auto y6 = scrollToShow (0, view, six.start, six.end);
+            expect (152 >= y6 && 364 <= y6 + view);
+            // a drawer taller than the view shows its top; one above the view scrolls up to it
+            expectEquals (scrollToShow (0, view, 400, 800), 400);
+            expectEquals (scrollToShow (500, view, 300, 380), 300);
+            // and the app does it whenever a stack opens; the --compact render checks it (ctest)
+            const auto grid = juce::File (LOOPMIND_SOURCE_DIR).getChildFile ("src/ui/GridComponent.cpp").loadFileAsString();
+            expect (grid.contains ("    if (expand)\n        revealStack (track, scene);"));
+            const auto cmake = juce::File (LOOPMIND_SOURCE_DIR).getChildFile ("CMakeLists.txt").loadFileAsString();
+            expect (cmake.contains ("foreach(panel IN ITEMS loop-stack-two loop-stack)") && cmake.contains ("--panel ${panel} --compact"));
         }
     }
 };

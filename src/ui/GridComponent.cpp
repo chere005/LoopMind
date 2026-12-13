@@ -1,4 +1,5 @@
 #include "GridComponent.h"
+#include "ScrollReveal.h"
 #include "LoopMindLookAndFeel.h"
 #include "VolumeSlider.h"
 #include "../model/SceneMerge.h"
@@ -1540,8 +1541,34 @@ void GridComponent::setStackExpanded (int track, int scene, bool expand)
         expanded.insert ({ track, scene });
     else
         expanded.erase ({ track, scene });
-    serviceStacks();
+    serviceStacks();   // lays the grid out again (onLayoutChanged) when the rows' heights change
+    if (expand)
+        revealStack (track, scene);
     repaint();
+}
+
+juce::Rectangle<int> GridComponent::stackDrawerArea (int track, int scene) const
+{
+    if (! isStackExpanded (track, scene) || track < 0 || track >= numTracks || scene < 0 || scene >= numScenes)
+        return {};
+    return drawerBounds (track, scene).getSmallestIntegerContainer();
+}
+
+void GridComponent::revealStack (int t, int s)
+{
+    // a stack low in the grid (or on a small window: --compact) opens its drawer under the visible
+    // rows; scroll it into view, with its cell when both fit
+    auto* viewport = findParentComponentOfClass<juce::Viewport>();
+    const auto drawer = stackDrawerArea (t, s);
+    if (viewport == nullptr || drawer.isEmpty())
+        return;
+    const auto cell = cellBounds (t, s).getSmallestIntegerContainer();
+    const auto view = viewport->getViewArea();
+    const auto rows = drawerRevealRange (cell.getY(), drawer.getY(), drawer.getBottom(), view.getHeight());
+    const auto columns = drawerRevealRange (juce::jmin (cell.getX(), drawer.getX()), drawer.getX(),
+                                            juce::jmax (cell.getRight(), drawer.getRight()), view.getWidth());
+    viewport->setViewPosition (scrollToShow (view.getX(), view.getWidth(), columns.start, columns.end),
+                               scrollToShow (view.getY(), view.getHeight(), rows.start, rows.end));
 }
 
 void GridComponent::memberEdited (int t, int s, int index, float volume, float pan, bool muted)

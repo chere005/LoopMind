@@ -1658,12 +1658,15 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         layout.visible[(size_t) Pane::Looper] = true;
         setPanes (layout);
         timerCallback();
-        if (which == "loop-stack")
-            grid.setStackExpanded (0, 0, true);
-        else
-            grid.setStackExpanded (1, 3, true);
+        const auto openTrack = which == "loop-stack" ? 0 : 1, openScene = which == "loop-stack" ? 0 : 3;
+        grid.setStackExpanded (openTrack, openScene, true);
         timerCallback();
         resized();
+        // the open stack's members' drawer is on screen: inside the grid's visible area
+        const auto open = grid.stackDrawerArea (openTrack, openScene);
+        const auto visible = gridViewport.getViewArea();
+        if (open.isEmpty() || ! visible.contains (open))
+            snapshotIssue = "loop stack drawer " + open.toString() + " is outside the visible grid " + visible.toString();
         return createComponentSnapshot (getLocalBounds());
     }
     if (which == "song-capture")

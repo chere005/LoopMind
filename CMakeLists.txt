@@ -448,6 +448,12 @@ if(LOOPMIND_BUILD_TESTS)
         add_test(NAME WindowsRecordingSnapshot COMMAND LoopMind --snapshot
             "${CMAKE_CURRENT_BINARY_DIR}/recording-preview.png" --panel layout-arrange-recording --compact)
         set_tests_properties(WindowsRecordingSnapshot PROPERTIES TIMEOUT 30)
+        # an opened loop stack's drawer lies inside the visible grid at the compact size (the app checks its own layout)
+        foreach(panel IN ITEMS loop-stack-two loop-stack)
+            add_test(NAME WindowsCompactDrawer-${panel} COMMAND LoopMind --snapshot
+                "${CMAKE_CURRENT_BINARY_DIR}/${panel}-compact.png" --panel ${panel} --compact)
+            set_tests_properties(WindowsCompactDrawer-${panel} PROPERTIES TIMEOUT 30)
+        endforeach()
     endif()
 endif()
 
