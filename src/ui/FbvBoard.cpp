@@ -445,7 +445,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
             text.meaning = "Tap delay";
             if (controller != nullptr)
             {
-                const auto stack = ProjectIO::liveTrackFx (engine, controller->projectInfo(), live, scene);
+                const auto stack = ProjectIO::liveTrackFx (engine, controller->projectInfo(), controller->liveTrack(), scene);
                 for (const auto& effect : stack)
                     if (effect.type == FxType::Delay)
                     {

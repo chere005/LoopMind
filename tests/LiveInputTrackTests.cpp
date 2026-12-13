@@ -1,0 +1,361 @@
+// The pedalboard's live input track (Engine::liveInputTrack, BoardController::liveTrack): an
+// instrument track is never the board's target while an audio-input track exists, a new audio
+// track starts monitored with the live input track's sound, and every "+ Track" route is the
+// same one.
+
+#include "TestRig.h"
+#include "instruments/Instrument.h"
+#include "midi/BoardStomps.h"
+#include "model/BoardController.h"
+#include "model/FxPresets.h"
+#include "model/InstrumentTracks.h"
+#include "model/Project.h"
+
+#include <juce_core/juce_core.h>
+
+#include <array>
+#include <cmath>
+
+namespace
+{
+using namespace lmtest;
+
+void ccAt (Rig& rig, int cc, int value)
+{
+    juce::MidiBuffer messages;
+    messages.addEvent (juce::MidiMessage::controllerEvent (1, cc, value), 0);
+    rig.block (1, &messages);
+}
+
+void press (Rig& rig, int cc)
+{
+    ccAt (rig, cc, 127);
+    ccAt (rig, cc, 0);
+}
+
+/** A board action as a mapped switch (or the Loops pane's + Track button) sends it, carried out. */
+void act (Rig& rig, BoardController& controller, Action action)
+{
+    rig.engine->postAction (action);
+    rig.block (64);
+    controller.update();
+    rig.block (64);
+}
+
+void select (Rig& rig, BoardController& controller, int track)
+{
+    rig.post (Command::Type::Select, track, 0);
+    rig.block (64);
+    controller.update();
+    rig.block (64);
+}
+
+juce::String monitors (const Rig& rig, int count)
+{
+    juce::String s;
+    for (int t = 0; t < count; ++t)
+        s << (rig.engine->trackParams (t).monitor.load() ? "1" : "0");
+    return s;
+}
+
+float outputPeak (Rig& rig, int samples)
+{
+    float peak = 0.0f;
+    for (int done = 0; done < samples; done += 256)
+    {
+        rig.block (256);
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 256; ++i)
+                peak = std::max (peak, std::abs (rig.out[(size_t) c][(size_t) i]));
+    }
+    return peak;
+}
+
+const FxStackConfig& factoryStack (const char* name)
+{
+    const auto& factory = FxPresets::factory();
+    const auto found = std::find_if (factory.begin(), factory.end(), [name] (const FxPreset& p) { return p.name == name; });
+    jassert (found != factory.end());
+    return found->stack;
+}
+
+/** A one-track project as the app opens it: track 1 monitors the input with the startup sound. */
+struct Stage
+{
+    explicit Stage (int tracks = 1) : rig (48000.0, 20.0, 0, tracks), controller (*rig.engine, project, juce::File())
+    {
+        // a guitar-level input instead of the rig's sample counter, so the monitor can be heard
+        rig.source = [] (int64_t clock, int) { return 0.25f * (float) std::sin (0.05 * (double) clock); };
+        rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+        rig.block (64);
+        controller.onStatus = [this] (const juce::String& m) { messages.add (m); };
+        controller.projectChanged();
+        controller.loadStartupSound();
+        controller.update();
+    }
+
+    int live() const       { return controller.liveTrack(); }
+    int selected() const   { return rig.engine->transport().selectedTrack.load(); }
+    int numTracks() const  { return rig.engine->transport().numTracks.load(); }
+    FxStackConfig fx (int track) const { return ProjectIO::liveTrackFx (*rig.engine, project, track, 0); }
+    void makeInstrument (int track)
+    {
+        InstrumentTracks::chooseSlot (*rig.engine, project, track, InstrumentPresets::indexOf ("grand"));
+        rig.block (64);
+        controller.update();
+        rig.block (64);
+    }
+
+    Rig rig;
+    ProjectInfo project;
+    BoardController controller;
+    juce::StringArray messages;
+};
+
+class LiveInputTrackTest : public juce::UnitTest
+{
+public:
+    LiveInputTrackTest() : juce::UnitTest ("LiveInputTrack", "MIDI") {}
+
+    void runTest() override
+    {
+        beginTest ("+ Track after an instrument track: the new audio track is monitored, live and has the guitar sound");
+        {
+            Stage s;
+            auto& engine = *s.rig.engine;
+            act (s.rig, s.controller, Action::RecallPreset2);   // Crunch on track 1, the guitar
+            expect (s.project.trackFx[0] == factoryStack ("Crunch"));
+            s.makeInstrument (0);                               // track 1 = Concert Grand, played from the keyboard
+            expect (engine.getTrackInstrument (0) != nullptr);
+            expectEquals (s.live(), 0, "no audio track: the board works on the instrument track's own FX");
+            const auto pianoFx = s.fx (0);
+            expect (! (pianoFx == factoryStack ("Crunch")), "the instrument has its own FX");
+            expect (! engine.trackParams (1).monitor.load(), "the unused track's MON is off (it shared track 1's input)");
+
+            outputPeak (s.rig, 48000 * 4);   // the guitar's tails ring out
+            expectWithinAbsoluteError (outputPeak (s.rig, 4096), 0.0f, 1.0e-4f, "nothing monitors the input yet");
+
+            act (s.rig, s.controller, Action::AddTrack);        // + Track
+            expectEquals (s.numTracks(), 2);
+            expectEquals (s.selected(), 1);
+            expectEquals (s.live(), 1, "the new audio track is the pedalboard's target");
+            expect (engine.getTrackInstrument (1) == nullptr);
+            expect (engine.trackParams (1).monitor.load(), "it starts monitored");
+            expect (engine.trackParams (0).monitor.load(), "the keys stay heard");
+            expectEquals (engine.trackParams (1).inputChannel.load(), 0, "on the audio input");
+            expect (s.project.trackFx[1] == factoryStack ("Crunch"), "the guitar sound, not the instrument's FX");
+            expectEquals (s.controller.soundName (1, 0), juce::String ("Crunch"));
+            expect (engine.getTrackChain (1) != nullptr);
+            expect (s.fx (0) == pianoFx, "the instrument keeps its FX");
+            expect (outputPeak (s.rig, 4096) > 0.001f, "the input is heard through the new track at once");
+            expect (s.rig.state (1, 0) == ClipState::Empty, "nothing records");
+
+            beginTest ("with the instrument track selected, presets and effects land on the live audio track");
+            select (s.rig, s.controller, 0);
+            expectEquals (s.selected(), 0);
+            expectEquals (s.live(), 1, "LIVE stays the audio input track");
+            expectEquals (engine.transport().liveTrack.load(), 1);
+
+            act (s.rig, s.controller, Action::RecallPreset3);   // a bank preset (user mapping)
+            const auto third = FxPresets::factory()[2];
+            expect (s.project.trackFx[1] == third.stack, third.name);
+            expect (s.fx (0) == pianoFx);
+            expectEquals (s.controller.soundName (1, 0), third.name);
+
+            act (s.rig, s.controller, Action::PagePreset1);     // hold STOMP: preset 1 of the page
+            expect (s.project.trackFx[1] == FxPresets::factory()[0].stack);
+            expect (s.fx (0) == pianoFx);
+
+            act (s.rig, s.controller, Action::NextPreset);      // hold BANK UP
+            expect (s.project.trackFx[1] == FxPresets::factory()[1].stack);
+            expect (s.fx (0) == pianoFx);
+
+            s.controller.recallPresetAt (0, s.controller.liveTrack(), s.controller.liveScene());   // the screen's preset chip
+            expect (s.project.trackFx[1] == FxPresets::factory()[0].stack);
+            expect (s.fx (0) == pianoFx);
+
+            // an effect switch flips the audio track's slot on the audio thread, never the piano's delay
+            const auto delayBefore = s.controller.liveEffectState (FxType::Delay);
+            expect (delayBefore >= 0);
+            act (s.rig, s.controller, Action::ToggleDelay);
+            expectEquals (s.controller.liveEffectState (FxType::Delay), 1 - delayBefore);
+            expect (s.fx (0) == pianoFx, "the instrument track's delay did not move");
+            expect (s.messages[s.messages.size() - 1].contains (s.controller.trackLabel (1)), s.messages[s.messages.size() - 1]);
+
+            // the screen's pedals: a stomp and a knob
+            const auto driveBefore = s.controller.stompState (TrackSlot::Drive1);
+            s.controller.toggleStomp (TrackSlot::Drive1);
+            s.rig.block (64);
+            expectEquals (s.controller.stompState (TrackSlot::Drive1), 1 - driveBefore);
+            s.controller.setStompParameter (TrackSlot::Delay, DelayParam::Time, 321.0f);
+            s.rig.block (64);
+            expectWithinAbsoluteError (s.fx (1)[(size_t) TrackSlot::Delay].values[(size_t) DelayParam::Time], 321.0f, 0.5f);
+            expect (s.fx (0) == pianoFx);
+
+            // the pedal's wah engages on the audio track
+            ccAt (s.rig, 34, 100);   // rock into WAH
+            s.controller.update();
+            s.rig.block (64);
+            expectEquals (s.controller.liveEffectState (FxType::Wah), 1);
+            expect (s.fx (0) == pianoFx);
+            ccAt (s.rig, 35, 127);   // back to VOL at full
+            s.controller.update();
+
+            beginTest ("a third + Track carries the live audio track's chain and preset over");
+            const auto guitar = s.fx (1);
+            const auto guitarName = s.controller.soundName (1, 0);
+            expect (! fxStackIsDry (guitar));
+            act (s.rig, s.controller, Action::AddTrack);        // the instrument track is still the selected one
+            expectEquals (s.numTracks(), 3);
+            expectEquals (s.selected(), 2);
+            expectEquals (s.live(), 2);
+            expect (s.project.trackFx[2] == guitar, "nothing cleared: the same chain and settings");
+            expectEquals (s.controller.soundName (2, 0), guitarName);
+            expectEquals (s.controller.presetPosition (2, 0), s.controller.presetPosition (1, 0));
+            expectEquals (monitors (s.rig, 3), juce::String ("101"), "the input moves to the new track; the keys stay on");
+            expect (s.fx (0) == pianoFx);
+            expect (s.fx (1) == guitar, "the previous track keeps its sound");
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the first audio track beside an instrument track with no guitar sound gets the default sound");
+        {
+            Rig rig (48000.0, 20.0, 0, 1);
+            ProjectInfo project;
+            BoardController controller (*rig.engine, project, juce::File());
+            rig.block (64);
+            int created = -1;
+            juce::String error;
+            // track 1 was never a guitar track: it is dry, then it plays the grand
+            InstrumentTracks::chooseSlot (*rig.engine, project, 0, InstrumentPresets::indexOf ("grand"));
+            rig.block (64);
+            controller.update();
+            act (rig, controller, Action::AddTrack);
+            expectEquals (controller.liveTrack(), 1);
+            expect (project.trackFx[1] == factoryStack ("Clean"), "not empty, and not the instrument's EQ / delay / reverb");
+            expectEquals (controller.soundName (1, 0), juce::String ("Clean"));
+            expect (rig.engine->trackParams (1).monitor.load());
+
+            // a new instrument track never takes the guitar's FX
+            expect (InstrumentTracks::addInstrumentTrack (*rig.engine, project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            rig.block (64);
+            controller.update();
+            rig.block (64);
+            controller.update();
+            expectEquals (created, 2);
+            expectEquals (rig.engine->transport().selectedTrack.load(), 2);
+            expectEquals (controller.liveTrack(), 1, "the board stays on the audio track");
+            expect (project.trackFx[2] == InstrumentTracks::defaultFx (InstrumentPresets::get (InstrumentPresets::indexOf ("grand")).engine));
+            expect (rig.engine->trackParams (1).monitor.load() && rig.engine->trackParams (2).monitor.load());
+        }
+
+        beginTest ("the FBV's empty track switch adds a monitored audio track with the live input track's sound");
+        {
+            // B on [piano]: track 2 appears recording, with the sound track 1 had as a guitar track
+            Stage s;
+            auto& engine = *s.rig.engine;
+            act (s.rig, s.controller, Action::RecallPreset2);
+            s.makeInstrument (0);
+            const auto pianoFx = s.fx (0);
+            press (s.rig, 29);   // B
+            expectEquals (s.numTracks(), 2);
+            expect (s.rig.state (1, 0) == ClipState::Recording);
+            s.controller.update();
+            s.rig.block (64);
+            expectEquals (s.live(), 1);
+            expect (engine.trackParams (1).monitor.load(), "it monitors although no track held its input");
+            expect (s.project.trackFx[1] == factoryStack ("Crunch"));
+            expect (s.fx (0) == pianoFx);
+            expect (s.messages.joinIntoString ("\n").contains ("added and live"));
+
+            // C on [piano, guitar] with the piano selected: track 3 takes the guitar's sound and its input
+            select (s.rig, s.controller, 0);
+            expectEquals (s.live(), 1);
+            const auto guitar = s.fx (1);
+            press (s.rig, 30);   // C
+            expectEquals (s.numTracks(), 3);
+            s.controller.update();
+            s.rig.block (64);
+            expectEquals (s.live(), 2);
+            expect (s.project.trackFx[2] == guitar);
+            expectEquals (monitors (s.rig, 3), juce::String ("101"));
+            expect (s.fx (0) == pianoFx);
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the live track's user plugins come along to the new track");
+        {
+            std::array<juce::var, kMaxTracks> rack;
+            const auto saved = FxPresets::pluginHooks();
+            FxPresets::pluginHooks().capture = [&rack] (int track) { return rack[(size_t) track]; };
+            FxPresets::pluginHooks().apply = [&rack] (int track, const juce::var& plugins) { rack[(size_t) track] = plugins; };
+            {
+                Stage s;
+                juce::Array<juce::var> amp;
+                amp.add (juce::var ("plugin amp"));
+                rack[0] = amp;
+                act (s.rig, s.controller, Action::AddTrack);
+                expectEquals (s.live(), 1);
+                expect (rack[1] == rack[0] && rack[1].size() == 1, "the plugin slots are copied");
+                expect (s.project.trackFx[1] == s.project.trackFx[0]);
+                s.makeInstrument (0);                           // the first track becomes a keys track
+                select (s.rig, s.controller, 0);
+                rack[1] = juce::var();
+                act (s.rig, s.controller, Action::AddTrack);    // from track 2, the live input track
+                expectEquals (s.live(), 2);
+                expect (rack[2].isVoid(), "nothing to copy: the new track's slots stay as they are");
+            }
+            FxPresets::pluginHooks() = saved;
+        }
+
+        beginTest ("the rule: selected audio track, else the monitored audio track that was live last, else the instrument track");
+        {
+            Stage s (4);
+            auto& engine = *s.rig.engine;
+            const auto live = [&] { s.rig.block (64); return engine.transport().liveTrack.load(); };
+            engine.setTrackInput (1, 1, false);   // a second input: tracks 1 and 2 both monitor
+            s.makeInstrument (3);
+            expectEquals (monitors (s.rig, 4), juce::String ("1101"));
+            expectEquals (live(), 0);
+
+            select (s.rig, s.controller, 1);
+            expectEquals (live(), 1, "the selected audio track");
+            select (s.rig, s.controller, 3);
+            expectEquals (live(), 1, "an instrument track selected: the audio track that was live last");
+            select (s.rig, s.controller, 0);
+            select (s.rig, s.controller, 3);
+            expectEquals (live(), 0);
+
+            engine.setTrackMonitor (0, false);
+            expectEquals (live(), 1, "it no longer monitors: the lowest audio track that does");
+            engine.setTrackMonitor (1, false);
+            expectEquals (live(), 0, "no audio track monitors: the one that was live last");
+            select (s.rig, s.controller, 2);
+            expectEquals (live(), 2, "a selected audio track is live whatever its MON");
+
+            // every track an instrument track: the selected one
+            Stage keys (2);
+            keys.makeInstrument (0);
+            keys.makeInstrument (1);
+            select (keys.rig, keys.controller, 1);
+            expectEquals (keys.live(), 1);
+            select (keys.rig, keys.controller, 0);
+            expectEquals (keys.live(), 0);
+            expectEquals (s.rig.callbackAllocations + keys.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("every + Track is the same route: the Loops pane's button posts AddTrack");
+        {
+            const juce::File root (LOOPMIND_SOURCE_DIR);
+            const auto grid = root.getChildFile ("src/ui/GridComponent.cpp").loadFileAsString();
+            expect (grid.contains ("addTrack.onClick = [this] { engine.postAction (Action::AddTrack); };"));
+            expect (! grid.contains ("setGridSize (numTracks + 1"));
+            // the board's target on the message thread is the engine's live input track, in one place
+            const auto board = root.getChildFile ("src/model/BoardController.cpp").loadFileAsString();
+            expect (board.contains ("ts.liveTrack.load()") && ! board.contains ("ts.selectedTrack"));
+        }
+    }
+};
+
+LiveInputTrackTest liveInputTrackTest;
+} // namespace

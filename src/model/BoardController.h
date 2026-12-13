@@ -11,14 +11,19 @@ namespace lm
 {
 /** Message-thread side of the FBV board (LOOPER / PEDALBOARD modes).
 
-    The LIVE track is the engine's selected track: its FX stack is the one you hear on the
-    input and record through, and every A-D press makes that track live. This class
+    The LIVE track is the engine's live input track (Engine::liveInputTrack): the selected
+    track, or, while an instrument track is selected, the audio-input track that is monitored
+    (the one that was live last). Its FX stack is the one you hear on the input and record
+    through; an instrument track is the live track only when the project has no audio track.
+    Every A-D press and every + Track makes that track live. This class
       - steps FX presets on the live track (PEDALBOARD: hold BANK UP / DOWN) and reports the
         effect switches (StompSwitch) the engine flips on the audio thread; the former FX
         banks (RecallPreset1-4, Prev/NextPresetBank) stay available to user mappings only,
       - switches stomps and sets their knobs for the screen's pedalboard view,
       - gives a track that becomes live with no FX stack of its own (and no finished loop)
-        a copy of the previous live track's stack: a second track keeps the same sound,
+        a copy of the previous live track's stack (and its user plugins): a second track keeps
+        the same sound. With no earlier audio track (only instrument tracks) it gets the audio
+        FX the instrument track had before, else the default sound; never an instrument's FX,
       - loads the saved default sound (else the factory "Clean" preset) on track 1 of a new,
         empty project,
       - saves the live sound + the board's switch table as a user preset or as that default;
@@ -170,6 +175,8 @@ private:
     /** Keep the project's copy of a track's stack in step with the engine's live bypass. */
     void keepLiveCopy (int track, int scene);
     void inherit (int from, int to, int scene);
+    /** The first audio-input track beside instrument tracks: see the definition. */
+    void giveBoardSound (int instrumentTrack, int to, int scene);
     void remember (int track, const juce::String& name, int scene);
     void status (const juce::String& text) const { if (onStatus) onStatus (text); }
 

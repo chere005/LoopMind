@@ -157,6 +157,10 @@ struct TransportStatus
     std::atomic<int64_t> origin { 0 };
     std::atomic<int64_t> masterLength { 0 };
     std::atomic<int> selectedTrack { 0 };
+    /** The pedalboard's live input track (Engine::liveInputTrack): the track every preset,
+        effect switch and pedal move of the board lands on. Not always the selected track: an
+        instrument track is never it while an audio-input track exists. */
+    std::atomic<int> liveTrack { 0 };
     std::atomic<int> selectedScene { 0 };
     std::atomic<int> numTracks { kDefaultTrackCount };
     std::atomic<int> numScenes { kDefaultSceneCount };
@@ -587,9 +591,10 @@ public:
     bool popLearned (Learned& out) noexcept                  { return learnedFifo.pop (out); }
 
     /** Actions the message thread carries out because they rebuild FX stacks or tracks:
-        RecallPreset1-4 and Prev/NextPresetBank (track = the live track: the selected one,
-        whose FX you hear on the input and record through) and DuplicateTrack (track = the
-        selected track). */
+        RecallPreset1-4 and Prev/NextPresetBank (track = the live input track, liveInputTrack():
+        the one whose FX you hear on the input and record through), AddTrack (track = the new
+        live track; instance 1 when an empty track switch added it and it records) and
+        DuplicateTrack (track = the selected track). */
     struct UiRequest
     {
         Action action = Action::Count;
@@ -836,6 +841,19 @@ private:
     struct TrackButtonHold { int64_t at = kForever; int scene = 0; bool song = false; };
     std::array<TrackButtonHold, kNumDirectCycleTracks> trackButtons {};
     int monitoredTrack() const noexcept;
+    /** The pedalboard's live input track: one rule for every board action (presets, effect and
+        plugin switches, TAP delay, the wah / whammy pedal, the tuner) and for the screen's
+        "LIVE: Track N" (TransportStatus::liveTrack, BoardController::liveTrack):
+          1. the selected track, when it records an audio input (no instrument in its slot);
+          2. else (an instrument track is selected) an audio track that monitors its input: the
+             one that was live last when it is among them, else the lowest;
+          3. else (no audio track monitors) the audio track that was live last, else the lowest
+             audio track;
+          4. else (no audio track at all) the selected instrument track: the board then works
+             on that track's own FX, as it always did.
+        Loop and mixer actions (record / stop / undo, the track fader, the volume pedal's
+        swell of the selected track) are not board-FX actions: they stay on the selected track. Always a valid track index. Audio thread. */
+    int liveInputTrack() const noexcept;
     const float* trackInput (int track) const noexcept;
     const float* songTrackInput (int st) const noexcept;
     void finishLearn (TriggerMode mode) noexcept;
@@ -1074,6 +1092,7 @@ private:
     int keyboardBuffer = 0;
     int numTracks = kDefaultTrackCount, numScenes = kDefaultSceneCount;
     int selTrack = 0, selScene = 0;
+    int audioLiveTrack = -1;   // the audio-input track that was selected last (liveInputTrack); -1: none yet
     ExpressionTarget exprTarget = ExpressionTarget::TrackVolume;
 
     std::atomic<float> masterVolumeTarget { 1.0f };

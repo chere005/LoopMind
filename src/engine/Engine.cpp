@@ -2665,6 +2665,7 @@ void Engine::resetAll() noexcept
     masterLength = 0;
     origin = 0;
     selTrack = selScene = 0;
+    audioLiveTrack = -1;
     sceneLen.fill (0);
     sceneOrigin.fill (0);
     sceneTempo.fill (0.0);
@@ -2716,11 +2717,25 @@ void Engine::stepBoardBank (int step) noexcept
 
 void Engine::cycleTrack (int t) noexcept
 {
-    if (t >= numTracks && t < kMaxTracks)
+    const bool added = t >= numTracks && t < kMaxTracks;
+    if (added)
         numTracks = t + 1;   // B on a one-track project: the second track appears
     if (t >= 0 && t < numTracks)
     {
         selTrack = t;   // the highlight follows the feet: this is the live track now
+        if (added)
+        {
+            // the same new live track as addTrack(): the message thread turns its MON on and
+            // gives it the live input track's sound (instance 1: it starts recording at once)
+            UiRequest request;
+            request.action = Action::AddTrack;
+            request.track = t;
+            request.scene = selScene;
+            request.bank = boardBank;
+            request.instance = 1;
+            request.done = true;
+            uiRequests.push (request);
+        }
         cycle (t, selScene);
     }
 }
@@ -2730,8 +2745,10 @@ static_assert (KeyboardHub::kHoldMs == (uint32_t) (Engine::kHoldSeconds * 1000.0
 void Engine::addTrack() noexcept
 {
     // a new empty track becomes live: the input monitors through it (its input is the
-    // remembered one, set while it was unused) and the message thread copies the previous
-    // live track's chain onto it. Nothing records and the transport is untouched.
+    // remembered one, set while it was unused) and the message thread turns its MON on and
+    // copies the previous live INPUT track's chain onto it (BoardController: never an
+    // instrument track's FX). Nothing records and the transport is untouched. Every "+ Track"
+    // comes here: FUNCTION 1, a mapped control and the Loops pane's button.
     UiRequest request;
     request.action = Action::AddTrack;
     request.scene = selScene;
@@ -2760,7 +2777,7 @@ bool Engine::togglePluginSwitch (int bankSlot, Action source) noexcept
 {
     // The live track's plugin slot assigned to this effects-bank switch flips its bypass
     // (live and replay instances share it). Nothing to build: the message thread only reports.
-    auto* live = selTrack >= 0 && selTrack < kMaxTracks ? activeInserts (trackInserts[(size_t) selTrack]) : nullptr;
+    auto* live = activeInserts (trackInserts[(size_t) liveInputTrack()]);
     if (live == nullptr)
         return false;
     const auto slot = live->toggleBoardSwitch (boardBank, bankSlot);
@@ -2768,7 +2785,7 @@ bool Engine::togglePluginSwitch (int bankSlot, Action source) noexcept
         return false;
     UiRequest request;
     request.action = source;
-    request.track = selTrack;
+    request.track = liveInputTrack();
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = kPluginEffect;
@@ -2783,12 +2800,12 @@ bool Engine::togglePluginSlot (int pluginSlot, Action source) noexcept
 {
     // the live track's user plugin in strip slot `pluginSlot` flips its bypass (live and
     // replay instances share it); the message thread only reports
-    auto* live = selTrack >= 0 && selTrack < kMaxTracks ? activeInserts (trackInserts[(size_t) selTrack]) : nullptr;
+    auto* live = activeInserts (trackInserts[(size_t) liveInputTrack()]);
     if (live == nullptr || live->toggleSlot (pluginSlot) < 0)
         return false;
     UiRequest request;
     request.action = source;
-    request.track = selTrack;
+    request.track = liveInputTrack();
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = kPluginEffect;
@@ -2804,7 +2821,7 @@ void Engine::requestPresetSwitch (int pageSlot) noexcept
     // building a stack allocates: the message thread recalls the preset on the live track
     UiRequest request;
     request.action = Action::StompSwitch;
-    request.track = selTrack;
+    request.track = liveInputTrack();
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = kPresetSwitchEffect;
@@ -2831,7 +2848,7 @@ void Engine::toggleStomp (BoardMode boardMode, BoardSlot boardSlot) noexcept
         {
             UiRequest request;   // no such plugin on the live track: the message thread says so
             request.action = Action::StompSwitch;
-            request.track = selTrack;
+            request.track = liveInputTrack();
             request.scene = selScene;
             request.effect = kPluginEffect;
             request.instance = code - BoardStomps::kPluginBase;
@@ -2858,7 +2875,7 @@ void Engine::toggleBankEffect (FxType type, int instance, Action source) noexcep
     // (settings kept). Only a track with no live stack yet falls back to the message thread.
     UiRequest request;
     request.action = source;
-    request.track = selTrack;
+    request.track = liveInputTrack();
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = (int) type;
@@ -2875,7 +2892,7 @@ void Engine::toggleBankEffect (FxType type, int instance, Action source) noexcep
         uiRequests.push (request);
         return;
     }
-    auto* stack = liveStack (selTrack);
+    auto* stack = liveStack (liveInputTrack());
     request.done = stack != nullptr && stack->toggleEffect (type, instance);
     if (request.done && type == FxType::Whammy && stack->effectState (FxType::Whammy) == 1)
         stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, fbvPerformance.pedalPosition());
@@ -2896,12 +2913,12 @@ void Engine::tapDelay() noexcept
         return;
     const auto& spec = fxTypeInfo (FxType::Delay).parameters[DelayParam::Time];
     const auto ms = std::clamp ((float) ((double) interval * 1000.0 / sampleRate), spec.minimum, spec.maximum);
-    auto* stack = liveStack (selTrack);
+    auto* stack = liveStack (liveInputTrack());
     if (stack != nullptr && stack->setEffectParameter (FxType::Delay, DelayParam::Time, ms))
         return;
     UiRequest request;
     request.action = Action::TapDelay;
-    request.track = selTrack;
+    request.track = liveInputTrack();
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = (int) FxType::Delay;
@@ -2927,10 +2944,10 @@ void Engine::aimPedal (PedalAim target) noexcept
     // only aim the pedal. Pressing the aimed target again releases it: the pedal is the wah again.
     const auto current = fbvPerformance.pedalAim();
     const auto next = target == current ? PedalAim::Wah : target;
-    auto* stack = liveStack (selTrack);
+    auto* stack = liveStack (liveInputTrack());
     UiRequest request;
     request.action = aimAction (target);
-    request.track = selTrack;
+    request.track = liveInputTrack();
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = kPedalAimEffect;
@@ -2969,11 +2986,11 @@ void Engine::engageWah (bool on) noexcept
         return;
     }
 
-    if (wahTrack >= 0 && wahTrack != selTrack)
+    if (wahTrack >= 0 && wahTrack != liveInputTrack())
         if (auto* stack = liveStack (wahTrack))
             stack->setEffectBypassed (FxType::Wah, true);
-    wahTrack = selTrack;
-    auto* stack = liveStack (selTrack);
+    wahTrack = liveInputTrack();
+    auto* stack = liveStack (liveInputTrack());
     if (stack != nullptr && stack->setEffectBypassed (FxType::Wah, false))
     {
         stack->setWahPosition (fbvPerformance.pedalPosition());
@@ -2981,7 +2998,7 @@ void Engine::engageWah (bool on) noexcept
     }
     UiRequest request;   // no live stack yet: the message thread switches the chain's wah on
     request.action = Action::TogglePedalMode;
-    request.track = selTrack;
+    request.track = liveInputTrack();
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = (int) FxType::Wah;
@@ -3071,10 +3088,10 @@ void Engine::doAction (Action a) noexcept
                 break;
             }
             // Building a stack allocates: the message thread installs the preset on the live
-            // (selected) track. Other tracks keep playing untouched.
+            // input track (liveInputTrack). Other tracks keep playing untouched.
             UiRequest request;
             request.action = a;
-            request.track = selTrack;
+            request.track = liveInputTrack();
             request.scene = selScene;
             request.bank = boardBank;
             uiRequests.push (request);
@@ -3086,7 +3103,7 @@ void Engine::doAction (Action a) noexcept
             stepBoardBank (a == Action::NextPresetBank ? 1 : -1);
             UiRequest request;
             request.action = a;
-            request.track = selTrack;
+            request.track = liveInputTrack();
             request.scene = selScene;
             request.bank = boardBank;
             uiRequests.push (request);
@@ -3149,7 +3166,7 @@ void Engine::doAction (Action a) noexcept
             // building a stack allocates: the message thread steps the live track's preset
             UiRequest request;
             request.action = a;
-            request.track = selTrack;
+            request.track = liveInputTrack();
             request.scene = selScene;
             request.bank = boardBank;
             uiRequests.push (request);
@@ -3253,7 +3270,7 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
                 inputMonitorTarget.store (vol);
             else
             {
-                auto* stack = dynamic_cast<MixerFxStack*> (liveTrackChain (monitoredTrack()));
+                auto* stack = dynamic_cast<MixerFxStack*> (liveTrackChain (liveInputTrack()));
                 if (stack == nullptr || ! stack->setWahPosition (v))
                     fbvPerformance.requestFx();
             }
@@ -3267,7 +3284,7 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
             // aimed. Otherwise VOL mode: a volume pedal on the live input (before recording and
             // the FX); WAH mode or the latched wah: the live track's wah (engaged when the
             // mode was entered).
-            auto* stack = liveStack (selTrack);
+            auto* stack = liveStack (liveInputTrack());
             const auto aim = fbvPerformance.pedalAim();
             const bool aimedAtParameter = aim == PedalAim::Gain || aim == PedalAim::DelayTime;
             if (! aimedAtParameter && stack != nullptr && stack->effectState (FxType::Whammy) == 1)
@@ -3296,7 +3313,7 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
             }
             if (aim == PedalAim::Whammy)
                 break;   // WHAMMY aimed but this track's Whammy is off: the wah stays out
-            if (wahTrack != selTrack)
+            if (wahTrack != liveInputTrack())
                 engageWah (true);   // the live track changed while in wah mode
             if (stack != nullptr)
                 stack->setWahPosition (v);
@@ -5575,12 +5592,36 @@ int Engine::monitoredTrack() const noexcept
             && trackInput (track) != nullptr;
     };
 
-    if (monitorsInput (selTrack))
-        return selTrack;
+    // the board's live input track first (the selected track, unless that plays an instrument)
+    if (const auto live = liveInputTrack(); monitorsInput (live))
+        return live;
     for (int track = 0; track < numTracks; ++track)
         if (monitorsInput (track))
             return track;
     return selTrack;
+}
+
+int Engine::liveInputTrack() const noexcept
+{
+    const auto count = std::clamp (numTracks, 1, kMaxTracks);
+    const auto selected = std::clamp (selTrack, 0, count - 1);
+    const auto isAudio = [this] (int track) { return liveInstrument (track) == nullptr; };
+    if (isAudio (selected))
+        return selected;
+    // an instrument track is selected: the board stays on the audio input being played
+    const auto monitors = [this] (int track) { return tracks[(size_t) track].monitor.load (std::memory_order_relaxed); };
+    const bool lastIsAudio = audioLiveTrack >= 0 && audioLiveTrack < count && isAudio (audioLiveTrack);
+    if (lastIsAudio && monitors (audioLiveTrack))
+        return audioLiveTrack;
+    for (int track = 0; track < count; ++track)
+        if (isAudio (track) && monitors (track))
+            return track;
+    if (lastIsAudio)
+        return audioLiveTrack;
+    for (int track = 0; track < count; ++track)
+        if (isAudio (track))
+            return track;
+    return selected;   // instrument tracks only
 }
 
 void Engine::render (int offset, int numSamples) noexcept
@@ -5940,7 +5981,10 @@ void Engine::publish() noexcept
     ts.masterLength.store (masterLength, rl);
     for (size_t t = 0; t < muteAt.size(); ++t)
         ts.mutePending[t].store (muteAt[t] < 0 ? 0 : muteTo[t] ? 1 : 2, rl);
+    if (selTrack >= 0 && selTrack < numTracks && liveInstrument (selTrack) == nullptr)
+        audioLiveTrack = selTrack;   // the audio track that was live last (liveInputTrack)
     ts.selectedTrack.store (selTrack, rl);
+    ts.liveTrack.store (liveInputTrack(), rl);
     ts.selectedScene.store (selScene, rl);
     ts.numTracks.store (numTracks, rl);
     ts.numScenes.store (numScenes, rl);

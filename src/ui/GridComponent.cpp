@@ -155,7 +155,9 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
         addChildComponent (*headers[(size_t) t]);
     }
 
-    addTrack.onClick = [this] { setGridSize (numTracks + 1, numScenes); };
+    // the same new live track as the board's FUNCTION 1 (Engine::addTrack): selected, monitored,
+    // with the live input track's sound
+    addTrack.onClick = [this] { engine.postAction (Action::AddTrack); };
     addScene.onClick = [this] { setGridSize (numTracks, numScenes + 1); };
     removeTrack.onClick = [this]
     {

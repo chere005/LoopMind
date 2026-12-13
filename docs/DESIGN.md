@@ -217,8 +217,22 @@ expression pedal in the board's jack).
   PEDALBOARD** switch in the top bar and the Tab key set the same engine mode; the
   message thread follows the engine each timer tick, so the board and the screen stay in
   sync. The mode is saved in the settings (`"boardMode": "looper" | "pedalboard"`). The
-  **live track** is the selected track: the one whose FX you hear on the input and
-  record through. Every mapping entry keeps one press and one hold action per mode
+  **live track** is the live input track: the one whose FX you hear on the input and
+  record through. One rule, `Engine::liveInputTrack()` (audio thread; published as
+  `TransportStatus::liveTrack`, read by `BoardController::liveTrack()` and so by every view):
+    1. the selected track, when it records an audio input (no instrument in its slot);
+    2. else (an instrument track is selected) an audio track whose MON is on: the one that
+       was live last if it is among them, else the lowest (several inputs can be monitored
+       at once);
+    3. else the audio track that was live last, else the lowest audio track;
+    4. else (the project has instrument tracks only) the selected instrument track: the
+       board then works on that track's own FX.
+  So an instrument track is never the board's target while an audio-input track exists:
+  with the piano selected, the "LIVE: Track N" headline, preset recalls and steps, effect
+  and plugin switches, TAP delay, the wah / whammy / GAIN / DLY TIME pedal and the tuner all
+  stay on the guitar's track. Loop and mixer actions are not board-FX actions and stay on
+  the selected track (`Cycle`, `Undo`, `UndoLive`, `StopTrack`, the track fader pedals, the
+  volume pedal's swell of the selected track's input or instrument). Every mapping entry keeps one press and one hold action per mode
   (`target` / `loopHold`, `fxTarget` / `fxHold`).
 
   LOOPER:
@@ -342,9 +356,15 @@ expression pedal in the board's jack).
     track adds tracks). Empty → record; recording → close loop and play; playing →
     mute; muted → unmute (press mode OVERDUB: playing → overdub; overdubbing → play,
     keep the layer). Every press makes that track live.
-  - When a track becomes live with no FX stack of its own and no finished loop, it gets a
-    copy of the previous live track's stack (`BoardController`, message thread, using
-    `ProjectIO::liveTrackFx`): a second track keeps the same sound.
+  - When an audio track becomes live with no FX stack of its own and no finished loop, it
+    gets a copy of the previous live track's stack and of its user plugins
+    (`BoardController`, message thread, using `ProjectIO::liveTrackFx` and
+    `FxPresets::pluginHooks`): a second track keeps the same sound and preset. The source is
+    always an audio-input track. When there was none (the board sat on an instrument track),
+    the new track gets the audio FX that instrument track had before it became one
+    (`ProjectInfo::audioFxBeforeInstrument`), else the default sound (the saved default, else
+    "Clean"): never an instrument's FX, and never an empty chain. An instrument track is
+    never the target either: it keeps its own FX.
   - An effect switch toggles the bypass of that effect instance in the live chain on the
     audio thread (settings kept; `MixerFxStack::toggleEffect (type, instance)`). Every
     track carries the whole fixed track chain (FX_DESIGN.md "Track chain"), so nothing is
@@ -355,8 +375,13 @@ expression pedal in the board's jack).
     (the Tube Screamer model passes the lows clean, so the second stage adds level). The mixer labels them "Drive 1" / "Drive 2". The footer
     strip shows each switch's meaning in the current mode (stompboxes: name and ON / OFF).
   - FUNCTION 1 in LOOPER: add a track (`AddTrack`): a new empty track, live, monitoring,
-    the remembered input, the previous live track's chain (copied by `BoardController`);
-    nothing records, the transport is untouched; at 16 tracks a status message. Hold =
+    the remembered input, the previous live input track's chain (copied by `BoardController`);
+    nothing records, the transport is untouched; at 16 tracks a status message. The Loops
+    pane's **+ Track** button posts the same action, and an empty track switch (B / C / D or
+    an FCB switch past the last track, `Engine::cycleTrack`) sends the same `AddTrack`
+    request (`instance` 1: it records at once), so every new audio track is selected, has its
+    MON switched on through `setTrackMonitor` (also when no track held its input, e.g.
+    beside an instrument track) and gets the live input track's sound. Hold =
     undo the live track's last layer (redo stays on Ctrl+Y / Ctrl+Shift+Z).
   - The optional learned action `ToggleSwitchMode` still switches A–D modes (`Engine::BoardSwitches`, one lock-free word; restored from and saved to
     the settings): TRACKS = the track cycle on tracks 4·page+1..4; SCENES = launch scene
@@ -530,7 +555,7 @@ edited in the mixer and captured by FX automation like the others.
 - Startup passes that XML to `AudioDeviceManager::initialise`, which reopens exactly
   that rate, buffer and input mask.
 - Remembered input: new tracks start on `lastTrackInput` whenever the device has it
-  enabled, else the live track's, else the first enabled input (never a disabled one).
+  enabled, else the live input track's, else the first enabled input (never a disabled one).
   When the device opens or changes, unused tracks follow it, and so do the app-open
   project's tracks with no clips until an input is picked or a project is opened.
 

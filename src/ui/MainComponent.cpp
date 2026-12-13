@@ -429,7 +429,7 @@ void MainComponent::updateChannelNames()
 
 TrackInput MainComponent::newTrackInput() const
 {
-    const auto& live = engine.trackParams (engine.transport().selectedTrack.load());
+    const auto& live = engine.trackParams (engine.transport().liveTrack.load());
     return settings.newTrackInput ({ live.inputChannel.load(), live.stereoInput.load() }, [this] (TrackInput input)
     {
         // no device yet: trust the remembered input; otherwise it must exist and be enabled
