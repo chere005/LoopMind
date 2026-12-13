@@ -81,10 +81,21 @@ public:
                         newLines[(size_t) line++] = juce::String (info.parameters[(size_t) p].name) + "  " + valueText (info.parameters[(size_t) p], fx->values[(size_t) p]);
             }
         sticker = BoardStomps::sticker (c);
-        if (newState != state || newLines != lines)
+        // STOMP-REVERB hold the page's presets: by name, the current one marked
+        bool newMarked = false;
+        auto newHold = holdNote();
+        if (slot >= BoardSlot::Stomp && slot <= BoardSlot::Reverb)
+        {
+            const auto pageSlot = (int) slot - (int) BoardSlot::Stomp;
+            newHold = PresetPage::holdText (editor.presetSlots, pageSlot);
+            newMarked = pageSlot == editor.presetSlots.selected;
+        }
+        if (newState != state || newLines != lines || newHold != hold || newMarked != holdMarked)
         {
             state = newState;
             lines = newLines;
+            hold = newHold;
+            holdMarked = newMarked;
             repaint();
         }
         badge.setButtonText (slotLabel (slot));
@@ -117,12 +128,7 @@ public:
         g.setColour (state < 0 ? Palette::textQuiet : (on ? Palette::text : Palette::textDim));
         drawBigName (g, sticker, stickerBounds, juce::jlimit (12.0f, 30.0f, (float) stickerBounds.getHeight() * 0.8f),
                      juce::Justification::centred);
-        if (! holdNote().isEmpty() && ! noteBounds.isEmpty())
-        {
-            g.setColour (Palette::textQuiet);
-            g.setFont (uiFont (Type::caption));
-            drawFitted (g, holdNote(), noteBounds, juce::Justification::centred, 1);
-        }
+        drawHoldLine (g, hold, noteBounds, holdMarked, uiFont (Type::caption), Palette::textQuiet);
         g.setFont (uiFont (Type::small));
         int y = restBounds.getY();
         for (const auto& text : lines)
@@ -153,7 +159,7 @@ public:
         badge.setBounds (top.removeFromLeft (juce::jmin (top.getWidth(), 110)));
         area.removeFromTop (2);
         stickerBounds = area.removeFromTop (juce::jlimit (18, 34, getHeight() / 5));
-        noteBounds = holdNote().isNotEmpty() ? area.removeFromTop (14) : juce::Rectangle<int>();
+        noteBounds = hold.isNotEmpty() ? area.removeFromTop (14) : juce::Rectangle<int>();
         if (getHeight() >= 96)
             edit.setBounds (area.removeFromBottom (18).removeFromRight (48));
         area.removeFromTop (2);
@@ -176,6 +182,7 @@ public:
     }
 
 private:
+    /** The hold line by the switch alone (STOMP-REVERB: "preset 1-4" until refresh() names the page's presets). */
     juce::String holdNote() const
     {
         if (slot == BoardSlot::BankUp)   return juce::String::fromUTF8 ("hold: preset \xe2\x96\xb2");
@@ -188,7 +195,8 @@ private:
     PedalboardEditor& editor;
     const BoardSlot slot;
     int state = 0;
-    juce::String sticker;
+    juce::String sticker, hold = holdNote();
+    bool holdMarked = false;
     std::array<juce::String, 3> lines;
     juce::TextButton badge, edit { "EDIT" };
     juce::Rectangle<int> ledBounds, stickerBounds, noteBounds, restBounds;
@@ -561,6 +569,7 @@ void PedalboardEditor::timerCallback()
         rebuildRack();
         resized();
     }
+    presetSlots = PresetPage::slots (owner.presets(), owner.presetPage(), owner.presetIndex());
     for (auto& tile : tiles)
         tile->refresh();
     for (auto& chip : rack)
@@ -653,9 +662,20 @@ void PedalboardEditor::paintDisplay (juce::Graphics& g) const
     g.setColour (isLive ? kLiveGreen : Palette::textDim);
     g.setFont (uiFont (Type::headline, true));
     drawFitted (g, isLive ? "LIVE" : "STANDBY", area.removeFromTop (juce::jmin (36, area.getHeight() / 2)), juce::Justification::centredLeft, 1);
-    g.setColour (Palette::text);
+    // the preset (gold when it is one of the list) and the switch whose hold recalls it
+    auto presetRow = area.removeFromTop (20);
+    if (presetSlots.selected >= 0)
+    {
+        const auto where = PresetPage::marker() + "hold " + slotLabel ((BoardSlot) ((int) BoardSlot::Stomp + presetSlots.selected));
+        const auto font = uiFont (Type::small, true);
+        g.setColour (presetColour());
+        g.setFont (font);
+        drawFitted (g, where, presetRow.removeFromRight (juce::jmin (presetRow.getWidth() / 2, juce::GlyphArrangement::getStringWidthInt (font, where) + 8)),
+                    juce::Justification::centredRight, 1);
+    }
+    g.setColour (presetSlots.current >= 0 ? presetColour() : Palette::text);
     g.setFont (uiFont (Type::body, true));
-    drawFitted (g, owner.presetName(), area.removeFromTop (20), juce::Justification::centredLeft, 1);
+    drawFitted (g, owner.presetName(), presetRow, juce::Justification::centredLeft, 1);
     g.setColour (Palette::textQuiet);
     g.setFont (uiFont (Type::caption));
     drawFitted (g, isLive ? "answers the FBV's own port"

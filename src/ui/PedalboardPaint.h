@@ -57,6 +57,37 @@ inline void drawBigName (juce::Graphics& g, const juce::String& text, juce::Rect
     drawFitted (g, first + "\n" + rest, area, just, 2);
 }
 
+/** The gold of the preset switches (one for the four): the LOOPER presets strip, and the hold line
+    of the switch whose preset is the current one. */
+inline juce::Colour presetColour() { return juce::Colour (0xfff6c560); }
+
+/** A switch's hold line ("hold: undo"), centred in `area`. `marked`: the hold recalls the current
+    preset ("hold: ▶ Clean", PresetPage::holdText): bold on a gold pill, so it reads apart from an
+    effect's LED and outline and from a scene's PLAYING. */
+inline void drawHoldLine (juce::Graphics& g, const juce::String& text, juce::Rectangle<int> area, bool marked,
+                          const juce::Font& font, juce::Colour normal)
+{
+    if (text.isEmpty() || area.isEmpty())
+        return;
+    if (! marked)
+    {
+        g.setColour (normal);
+        g.setFont (font);
+        drawFitted (g, text, area, juce::Justification::centred, 1);
+        return;
+    }
+    const auto bold = font.boldened();
+    const auto width = juce::jmin ((float) area.getWidth(), juce::GlyphArrangement::getStringWidth (bold, text) + 14.0f);
+    // never shorter than the text: a short footer band grows the pill a little around its centre
+    const auto pill = area.toFloat().withSizeKeepingCentre (width, juce::jmax ((float) area.getHeight(), bold.getHeight() + 3.0f));
+    g.setColour (presetColour().withAlpha (0.20f));
+    g.fillRoundedRectangle (pill, pill.getHeight() * 0.5f);
+    g.setColour (presetColour());
+    g.drawRoundedRectangle (pill.reduced (0.5f), pill.getHeight() * 0.5f, 1.0f);
+    g.setFont (bold);
+    drawFitted (g, text, pill.toNearestInt().reduced (5, 0), juce::Justification::centred, 1);
+}
+
 /** A stompbox colour per effect family (drives warm, modulation cool, ambience violet); a
     pedal target takes the colour of the effect it plays. */
 inline juce::Colour stompColour (int code)
@@ -64,7 +95,7 @@ inline juce::Colour stompColour (int code)
     if (BoardStomps::isScene (code))
         return Palette::accent;
     if (BoardStomps::isPreset (code))
-        return juce::Colour (0xfff6c560);   // presets: one gold for the four
+        return presetColour();   // presets: one gold for the four
     if (BoardStomps::isPedal (code))
         code = BoardStomps::pedalEffect (BoardStomps::pedalAim (code));
     if (BoardStomps::isPlugin (code))

@@ -317,9 +317,7 @@ void PedalboardProcessor::timerCallback()
     if (request.slot >= 0)
     {
         // a preset switch: preset N of the page (four a page) the current preset is on
-        const auto page = std::max (0, currentPreset) / BoardStomps::kNumPresetSwitches;
-        const auto index = page * BoardStomps::kNumPresetSwitches + request.slot;
-        if (index < (int) presetList.size())
+        if (const auto index = PresetPage::indexFor ((int) presetList.size(), presetPage(), request.slot); index >= 0)
             recallAt (index);
     }
     if (request.step != 0 && ! presetList.empty())

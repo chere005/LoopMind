@@ -196,13 +196,27 @@ public:
         return BoardStomps::isPedal (code) ? BoardStomps::pedalEffect (BoardStomps::pedalAim (code)) : code;
     }
 
-    /** `fx`: the chain slot's live settings (nullptr: no knobs). */
+    /** `fx`: the chain slot's live settings (nullptr: no knobs). `noteText`: the line under the
+        sticker (the hold); `marked`: it recalls the live track's preset (drawn on the presets' gold).
+        `actionText`: a scene's state ("PLAYING"), under the note. */
     void show (const FxSlotConfig* fx, int stompState, const juce::String& stickerText, const juce::String& badgeLabel,
-               const juce::String& noteText)
+               const juce::String& noteText, bool marked = false, const juce::String& actionText = {},
+               juce::Colour actionColour = {})
     {
         state = stompState;
         sticker = stickerText;
         note = noteText;
+        noteMarked = marked;
+        action = actionText;
+        actionTint = actionColour;
+        if (! compact)   // the badge's tip names the hold too (the page's preset by name)
+        {
+            const auto tip = note.startsWith ("hold: ") ? badgeTip() + ". Hold: " + note.fromFirstOccurrenceOf ("hold: ", false, false).replace (PresetPage::marker(), {})
+                                                         + (marked ? " (the live track's preset)" : juce::String())
+                                                       : badgeTip();
+            if (tip != badge.getTooltip())
+                badge.setTooltip (tip);
+        }
         badgeText = badgeLabel;
         badge.setButtonText (badgeLabel);
         resized();
@@ -299,9 +313,9 @@ public:
                      compact ? juce::Justification::centredLeft : juce::Justification::centred);
         if (note.isNotEmpty() && ! noteBounds.isEmpty())
         {
-            g.setColour (Palette::textQuiet);
-            g.setFont (uiFont (Type::caption));
-            drawFitted (g, note, noteBounds, juce::Justification::centred, 1);
+            // no room under it for a scene's state: the note carries it too
+            const auto line = action.isNotEmpty() && restBounds.isEmpty() ? action + juce::String::fromUTF8 (" \xc2\xb7 ") + note : note;
+            drawHoldLine (g, line, noteBounds, noteMarked, uiFont (Type::caption), Palette::textQuiet);
         }
 
         g.setColour (Palette::textQuiet);
@@ -310,7 +324,16 @@ public:
             for (int i = 0; i < knobCount; ++i)
                 drawFitted (g, shownLabels[(size_t) i], labelBounds[(size_t) i], juce::Justification::centred, 1);
         if (BoardStomps::isScene (code))
-            return;   // the note shows the scene's actual playback state
+        {
+            // the scene's actual playback state (PLAYING, press to LAUNCH)
+            if (action.isNotEmpty() && ! restBounds.isEmpty())
+            {
+                g.setFont (uiFont (Type::small, true));
+                g.setColour (actionTint);
+                drawFitted (g, action, restBounds.withHeight (juce::jmin (restBounds.getHeight(), 34)), juce::Justification::centred, 2);
+            }
+            return;
+        }
         if (BoardStomps::isPreset (code) && ! compact && ! restBounds.isEmpty())
         {
             // a preset switch: playing / press to recall, or the empty slot and how to fill it
@@ -507,7 +530,9 @@ private:
     BoardMode mode = BoardMode::Pedalboard;
     int code = -2;   // set by the constructor's setCode
     int state = 0;
-    juce::String sticker, note, badgeText;
+    juce::String sticker, note, badgeText, action;
+    bool noteMarked = false;
+    juce::Colour actionTint;
     juce::TextButton badge;
     std::array<juce::Slider, kMaxKnobs> knobs;
     std::array<juce::ComboBox, kMaxKnobs> choices;
@@ -1059,14 +1084,16 @@ void PedalboardView::refresh()
         const auto slot = box->getSlot();
         const auto entry = effectiveBoardEntry (engine.mapping(), slot);
         const auto target = entry.targetFor (mode);
+        // a preset hold names the page's preset; the one the live track plays is marked
+        bool marked = false;
         const auto note = ! entry.supportsHold() && entry.valid ? juce::String()
-                        : isPagePreset (entry.holdFor (mode)) ? describeBoardSwitch (engine, &controller, slot).hold
+                        : isPagePreset (entry.holdFor (mode)) ? pagePresetHold (&controller, entry.holdFor (mode), &marked)
                         : holdNote (entry.holdFor (mode));
         if (target.isContinuous() || target.getAction() != Action::StompSwitch)
         {
             // remapped in the MIDI panel to something that is no stompbox
             box->setCode (BoardStomps::kNone);
-            box->show (nullptr, -1, targetName (target), slotLabel (slot), note);
+            box->show (nullptr, -1, targetName (target), slotLabel (slot), note, marked);
             continue;
         }
         const auto code = engine.stompAssignment (mode, slot);
@@ -1074,9 +1101,12 @@ void PedalboardView::refresh()
         if (BoardStomps::isScene (code))
         {
             const auto text = describeBoardSwitch (engine, &controller, slot);
-            // what the tap does, then the hold (preset 1-4 of the page by default)
-            box->show (nullptr, controller.stompState (code), text.detail.isEmpty() ? BoardStomps::name (code) : text.detail,
-                       slotLabel (slot), note.isEmpty() ? text.meaning : text.meaning + juce::String::fromUTF8 (" \xc2\xb7 ") + note);
+            // the hold (the page's preset by default), then what the tap does
+            const auto sceneName = text.detail.isEmpty() ? BoardStomps::name (code) : text.detail;
+            if (note.isEmpty())
+                box->show (nullptr, controller.stompState (code), sceneName, slotLabel (slot), text.meaning);
+            else
+                box->show (nullptr, controller.stompState (code), sceneName, slotLabel (slot), note, marked, text.meaning, text.colour);
             continue;
         }
         auto sticker = code == BoardStomps::kNone ? juce::String ("-")
@@ -1093,7 +1123,7 @@ void PedalboardView::refresh()
                                       : page + ": slot " + juce::String (BoardStomps::presetSlot (code) + 1) + " empty";
         }
         box->show (fxFor (box->effectCode()), code == BoardStomps::kNone ? -1 : controller.stompState (code), sticker,
-                   slotLabel (slot), noteText);
+                   slotLabel (slot), noteText, marked && noteText == note);
     }
 
     if (looper)
@@ -1134,7 +1164,7 @@ void PedalboardView::refresh()
 
     if (looper)
     {
-        const auto shown = std::make_tuple (controller.presetList().size(), controller.presetPosition (track, scene),
+        const auto shown = std::make_tuple (controller.presetList().size(), controller.presetSlots().current,
                                             controller.presetPage(), controller.presetPageCount());
         if (shown != std::make_tuple ((size_t) presetCount, livePreset, presetPage, presetPages))
         {
@@ -1149,6 +1179,32 @@ void PedalboardView::refresh()
 
     headline = controller.trackLabel (track);
     sound = controller.soundName (track, scene);
+    // the display: the switch whose hold recalls the live track's preset, or the page it is on
+    {
+        const auto& slots = controller.presetSlots();
+        soundIsPreset = slots.current >= 0;
+        presetWhere = {};
+        presetMarked = false;
+        if (slots.selected >= 0)
+        {
+            for (const auto slot : BoardStomps::kPedalboardSlots)
+            {
+                const auto entry = effectiveBoardEntry (engine.mapping(), slot);
+                if (entry.supportsHold() && isPagePreset (entry.holdFor (mode)) && pagePresetIndex (entry.holdFor (mode)) == slots.selected)
+                {
+                    presetWhere = PresetPage::marker() + "hold " + slotLabel (slot);
+                    presetMarked = true;
+                    break;
+                }
+            }
+            if (presetWhere.isEmpty())
+                presetWhere = "preset " + juce::String (slots.current + 1);
+        }
+        else if (slots.currentElsewhere())
+        {
+            presetWhere = "on page " + juce::String (slots.currentPage() + 1);
+        }
+    }
     modeLine = boardModeText (engine);
     pedal = controller.pedalReadout();
     if (count != rackCount)
@@ -1251,9 +1307,28 @@ void PedalboardView::paintDisplay (juce::Graphics& g) const
         g.setFont (uiFont (juce::jlimit (13.0f, 22.0f, (float) line * 0.65f), true));
         drawFitted (g, modeLine, area.removeFromTop (line), juce::Justification::centredLeft, 1);
     }
-    g.setColour (Palette::text);
-    g.setFont (uiFont (juce::jlimit (13.0f, 22.0f, (float) line * 0.65f)));
-    drawFitted (g, "Preset: " + sound, area.removeFromTop (line), juce::Justification::centredLeft, 1);
+    // the preset (gold when the live sound is one of the list) and the switch whose hold recalls it
+    const auto size = juce::jlimit (13.0f, 22.0f, (float) line * 0.65f);
+    auto presetRow = area.removeFromTop (line);
+    const auto whereColour = presetMarked ? presetColour() : Palette::textDim;
+    if (shownMode == BoardMode::Loop && presetWhere.isNotEmpty())
+    {
+        // LOOPER: no spare line, the switch sits at the right of the preset's
+        const auto whereFont = uiFont (Type::small, true);
+        const auto whereWidth = juce::jmin (presetRow.getWidth() / 2, juce::GlyphArrangement::getStringWidthInt (whereFont, presetWhere) + 8);
+        g.setColour (whereColour);
+        g.setFont (whereFont);
+        drawFitted (g, presetWhere, presetRow.removeFromRight (whereWidth), juce::Justification::centredRight, 1);
+    }
+    g.setColour (soundIsPreset ? presetColour() : Palette::text);
+    g.setFont (uiFont (size, soundIsPreset));
+    drawFitted (g, "Preset: " + sound, presetRow, juce::Justification::centredLeft, 1);
+    if (shownMode != BoardMode::Loop && presetWhere.isNotEmpty() && area.getHeight() >= 14)
+    {
+        g.setColour (whereColour);
+        g.setFont (uiFont (juce::jlimit (Type::small, 18.0f, size * 0.8f), presetMarked));
+        drawFitted (g, presetWhere, area.removeFromTop (line), juce::Justification::centredLeft, 1);
+    }
 }
 
 void PedalboardView::paintPedal (juce::Graphics& g) const

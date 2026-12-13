@@ -3,6 +3,7 @@
 #include "PedalboardCore.h"
 #include "PedalboardLive.h"
 #include "PedalboardState.h"
+#include "model/PresetPage.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -55,6 +56,8 @@ public:
     const std::vector<FxPreset>& presets() const noexcept { return presetList; }
     void reloadPresets();
     int presetIndex() const noexcept { return currentPreset; }
+    /** The page (four presets) the preset switches recall: the one the current preset is on, else the first. */
+    int presetPage() const noexcept { return std::max (0, PresetPage::pageOf (currentPreset)); }
     void recallPreset (int index);
     bool importPreset (const juce::File&, juce::String& error);
     bool exportPreset (const juce::String& name, juce::String& error, juce::File* written = nullptr);

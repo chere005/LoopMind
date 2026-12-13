@@ -4,6 +4,7 @@
 
 #include "ui/LoopMindLookAndFeel.h"
 #include "model/PedalboardLayout.h"
+#include "model/PresetPage.h"
 
 namespace lm
 {
@@ -68,6 +69,9 @@ private:
     std::array<std::unique_ptr<Tile>, BoardStomps::kPedalboardSlots.size()> tiles;
     std::vector<std::unique_ptr<RackChip>> rack;
     std::vector<int> rackCodes;
+    /** The page the preset holds (STOMP-REVERB) recall, by name, and the one holding the current
+        preset: the processor's page math (PedalboardProcessor::timerCallback), made per tick. */
+    PresetPage::Slots presetSlots;
 
     std::unique_ptr<juce::FileChooser> chooser;
     uint32_t shownRevision = 0, shownLive = 0;

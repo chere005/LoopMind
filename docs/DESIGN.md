@@ -385,6 +385,18 @@ expression pedal in the board's jack).
     from PEDALBOARD A–D to STOMP / MOD / DELAY / REVERB in both modes. In LOOPER the hold
     recalls the preset on the live track and launches no scene; a tap launches the switch's
     scene (or switches its effect / preset) on the release. PEDALBOARD A–D switch on the press.
+  - 3.9.0 names the preset holds and marks the current one. `PresetPage` (`src/model/PresetPage.h`,
+    header only, shared with the Pedalboard plugin) maps the preset list, a page and the current
+    preset's index to the four switches' list indices and names and the switch (0–3) holding the
+    current preset; `BoardController::presetSlots()` caches it (rebuilt by `update()`, a recall,
+    paging and a list reload, so the views read it at no cost). Every hold line reads "hold: Clean"
+    ("hold: preset 3" for an empty slot), and the switch whose hold recalls the live track's preset
+    reads "hold: ▶ Clean" on a gold pill (`PedalboardPaint::drawHoldLine`, the presets strip's gold):
+    the PEDALBOARD view's tiles in both modes, the footer strip and the full board
+    (`BoardSwitchText::presetMarked`), the plugin's tiles. The gold pill sits on the hold line, so it
+    never reads as an effect's LED / outline or a scene's PLAYING. The view's display shows the
+    preset's name in gold and "▶ hold REVERB" (LOOPER: at the right of the preset line), or "on page 2"
+    when the preset is on another page than the switches recall; then no switch is marked.
   - Behringer FCB1010 (2.5.0, `Fcb1010Profile.h`): channel 2, Program Change 0-9 and CC 27 / 7,
     entries `MidiMapping::kFcbBase + row` of the built-in profile (never saved). It is on the
     audio interface's MIDI In, a port of any name: `MidiInputRouter` sends such a message

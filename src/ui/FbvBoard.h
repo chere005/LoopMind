@@ -14,7 +14,17 @@ struct BoardSwitchText
     juce::String hold;      // e.g. "hold: undo" (empty: no hold)
     juce::Colour colour;    // state colour of the meaning
     bool active = false;    // the live track's switch / the live track's preset
+    /** The hold recalls the preset the live track plays (a STOMP-REVERB hold on the page that
+        holds it): the hold line reads "hold: ▶ Clean" and wears presetMarkColour(). */
+    bool presetMarked = false;
 };
+
+/** The gold of the preset switches (the LOOPER presets strip): marks the current preset's switch. */
+juce::Colour presetMarkColour();
+/** The hold line of a preset switch hold (Action::PagePreset1-4): the page's preset by name
+    ("hold: Clean", "hold: ▶ Clean" for the live track's preset, "hold: preset 3" for an empty
+    slot), from BoardController::presetSlots(). `marked` (optional): set when it is the live one. */
+juce::String pagePresetHold (const BoardController*, Action hold, bool* marked = nullptr);
 
 /** The entry that decides a slot's action: its learned binding, else the built-in
     LoopMind-profile entry (with the slot's edited action, if any). */

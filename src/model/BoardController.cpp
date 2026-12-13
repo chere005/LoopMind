@@ -15,6 +15,17 @@ void BoardController::reloadPresets()
 {
     presets = FxPresets::all (userFolder);
     engine.setBoardBankCount (bankCount());
+    ++presetsVersion;
+    refreshPresetSlots (followedPosition);
+}
+
+void BoardController::refreshPresetSlots (int position)
+{
+    const std::array<int, 3> key { presetsVersion, presetPage(), position };
+    if (key == slotsKey)
+        return;
+    slotsKey = key;
+    pageSlots = PresetPage::slots (presets, presetPage(), position);
 }
 
 int BoardController::bank() const noexcept
@@ -281,7 +292,7 @@ void BoardController::stepPreset (int step, int track, int scene)
 
 int BoardController::presetPageCount() const noexcept
 {
-    return std::max (1, ((int) presets.size() + BoardStomps::kNumPresetSwitches - 1) / BoardStomps::kNumPresetSwitches);
+    return PresetPage::pageCount ((int) presets.size());
 }
 
 int BoardController::presetPage() const noexcept
@@ -293,14 +304,12 @@ void BoardController::setPresetPage (int newPage)
 {
     const auto count = presetPageCount();
     page = ((newPage % count) + count) % count;
+    refreshPresetSlots (followedPosition);
 }
 
 int BoardController::presetForSwitch (int pageSlot) const noexcept
 {
-    if (pageSlot < 0 || pageSlot >= BoardStomps::kNumPresetSwitches)
-        return -1;
-    const auto index = presetPage() * BoardStomps::kNumPresetSwitches + pageSlot;
-    return index < (int) presets.size() ? index : -1;
+    return PresetPage::indexFor ((int) presets.size(), presetPage(), pageSlot);
 }
 
 void BoardController::recallPresetAt (int index, int track, int scene)
@@ -333,8 +342,9 @@ void BoardController::followLivePreset()
 {
     const auto position = presetPosition (liveTrack(), liveScene());
     if (position >= 0 && position != followedPosition)
-        page = position / BoardStomps::kNumPresetSwitches;
+        page = PresetPage::pageOf (position);
     followedPosition = position;
+    refreshPresetSlots (position);
 }
 
 juce::String BoardController::stompName (int code) const
@@ -682,6 +692,7 @@ void BoardController::projectChanged()
     lastLive = -1;
     sounds = {};
     followedPosition = -1;
+    refreshPresetSlots (-1);
 }
 
 void BoardController::applyBoard (const juce::var& board)

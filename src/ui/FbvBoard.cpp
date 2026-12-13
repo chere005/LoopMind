@@ -2,6 +2,7 @@
 #include "../midi/BoardKeys.h"
 #include "LoopMindLookAndFeel.h"
 #include "PerformanceLabels.h"
+#include "PedalboardPaint.h"
 #include "../model/SongModel.h"
 #include <bit>
 
@@ -107,12 +108,7 @@ int nextSwitchPage (const Engine& engine, int step)
 juce::String holdText (const Engine& engine, const BoardController* controller, Action hold)
 {
     if (isPagePreset (hold))
-    {
-        // the preset's number in the list (the page's slot when the page has no preset there)
-        const auto slot = pagePresetIndex (hold);
-        const auto index = controller != nullptr ? controller->presetForSwitch (slot) : -1;
-        return "hold: preset " + juce::String ((index >= 0 ? index : slot) + 1);
-    }
+        return pagePresetHold (controller, hold);
     if (hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4) return engine.appMode() == AppMode::Song ? "hold: undo take" : "hold: undo";
     const auto& ts = engine.transport();
     const auto switches = engine.boardSwitches();
@@ -157,6 +153,24 @@ float overlayScale (juce::Rectangle<int> bounds)
 }
 } // namespace
 
+juce::Colour presetMarkColour()
+{
+    return PedalboardPaint::presetColour();
+}
+
+juce::String pagePresetHold (const BoardController* controller, Action hold, bool* marked)
+{
+    const auto slot = pagePresetIndex (hold);
+    if (marked != nullptr)
+        *marked = false;
+    if (controller == nullptr)
+        return "hold: preset " + juce::String (slot + 1);
+    const auto& slots = controller->presetSlots();
+    if (marked != nullptr)
+        *marked = slot == slots.selected;
+    return PresetPage::holdText (slots, slot);
+}
+
 MappingEntry effectiveBoardEntry (const MidiMapping& mapping, BoardSlot slot)
 {
     if (const auto own = mapping.findBoardEntry (slot); own >= 0)
@@ -180,12 +194,17 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
     const auto switches = engine.boardSwitches();
     const auto abBase = 4 * Engine::switchPage (switches, engine.boardTracks(), ts.numScenes.load());
     text.hold = entry.supportsHold() || ! entry.valid ? holdText (engine, controller, entry.holdFor (mode)) : juce::String();
+    if (text.hold.isNotEmpty() && isPagePreset (entry.holdFor (mode)) && controller != nullptr)
+        text.presetMarked = pagePresetIndex (entry.holdFor (mode)) == controller->presetSlots().selected;
     const auto assignment = target == Target::action (Action::StompSwitch) ? engine.stompAssignment (mode, slot) : BoardStomps::kNone;
     const bool pagedScene = abIndex >= 0 && switches.scenes;   // optional learned A-D mode
     if (pagedScene || BoardStomps::isScene (assignment))
     {
         if (pagedScene)
+        {
             text.hold = {};
+            text.presetMarked = false;
+        }
         const auto s = pagedScene ? abBase + abIndex : BoardStomps::sceneIndex (assignment);
         if (s >= ts.numScenes.load())
         {
@@ -680,9 +699,9 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         }
         else
         {
-            g.setColour (Palette::textDim);
-            g.setFont (uiFont (juce::jlimit (Type::caption, 26.0f, h * (compact ? 0.18f : 0.12f)), true));
-            drawFitted (g, text.hold, footer, juce::Justification::centred, 1);
+            // the switch whose hold recalls the live track's preset: its hold line on the presets' gold
+            PedalboardPaint::drawHoldLine (g, text.hold, footer, text.presetMarked,
+                                           uiFont (juce::jlimit (Type::caption, 26.0f, h * (compact ? 0.18f : 0.12f)), true), Palette::textDim);
         }
     }
 

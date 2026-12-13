@@ -1,5 +1,6 @@
 #include "TestRig.h"
 #include <set>
+#include <tuple>
 #include "midi/BoardKeys.h"
 #include "midi/MidiDevices.h"
 #include "midi/MidiDuplicateFilter.h"
@@ -2080,6 +2081,14 @@ public:
                 for (int other = 0; other < 4; ++other)
                     expectEquals (controller.stompState (BoardStomps::presetCode (other)), other == n ? 1 : 0);
                 expectEquals (controller.stompName (BoardStomps::presetCode (n)), FxPresets::factory()[(size_t) n].name);
+                // the cached page the views read: names, and the switch holding the live preset marked
+                const auto& slots = controller.presetSlots();
+                expectEquals (slots.selected, n);
+                expectEquals (slots.current, n);
+                for (int other = 0; other < 4; ++other)
+                    expectEquals (slots.name[(size_t) other], FxPresets::factory()[(size_t) other].name);
+                expectEquals (PresetPage::holdText (slots, n), "hold: " + PresetPage::marker() + FxPresets::factory()[(size_t) n].name);
+                expectEquals (PresetPage::holdText (slots, (n + 1) % 4), "hold: " + FxPresets::factory()[(size_t) ((n + 1) % 4)].name);
             }
             expect (project.trackFx[1] == otherTrack, "only the live track changes");
             expect (rig.state (0, 0) == ClipState::Empty);
@@ -2089,6 +2098,16 @@ public:
             // the page's presets: the screen pages, the switches follow
             controller.setPresetPage (1);
             expectEquals (controller.stompName (BoardStomps::presetCode (0)), juce::String ("Mine A"));
+            {
+                // paged away from the live preset (Ambient, page 1): names follow the page, nothing is marked
+                const auto& slots = controller.presetSlots();
+                expectEquals (slots.page, 1);
+                expectEquals (slots.selected, -1);
+                expect (slots.currentElsewhere());
+                expectEquals (slots.currentPage(), 0);
+                expectEquals (PresetPage::holdText (slots, 0), juce::String ("hold: Mine A"));
+                expectEquals (PresetPage::holdText (slots, 2), juce::String ("hold: preset 3"));
+            }
             expectEquals (controller.stompState (BoardStomps::presetCode (2)), -1);
             expectEquals (controller.stompName (BoardStomps::presetCode (2)), juce::String ("no preset"));
             holdPreset (rig, 0);
@@ -2096,6 +2115,8 @@ public:
             expectEquals (controller.soundName (0, 0), juce::String ("Mine A"));
             expectEquals (controller.presetPage(), 1);
             expectEquals (controller.stompState (BoardStomps::presetCode (0)), 1);
+            expectEquals (controller.presetSlots().selected, 0);
+            expectEquals (controller.presetSlots().current, 4);
 
             // a preset saved by 1.7.0 with LOOPER's quick effects: recalling it keeps the scene switches
             holdPreset (rig, 1);
@@ -2497,4 +2518,98 @@ public:
 };
 
 LooperRecordFromSettingsTest looperRecordFromSettingsTest;
+
+/** The preset page the four preset holds recall (model/PresetPage.h, shared by the app and the
+    Pedalboard plugin): names per switch, the switch holding the current preset, the empty slots. */
+class PresetPageSlotsTest : public juce::UnitTest
+{
+public:
+    PresetPageSlotsTest() : juce::UnitTest ("PresetPageSlots", "MIDI") {}
+
+    void runTest() override
+    {
+        const auto list = [] (int count)
+        {
+            std::vector<FxPreset> presets;
+            for (int i = 0; i < count; ++i)
+            {
+                FxPreset preset;
+                preset.name = "P" + juce::String (i + 1);
+                presets.push_back (preset);
+            }
+            return presets;
+        };
+
+        beginTest ("pages of four: counts, the page of an index, the index of a switch");
+        {
+            expectEquals (PresetPage::pageCount (0), 1);
+            expectEquals (PresetPage::pageCount (4), 1);
+            expectEquals (PresetPage::pageCount (5), 2);
+            expectEquals (PresetPage::pageOf (-1), -1);
+            expectEquals (PresetPage::pageOf (3), 0);
+            expectEquals (PresetPage::pageOf (4), 1);
+            expectEquals (PresetPage::indexFor (6, 1, 1), 5);
+            expectEquals (PresetPage::indexFor (6, 1, 2), -1);   // the page has fewer
+            expectEquals (PresetPage::indexFor (6, 0, 4), -1);   // no fifth switch
+            expectEquals (PresetPage::indexFor (6, -1, 0), -1);
+        }
+
+        beginTest ("the current preset's switch is marked, by name; an empty slot falls back to its number");
+        {
+            const auto presets = list (6);
+            const auto s = PresetPage::slots (presets, 0, 2);
+            expectEquals (s.page, 0);
+            expectEquals (s.pages, 2);
+            expectEquals (s.selected, 2);
+            expect (! s.currentElsewhere());
+            expectEquals (s.name[0], juce::String ("P1"));
+            expectEquals (s.name[3], juce::String ("P4"));
+            expectEquals (PresetPage::holdText (s, 0), juce::String ("hold: P1"));
+            expectEquals (PresetPage::holdText (s, 2), "hold: " + PresetPage::marker() + "P3");
+            expectEquals (PresetPage::holdText (s, 4), juce::String());
+
+            const auto second = PresetPage::slots (presets, 1, 5);
+            expectEquals (second.selected, 1);
+            expectEquals (second.index[1], 5);
+            expectEquals (second.index[2], -1);
+            expect (second.name[2].isEmpty());
+            expectEquals (PresetPage::holdText (second, 2), juce::String ("hold: preset 3"));
+            expectEquals (PresetPage::holdText (second, 3), juce::String ("hold: preset 4"));
+        }
+
+        beginTest ("no switch is marked for a custom sound or a preset on another page; the page is clamped");
+        {
+            const auto presets = list (6);
+            const auto custom = PresetPage::slots (presets, 0, -1);
+            expectEquals (custom.selected, -1);
+            expect (! custom.currentElsewhere());
+            expectEquals (custom.currentPage(), -1);
+            const auto elsewhere = PresetPage::slots (presets, 0, 4);
+            expectEquals (elsewhere.selected, -1);
+            expect (elsewhere.currentElsewhere());
+            expectEquals (elsewhere.currentPage(), 1);
+            for (int slot = 0; slot < PresetPage::kSize; ++slot)
+                expect (! PresetPage::holdText (elsewhere, slot).contains (PresetPage::marker()));
+            expectEquals (PresetPage::slots (presets, 9, -1).page, 1);
+            expectEquals (PresetPage::slots (presets, 0, 99).current, -1);   // out of the list: none
+            const auto empty = PresetPage::slots ({}, 0, -1);
+            expectEquals (empty.pages, 1);
+            expectEquals (PresetPage::holdText (empty, 0), juce::String ("hold: preset 1"));
+        }
+
+        beginTest ("the plugin's page: the one its current preset is on, the first when there is none");
+        {
+            // PedalboardProcessor::presetPage(): std::max (0, pageOf (currentPreset))
+            const auto presets = list (9);
+            for (const auto [current, page, selected] : { std::tuple { -1, 0, -1 }, std::tuple { 0, 0, 0 }, std::tuple { 7, 1, 3 }, std::tuple { 8, 2, 0 } })
+            {
+                const auto s = PresetPage::slots (presets, std::max (0, PresetPage::pageOf (current)), current);
+                expectEquals (s.page, page);
+                expectEquals (s.selected, selected);
+            }
+        }
+    }
+};
+
+PresetPageSlotsTest presetPageSlotsTest;
 } // namespace

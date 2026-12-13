@@ -1,6 +1,7 @@
 #pragma once
 
 #include "FxPresets.h"
+#include "PresetPage.h"
 
 #include <array>
 #include <functional>
@@ -123,6 +124,10 @@ public:
     void setPresetPage (int page);
     /** presetList() index of the page's preset `pageSlot` (0..3), or -1 (the page has fewer). */
     int presetForSwitch (int pageSlot) const noexcept;
+    /** The page's four presets by name and the switch whose preset the live track plays
+        (PresetPage::Slots), cached: refreshed by update(), a recall, paging and a list reload,
+        so the views read it at no cost. */
+    const PresetPage::Slots& presetSlots() const noexcept { return pageSlots; }
     /** A preset switch: recall the page's preset `pageSlot` on the track; an empty slot only
         says so (nothing changes). */
     void recallPresetSwitch (int pageSlot, int track, int scene);
@@ -157,6 +162,8 @@ private:
     bool isFresh (int track, int scene) const;
     /** The page follows the preset the live track plays (see presetPage). */
     void followLivePreset();
+    /** pageSlots from the list, the page and the live track's preset (`position`). */
+    void refreshPresetSlots (int position);
     /** FxPresets::applyPreset, then the preset's switch table when it has one. */
     void applyWithBoard (int track, int scene, const FxPreset&);
     void applyBoard (const juce::var& board);
@@ -173,6 +180,9 @@ private:
     int lastLive = -1;
     int page = 0;                 // presetPage()
     int followedPosition = -1;    // the live track's preset position the page last followed
+    PresetPage::Slots pageSlots;  // presetSlots()
+    int presetsVersion = 0;       // bumped by reloadPresets(): pageSlots' list may be stale
+    std::array<int, 3> slotsKey { -1, -1, -2 };   // version, page, position pageSlots was made for
     juce::var startupPlugins;   // see applyStartupPlugins()
 
     struct Sound { juce::String name; FxStackConfig stack; };

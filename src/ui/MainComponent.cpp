@@ -1717,9 +1717,9 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     const bool layoutDemo = which.startsWith ("layout-");
     if (layoutDemo || which.startsWith ("panes") || which == "song-demo" || which == "stem-demo" || which == "stem-edit")
     {
-        // --panel panes-looper-pedalboard-keys[-row|-stack][-fullfooter|-compactfooter][-message]: the views on
+        // --panel panes-looper-pedalboard-keys[-row|-stack][-fullfooter|-compactfooter][-message][-preset]: the views on
         // screen together (the footer board as chosen, a status message up); track 4
-        // plays an instrument (selected) so Keys shows its picker
+        // plays an instrument (selected) so Keys shows its picker; -preset: it plays preset 3 (the board marks DELAY)
         PaneLayout layout;
         layout.visible.fill (false);
         for (const auto& token : juce::StringArray::fromTokens (which == "song-demo" ? juce::String ("-looper-song-row")
@@ -1770,6 +1770,14 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         engine.post (select);
         for (int i = 0; i < 4; ++i)
             engine.process (nullptr, 0, nullptr, 0, 128);
+        if (juce::StringArray::fromTokens (which, "-", "").contains ("preset"))
+        {
+            // -preset: the live track plays preset 3 (Lead), so the board marks DELAY's hold
+            boardController.update();
+            const auto said = std::exchange (boardController.onStatus, nullptr);   // no toast over the picture
+            boardController.recallPresetAt (2, boardController.liveTrack(), boardController.liveScene());
+            boardController.onStatus = said;
+        }
         setPanes (layout);
         const bool focusEditor = which.contains ("focus-editor");
         const bool recorded = which.contains ("takes");
