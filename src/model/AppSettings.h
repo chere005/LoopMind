@@ -53,7 +53,7 @@ struct AppSettings
     /** The LOOP | SONG switch (docs/SONG-TRACKS.md): in Song mode Play / Record / A-D act on the SONG tracks. */
     bool songMode = false;
     BoardStomps::Table boardStomps = BoardStomps::defaults();
-    /** First launch opens Default. Existing settings restore their panes and divider positions. */
+    /** First launch opens Tiles. Existing settings restore their panes and divider positions. */
     PaneLayout panes { PanePreset::Default };
     /** The footer board strip: full, hidden, or Auto for the visible panes. */
     FooterBoard footerBoard = FooterBoard::Auto;

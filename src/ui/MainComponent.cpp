@@ -1661,7 +1661,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         }
         if (layoutDemo)
         {
-            const auto preset = which.contains ("default") ? PanePreset::Default
+            const auto preset = (which.contains ("tiles") || which.contains ("default")) ? PanePreset::Default
                                 : which.contains ("perform") ? PanePreset::Perform
                                 : which.contains ("studio") ? PanePreset::Studio : PanePreset::Arrange;
             layout.applyPreset (preset);

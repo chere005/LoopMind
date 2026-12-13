@@ -331,12 +331,12 @@ public:
             expectEquals ((int) e.binding.number, 81);
         }
 
-        beginTest ("Default opens all four performance views and split layouts respect the board choice");
+        beginTest ("Tiles opens all four performance views and split layouts respect the board choice");
         {
             AppSettings settings;
             auto& panes = settings.panes;
             expect (panes.preset() == PanePreset::Default);
-            expectEquals (juce::String (panePresetName (panes.preset())), juce::String ("Default"));
+            expectEquals (juce::String (panePresetName (panes.preset())), juce::String ("Tiles"));
             expect (panes.arrangement == PaneArrangement::Columns);
             expectEquals (panes.visibleCount(), 4);
             expect (! panes.isVisible (Pane::Edit));
@@ -477,7 +477,7 @@ public:
             expectEquals (panes.weights[(size_t) Pane::Looper], 1.6);
         }
 
-        beginTest ("an existing four-view layout seeds Default and keeps all three dividers independently");
+        beginTest ("an existing four-view layout seeds Tiles and keeps all three dividers independently");
         {
             const auto old = juce::JSON::parse (R"({"visible":["looper","song","pedalboard","keys"],"mainSplit":0.72,"weights":{"looper":0.8,"song":1.2,"pedalboard":1.1,"keys":0.9}})");
             auto panes = PaneLayout::fromVar (old);

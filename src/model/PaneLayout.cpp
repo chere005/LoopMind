@@ -49,7 +49,7 @@ const char* panePresetName (PanePreset p) noexcept
 {
     switch (p)
     {
-        case PanePreset::Default: return "Default";
+        case PanePreset::Default: return "Tiles";
         case PanePreset::Perform: return "Perform";
         case PanePreset::Arrange: return "Arrange";
         case PanePreset::Studio:  return "Studio";
@@ -64,7 +64,7 @@ namespace
 // Columns places the main panes side by side and stacks the tools on the right.
 constexpr std::array<std::array<bool, kPaneCount>, (size_t) PanePreset::Focus> presetPanes {{
     // Looper, Keys, Pedalboard, Song, Edit
-    { true, true,  true,  true,  false },   // Default
+    { true, true,  true,  true,  false },   // Tiles
     { true, false, false, false, false },   // Perform
     { true, false, false, true,  false },   // Arrange
     { true, true,  true,  false, false }    // Studio
