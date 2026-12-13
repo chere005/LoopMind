@@ -214,7 +214,7 @@ bool PedalboardProcessor::exportPreset (const juce::String& name, juce::String& 
 {
     const auto now = snapshot();
     const auto ok = FxPresets::saveUser (userFolder, name, now.chain.stack, error, written, now.plugins,
-                                         BoardStomps::toVar (now.table));
+                                         now.boardVar());
     if (ok)
     {
         reloadPresets();

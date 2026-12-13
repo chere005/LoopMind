@@ -18,6 +18,8 @@ struct PedalboardState
     juce::String name = "Pedalboard";
     PedalboardChain chain = PedalboardChain::standard();
     BoardStomps::Table table = BoardStomps::defaults();   // [BoardMode][BoardSlot], by effect id when saved
+    juce::var board;          // the switch table as last read (BoardStomps::toVar form), or void: what a later
+                              // LoopMind wrote that this version does not know is saved back from it
     juce::var plugins;        // the app's user-plugin slots of a preset: kept, never run here
     juce::var midiMapping;    // MidiMapping::toVar() (the app's FBV mapping), or void = the built-in LoopMind profile
     juce::String namFile;     // the user's .nam capture (full path), or empty
@@ -48,6 +50,9 @@ struct PedalboardState
             return "FBV: couldn't open the port (in use?) - host MIDI still works";
         return "FBV: listening on " + openNames.joinIntoString (", ");
     }
+
+    /** The switch table as saved: `table`, with what this version does not know kept from `board`. */
+    juce::var boardVar() const { return BoardStomps::toVar (table, board); }
 
     /** The app's preset form: format, name, fx, board (and plugins when the preset had them). */
     juce::var toPresetVar() const;

@@ -24,7 +24,7 @@ bool PedalboardState::defaultListenDirect() noexcept
 
 juce::var PedalboardState::toPresetVar() const
 {
-    return FxPresets::toJson (name, chain.stack, plugins, BoardStomps::toVar (table));
+    return FxPresets::toJson (name, chain.stack, plugins, boardVar());
 }
 
 juce::var PedalboardState::toStateVar() const
@@ -60,7 +60,10 @@ void PedalboardState::applyPreset (const FxPreset& preset)
     name = preset.name;
     chain = PedalboardChain::fromStack (preset.stack);
     if (preset.board.isObject())
+    {
         table = BoardStomps::fromVar (preset.board);
+        board = preset.board.clone();
+    }
     plugins = preset.plugins;
 }
 

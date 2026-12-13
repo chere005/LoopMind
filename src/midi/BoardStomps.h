@@ -279,12 +279,22 @@ namespace BoardStomps
         return juce::var (root);
     }
 
+    /** The layout ids this version reads (and "": LoopMind 1.1.0 and older). Any other layout is
+        from a later LoopMind. */
+    inline bool isKnownLayout (const juce::String& layout) noexcept
+    {
+        return layout.isEmpty() || layout == kLayoutId || layout == kPresetLayoutId || layout == kLogicLayoutId;
+    }
+
     /** Settings and saved presets share this migration. Replace only the defaults of
-        the layout they came from, leaving edited assignments alone. */
+        the layout they came from, leaving edited assignments alone. A later LoopMind's layout is
+        read as this one's: nothing in it is an old default to migrate. */
     inline Table fromVar (const juce::var& v)
     {
         auto table = defaults();
-        const auto layout = v.getProperty ("layout", "").toString();
+        auto layout = v.getProperty ("layout", "").toString();
+        if (! isKnownLayout (layout))
+            layout = kLayoutId;
         const bool beforePresetSwitches = layout != kLayoutId && layout != kPresetLayoutId;
         const bool beforeLogicLayout = beforePresetSwitches && layout != kLogicLayoutId;
         for (int m = 0; m < 2; ++m)
@@ -310,6 +320,51 @@ namespace BoardStomps
             }
         }
         return table;
+    }
+
+    /** toVar() for a table that was read from `read` (fromVar), keeping what this version does not
+        know: a layout id, a stomp id ("scene7"), a switch or a section of a later LoopMind is
+        written back as it was read, unless the switch was changed here. Pedalboard 1.3.0 read
+        3.5.0's "scene1"-"scene4" as nothing and wrote "none" back; this keeps that from happening
+        to the next new id. `read` not an object: plain toVar(). */
+    inline juce::var toVar (const Table& table, const juce::var& read)
+    {
+        auto result = toVar (table);
+        if (! read.isObject())
+            return result;
+        const auto parsed = fromVar (read);
+        auto* root = result.getDynamicObject();
+        for (const auto& [key, value] : read.getDynamicObject()->getProperties())
+        {
+            if (key.toString() == "layout")
+            {
+                if (! isKnownLayout (value.toString()))
+                    root->setProperty (key, value);   // a later layout: its migrations are not ours to undo
+                continue;
+            }
+            const int m = key.toString() == "looper" ? 0 : key.toString() == "pedalboard" ? 1 : -1;
+            if (m < 0 || ! value.isObject())
+            {
+                root->setProperty (key, value.clone());   // a section this version does not know
+                continue;
+            }
+            auto* modeObject = root->getProperty (key).getDynamicObject();
+            for (const auto& [slotKey, saved] : value.getDynamicObject()->getProperties())
+            {
+                int s = 0;
+                while (s < kNumBoardSlots && slotKey.toString() != boardSlotInfo ((BoardSlot) s).id)
+                    ++s;
+                if (s == kNumBoardSlots || ! isStompSlot ((BoardMode) m, (BoardSlot) s))
+                {
+                    modeObject->setProperty (slotKey, saved.clone());   // a switch this version gives no stompbox
+                    continue;
+                }
+                const bool unknown = fromId (saved.toString()) == kNone && saved.toString() != id (kNone);
+                if (unknown && table[(size_t) m][(size_t) s] == parsed[(size_t) m][(size_t) s])
+                    modeObject->setProperty (slotKey, saved);   // an id of a later version, not changed here
+            }
+        }
+        return result;
     }
 } // namespace BoardStomps
 } // namespace lm

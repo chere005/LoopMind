@@ -2058,6 +2058,40 @@ public:
             file.deleteFile();
             expect (restored.boardStomps == table);
         }
+
+        beginTest ("settings: a 3.5.0 board table keeps its scenes, and a later version's ids survive a save");
+        {
+            const auto compact = [] (const juce::var& v) { return juce::JSON::toString (v, juce::JSON::FormatOptions{}.withSpacing (juce::JSON::Spacing::none)); };
+            const auto throughSettings = [&compact] (const juce::String& board, BoardStomps::Table* loaded = nullptr)
+            {
+                const auto file = juce::File::createTempFile (".json");
+                file.replaceWithText (R"({"boardStomps":)" + board + "}");
+                AppSettings settings;
+                settings.load (file);
+                if (loaded != nullptr)
+                    *loaded = settings.boardStomps;
+                settings.save (file);
+                const auto saved = compact (juce::JSON::parse (file).getProperty ("boardStomps", {}));
+                file.deleteFile();
+                return saved;
+            };
+            // as LoopMind 3.5.0 saved it: the scenes moved around LOOPER's quick switches
+            const juce::String board350 =
+                R"({"layout":"logic-scenes","looper":{"stomp":"scene3","modulation":"scene1","delay":"scene4","reverb":"scene2"},)"
+                R"("pedalboard":{"bankUp":"pedalGain","bankDown":"pedalDelayTime","function1":"pedalWhammy","stomp":"tremolo",)"
+                R"("modulation":"chorus","delay":"delay","reverb":"reverb","a":"reverb","b":"phaser","c":"compressor","d":"drive2","tap":"drive1"}})";
+            BoardStomps::Table loaded {};
+            expectEquals (throughSettings (board350, &loaded), board350);
+            expectEquals (loaded[(size_t) BoardMode::Loop][(size_t) BoardSlot::Stomp], BoardStomps::sceneCode (2));
+            expectEquals (loaded[(size_t) BoardMode::Loop][(size_t) BoardSlot::Reverb], BoardStomps::sceneCode (1));
+            // a later LoopMind's table: its layout, ids and sections are saved back as they were
+            const juce::String later =
+                R"({"layout":"logic-scenes-2","looper":{"stomp":"scene7","modulation":"scene1","delay":"delay","reverb":"sceneNext"},)"
+                R"("pedalboard":{"bankUp":"pedalGain","bankDown":"pedalDelayTime","function1":"pedalWhammy","stomp":"tremolo",)"
+                R"("modulation":"chorus","delay":"delay","reverb":"reverb","a":"autoFunk","b":"phaser","c":"compressor","d":"drive2","tap":"drive1"},)"
+                R"("fcb":{"switch1":"scene6"}})";
+            expectEquals (throughSettings (later), later);
+        }
     }
 
     static juce::String slotLabelText (BoardSlot slot) { return boardSlotInfo (slot).id; }

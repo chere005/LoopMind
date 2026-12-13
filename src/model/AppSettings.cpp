@@ -119,7 +119,8 @@ bool AppSettings::load (const juce::File& file)
         muteTiming = timing == "beat" ? MuteTiming::NextBeat : timing == "bar" ? MuteTiming::NextBar : MuteTiming::Instant;
     }
     sceneSwitch = v.getProperty ("sceneSwitch", "loopEnd").toString() == "immediate" ? SceneSwitch::Immediate : SceneSwitch::LoopEnd;
-    boardStomps = BoardStomps::fromVar (v.getProperty ("boardStomps", {}));
+    boardStompsRead = v.getProperty ("boardStomps", {}).clone();
+    boardStomps = BoardStomps::fromVar (boardStompsRead);
     updateAutoCheck = (bool) v.getProperty ("updateAutoCheck", true);
     updateSkippedVersion = v.getProperty ("updateSkippedVersion", "").toString();
     wantedMidiInputs.clear();
@@ -227,7 +228,7 @@ bool AppSettings::save (const juce::File& file) const
     o->setProperty ("pressMode", pressMode == PressMode::Overdub ? "overdub" : "mute");
     o->setProperty ("muteTiming", muteTiming == MuteTiming::NextBeat ? "beat" : muteTiming == MuteTiming::NextBar ? "bar" : "instant");
     o->setProperty ("sceneSwitch", sceneSwitch == SceneSwitch::Immediate ? "immediate" : "loopEnd");
-    o->setProperty ("boardStomps", BoardStomps::toVar (boardStomps));
+    o->setProperty ("boardStomps", BoardStomps::toVar (boardStomps, boardStompsRead));
     o->setProperty ("updateAutoCheck", updateAutoCheck);
     if (updateSkippedVersion.isNotEmpty())
         o->setProperty ("updateSkippedVersion", updateSkippedVersion);

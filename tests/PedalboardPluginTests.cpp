@@ -343,6 +343,7 @@ public:
     PedalboardPresetsTest() : juce::UnitTest ("PedalboardPresets", kCategory) {}
 
     static juce::String text (const juce::var& v) { return juce::JSON::toString (v, false); }
+    static juce::String compact (const juce::var& v) { return juce::JSON::toString (v, juce::JSON::FormatOptions{}.withSpacing (juce::JSON::Spacing::none)); }
 
     void runTest() override
     {
@@ -432,6 +433,67 @@ public:
             keep.assign (BoardSlot::B, (int) TrackSlot::Eq1);
             keep.applyPreset (FxPresets::factory()[0]);   // factory presets carry no board
             expectEquals (keep.stompFor (BoardSlot::B), (int) TrackSlot::Eq1);
+        }
+
+        beginTest ("a 3.5.0 board table (scenes on LOOPER's quick switches) round-trips through the plugin; ids from a later version are kept");
+        {
+            // the board table LoopMind 3.5.0 saved (BoardStomps::toVar, layout "logic-scenes"): the four scenes moved
+            // around the quick switches and PEDALBOARD A edited. Pedalboard 1.3.0 did not know "scene1-4" and wrote
+            // them back as "none"
+            const juce::String board350 =
+                R"({"layout":"logic-scenes","looper":{"stomp":"scene3","modulation":"scene1","delay":"scene4","reverb":"scene2"},)"
+                R"("pedalboard":{"bankUp":"pedalGain","bankDown":"pedalDelayTime","function1":"pedalWhammy","stomp":"tremolo",)"
+                R"("modulation":"chorus","delay":"delay","reverb":"reverb","a":"reverb","b":"phaser","c":"compressor","d":"drive2","tap":"drive1"}})";
+            const auto preset350 = FxPresets::toJson ("Scenes 3.5.0", FxPresets::factory()[1].stack, {}, juce::JSON::parse (board350));
+
+            PedalboardState state;
+            expect (state.fromVar (preset350));
+            const auto loop = [&state] (BoardSlot slot) { return state.table[(size_t) BoardMode::Loop][(size_t) slot]; };
+            expectEquals (loop (BoardSlot::Stomp), BoardStomps::sceneCode (2));
+            expectEquals (loop (BoardSlot::Modulation), BoardStomps::sceneCode (0));
+            expectEquals (loop (BoardSlot::Delay), BoardStomps::sceneCode (3));
+            expectEquals (loop (BoardSlot::Reverb), BoardStomps::sceneCode (1));
+            expectEquals (state.stompFor (BoardSlot::A), (int) TrackSlot::Reverb);
+            // serialized again (export, host state), it is the table as read, byte for byte
+            expectEquals (compact (state.toPresetVar().getProperty ("board", {})), board350);
+            PedalboardState back;
+            expect (back.fromStateText (state.toStateText()));
+            expectEquals (compact (back.toPresetVar().getProperty ("board", {})), board350);
+            expect (back.table == state.table);
+            // the current format round-trips losslessly too
+            expectEquals (compact (BoardStomps::toVar (BoardStomps::fromVar (juce::JSON::parse (board350)))), board350);
+            for (int code = BoardStomps::kNone; code < BoardStomps::kCount; ++code)
+            {
+                auto table = BoardStomps::defaults();
+                table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Delay] = code;
+                table[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::C] = code;
+                const auto once = compact (BoardStomps::toVar (table));
+                expect (BoardStomps::fromVar (juce::JSON::parse (once)) == table, BoardStomps::id (code));
+                expectEquals (compact (BoardStomps::toVar (BoardStomps::fromVar (juce::JSON::parse (once)))), once);
+            }
+
+            // The same loss one version on: a table from a later LoopMind, with a layout, ids, a switch and a
+            // section this version does not know. Read and written again, all of it is still there; a switch
+            // edited here takes the new value
+            const juce::String later =
+                R"({"layout":"logic-scenes-2","looper":{"stomp":"scene7","modulation":"scene1","delay":"delay","reverb":"sceneNext","a":"scene5"},)"
+                R"("pedalboard":{"bankUp":"pedalGain","bankDown":"pedalDelayTime","function1":"pedalWhammy","stomp":"tremolo",)"
+                R"("modulation":"chorus","delay":"delay","reverb":"looperRecord","a":"autoFunk","b":"phaser","c":"compressor","d":"drive2","tap":"drive1"},)"
+                R"("fcb":{"switch1":"scene6"}})";
+            PedalboardState newer;
+            expect (newer.fromVar (FxPresets::toJson ("Later", FxPresets::factory()[1].stack, {}, juce::JSON::parse (later))));
+            expectEquals (newer.table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Modulation], BoardStomps::sceneCode (0));
+            expectEquals (newer.table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Delay], (int) TrackSlot::Delay);   // no 1.7.0 migration
+            expectEquals (compact (newer.toPresetVar().getProperty ("board", {})), later);
+            PedalboardState newerBack;
+            expect (newerBack.fromStateText (newer.toStateText()));
+            expectEquals (compact (newerBack.toPresetVar().getProperty ("board", {})), later);
+            newerBack.assign (BoardSlot::Reverb, (int) TrackSlot::Room);
+            const auto edited = newerBack.toPresetVar().getProperty ("board", {});
+            expectEquals (edited.getProperty ("pedalboard", {}).getProperty ("reverb", {}).toString(), juce::String ("room"));
+            expectEquals (edited.getProperty ("looper", {}).getProperty ("stomp", {}).toString(), juce::String ("scene7"));
+            expectEquals (edited.getProperty ("looper", {}).getProperty ("a", {}).toString(), juce::String ("scene5"));
+            expectEquals (compact (edited.getProperty ("fcb", {})), juce::String (R"({"switch1":"scene6"})"));
         }
 
         beginTest ("FBV listening default by host and OS, and the status line says what happened");
