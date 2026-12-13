@@ -7,15 +7,15 @@ namespace lm
 {
 namespace
 {
-constexpr double kHoldSeconds = 0.6;      // Engine::kHoldSeconds: HOLD BANK steps the preset, HOLD A-D recalls one
+constexpr double kHoldSeconds = 0.6;      // Engine::kHoldSeconds: HOLD BANK steps the preset, HOLD STOMP-REVERB recalls one
 constexpr double kToeHintSeconds = 0.3;   // Engine::kToeHintSeconds: the pedal's own CC decides the mode
 constexpr size_t kPedalboard = (size_t) BoardMode::Pedalboard;
 
 /** The switches with a 600 ms hold on a momentary board (defaultBoardHold, PEDALBOARD): BANK steps
-    the preset, A-D recall preset 1-4 of the current page. */
+    the preset, STOMP / MODULATION / DELAY / REVERB recall preset 1-4 of the current page (A-D: no hold). */
 constexpr bool hasPresetHold (BoardSlot slot) noexcept
 {
-    return slot == BoardSlot::BankUp || slot == BoardSlot::BankDown || (slot >= BoardSlot::A && slot <= BoardSlot::D);
+    return slot == BoardSlot::BankUp || slot == BoardSlot::BankDown || (slot >= BoardSlot::Stomp && slot <= BoardSlot::Reverb);
 }
 }
 
@@ -285,7 +285,7 @@ void PedalboardCore::handleMidi (const uint8_t* data, int size) noexcept
         if (slot == BoardSlot::None || (int) slot >= kNumBoardSlots)
             continue;
         const auto action = hit.target.getAction();
-        // HOLD BANK UP / DOWN steps the preset, HOLD A-D recalls preset 1-4 of the page: on a
+        // HOLD BANK UP / DOWN steps the preset, HOLD STOMP-REVERB recalls preset 1-4 of the page: on a
         // momentary switch the hold fires at 600 ms (fireHolds) and the tap waits for the release,
         // so holding never switches the effect as well (Engine::handleMidi, tapWaitsForRelease)
         const bool holds = hit.mapping.supportsHold() && hasPresetHold (slot);
@@ -365,7 +365,7 @@ void PedalboardCore::fireHolds() noexcept
         if (s == (int) BoardSlot::BankUp || s == (int) BoardSlot::BankDown)
             presetStepRequest.fetch_add (s == (int) BoardSlot::BankUp ? 1 : -1);
         else
-            presetSlotRequest.store (s - (int) BoardSlot::A);   // preset 1-4 of the current page
+            presetSlotRequest.store (s - (int) BoardSlot::Stomp);   // STOMP-REVERB: preset 1-4 of the current page
     }
 }
 

@@ -383,14 +383,26 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("FBV TAP in LOOPER toggles the scene switch; its hold is still the tuner; PEDALBOARD TAP is Drive 1");
+        beginTest ("FBV HOLD FUNCTION 2 in LOOPER toggles the scene switch; TAP's hold is still the tuner; PEDALBOARD TAP is Drive 1");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
+            const auto holdFunction2 = [&rig]
+            {
+                juce::MidiBuffer down, up;
+                down.addEvent (juce::MidiMessage::controllerEvent (1, 21, 127), 0);
+                up.addEvent (juce::MidiMessage::controllerEvent (1, 21, 0), 0);
+                rig.block (1, &down);
+                rig.run (650);
+                rig.block (1, &up);
+            };
             expect (engine.sceneSwitch() == SceneSwitch::LoopEnd);
-            fbvPress (rig, 32);
+            holdFunction2();
             expect (engine.sceneSwitch() == SceneSwitch::Immediate);
-            fbvPress (rig, 32);   // two quick taps no longer set a delay time: the setting flips back
+            expect (engine.fbv().mode() == BoardMode::Loop);   // the hold fired: no mode switch on the release
+            fbvPress (rig, 32);   // a TAP stops / plays all now: the setting stays
+            expect (engine.sceneSwitch() == SceneSwitch::Immediate);
+            holdFunction2();   // and back
             expect (engine.sceneSwitch() == SceneSwitch::LoopEnd);
             Engine::UiRequest request;
             bool toggled = false, delay = false;
@@ -406,7 +418,7 @@ public:
                 BoardController controller { engine, project, juce::File() };
                 juce::StringArray messages;
                 controller.onStatus = [&messages] (const juce::String& m) { messages.add (m); };
-                fbvPress (rig, 32);
+                holdFunction2();
                 controller.update();
                 expect (engine.sceneSwitch() == SceneSwitch::Immediate);
                 expect (messages.joinIntoString ("\n").contains ("Scenes: immediately"), messages.joinIntoString ("\n"));
@@ -452,8 +464,8 @@ public:
             };
             for (const auto* profile : { "loopmind-6", "loopmind-5", "loopmind-4", "loopmind-3" })
             {
-                mapping.fromVar (entryJson (profile, "tapDelay"));
-                expect (tapEntry().target == Target::action (Action::ToggleSceneSwitch), profile);
+                mapping.fromVar (entryJson (profile, "tapDelay"));   // through the scene switch (loopmind-7) to stop / play all (loopmind-9)
+                expect (tapEntry().target == Target::action (Action::PlayStopAll), profile);
                 expect (tapEntry().loopHold == Action::ShowTuner, profile);
                 expect (tapEntry().targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch), profile);
                 mapping.fromVar (entryJson (profile, "stopAll"));   // edited: stays
@@ -461,12 +473,32 @@ public:
             }
             mapping.fromVar (entryJson ("loopmind-7", "tapDelay"));   // this version's own file is not migrated again
             expect (tapEntry().target == Target::action (Action::TapDelay));
-            expectEquals (mapping.toVar().getProperty ("profile", {}).toString(), juce::String ("loopmind-8"));
+            expectEquals (mapping.toVar().getProperty ("profile", {}).toString(), juce::String ("loopmind-9"));
+
+            // loopmind-8 (3.7.0): TAP still on the scene switch stops / plays all, HOLD FUNCTION 2 still
+            // on stop / play all flips the scene switch; edited ones stay; PEDALBOARD is untouched
+            mapping.fromVar (juce::JSON::parse (R"({"profile":"loopmind-8","entries":[
+                {"board":"tap","target":"toggleSceneSwitch","fxTarget":"stompSwitch","loopHold":"showTuner","fxHold":"showTuner","valid":true,"type":1,"channel":1,"number":52},
+                {"board":"function2","target":"toggleBoardMode","fxTarget":"toggleBoardMode","loopHold":"playStopAll","fxHold":"cycle","valid":true,"type":1,"channel":1,"number":53}]})"));
+            const auto function2Entry = [&mapping] { return mapping.getEntry (mapping.findBoardEntry (BoardSlot::Function2)); };
+            expect (tapEntry().target == Target::action (Action::PlayStopAll));
+            expect (tapEntry().loopHold == Action::ShowTuner);
+            expect (function2Entry().loopHold == Action::ToggleSceneSwitch);
+            expect (function2Entry().target == Target::action (Action::ToggleBoardMode));
+            expect (function2Entry().fxHold == Action::Cycle);
+            mapping.fromVar (juce::JSON::parse (R"({"profile":"loopmind-8","entries":[
+                {"board":"tap","target":"stopAll","fxTarget":"stompSwitch","loopHold":"showTuner","fxHold":"showTuner","valid":true,"type":1,"channel":1,"number":52},
+                {"board":"function2","target":"toggleBoardMode","fxTarget":"toggleBoardMode","loopHold":"undo","fxHold":"cycle","valid":true,"type":1,"channel":1,"number":53}]})"));
+            expect (tapEntry().target == Target::action (Action::StopAll));      // edited: kept
+            expect (function2Entry().loopHold == Action::Undo);                  // edited: kept
+            mapping.setTarget (mapping.findBoardEntry (BoardSlot::Tap), Target::action (Action::ToggleSceneSwitch), BoardMode::Loop);
+            mapping.fromVar (mapping.toVar());   // set in loopmind-9: kept
+            expect (tapEntry().target == Target::action (Action::ToggleSceneSwitch));
 
             MidiMapping fresh;   // no saved mapping: the built-in TAP
             MidiMatch hits[4];
             expectEquals (match (fresh, juce::MidiMessage::controllerEvent (1, 32, 127), hits), 1);
-            expect (hits[0].target == Target::action (Action::ToggleSceneSwitch));
+            expect (hits[0].target == Target::action (Action::PlayStopAll));
             expect (hits[0].mapping.holdFor (BoardMode::Loop) == Action::ShowTuner);
             expectEquals (match (fresh, juce::MidiMessage::controllerEvent (1, 32, 127), hits, BoardMode::Pedalboard), 1);
             expect (hits[0].target == Target::action (Action::StompSwitch));

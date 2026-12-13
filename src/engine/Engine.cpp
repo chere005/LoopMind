@@ -3491,11 +3491,15 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         if (slot != BoardSlot::None && ! hit.target.isContinuous())
         {
             const auto deadline = clock + (int64_t) std::llround (kHoldSeconds * sampleRate);
-            // a stompbox with a hold (PEDALBOARD A-D and BANK: presets, FUNCTION 1: undo, TAP: tuner)
-            // switches on the release, so holding never flips the effect as well
+            // a stompbox with a hold (STOMP-REVERB and PEDALBOARD BANK: presets, FUNCTION 1: undo,
+            // TAP: tuner) switches on the release, so holding never flips the effect as well; a
+            // LOOPER STOMP-REVERB scene launches on the release (toggleStomp -> launchScene). LOOPER
+            // TAP (stop / play all, or the scene switch on a 3.7.0 mapping) waits too: holding it for
+            // the tuner never stops or plays all
             tapOnRelease = hit.mapping.supportsHold()
                         && (tapWaitsForRelease (hold) || (hold != Action::Count && (hit.target.getAction() == Action::StompSwitch
-                                                      || hit.target.getAction() == Action::ToggleSceneSwitch)));
+                                                      || hit.target.getAction() == Action::ToggleSceneSwitch
+                                                      || hit.target.getAction() == Action::PlayStopAll)));
             if (! fbvPerformance.press (hit, hold, deadline, selScene, holdTrack,
                                         tapOnRelease ? hit.target.getAction() : Action::Count))
                 continue;

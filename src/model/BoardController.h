@@ -112,7 +112,7 @@ public:
     /** Index in presetList() of the preset the track plays, or -1 (a custom sound). */
     int presetPosition (int track, int scene) const;
 
-    // ---- preset switches (hold A-D in PEDALBOARD by default)
+    // ---- preset switches (hold STOMP-REVERB, both modes, by default)
     /** The preset list (factory, then user) in pages of four: switch N recalls preset N of the
         page. The page follows the live track: whenever the preset it plays changes (a recall, a
         step, another track becoming live) the page becomes the one holding it; the screen can

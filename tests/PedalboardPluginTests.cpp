@@ -191,7 +191,7 @@ public:
         // 600 ms at 48 kHz = 28800 samples: 112 blocks of 256 are just short of it, 113 reach it
         constexpr int kBlocksBeforeHold = 112;
 
-        beginTest ("HOLD A recalls preset 1 of the page at 600 ms, while held, without switching A's effect");
+        beginTest ("HOLD STOMP recalls preset 1 of the page at 600 ms, while held, without switching STOMP's effect");
         {
             PedalboardCore core;
             core.prepare (48000.0, 256);
@@ -199,24 +199,24 @@ public:
             std::vector<float> l (256), r (256);
             double phase = 0.0;
             run (core, 2, l, r, phase);
-            expectEquals (core.stompState (BoardSlot::A), 0);
-            const auto down = cc (FbvLoopMindProfile::ccFor (BoardSlot::A), 127);
-            const auto up = cc (FbvLoopMindProfile::ccFor (BoardSlot::A), 0);
+            const auto before = core.stompState (BoardSlot::Stomp);
+            const auto down = cc (FbvLoopMindProfile::ccFor (BoardSlot::Stomp), 127);
+            const auto up = cc (FbvLoopMindProfile::ccFor (BoardSlot::Stomp), 0);
             core.handleMidi (down.bytes, 3);
             run (core, kBlocksBeforeHold, l, r, phase);
-            expectEquals (core.takePresetRequest().slot, -1);   // not yet
-            expectEquals (core.stompState (BoardSlot::A), 0);   // the press alone switches nothing
+            expectEquals (core.takePresetRequest().slot, -1);        // not yet
+            expectEquals (core.stompState (BoardSlot::Stomp), before);   // the press alone switches nothing
             run (core, 1, l, r, phase);
             const auto request = core.takePresetRequest();
-            expectEquals (request.slot, 0);                     // fired while the switch is still down
+            expectEquals (request.slot, 0);                          // fired while the switch is still down
             expectEquals (request.step, 0);
-            core.handleMidi (up.bytes, 3);                      // the release after a fired hold does nothing
+            core.handleMidi (up.bytes, 3);                           // the release after a fired hold does nothing
             run (core, 1, l, r, phase);
-            expectEquals (core.stompState (BoardSlot::A), 0);
+            expectEquals (core.stompState (BoardSlot::Stomp), before);
             expectEquals (core.takePresetRequest().slot, -1);
         }
 
-        beginTest ("a short tap of A switches its effect on the release, and recalls nothing");
+        beginTest ("a short tap of STOMP switches its effect on the release, and recalls nothing");
         {
             PedalboardCore core;
             core.prepare (48000.0, 256);
@@ -224,24 +224,25 @@ public:
             std::vector<float> l (256), r (256);
             double phase = 0.0;
             run (core, 2, l, r, phase);
-            const auto down = cc (FbvLoopMindProfile::ccFor (BoardSlot::A), 127);
-            const auto up = cc (FbvLoopMindProfile::ccFor (BoardSlot::A), 0);
+            const auto before = core.stompState (BoardSlot::Stomp);
+            const auto down = cc (FbvLoopMindProfile::ccFor (BoardSlot::Stomp), 127);
+            const auto up = cc (FbvLoopMindProfile::ccFor (BoardSlot::Stomp), 0);
             core.handleMidi (down.bytes, 3);
             run (core, 10, l, r, phase);
-            expectEquals (core.stompState (BoardSlot::A), 0);   // waits for the release
+            expectEquals (core.stompState (BoardSlot::Stomp), before);       // waits for the release
             core.handleMidi (up.bytes, 3);
             run (core, 1, l, r, phase);
-            expectEquals (core.stompState (BoardSlot::A), 1);
-            run (core, kBlocksBeforeHold + 2, l, r, phase);     // released: no late hold
+            expectEquals (core.stompState (BoardSlot::Stomp), 1 - before);
+            run (core, kBlocksBeforeHold + 2, l, r, phase);          // released: no late hold
             expectEquals (core.takePresetRequest().slot, -1);
             // a click on the tile stays an immediate switch
-            core.pressSlot (BoardSlot::A);
+            core.pressSlot (BoardSlot::Stomp);
             run (core, 1, l, r, phase);
-            expectEquals (core.stompState (BoardSlot::A), 0);
+            expectEquals (core.stompState (BoardSlot::Stomp), before);
             expectEquals (core.takePresetRequest().slot, -1);
         }
 
-        beginTest ("HOLD B, C, D recall presets 2, 3, 4 of the page; HOLD BANK UP steps at 600 ms");
+        beginTest ("HOLD MODULATION, DELAY, REVERB recall presets 2, 3, 4 of the page; HOLD BANK UP steps at 600 ms");
         {
             PedalboardCore core;
             core.prepare (48000.0, 256);
@@ -249,7 +250,7 @@ public:
             std::vector<float> l (256), r (256);
             double phase = 0.0;
             run (core, 2, l, r, phase);
-            const BoardSlot slots[] = { BoardSlot::B, BoardSlot::C, BoardSlot::D };
+            const BoardSlot slots[] = { BoardSlot::Modulation, BoardSlot::Delay, BoardSlot::Reverb };
             for (int i = 0; i < 3; ++i)
             {
                 const auto before = core.stompState (slots[i]);
@@ -275,7 +276,31 @@ public:
             expect (core.pedalAim() == PedalAim::Wah);         // BANK UP's GAIN was not aimed
         }
 
-        beginTest ("a latching (toggle) mapping: A switches on the press and has no hold");
+        beginTest ("A-D switch on the press (momentary) and have no hold");
+        {
+            PedalboardCore core;
+            core.prepare (48000.0, 256);
+            core.install (PedalboardChain::standard());
+            std::vector<float> l (256), r (256);
+            double phase = 0.0;
+            run (core, 2, l, r, phase);
+            for (const auto slot : { BoardSlot::A, BoardSlot::B, BoardSlot::C, BoardSlot::D })
+            {
+                const auto before = core.stompState (slot);
+                const auto down = cc (FbvLoopMindProfile::ccFor (slot), 127);
+                const auto up = cc (FbvLoopMindProfile::ccFor (slot), 0);
+                core.handleMidi (down.bytes, 3);
+                run (core, 1, l, r, phase);
+                expectEquals (core.stompState (slot), 1 - before);     // on the press
+                run (core, kBlocksBeforeHold + 2, l, r, phase);
+                expectEquals (core.takePresetRequest().slot, -1);      // held past 600 ms: no preset
+                core.handleMidi (up.bytes, 3);
+                run (core, 1, l, r, phase);
+                expectEquals (core.stompState (slot), 1 - before);     // the release changes nothing
+            }
+        }
+
+        beginTest ("a latching (toggle) mapping: STOMP switches on the press and has no hold");
         {
             PedalboardCore core;
             core.prepare (48000.0, 256);
@@ -285,26 +310,26 @@ public:
             entry.used = true;
             entry.valid = true;
             entry.binding = { MidiBinding::Type::CC, 3, 77, TriggerMode::AnyChange };
-            entry.boardSlot = BoardSlot::A;
-            entry.target = defaultBoardTarget (BoardSlot::A, BoardMode::Loop);
-            entry.fxTarget = defaultBoardTarget (BoardSlot::A, BoardMode::Pedalboard);
-            entry.fxHold = defaultBoardHold (BoardSlot::A, BoardMode::Pedalboard);
+            entry.boardSlot = BoardSlot::Stomp;
+            entry.target = defaultBoardTarget (BoardSlot::Stomp, BoardMode::Loop);
+            entry.fxTarget = defaultBoardTarget (BoardSlot::Stomp, BoardMode::Pedalboard);
+            entry.fxHold = defaultBoardHold (BoardSlot::Stomp, BoardMode::Pedalboard);
             mapping.setEntry (0, entry);
             core.setMapping (mapping.toVar());
             std::vector<float> l (256), r (256);
             double phase = 0.0;
             run (core, 2, l, r, phase);
-            expectEquals (core.stompState (BoardSlot::A), 0);
+            expectEquals (core.stompState (BoardSlot::Stomp), 0);
             const auto on = cc (77, 127, 3);
             core.handleMidi (on.bytes, 3);
             run (core, 1, l, r, phase);
-            expectEquals (core.stompState (BoardSlot::A), 1);   // on the press
+            expectEquals (core.stompState (BoardSlot::Stomp), 1);   // on the press
             run (core, kBlocksBeforeHold + 2, l, r, phase);
             expectEquals (core.takePresetRequest().slot, -1);   // no hold on a latching switch
             const auto off = cc (77, 0, 3);
             core.handleMidi (off.bytes, 3);
             run (core, 1, l, r, phase);
-            expectEquals (core.stompState (BoardSlot::A), 0);
+            expectEquals (core.stompState (BoardSlot::Stomp), 0);
         }
     }
 };
@@ -715,7 +740,7 @@ public:
             expect (core.presses (BoardSlot::A) > 0u);
         }
 
-        beginTest ("HOLD A-D fires at 600 ms on the audio thread without allocating");
+        beginTest ("HOLD STOMP-REVERB fires at 600 ms on the audio thread without allocating");
         {
             PedalboardLive live;
             auto handle = live.add();
@@ -727,7 +752,7 @@ public:
             run (core, 2, left, right, phase);
             int fired = 0;
             allocguard::reset();
-            for (const auto slot : { BoardSlot::A, BoardSlot::B, BoardSlot::C, BoardSlot::D })
+            for (const auto slot : { BoardSlot::Stomp, BoardSlot::Modulation, BoardSlot::Delay, BoardSlot::Reverb })
             {
                 juce::MidiBuffer down, up;
                 down.addEvent (juce::MidiMessage::controllerEvent (1, FbvLoopMindProfile::ccFor (slot), 127), 0);
@@ -739,7 +764,7 @@ public:
                     core.routeMidi (up, live, *handle);
                     run (core, 1, left, right, phase);
                 }
-                if (core.takePresetRequest().slot == (int) slot - (int) BoardSlot::A)
+                if (core.takePresetRequest().slot == (int) slot - (int) BoardSlot::Stomp)
                     ++fired;
             }
             expectEquals (allocguard::count(), 0LL);

@@ -686,8 +686,8 @@ PedalboardView::PedalboardView (Engine& e, BoardController& c) : engine (e), con
     looperSwitches.onClick = [this] { showLooperSwitchesMenu(); };
     prevPage.setButtonText (juce::String::fromUTF8 ("\xe2\x97\x80"));
     nextPage.setButtonText (juce::String::fromUTF8 ("\xe2\x96\xb6"));
-    prevPage.setTooltip ("Previous preset page for A-D holds in PEDALBOARD mode");
-    nextPage.setTooltip ("Next preset page for A-D holds in PEDALBOARD mode");
+    prevPage.setTooltip ("Previous preset page for the STOMP-REVERB holds");
+    nextPage.setTooltip ("Next preset page for the STOMP-REVERB holds");
     prevPage.onClick = [this] { controller.setPresetPage (controller.presetPage() - 1); refresh(); };
     nextPage.onClick = [this] { controller.setPresetPage (controller.presetPage() + 1); refresh(); };
     for (auto* button : { &prevPage, &nextPage })
@@ -834,9 +834,11 @@ void PedalboardView::showHelp()
                                           "\xe2\x80\xa2 Effects on no switch sit in the rack below; their + puts them on a switch.\n"
                                           "\xe2\x80\xa2 Hold BANK \xe2\x96\xb2 / \xe2\x96\xbc: next / previous preset. Hold FUNCTION 1: undo.\n"
                                           "\xe2\x80\xa2 Hold FUNCTION 2: record / overdub the live track. Tap FUNCTION 2 or Tab: LOOPER.\n"
-                                          "\xe2\x80\xa2 In PEDALBOARD, tap A-D for effects or hold for presets 1-4 of the current page.\n"
+                                          "\xe2\x80\xa2 Hold STOMP, MODULATION, DELAY or REVERB (in both modes) for presets 1-4 of the current page; "
+                                          "a tap then acts when you lift your foot.\n"
                                           "\xe2\x80\xa2 In LOOPER, STOMP, MODULATION, DELAY and REVERB select scenes 1-4. "
-                                          "A-D control tracks. The arrows below the board change the preset page.\n"
+                                          "A-D control tracks. TAP stops / plays all; hold FUNCTION 2 to switch scenes at loop end or immediately. "
+                                          "The arrows below the board change the preset page.\n"
                                           "\xe2\x80\xa2 LOOPER switches (top right): what STOMP, MODULATION, DELAY and REVERB do in LOOPER mode."))
                                       .withButton ("OK")
                                       .withAssociatedComponent (this),
@@ -1072,8 +1074,9 @@ void PedalboardView::refresh()
         if (BoardStomps::isScene (code))
         {
             const auto text = describeBoardSwitch (engine, &controller, slot);
+            // what the tap does, then the hold (preset 1-4 of the page by default)
             box->show (nullptr, controller.stompState (code), text.detail.isEmpty() ? BoardStomps::name (code) : text.detail,
-                       slotLabel (slot), text.meaning);
+                       slotLabel (slot), note.isEmpty() ? text.meaning : text.meaning + juce::String::fromUTF8 (" \xc2\xb7 ") + note);
             continue;
         }
         auto sticker = code == BoardStomps::kNone ? juce::String ("-")
@@ -1404,10 +1407,11 @@ void PedalboardView::paintPresetStrip (juce::Graphics& g) const
         juce::String switchName;
         if (onPage)
         {
-            const auto slot = (BoardSlot) ((int) BoardSlot::A + chip.index - firstOnPage);
+            // HOLD STOMP / MODULATION / DELAY / REVERB (both modes), unless remapped
+            const auto slot = (BoardSlot) ((int) BoardSlot::Stomp + chip.index - firstOnPage);
             const auto entry = effectiveBoardEntry (engine.mapping(), slot);
-            if (entry.supportsHold() && entry.fxHold == defaultBoardHold (slot, BoardMode::Pedalboard))
-                switchName = "Hold " + slotLabel (slot) + " in Pedals";
+            if (entry.supportsHold() && entry.holdFor (shownMode) == defaultBoardHold (slot, shownMode))
+                switchName = "Hold " + slotLabel (slot);
         }
         juce::String where = "preset " + juce::String (chip.index + 1);
         if (switchName.isNotEmpty())

@@ -211,7 +211,8 @@ expression pedal in the board's jack).
   described under the pedal below.
 - **Two board modes, LOOPER and PEDALBOARD** (`BoardMode::Loop` / `BoardMode::Pedalboard`,
   `FbvPerformance::mode`). Tap FUNCTION 2 (`ToggleBoardMode`) to switch, in both modes;
-  hold FUNCTION 2 (600 ms) stops all or plays all in LOOPER (`PlayStopAll`) and records
+  hold FUNCTION 2 (600 ms) toggles the scene switch in LOOPER (`ToggleSceneSwitch`; TAP stops /
+  plays all there) and records
   on the live track in PEDALBOARD (`Cycle`, below). The screen's **LOOPER |
   PEDALBOARD** switch in the top bar and the Tab key set the same engine mode; the
   message thread follows the engine each timer tick, so the board and the screen stay in
@@ -225,11 +226,11 @@ expression pedal in the board's jack).
   | Switch | Tap | Hold |
   |---|---|---|
   | A–D | track 4·page+1..4: rec / close / mute / unmute (OVERDUB: overdub / play) | undo that track's last layer, then clear (TRACKS) |
-  | STOMP / MOD / DELAY / REVERB | launch or select scenes 1–4 (`StompSwitch`) | - |
+  | STOMP / MOD / DELAY / REVERB | launch or select scenes 1–4 (`StompSwitch`, on the release) | recall presets 1–4 on the current page (`PagePreset1-4`) |
   | BANK ▲ / ▼ | page A–D by four (`PageSwitchesUp/Down`) | BANK ▼ switches press mode MUTE ↔ OVERDUB (`TogglePressMode`) |
   | FUNCTION 1 | add a track (`AddTrack`) | undo the live track's last layer |
-  | FUNCTION 2 | switch to PEDALBOARD | stop all / play all |
-  | TAP | switch scenes immediately or at loop end | tuner |
+  | FUNCTION 2 | switch to PEDALBOARD (on the release) | scenes switch immediately or at loop end (`ToggleSceneSwitch`) |
+  | TAP | stop all / play all (`PlayStopAll`, on the release) | tuner |
 
   PEDALBOARD: the player's Logic Pro pedalboard on the same Shortboard
   (github.com/chere005/FBV-Logic, docs/assignments.md and docs/layout.svg), as close as
@@ -242,8 +243,8 @@ expression pedal in the board's jack).
   | back | FUNCTION 1 | WHAMMY | aim the pedal at the Whammy (on; the wah off) | undo the live track's last layer, then clear (`UndoLive`) |
   | back | FUNCTION 2 | LOOPER | switch to LOOPER (`ToggleBoardMode`) | the live track's press cycle (`Cycle` → `Engine::cycle`): rec / close / mute / unmute (OVERDUB: overdub / play) |
   | middle | BANK ▼ | DLY TIME | aim the pedal at the delay time, 100–800 ms | previous preset (`PrevPreset`) |
-  | middle | STOMP / MOD / DELAY / REVERB | TREM / CHORUS / DELAY / REVERB | Tremolo / Chorus / Delay / Reverb | - |
-  | front | A / B / C / D | AUTO FUNK / PHASER / COMP / DRIVE 2 | Auto-Funk / Phaser / Compressor / Drive 2 | recall presets 1–4 on the current page |
+  | middle | STOMP / MOD / DELAY / REVERB | TREM / CHORUS / DELAY / REVERB | Tremolo / Chorus / Delay / Reverb (on the release) | recall presets 1–4 on the current page (`PagePreset1-4`) |
+  | front | A / B / C / D | AUTO FUNK / PHASER / COMP / DRIVE 2 | Auto-Funk / Phaser / Compressor / Drive 2 (on the press) | - |
   | front | TAP | DRIVE 1 | Drive 1 (on the release) | tuner |
   | | pedal / toe | | input volume (VOL) or the pedal target (WAH) / VOL ↔ WAH | - |
 
@@ -261,10 +262,10 @@ expression pedal in the board's jack).
     alternative, no recording in PEDALBOARD, would make overdubbing over a solo sound two
     mode switches away; a tap on the same switch still goes to LOOPER, and its hold only
     fires on a deliberate 600 ms hold, so neither gesture can be mistaken for the other.
-    Stop / play all moved out of PEDALBOARD (it stays HOLD FUNCTION 2 in LOOPER).
+    Stop / play all moved out of PEDALBOARD (it is TAP in LOOPER since 3.8.0).
   - **Hold BANK ▲ / ▼ to step through presets**: GAIN / DLY TIME act on the release, only when the
     hold did not fire, so there is no conflict.
-  - A stompbox with a hold (A–D, BANK ▲ / ▼, FUNCTION 1, TAP) switches on the release (only if
+  - A stompbox with a hold (STOMP–REVERB, BANK ▲ / ▼, FUNCTION 1, TAP) switches on the release (only if
     the hold did not fire), so a hold never switches it as well; the others switch on the
     press. TAP's DRIVE 1 therefore costs the time the foot is down; the tuner stays on HOLD TAP.
 
@@ -323,7 +324,13 @@ expression pedal in the board's jack).
   - The FX banks of earlier versions (`RecallPreset1-4`, `Prev/NextPresetBank`, the
     engine's `boardBank`) stay inside the engine for user mappings only; no built-in
     switch reaches them.
-  - **Mapping migration**: the settings profile is "loopmind-8". Older default BANK ▲ and PEDALBOARD A–D bindings take the current holds. The old preset buttons in "logic-presets" become scene buttons. Edited assignments remain in place. Entries from
+  - **Mapping migration**: the settings profile is "loopmind-9" (3.8.0). From "loopmind-8" and
+    older: a PEDALBOARD A–D hold still on its own `PagePreset` (the loopmind-8 default) is
+    dropped; a STOMP–REVERB entry whose press in a mode is still `StompSwitch` and whose hold
+    there is none gains `PagePreset1-4`; a LOOPER TAP still on `ToggleSceneSwitch` becomes
+    `PlayStopAll` and a LOOPER FUNCTION 2 hold still on `PlayStopAll` becomes
+    `ToggleSceneSwitch`. Edited holds and taps stay. "loopmind-7" and older: a default BANK ▲
+    LOOPER hold (`ToggleSwitchMode`) goes. The old preset buttons in "logic-presets" become scene buttons. Edited assignments remain in place. Entries from
     "loopmind-3" and older that still hold the former built-in action of a mode (press
     and hold) take the two-mode default; "loopmind-4" (1.0.2–1.1.0) entries whose
     PEDALBOARD press and hold are still the first PEDALBOARD layout's (FUNCTION 1 `Cycle` /
@@ -361,12 +368,23 @@ expression pedal in the board's jack).
   - A switch whose hold is neither an undo of its own press (A–D, which take back the
     mute or overdub their press started) nor the tuner (TAP) taps on release, only if its
     hold did not fire (`tapWaitsForRelease`): LOOPER's FUNCTION 1, FUNCTION 2 and
-    BANK ▼. A `StompSwitch` with any hold does too (PEDALBOARD's A–D, BANK ▲ / ▼, FUNCTION 1,
-    TAP). The rest act on the press edge.
+    BANK ▼. A `StompSwitch` with any hold does too (STOMP–REVERB in both modes: a LOOPER scene
+    launches on the release through `launchScene`, with the scene switch timing as before;
+    PEDALBOARD BANK ▲ / ▼, FUNCTION 1,
+    TAP), and so does a `ToggleSceneSwitch` or `PlayStopAll` tap with a hold (LOOPER TAP).
+    The rest act on the press edge (PEDALBOARD A–D since 3.8.0).
   - TAP in LOOPER (2.5.0): toggles the Scene switch setting (`Action::ToggleSceneSwitch`: At loop
     end <-> Immediately), on the release like a switch with a hold; hold = tuner. The two-tap
     delay time (`Action::TapDelay`) is gone from LOOPER (a mapping can still use it); settings
     saved before 2.5.0 with TAP on it move to the toggle (profile loopmind-7).
+  - 3.8.0 swaps LOOPER's TAP tap and FUNCTION 2 hold: TAP stops / plays all (`PlayStopAll`, on
+    the release, so holding TAP for the tuner never stops anything; a TAP that dismisses the
+    tuner does nothing else), HOLD FUNCTION 2 toggles the scene switch (`ToggleSceneSwitch`)
+    and the mode stays. PEDALBOARD is unchanged (profile loopmind-9 migrates the old defaults).
+  - 3.8.0 moves the preset holds (`PagePreset1-4`, preset 1–4 of `BoardController::presetPage`)
+    from PEDALBOARD A–D to STOMP / MOD / DELAY / REVERB in both modes. In LOOPER the hold
+    recalls the preset on the live track and launches no scene; a tap launches the switch's
+    scene (or switches its effect / preset) on the release. PEDALBOARD A–D switch on the press.
   - Behringer FCB1010 (2.5.0, `Fcb1010Profile.h`): channel 2, Program Change 0-9 and CC 27 / 7,
     entries `MidiMapping::kFcbBase + row` of the built-in profile (never saved). It is on the
     audio interface's MIDI In, a port of any name: `MidiInputRouter` sends such a message

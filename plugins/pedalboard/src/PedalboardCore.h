@@ -59,7 +59,7 @@ public:
     int stompState (BoardSlot) const;
 
     /** A request the audio thread leaves for the message thread (preset switches, HOLD BANK steps,
-        HOLD A-D: preset 1-4 of the current page). */
+        HOLD STOMP-REVERB: preset 1-4 of the current page). */
     struct PresetRequest { int slot = -1; int step = 0; };
     PresetRequest takePresetRequest();
 

@@ -89,7 +89,7 @@ enum class Action : uint8_t
     FcbScene3,
     FcbScene4,
     ToggleFcbScenePage, // the FCB's own scene page: 1-4 <-> 5-8
-    ToggleSceneSwitch,  // scene switch: at the end of the loop <-> immediately (FBV TAP in LOOPER)
+    ToggleSceneSwitch,  // scene switch: at the end of the loop <-> immediately (FBV HOLD FUNCTION 2 in LOOPER)
     PagePreset1,        // current preset page, independent of the legacy FX / preset banks
     PagePreset2,
     PagePreset3,

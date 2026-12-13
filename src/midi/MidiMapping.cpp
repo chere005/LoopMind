@@ -418,7 +418,18 @@ bool MidiMapping::isMapped (const uint8_t* data, int size) const noexcept
     return slot != BoardSlot::None && factoryEntry (slot).valid;
 }
 
-static constexpr const char* kProfileId = "loopmind-8";
+static constexpr const char* kProfileId = "loopmind-9";
+// loopmind-8 and older (LoopMind 3.7.0 and before): HOLD PEDALBOARD A-D recalled preset 1-4 of
+// the page (PagePreset1-4) and STOMP-REVERB had no hold. The preset holds move to STOMP-REVERB in
+// both modes: an A-D PEDALBOARD hold still on its built-in preset goes (A-D switch on the press
+// again), and a STOMP-REVERB stompbox (StompSwitch) with no hold in a mode gains HOLD preset 1-4.
+// LOOPER's TAP tap and HOLD FUNCTION 2 swap: a TAP still on the scene-switch toggle
+// (ToggleSceneSwitch) stops / plays all, a FUNCTION 2 LOOPER hold still on stop / play all
+// (PlayStopAll) toggles the scene switch. An edited hold or tap stays.
+static constexpr const char* kBeforePresetHoldsProfileId = "loopmind-8";
+// loopmind-7 and older: BANK UP's LOOPER hold toggled A-D TRACKS / SCENES (it goes) and
+// PEDALBOARD A-D had no hold (they took HOLD preset 1-4 in loopmind-8, since moved to
+// STOMP-REVERB by the loopmind-9 rule above).
 static constexpr const char* kBeforeSceneButtonsProfileId = "loopmind-7";
 // loopmind-6 and older (LoopMind 2.4.0 and before): LOOPER's TAP was the two-tap delay time
 // (TapDelay). Left on that built-in action it becomes the scene-switch toggle; an edited TAP stays.
@@ -494,7 +505,7 @@ Target firstPedalboardTarget (BoardSlot slot) noexcept
 Action firstPedalboardHold (BoardSlot slot) noexcept
 {
     if (slot == BoardSlot::Function2) return Action::PlayStopAll;
-    if (slot >= BoardSlot::A && slot <= BoardSlot::D) return Action::Count;
+    if (slot >= BoardSlot::Stomp && slot <= BoardSlot::D) return Action::Count;   // STOMP-REVERB, A-D: no hold
     return defaultBoardHold (slot, BoardMode::Pedalboard);
 }
 
@@ -579,7 +590,8 @@ void MidiMapping::fromVar (const juce::var& v)
     const bool beforeSwitchModes = ! legacy && (beforePedalFix || profile == kBeforeSwitchModesProfileId);
     const bool beforeTwoModes = ! legacy && (beforeSwitchModes || profile == kBeforeTwoModesProfileId);
     const bool beforeLogicLayout = ! legacy && ! beforeTwoModes && profile == kBeforeLogicLayoutProfileId;
-    const bool beforeSceneButtons = ! legacy && profile != kProfileId;
+    const bool beforePresetHolds = ! legacy && profile != kProfileId;
+    const bool beforeSceneButtons = beforePresetHolds && profile != kBeforePresetHoldsProfileId;
     const bool beforeSceneSwitchTap = beforeSceneButtons && profile != kBeforeSceneButtonsProfileId;
     const bool beforePressMode = beforeLogicLayout || (! legacy && ! beforeTwoModes && profile == kBeforePressModeProfileId);
     const auto savedTarget = [beforeTwoModes] (BoardSlot slot, BoardMode mode)
@@ -702,9 +714,23 @@ void MidiMapping::fromVar (const juce::var& v)
         if (beforeSceneButtons && e.boardSlot == BoardSlot::BankUp && e.loopHold == Action::ToggleSwitchMode
             && e.target == defaultBoardTarget (e.boardSlot, BoardMode::Loop))
             e.loopHold = Action::Count;
-        if (beforeSceneButtons && e.boardSlot >= BoardSlot::A && e.boardSlot <= BoardSlot::D
-            && e.fxHold == Action::Count && e.fxTarget == Target::action (Action::StompSwitch))
-            e.fxHold = defaultBoardHold (e.boardSlot, BoardMode::Pedalboard);
+
+        // loopmind-9: the preset holds move from PEDALBOARD A-D to STOMP-REVERB (both modes)
+        if (beforePresetHolds && e.boardSlot >= BoardSlot::A && e.boardSlot <= BoardSlot::D
+            && e.fxHold == (Action) ((int) Action::PagePreset1 + (int) e.boardSlot - (int) BoardSlot::A))
+            e.fxHold = defaultBoardHold (e.boardSlot, BoardMode::Pedalboard);   // none
+        if (beforePresetHolds && e.boardSlot >= BoardSlot::Stomp && e.boardSlot <= BoardSlot::Reverb)
+            for (const auto mode : { BoardMode::Loop, BoardMode::Pedalboard })
+            {
+                auto& hold = mode == BoardMode::Loop ? e.loopHold : e.fxHold;
+                if (hold == Action::Count && e.targetFor (mode) == Target::action (Action::StompSwitch))
+                    hold = defaultBoardHold (e.boardSlot, mode);   // preset 1-4 of the page
+            }
+        // loopmind-9: LOOPER TAP = stop / play all, HOLD FUNCTION 2 = the scene switch
+        if (beforePresetHolds && e.boardSlot == BoardSlot::Tap && e.target == Target::action (Action::ToggleSceneSwitch))
+            e.target = defaultBoardTarget (BoardSlot::Tap, BoardMode::Loop);
+        if (beforePresetHolds && e.boardSlot == BoardSlot::Function2 && e.loopHold == Action::PlayStopAll)
+            e.loopHold = defaultBoardHold (BoardSlot::Function2, BoardMode::Loop);
 
         setEntry (idx++, e);
     }

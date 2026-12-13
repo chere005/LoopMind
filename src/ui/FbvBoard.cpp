@@ -108,8 +108,10 @@ juce::String holdText (const Engine& engine, const BoardController* controller, 
 {
     if (isPagePreset (hold))
     {
-        const auto code = BoardStomps::presetCode (pagePresetIndex (hold));
-        return "Hold for " + (controller != nullptr ? controller->stompName (code) : BoardStomps::name (code));
+        // the preset's number in the list (the page's slot when the page has no preset there)
+        const auto slot = pagePresetIndex (hold);
+        const auto index = controller != nullptr ? controller->presetForSwitch (slot) : -1;
+        return "hold: preset " + juce::String ((index >= 0 ? index : slot) + 1);
     }
     if (hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4) return engine.appMode() == AppMode::Song ? "hold: undo take" : "hold: undo";
     const auto& ts = engine.transport();
@@ -125,6 +127,9 @@ juce::String holdText (const Engine& engine, const BoardController* controller, 
         case Action::PrevPreset:         return juce::String::fromUTF8 ("hold: preset \xe2\x96\xbc");
         case Action::ToggleBoardMode:    return engine.fbv().mode() == BoardMode::Loop ? "hold: PEDALBOARD" : "hold: LOOPER";
         case Action::ToggleSwitchMode:   return switches.scenes ? "hold: A-D TRACKS" : "hold: A-D SCENES";
+        case Action::ToggleSceneSwitch:  // what the hold switches the scenes to
+            return "hold: scenes " + juce::String (sceneSwitchName (engine.sceneSwitch() == SceneSwitch::LoopEnd ? SceneSwitch::Immediate
+                                                                                                                : SceneSwitch::LoopEnd));
         case Action::TogglePressMode:    return engine.pressMode() == PressMode::Mute ? "hold: OVERDUB mode" : "hold: MUTE mode";
         case Action::PageSwitchesUp:
         case Action::PageSwitchesDown:
