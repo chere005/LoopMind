@@ -108,7 +108,9 @@ int BoardController::effectState (int bankIndex, int bankSlot) const
 int BoardController::liveTrack() const noexcept
 {
     const auto& ts = engine.transport();
-    return juce::jlimit (0, juce::jmax (0, ts.numTracks.load() - 1), ts.selectedTrack.load());
+    // the engine's rule (Engine::liveInputTrack): the selected track unless that plays an
+    // instrument while an audio-input track exists
+    return juce::jlimit (0, juce::jmax (0, ts.numTracks.load() - 1), ts.liveTrack.load());
 }
 
 int BoardController::liveScene() const noexcept
@@ -518,8 +520,9 @@ bool BoardController::handle (const Engine::UiRequest& request)
     }
     if (request.action == Action::AddTrack)
     {
-        // FUNCTION 1: the engine appended the track and made it live; update() then gives
-        // it the previous live track's chain
+        // + Track (FUNCTION 1, the Loops pane's button) or an empty track switch (instance 1:
+        // it records at once): the engine appended the track and made it live. It monitors its
+        // input from now on; update() then gives it the previous live input track's chain
         if (! request.done)
         {
             status ("All " + juce::String (kMaxTracks) + " tracks are in use: no track added");
@@ -528,7 +531,7 @@ bool BoardController::handle (const Engine::UiRequest& request)
         if (request.track >= 0 && request.track < kMaxTracks)
         {
             engine.setTrackMonitor (request.track, true);
-            status (trackLabel (request.track) + " added and live (nothing recording)");
+            status (trackLabel (request.track) + (request.instance == 1 ? " added and live" : " added and live (nothing recording)"));
         }
         return true;
     }
@@ -664,13 +667,55 @@ bool BoardController::isFresh (int track, int scene) const
 void BoardController::inherit (int from, int to, int scene)
 {
     const auto stack = ProjectIO::liveTrackFx (engine, project, from, scene);
-    if (fxStackIsDry (stack))
+    // the sound's user plugins come along (a preset's plugin amp), onto a track that has none
+    const auto& hooks = FxPresets::pluginHooks();
+    const auto filled = [] (const juce::var& plugins) { return plugins.isArray() && plugins.size() > 0; };
+    const auto plugins = hooks.capture && hooks.apply ? hooks.capture (from) : juce::var();
+    const bool carryPlugins = filled (plugins) && ! filled (hooks.capture (to));
+    if (fxStackIsDry (stack) && ! carryPlugins)
         return;
     const auto name = soundName (from, scene);
     FxPresets::applyToTrack (engine, project, to, scene, stack);
+    if (carryPlugins)
+        hooks.apply (to, plugins);
     remember (to, name, scene);
     if (onFxChanged) onFxChanged();
     status (trackLabel (to) + " keeps the sound of " + trackLabel (from) + " (" + name + ")");
+}
+
+void BoardController::giveBoardSound (int instrumentTrack, int to, int scene)
+{
+    // No audio-input track was live before this one (the board sat on an instrument track): the
+    // instrument's own FX are never copied onto an input. The track gets the audio FX that
+    // track had before it became an instrument track, else the default sound a new project
+    // starts with (the saved default, else the factory "Clean").
+    juce::String name;
+    if (const auto& stash = project.audioFxBeforeInstrument[(size_t) instrumentTrack]; stash && ! fxStackIsDry (stash->track))
+    {
+        const auto stack = stash->track;   // copy: applying edits the project
+        const auto& known = sounds[(size_t) instrumentTrack];
+        name = known.name.isNotEmpty() && known.stack == stack ? known.name : juce::String();
+        FxPresets::applyToTrack (engine, project, to, scene, stack);
+        if (name.isEmpty())
+            name = soundName (to, scene);
+    }
+    else if (const auto saved = FxPresets::loadDefault (userFolder))
+    {
+        FxPresets::applyPreset (engine, project, to, scene, *saved);   // its switch table stays as the board has it
+        name = saved->name;
+    }
+    else
+    {
+        const auto& factory = FxPresets::factory();
+        const auto clean = std::find_if (factory.begin(), factory.end(), [] (const FxPreset& p) { return p.name == "Clean"; });
+        if (clean == factory.end())
+            return;
+        FxPresets::applyToTrack (engine, project, to, scene, clean->stack);
+        name = clean->name;
+    }
+    remember (to, name, scene);
+    if (onFxChanged) onFxChanged();
+    status (trackLabel (to) + " starts with " + name);
 }
 
 void BoardController::update (const std::function<void (const Engine::UiRequest&)>& others)
@@ -680,9 +725,18 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
         if (! handle (request) && others)
             others (request);
 
+    // The live input track changed to a track with no sound of its own (+ Track, an empty track
+    // switch): it keeps the sound of the previous live input track. An instrument track is never
+    // the source or the target: its FX belong to the instrument.
     const auto live = liveTrack();
-    if (lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && isFresh (live, liveScene()))
-        inherit (lastLive, live, liveScene());
+    if (lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && engine.getTrackInstrument (live) == nullptr
+         && isFresh (live, liveScene()))
+    {
+        if (engine.getTrackInstrument (lastLive) == nullptr)
+            inherit (lastLive, live, liveScene());
+        else
+            giveBoardSound (lastLive, live, liveScene());
+    }
     lastLive = live;
     followLivePreset();
 }

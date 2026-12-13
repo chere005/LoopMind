@@ -326,7 +326,8 @@ if(LOOPMIND_BUILD_TESTS)
         tests/SongCaptureTests.cpp
         tests/AppModeFocusTests.cpp
         tests/StemTests.cpp
-        tests/LoopStackTests.cpp)
+        tests/LoopStackTests.cpp
+        tests/LiveInputTrackTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests plugins/stack/src plugins/pedalboard/src)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
         LOOPMIND_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -440,7 +441,8 @@ if(LOOPMIND_BUILD_TESTS)
         PedalboardMapping
         PedalboardPresets
         PedalboardLive
-        PedalboardRealtime)
+        PedalboardRealtime
+        LiveInputTrack)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()
