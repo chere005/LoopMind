@@ -156,7 +156,8 @@ KeyboardLayout makeOxygen49()
     b.padList (1, { 40, 41, 42, 43, 36, 37, 38, 39, 48, 49, 50, 51, 44, 45, 46, 47 }, 8);
     l.padsShareKeys = true;
     l.padsTopRowFirst = true;
-    l.notes = "Preset mode (DAW light off). The pads share channel 1 with the keys, so they play the keys' "
+    l.notes = "Preset mode (DAW light off). Press B1-B8 to cycle a track, hold for 600 ms to undo. "
+              "The pads share channel 1 with the keys, so they play the keys' "
               "instrument until you turn pad mode on (pads menu): keys 36-51 then play the pads too.";
     return l;
 }

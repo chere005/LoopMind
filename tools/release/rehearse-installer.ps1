@@ -44,6 +44,7 @@ try {
     Check ($waited -ge 3) ("waited for the running copy to let go ({0:N1} s)" -f $waited)
     Check ((Get-FileHash (Join-Path $target 'LoopMind.exe')).Hash -eq (Get-FileHash (Join-Path $artefacts 'LoopMind.exe')).Hash) 'LoopMind.exe installed'
     Check (Test-Path (Join-Path $target 'Licenses\ThirdPartyNotices.txt')) 'Licenses installed'
+    Check ((Get-FileHash (Join-Path $target 'ConcertGrand.zip')).Hash -eq (Get-FileHash (Join-Path $script:RepoRoot 'assets\piano\ConcertGrand.zip')).Hash) 'Concert Grand samples installed'
     Check ((Get-FileHash (Join-Path $target 'Licenses\LoopMind.txt')).Hash -eq (Get-FileHash (Join-Path $script:RepoRoot 'LICENSE')).Hash) 'LoopMind license matches the source'
     Check (Test-Path (Join-Path $target 'Uninstall LoopMind.exe')) 'uninstaller (the updater''s eligibility mark)'
     Check (Test-Path $shortcut) 'Start-menu shortcut'
@@ -55,6 +56,7 @@ try {
     for ($i = 0; $i -lt 60 -and (Test-Path (Join-Path $target 'LoopMind.exe')); $i++) { Start-Sleep -Milliseconds 250 }
     Start-Sleep -Milliseconds 500
     Check (-not (Test-Path (Join-Path $target 'LoopMind.exe'))) 'uninstall removed LoopMind.exe'
+    Check (-not (Test-Path (Join-Path $target 'ConcertGrand.zip'))) 'uninstall removed Concert Grand samples'
     Check (-not (Test-Path (Join-Path $target 'Licenses'))) 'uninstall removed Licenses'
     Check (-not (Test-Path $shortcut)) 'uninstall removed the shortcut'
     Check (-not (Test-Path $uninstKey)) 'uninstall removed the Apps entry'

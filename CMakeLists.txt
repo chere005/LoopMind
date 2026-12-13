@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/LoopMindMacTarget.cmake")   # macOS 14.0 minimum
-project(LoopMind VERSION 3.5.0 LANGUAGES C CXX)
+project(LoopMind VERSION 3.6.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -76,6 +76,7 @@ set(LOOPMIND_CORE_SOURCES
     src/model/SceneMerge.cpp
     src/instruments/Instrument.cpp
     src/instruments/PianoInstrument.cpp
+    src/instruments/ConcertGrand.cpp
     src/instruments/FmKeysInstrument.cpp
     src/instruments/OrganInstrument.cpp
     src/instruments/SynthInstrument.cpp
@@ -121,6 +122,19 @@ endif()
 # The app
 # ---------------------------------------------------------------------------
 option(LOOPMIND_BUILD_APP "Build the LoopMind GUI app" ON)
+function(loopmind_bundle_grand target)
+    set(bank "${CMAKE_CURRENT_SOURCE_DIR}/assets/piano/ConcertGrand.zip")
+    if(APPLE AND target STREQUAL "LoopMind")
+        target_sources(${target} PRIVATE "${bank}")
+        set_source_files_properties("${bank}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
+    else()
+        add_custom_target(${target}Grand
+            COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:${target}>"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${bank}" "$<TARGET_FILE_DIR:${target}>/ConcertGrand.zip"
+            VERBATIM)
+        add_dependencies(${target} ${target}Grand)
+    endif()
+endfunction()
 if(LOOPMIND_BUILD_APP)
 include(cmake/ThirdPartyNotices.cmake)
 loopmind_generate_third_party_notices("${juce_SOURCE_DIR}" LOOPMIND_THIRD_PARTY_NOTICES)
@@ -143,6 +157,7 @@ juce_add_gui_app(LoopMind
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "LoopMind records audio from your interface inputs.")
 loopmind_track_windows_version(LoopMind)
+loopmind_bundle_grand(LoopMind)
 if(MSVC)
     # The multitrack engine in the snapshot preview exceeds the default 1 MiB
     # stack frame in initialise(), even on the plugin scanner's startup path.
@@ -263,6 +278,7 @@ if(LOOPMIND_BUILD_TESTS)
 
     juce_add_console_app(LoopMindTests PRODUCT_NAME "LoopMindTests")
     loopmind_track_windows_version(LoopMindTests)
+    loopmind_bundle_grand(LoopMindTests)
     target_sources(LoopMindTests PRIVATE
         ${LOOPMIND_CORE_SOURCES}
         ${LOOPMIND_UPDATE_SOURCES}
@@ -454,6 +470,7 @@ option(LOOPMIND_BUILD_RENDER "Build the LoopMindRender tone tool" ON)
 if(LOOPMIND_BUILD_RENDER)
     juce_add_console_app(LoopMindRender PRODUCT_NAME "LoopMindRender")
     loopmind_track_windows_version(LoopMindRender)
+    loopmind_bundle_grand(LoopMindRender)
     target_sources(LoopMindRender PRIVATE ${LOOPMIND_CORE_SOURCES} tools/LoopMindRender.cpp)
     target_include_directories(LoopMindRender PRIVATE src tests)
     target_compile_definitions(LoopMindRender PRIVATE ${LOOPMIND_COMMON_DEFS})

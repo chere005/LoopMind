@@ -14,6 +14,7 @@ struct Command
         None,
         Action,             // i64 = lm::Action (keyboard shortcuts mirror footswitch actions)
         Cycle,              // track, scene
+        TrackButton,        // direct keyboard track, flag = down
         Launch,             // track, scene: play a stopped clip
         StopTrack,          // track
         StopAll,
@@ -46,7 +47,7 @@ struct Command
         SetMetronomeAccentLevel,  // value = relative dB
         SetMetronomeSubdivisionLevel, // value = relative dB
         SetFeedback,        // value
-        SetDeviceLatency,   // i64 = input, channels = output (samples)
+        SetDeviceLatency,   // i64 = input, channels = output, value = MIDI collection buffer (samples)
         SetCalibration,     // value = ms
         SetGridSize,        // track = num tracks, scene = num scenes
         SetMasterLength,    // i64

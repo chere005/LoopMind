@@ -270,18 +270,20 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     smoothCoeff = (float) (1.0 - std::exp (-1.0 / (0.015 * sampleRate))); // ~15 ms one-pole
     monitorStep = (float) (1.0 / (kMonitorFadeSeconds * sampleRate));     // ~8 ms linear crossfade
     muteStep = (float) (1.0 / (kMuteFadeSeconds * sampleRate));           // 10 ms linear mute fade
-    tentativeMute = {};
+    tentativeMutes.fill ({});
     metronome.prepare (sampleRate);
     ticksPerSecond = (double) juce::Time::getHighResolutionTicksPerSecond();
     load.overloads.store (0);
     load.peak.store (0.0f);
 
-    // an overdub started by an A-D press, saved until its hold can no longer fire
-    const auto tentativeCapacity = (size_t) std::llround ((kHoldSeconds + 0.15) * sampleRate) + (size_t) maxBlock;
-    tentative = {};
-    tentativeIndex.assign (tentativeCapacity, 0);
-    for (auto* saved : { &tentativeAudio0, &tentativeAudio1, &tentativeUndo0, &tentativeUndo1 })
-        saved->assign (tentativeCapacity, 0.0f);
+    // Several switches can be down at once. Each press needs its own rollback
+    // window, allocated before the audio callback runs.
+    const auto tentativeCapacity = (size_t) std::llround (kHoldSeconds * sampleRate) + (size_t) maxBlock;
+    for (auto& dub : tentativeDubs)
+    {
+        dub.slot = nullptr;
+        dub.saved.resize (tentativeCapacity);
+    }
 
     std::vector<int> ins, outs;
     for (int i = 0; i < numActiveInputs; ++i)  ins.push_back (i);
@@ -598,10 +600,10 @@ int64_t Engine::recordLatencyFor (int track) const noexcept
     if (track < 0 || track >= kMaxTracks)
         return latencySamples;
     // An instrument is rendered right here: what the player heard while playing it was only
-    // delayed by the output (and the instrument's own latency, a plugin's), not by the input.
+    // delayed by MIDI collection, output and instrument latency. No device audio input is involved.
     int64_t lat = latencySamples;
     if (const auto* instrument = liveInstrument (track))
-        lat = std::max<int64_t> (0, latency.outputSamples) + std::max (0, instrument->latencySamples());
+        lat = keyboardBuffer + std::max<int64_t> (0, latency.outputSamples) + std::max (0, instrument->latencySamples());
     // Loop playback runs through the replay plugins: a dry take written that much earlier
     // comes out of them exactly where it was played.
     if (tracks[(size_t) track].replayFx.load (std::memory_order_relaxed))
@@ -1709,9 +1711,9 @@ void Engine::startOverdubCommand (int t, int s) noexcept
 
 bool Engine::restoreTentativeMute (int t) noexcept
 {
-    const auto saved = tentativeMute;
-    tentativeMute.track = -1;
-    if (saved.track != t || t < 0 || clock > saved.until)
+    const auto saved = tentativeMutes[(size_t) t];
+    tentativeMutes[(size_t) t] = {};
+    if (clock > saved.until)
         return false;
     tracks[(size_t) t].mute.store (saved.muted, std::memory_order_relaxed);
     muteAt[(size_t) t] = saved.at;
@@ -2043,8 +2045,7 @@ void Engine::startOverdub (Slot& c) noexcept
 
 void Engine::endOverdub (Slot& c) noexcept
 {
-    if (tentative.slot == &c)
-        tentative.slot = nullptr;   // the layer is finished: nothing left to take back
+    cancelTentativeDub (c);
     c.state = ClipState::Playing;
     if (c.dubEnd == kForever)
         c.dubEnd = pos + c.dubLatency;
@@ -2104,7 +2105,7 @@ void Engine::stopClipsExcept (int scene) noexcept
 {
     // Close takes with their latency tails, keeping the transport and the destination intact.
     if (scene != activeScene)
-        tentativeMute.track = -1;
+        tentativeMutes.fill ({});
     for (int t = 0; t < kMaxTracks; ++t)
     {
         if (muteScene[(size_t) t] != scene)
@@ -2201,8 +2202,7 @@ void Engine::launchScene (int s, int onlyTrack) noexcept
 void Engine::undoLayer (int t, int s, bool redo) noexcept
 {
     auto& c = slot (t, s);
-    if (tentative.slot == &c)
-        tentative.slot = nullptr;
+    cancelTentativeDub (c);
     if (regionUndo (t, s, redo))
         return;   // the last change to this clip was a loop-region edit
     if ((redo ? ! c.canRedo : ! c.canUndo) || c.undo == nullptr || c.length <= 0 || c.undoPending != 0
@@ -2294,25 +2294,37 @@ void Engine::playStopAll() noexcept
 void Engine::beginTentativeDub (int t, int s, const Slot& before) noexcept
 {
     auto& c = slot (t, s);
-    if (tentativeIndex.empty() || c.state != ClipState::Overdubbing || before.state != ClipState::Playing)
+    auto& tentative = tentativeDubs[(size_t) t];
+    if (tentative.saved.empty() || c.state != ClipState::Overdubbing || before.state != ClipState::Playing)
         return;
 
     tentative.slot = &c;
-    tentative.track = t;
-    tentative.scene = s;
     tentative.until = clock + (int64_t) std::llround (kHoldSeconds * sampleRate) + maxBlock;
     tentative.count = 0;
-    tentative.overflow = false;
     tentative.before = before;
+}
+
+void Engine::cancelTentativeDub (const Slot& c) noexcept
+{
+    for (auto& dub : tentativeDubs)
+        if (dub.slot == &c) dub.slot = nullptr;
+}
+
+void Engine::finishTrackPress (int track) noexcept
+{
+    if (track < 0 || track >= kMaxTracks) return;
+    tentativeDubs[(size_t) track].slot = nullptr;
+    tentativeMutes[(size_t) track] = {};
 }
 
 bool Engine::restoreTentativeDub (int t, int s) noexcept
 {
     auto& c = slot (t, s);
+    auto& tentative = tentativeDubs[(size_t) t];
     const auto& before = tentative.before;
-    const bool mine = tentative.slot == &c && tentative.track == t && tentative.scene == s;
+    const bool mine = tentative.slot == &c;
     tentative.slot = nullptr;
-    if (! mine || tentative.overflow || c.state != ClipState::Overdubbing || c.undoPending != 0
+    if (! mine || c.state != ClipState::Overdubbing || c.undoPending != 0
          || c.audio != before.audio || c.undo != before.undo || c.length != before.length)
         return false;
 
@@ -2320,13 +2332,13 @@ bool Engine::restoreTentativeDub (int t, int s) noexcept
     auto* a1 = c.channels > 1 ? c.audio->channel (1) : nullptr;
     auto* u0 = c.undo != nullptr ? c.undo->channel (0) : nullptr;
     auto* u1 = c.undo != nullptr && c.channels > 1 ? c.undo->channel (1) : nullptr;
-    for (int i = tentative.count - 1; i >= 0; --i)
+    for (size_t i = tentative.count; i > 0; --i)
     {
-        const auto w = tentativeIndex[(size_t) i];
-        a0[w] = tentativeAudio0[(size_t) i];
-        if (a1 != nullptr) a1[w] = tentativeAudio1[(size_t) i];
-        if (u0 != nullptr) u0[w] = tentativeUndo0[(size_t) i];
-        if (u1 != nullptr) u1[w] = tentativeUndo1[(size_t) i];
+        const auto& write = tentative.saved[i - 1];
+        a0[write.index] = write.audio0;
+        if (a1 != nullptr) a1[write.index] = write.audio1;
+        if (u0 != nullptr) u0[write.index] = write.undo0;
+        if (u1 != nullptr) u1[write.index] = write.undo1;
     }
 
     c.state = ClipState::Playing;
@@ -2438,8 +2450,7 @@ void Engine::installWrap (const Command& cmd) noexcept
 
 void Engine::clearSlot (int t, int s) noexcept
 {
-    if (tentative.slot == &slot (t, s))
-        tentative.slot = nullptr;
+    cancelTentativeDub (slot (t, s));
     if (trackMix[(size_t) t].replayScene == s)
         selectReplayScene (t, -1);
     auto& c = slot (t, s);
@@ -2561,6 +2572,7 @@ void Engine::swapBuffers (const Command& cmd) noexcept
 
 void Engine::resetAll() noexcept
 {
+    trackButtons.fill ({});
     stopAll();
     if (stopping)
         finishStop();
@@ -3250,6 +3262,41 @@ void Engine::finishLearn (TriggerMode m) noexcept
     learnObserving = -1;
 }
 
+// A tap must act on its press for tight recording. If the same press becomes
+// a hold, undoOrClear first takes back its provisional mute or overdub.
+template <class Press>
+void Engine::watchTrackPress (int track, Press press) noexcept
+{
+    const auto index = (size_t) track;
+    const auto before = slot (track, selScene);
+    const TentativeMute muteBefore { clock + (int64_t) std::llround (kHoldSeconds * sampleRate) + maxBlock,
+                                     tracks[index].mute.load (std::memory_order_relaxed), muteAt[index], muteTo[index], muteScene[index] };
+    press();
+    beginTentativeDub (track, selScene, before);
+    if (tracks[index].mute.load (std::memory_order_relaxed) != muteBefore.muted
+         || muteAt[index] != muteBefore.at || muteTo[index] != muteBefore.to)
+        tentativeMutes[index] = muteBefore;
+}
+
+void Engine::trackButton (int track, bool down) noexcept
+{
+    if (track < 0 || track >= kNumDirectCycleTracks) return;
+    auto& button = trackButtons[(size_t) track];
+    if (! down)
+    {
+        if (button.at != kForever)
+            finishTrackPress (track);
+        button = {};
+        return;
+    }
+    if (button.at != kForever) return;
+    button = { clock + (int64_t) std::llround (kHoldSeconds * sampleRate), selScene, appMode() == AppMode::Song };
+    if (button.song)
+        songPadEvents.push ({ SongPadEvent::Kind::Press, track });
+    else
+        watchTrackPress (track, [this, track] { cycleTrack (track); });
+}
+
 void Engine::handleMidi (const uint8_t* data, int size) noexcept
 {
     // the trailing release of a switch that was held through the toggle-detect window
@@ -3330,10 +3377,8 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
         {
             const auto tap = fbvPerformance.release (slot, hit.mapping.binding);
             // released before the hold: an overdub this press started is kept
-            if (slot != BoardSlot::None && tentative.track >= 0 && tentative.track == switchTrack[(size_t) slot])
-                tentative.slot = nullptr;
-            if (slot != BoardSlot::None && tentativeMute.track >= 0 && tentativeMute.track == switchTrack[(size_t) slot])
-                tentativeMute.track = -1;   // and a mute it made stays
+            if (slot != BoardSlot::None)
+                finishTrackPress (switchTrack[(size_t) slot]);
             if (tap == Action::StompSwitch)
                 toggleStomp (fbvPerformance.mode(), slot);   // a stompbox whose hold steps the preset
             else if (tap != Action::Count)
@@ -3429,42 +3474,37 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             const bool watch = ! songPads && holdTrack >= 0 && holdTrack < numTracks && hit.mapping.supportsHold();
             if (slot != BoardSlot::None)
                 switchTrack[(size_t) slot] = holdTrack;
-            Slot before;
-            TentativeMute muteBefore;
-            if (watch)
+            const auto press = [&]
             {
-                before = this->slot (holdTrack, selScene);
-                const auto index = (size_t) holdTrack;
-                muteBefore = { holdTrack, clock + (int64_t) std::llround (kHoldSeconds * sampleRate) + maxBlock,
-                               tracks[index].mute.load (std::memory_order_relaxed), muteAt[index], muteTo[index], muteScene[index] };
-            }
-            if (songPads)
-                songPadEvents.push ({ SongPadEvent::Kind::Press, abBase + abIndex });
-            else if (abIndex >= 0)
-                cycleTrack (abBase + abIndex);
-            else if (hit.target.getAction() == Action::StompSwitch)
-                toggleStomp (modeAtPress, slot);
-            else
-                doAction (hit.target.getAction());
-            if (watch)
-            {
-                beginTentativeDub (holdTrack, selScene, before);
-                const auto index = (size_t) holdTrack;
-                // the press muted / unmuted (or scheduled it): a hold puts the mute back
-                if (tracks[index].mute.load (std::memory_order_relaxed) != muteBefore.muted
-                     || muteAt[index] != muteBefore.at || muteTo[index] != muteBefore.to)
-                    tentativeMute = muteBefore;
-            }
+                if (songPads)
+                    songPadEvents.push ({ SongPadEvent::Kind::Press, abBase + abIndex });
+                else if (abIndex >= 0)
+                    cycleTrack (abBase + abIndex);
+                else if (hit.target.getAction() == Action::StompSwitch)
+                    toggleStomp (modeAtPress, slot);
+                else
+                    doAction (hit.target.getAction());
+            };
+            if (watch) watchTrackPress (holdTrack, press);
+            else press();
         }
     }
 }
 
 void Engine::fireFbvHolds() noexcept
 {
-    if (tentative.slot != nullptr && clock > tentative.until)
-        tentative.slot = nullptr;   // the hold can no longer come: the overdub stays
-    if (tentativeMute.track >= 0 && clock > tentativeMute.until)
-        tentativeMute.track = -1;
+    for (auto& dub : tentativeDubs)
+        if (dub.slot != nullptr && clock > dub.until)
+            dub.slot = nullptr;   // the hold can no longer come: the overdub stays
+
+    for (int track = 0; track < kNumDirectCycleTracks; ++track)
+    {
+        auto& button = trackButtons[(size_t) track];
+        if (clock < button.at) continue;
+        if (button.song) songPadEvents.push ({ SongPadEvent::Kind::HoldUndo, track });
+        else undoOrClear (track, button.scene);
+        button.at = kForever;
+    }
 
     fbvPerformance.fireDue (clock, midiMapping, [this] (Action action, int scene, int pressTrack)
     {
@@ -3508,6 +3548,7 @@ void Engine::handleCommand (const Command& c) noexcept
             if (c.i64 >= 0 && c.i64 < kNumActions)
                 doAction ((Action) c.i64);
             break;
+        case Command::Type::TrackButton: trackButton (c.track, c.flag); break;
         case Command::Type::Cycle:       if (validSlot && c.track < numTracks && c.scene < numScenes) cycle (c.track, c.scene); break;
         case Command::Type::Overdub:     if (validSlot) startOverdubCommand (c.track, c.scene); break;
         case Command::Type::Launch:      if (validSlot) launchScene (c.scene, c.track); break;
@@ -3614,6 +3655,7 @@ void Engine::handleCommand (const Command& c) noexcept
         case Command::Type::SetFeedback:   feedbackTarget.store ((float) std::clamp (c.value, 0.0, 1.0)); break;
         case Command::Type::SetDeviceLatency:
             latency.inputSamples = (int) c.i64;
+            keyboardBuffer = std::clamp ((int) c.value, 0, maxBlock);
             latency.outputSamples = c.channels;
             latencySamples = latency.totalSamples (sampleRate);
             break;
@@ -4310,23 +4352,15 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                 {
                     const auto w = fractional ? cursorIndex (c, dubCur, p - c.dubLatency)
                                               : wrapIndex (p - c.dubLatency - c.anchor, c.length);
-                    if (tentative.slot == &c && ! tentative.overflow)
+                    auto& tentative = tentativeDubs[(size_t) t];
+                    if (tentative.slot == &c)
                     {
                         // a hold may still take this overdub back: keep what it overwrites
-                        const auto k = (size_t) tentative.count;
-                        if (k < tentativeIndex.size())
-                        {
-                            tentativeIndex[k] = w;
-                            tentativeAudio0[k] = a0[w];
-                            tentativeAudio1[k] = a1 != nullptr ? a1[w] : 0.0f;
-                            tentativeUndo0[k] = u0 != nullptr ? u0[w] : 0.0f;
-                            tentativeUndo1[k] = u1 != nullptr ? u1[w] : 0.0f;
-                            ++tentative.count;
-                        }
+                        if (tentative.count < tentative.saved.size())
+                            tentative.saved[tentative.count++] = { w, a0[w], a1 ? a1[w] : 0.0f,
+                                                                  u0 ? u0[w] : 0.0f, u1 ? u1[w] : 0.0f };
                         else
-                        {
-                            tentative.overflow = true;
-                        }
+                            tentative.slot = nullptr;
                     }
                     if (c.layerWritten < c.length)
                     {
@@ -5004,7 +5038,7 @@ void Engine::songRecordChunk (int n) noexcept
             const bool instrument = songInstruments[index].active != nullptr;
             if (instrument || songTracks[index].stereoInput.load (std::memory_order_relaxed))
                 songRec.stereoMask |= songTrackBit (st);
-            songRec.latency[index] = instrument ? std::max (0, latency.outputSamples) : latencySamples;
+            songRec.latency[index] = instrument ? keyboardBuffer + std::max (0, latency.outputSamples) : latencySamples;
             songRec.longestLatency = std::max (songRec.longestLatency, songRec.latency[index]);
         }
         songRecLiveCount.store (0, std::memory_order_release);
@@ -5551,7 +5585,7 @@ void Engine::render (int offset, int numSamples) noexcept
 
 void Engine::process (const float* const* inputs, int numInputs,
                       float* const* outputs, int numOutputs,
-                      int numSamples, const juce::MidiBuffer* timedMidi) noexcept
+                      int numSamples, const juce::MidiBuffer* timedMidi, int64_t callbackTicks) noexcept
 {
     const juce::ScopedNoDenormals noDenormals;   // FTZ/DAZ for the whole callback
     const auto startTicks = juce::Time::getHighResolutionTicks();
@@ -5617,6 +5651,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     if (learnObserving >= 0 && learnEntry.load() != learnObserving)
         learnObserving = -1;
 
+    if (! wasRunning) trackButtons.fill ({});
     Command cmd;
     while (commands.pop (cmd))
         handleCommand (cmd);
@@ -5634,7 +5669,8 @@ void Engine::process (const float* const* inputs, int numInputs,
         handleMidi (m.data, m.size);
     if (! wasRunning)
         keyboard.discardQueued();   // stale keys / pads from while the device was stopped
-    keyboard.process (keysHost);
+    keyboard.beginBlock (keysHost, callbackTicks, sampleRate / ticksPerSecond, keyboardBuffer, numSamples);
+    int nextKey = keyboard.dispatchThrough (keysHost, 0);
 
     const auto& midi = timedMidi != nullptr ? *timedMidi : emptyMidi;
     auto it = midi.cbegin();
@@ -5644,6 +5680,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     while (cur < numSamples)
     {
         fireFbvHolds();
+        if (nextKey <= cur) nextKey = keyboard.dispatchThrough (keysHost, cur);
         while (it != end && (*it).samplePosition <= cur)
         {
             const auto meta = *it;
@@ -5654,11 +5691,13 @@ void Engine::process (const float* const* inputs, int numInputs,
         if (running)
             firePending();
 
-        int next = numSamples;
+        int next = std::min (numSamples, nextKey);
         if (it != end)
             next = std::min (next, std::max (cur + 1, (*it).samplePosition));
 
-        const auto holdDistance = fbvPerformance.nextHold() - clock;
+        auto nextHold = fbvPerformance.nextHold();
+        for (const auto& button : trackButtons) nextHold = std::min (nextHold, button.at);
+        const auto holdDistance = nextHold - clock;
         if (holdDistance > 0 && holdDistance < next - cur)
             next = cur + (int) holdDistance;
 
@@ -5944,8 +5983,7 @@ void Engine::regionSwap() noexcept
     {
         auto& e = region.entries[(size_t) i];
         auto& c = slot (e.track, s);
-        if (tentative.slot == &c)
-            tentative.slot = nullptr;
+        cancelTentativeDub (c);
         startRegionFade (c);
         std::swap (c.audio, e.heldAudio);
         std::swap (c.undo, e.heldUndo);
@@ -6011,8 +6049,7 @@ void Engine::regionEdit (const Command& cmd) noexcept
         return;
     }
 
-    if (tentative.slot == &c)
-        tentative.slot = nullptr;
+    cancelTentativeDub (c);
     startRegionFade (c);
     if (entry != nullptr)
     {

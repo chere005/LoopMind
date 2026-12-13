@@ -59,14 +59,16 @@ public:
         g.setFont (uiFont (Type::small));
         g.drawText ("Cabinet IRs: AK-SPKRS by Adventure Kid (adventurekid.se), CC BY 4.0",
                     20, 76, getWidth() - 40, 20, juce::Justification::centredLeft);
+        g.drawText ("Salamander Grand Piano v3 by Alexander Holm, CC BY 3.0",
+                    20, 96, getWidth() - 40, 20, juce::Justification::centredLeft);
         g.setColour (Palette::text);
         g.setFont (uiFont (Type::body, true));
-        g.drawText ("Software licenses", 20, 99, getWidth() - 40, 24, juce::Justification::centredLeft);
+        g.drawText ("Software licenses", 20, 119, getWidth() - 40, 24, juce::Justification::centredLeft);
     }
 
     void resized() override
     {
-        licenses.setBounds (getLocalBounds().reduced (20).withTrimmedTop (106));
+        licenses.setBounds (getLocalBounds().reduced (20).withTrimmedTop (126));
         checkButton.setBounds (getWidth() - 200, 14, 180, 26);
         autoToggle.setBounds (getWidth() - 200, 44, 190, 22);
     }
@@ -527,6 +529,7 @@ void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
     c.type = Command::Type::SetDeviceLatency;
     c.i64 = device->getInputLatencyInSamples();
     c.channels = device->getOutputLatencyInSamples();
+    c.value = device->getCurrentBufferSizeSamples();
     engine.post (c);
 }
 
@@ -805,9 +808,18 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         engine.post (c);
         return true;
     }
-    if (ch >= '1' && ch <= '8')
+    if (ch >= '1' && ch <= '8' && ! mods.isAnyModifierKeyDown()
+        && dynamic_cast<juce::TextInputTarget*> (getCurrentlyFocusedComponent()) == nullptr)
     {
-        postAction ((Action) ((int) Action::CycleTrack1 + (ch - '1')));
+        const auto track = (int) (ch - '1');
+        for (const auto& held : heldBoardKeys)
+            if (held.track == track) return true;
+        Command press;
+        press.type = Command::Type::TrackButton;
+        press.track = track;
+        press.flag = true;
+        engine.post (press);
+        heldBoardKeys.push_back ({ code, BoardSlot::None, track });
         return true;
     }
     return false;
@@ -859,7 +871,15 @@ void MainComponent::releaseBoardKeys (bool all)
     {
         if (all || ! juce::KeyPress::isKeyCurrentlyDown (it->keyCode))
         {
-            sendBoardSlot (it->slot, 0);
+            if (it->track >= 0)
+            {
+                Command release;
+                release.type = Command::Type::TrackButton;
+                release.track = it->track;
+                engine.post (release);
+            }
+            else
+                sendBoardSlot (it->slot, 0);
             it = heldBoardKeys.erase (it);
         }
         else

@@ -99,6 +99,8 @@ function(loopmind_generate_third_party_notices juce_dir result)
     _loopmind_append_notice("LoopMind licence: GNU Affero General Public License v3" "${project_source}/LICENSE")
     _loopmind_append_juce_notices("${juce_dir}")
     _loopmind_append_pedalboard_assets()
+    _loopmind_append_notice("Concert Grand samples"
+        "${project_source}/assets/piano/NOTICE.txt")
     _loopmind_append_notice("Monocypher 4.0.2 (update signature checks; CC0-1.0 or BSD-2-Clause)"
         "${project_source}/third_party/monocypher/LICENCE.md")
     if(LOOPMIND_STEMS)

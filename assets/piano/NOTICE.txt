@@ -1,0 +1,24 @@
+Salamander Grand Piano v3
+Recorded by Alexander Holm. Yamaha C5, stereo, 48 kHz.
+https://archive.org/details/SalamanderGrandPianoV3
+
+Adapted from the SFZ Instruments edition remapped by kinwie.
+https://github.com/sfzinstruments/SalamanderGrandPiano/tree/3382bf9496bba2486f5ab0de55a264d1dfc38404
+
+The recordings and this adapted sample bank are licensed separately from
+the application under Creative Commons Attribution 3.0 Unported (CC BY 3.0).
+https://creativecommons.org/licenses/by/3.0/
+
+LoopMind uses the 16 layers of piano strikes, hammer releases and three
+layers of string resonance. The note samples have shorter lead-ins and
+faded tails. The stereo recordings were converted to Ogg Vorbis and put
+in a ZIP archive with new names. LoopMind provides its own tuning, velocity
+response, playback and pedal behaviour. No endorsement is implied.
+
+To credit the recordings in work you share, you can use this credit and
+describe any further changes you made.
+
+Salamander Grand Piano v3 by Alexander Holm, adapted for LoopMind from
+the SFZ Instruments edition by kinwie. CC BY 3.0.
+https://archive.org/details/SalamanderGrandPianoV3
+https://creativecommons.org/licenses/by/3.0/

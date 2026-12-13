@@ -1,4 +1,5 @@
-// Acoustic grand piano: modal (additive) synthesis.
+// Concert Grand uses stereo samples. Bright and Mellow Grand, and the
+// fallback when the bank is missing, use modal (additive) synthesis.
 //
 // Every note is a bank of damped complex resonators, one per string partial, at the
 // stretched, inharmonic partial frequencies relative to the tuned fundamental. The
@@ -11,6 +12,7 @@
 // sympathetic-resonance network fed by everything that sounds.
 
 #include "Instrument.h"
+#include "ConcertGrand.h"
 #include "DspKit.h"
 #include "VoicePool.h"
 
@@ -265,6 +267,8 @@ public:
     explicit PianoInstrument (int preset)
         : Instrument (preset), patch (kPatches[std::clamp (InstrumentPresets::get (preset).variant, 0, 2)])
     {
+        if (InstrumentPresets::get (preset).variant == 0)
+            grand = ConcertGrand::create();
     }
 
     void prepare (double sampleRate, int) override
@@ -296,11 +300,12 @@ public:
         panic();
     }
 
-    int activeVoices() const noexcept override { return pool.countSounding(); }
+    int activeVoices() const noexcept override { return grand ? grand->count() : pool.countSounding(); }
 
     void panic() noexcept override
     {
         pool.killAll();
+        if (grand) grand->reset();
         for (auto& string : strings)
             string.reset();
         pedalRing = 0.0f;
@@ -313,19 +318,32 @@ public:
 protected:
     void noteOn (int note, float velocity) noexcept override
     {
+        if (grand)
+            return grand->start (note, velocity, macro (1), macro (3), sr);
         auto& v = pool.allocate (note);
         v.start (note, velocity, patch, macro (0), macro (1), macro (3), sr);
     }
-    void noteOff (int note) noexcept override { pool.noteOff (note, sustainDown); }
-    void sustainChanged (bool down) noexcept override { pool.sustain (down); }
+    void noteOff (int note) noexcept override
+    {
+        if (grand) grand->noteOff (note, sustainDown);
+        else pool.noteOff (note, sustainDown);
+    }
+    void sustainChanged (bool down) noexcept override
+    {
+        if (grand) grand->sustain (down);
+        else pool.sustain (down);
+    }
 
     void renderBlock (float* left, float* right, int n) noexcept override
     {
         std::fill (left, left + n, 0.0f);
         std::fill (right, right + n, 0.0f);
-        for (auto& v : pool.voices)
-            if (v.active)
-                v.render (left, right, scratch.data(), n);
+        if (grand)
+            grand->mix (left, right, n, pitchBend, macro (2));
+        else
+            for (auto& v : pool.voices)
+                if (v.active)
+                    v.render (left, right, scratch.data(), n);
 
         // sympathetic resonance: undamped strings ring along (long with the pedal down)
         const auto res = macro (2);
@@ -366,7 +384,7 @@ protected:
             }
         }
         const auto resMix = (sustainDown ? 0.17f : 0.115f) * res;
-        resonance.process (left, right, n, resMix);
+        resonance.process (left, right, n, grand ? resMix * 0.45f : resMix);
 
         // tone tilt: below the middle darker, above it a presence lift
         const auto tone = macro (0);
@@ -374,22 +392,26 @@ protected:
         const auto lift = tone > 0.5f ? (tone - 0.5f) * 1.2f : 0.0f;
         for (int i = 0; i < n; ++i)
         {
-            const auto mid = 0.5f * (left[i] + right[i]);
-            board.push (boardTreble.lp (mid - boardBass.lp (mid)));
-            const auto side = (board.readInt (taps[0]) - board.readInt (taps[1])) * 0.105f
-                              + (board.readInt (taps[2]) - board.readInt (taps[3])) * 0.068f;
-            left[i] += side;
-            right[i] -= side;
+            if (! grand)   // the recorded piano already has a stereo soundboard
+            {
+                const auto mid = 0.5f * (left[i] + right[i]);
+                board.push (boardTreble.lp (mid - boardBass.lp (mid)));
+                const auto side = (board.readInt (taps[0]) - board.readInt (taps[1])) * 0.105f
+                                  + (board.readInt (taps[2]) - board.readInt (taps[3])) * 0.068f;
+                left[i] += side;
+                right[i] -= side;
+            }
             const auto lpL = tiltL.lp (left[i]), lpR = tiltR.lp (right[i]);
             left[i] += lowBlend * (lpL - left[i]) + lift * (left[i] - lpL);
             right[i] += lowBlend * (lpR - right[i]) + lift * (right[i] - lpR);
         }
 
-        room.process (left, right, n, macro (4) * 0.64f);
+        room.process (left, right, n, macro (4) * (grand ? 0.30f : 0.64f));
     }
 
 private:
     const PianoPatch patch;
+    std::unique_ptr<ConcertGrand> grand;
     double sr = 48000.0;
     VoicePool<PianoVoice> pool;
     std::array<float, kBlock> scratch {};

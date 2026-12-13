@@ -123,6 +123,7 @@ Section "LoopMind"
   SetOverwrite on
   SetOutPath "$INSTDIR"
   File "${SOURCE_DIR}\${APP_EXE}"
+  File "${SOURCE_DIR}\ConcertGrand.zip"
   RMDir /r "$INSTDIR\Licenses"
   SetOutPath "$INSTDIR\Licenses"
   File /r "${SOURCE_DIR}\Licenses\*.*"
@@ -152,6 +153,7 @@ SectionEnd
 Section "Uninstall"
   SetShellVarContext current
   Delete "$INSTDIR\${APP_EXE}"
+  Delete "$INSTDIR\ConcertGrand.zip"
   RMDir /r "$INSTDIR\Licenses"
   Delete "$INSTDIR\${UNINSTALLER}"
   RMDir "$INSTDIR"

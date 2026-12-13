@@ -700,10 +700,12 @@ public:
     // ---- audio thread ------------------------------------------------------------
     /** Process one block. `timedMidi` (optional) carries sample-stamped MIDI inside this
         block; queued MIDI from pushMidi() is applied at the start of the block. MIDI that
-        was queued while the audio device was stopped is discarded. */
+        was queued while the audio device was stopped is discarded. callbackTicks
+        timestamps the start of this block on the keyboard input clock. */
     void process (const float* const* inputs, int numInputs,
                   float* const* outputs, int numOutputs,
-                  int numSamples, const juce::MidiBuffer* timedMidi = nullptr) noexcept;
+                  int numSamples, const juce::MidiBuffer* timedMidi = nullptr,
+                  int64_t callbackTicks = juce::Time::getHighResolutionTicks()) noexcept;
 
 private:
     static constexpr int64_t kForever = std::numeric_limits<int64_t>::max() / 4;
@@ -817,6 +819,10 @@ private:
     void handleCommand (const Command& c) noexcept;
     void handleMidi (const uint8_t* data, int size) noexcept;
     void fireFbvHolds() noexcept;
+    void trackButton (int track, bool down) noexcept;
+    template <class Press> void watchTrackPress (int track, Press press) noexcept;
+    struct TrackButtonHold { int64_t at = kForever; int scene = 0; bool song = false; };
+    std::array<TrackButtonHold, kNumDirectCycleTracks> trackButtons {};
     int monitoredTrack() const noexcept;
     const float* trackInput (int track) const noexcept;
     const float* songTrackInput (int st) const noexcept;
@@ -850,6 +856,8 @@ private:
     void undoOrClear (int t, int s) noexcept;
     void playStopAll() noexcept;
     void beginTentativeDub (int t, int s, const Slot& before) noexcept;
+    void cancelTentativeDub (const Slot&) noexcept;
+    void finishTrackPress (int track) noexcept;
     bool restoreTentativeDub (int t, int s) noexcept;
     // press to mute: a track's mute, now or on the grid (muteAt), faded by muteGain
     void pressMute (int t) noexcept;
@@ -1050,6 +1058,7 @@ private:
     std::array<float, kMetronomeRouteCount> metronomeRouteGains { 1.0f, 0.0f, 0.0f, 0.0f };
     LatencyCompensation latency;
     int64_t latencySamples = 0;
+    int keyboardBuffer = 0;
     int numTracks = kDefaultTrackCount, numScenes = kDefaultSceneCount;
     int selTrack = 0, selScene = 0;
     ExpressionTarget exprTarget = ExpressionTarget::TrackVolume;
@@ -1082,7 +1091,7 @@ private:
     MidiBinding suppressControl;
     int64_t suppressUntil = -1;  // clock until which a held switch's release is swallowed
 
-    /** In press mode OVERDUB an A/B/C/D press on a playing loop starts an overdub at once (no added latency), but
+    /** In press mode OVERDUB a track press starts an overdub at once, but
         holding the same switch means "undo the last layer". The press's overdub would
         overwrite the undo copy of that last layer, so while the hold is still possible
         (kHoldSeconds after the press) every sample the overdub changes is saved first; the
@@ -1093,25 +1102,24 @@ private:
     struct TentativeDub
     {
         const Slot* slot = nullptr;   // nullptr = none
-        int track = -1, scene = -1;
         int64_t until = 0;            // engine clock after which the hold can no longer fire
-        int count = 0;
-        bool overflow = false;
+        struct Write { int64_t index; float audio0, audio1, undo0, undo1; };
+        std::vector<Write> saved;
+        size_t count = 0;
         Slot before;                  // the slot's fields before the press
     };
-    TentativeDub tentative;
+    std::array<TentativeDub, kMaxTracks> tentativeDubs;
     /** The same for a press that muted / unmuted a playing loop: a hold within kHoldSeconds puts
         the track's mute back as it was before the press, then undoes. */
     struct TentativeMute
     {
-        int track = -1;               // -1 = none
-        int64_t until = 0;
+        int64_t until = -1;
         bool muted = false;           // TrackParams::mute before the press
         int64_t at = -1;              // its pending change before the press (muteAt / muteTo)
         bool to = false;
         int scene = -1;
     };
-    TentativeMute tentativeMute;
+    std::array<TentativeMute, kMaxTracks> tentativeMutes;
     bool restoreTentativeMute (int t) noexcept;
 
     std::atomic<uint8_t> pressModeState { (uint8_t) PressMode::Mute };
@@ -1122,8 +1130,6 @@ private:
     std::array<int, kMaxTracks> muteScene {};        // a pending mute belongs to the scene that requested it
     std::array<Ramp, kMaxTracks> muteGain = [] { std::array<Ramp, kMaxTracks> a {}; for (auto& r : a) r.current = 1.0f; return a; }();   // 1 = audible, 0 = muted (linear, kMuteFadeSeconds)
     float muteStep = 0.002f;
-    std::vector<int64_t> tentativeIndex;
-    std::vector<float> tentativeAudio0, tentativeAudio1, tentativeUndo0, tentativeUndo1;
 
     Metronome metronome;
     std::array<std::array<Slot, kMaxScenes>, kMaxTracks> slots {};
@@ -1272,6 +1278,7 @@ private:
         float getValue (KeyTarget, int param) const noexcept override;
         void setValue (KeyTarget, int param, float value01) noexcept override;
         void action (Action) noexcept override;
+        void trackButton (int track, bool down) noexcept override { e.trackButton (track, down); }
         bool requestPadsTrack() noexcept override;
         bool songPerformance (const uint8_t*, int size, bool pad) noexcept override;
         void boardMidi (const uint8_t* data, int size) noexcept override;

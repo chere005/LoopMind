@@ -170,7 +170,7 @@ void KeyboardHub::setLayout (int profile, int layout) noexcept
     }
 }
 
-void KeyboardHub::push (uint32_t device, const uint8_t* data, int size, int port) noexcept
+void KeyboardHub::push (uint32_t device, const uint8_t* data, int size, int port, int64_t arrivalTicks) noexcept
 {
     // channel voice messages only: realtime clock / start / continue / stop / system reset
     // (the Oxygen MKV sends them on Play / Stop) and the rest never get queued. The one SysEx
@@ -192,6 +192,7 @@ void KeyboardHub::push (uint32_t device, const uint8_t* data, int size, int port
     if (scope.blockSize1 > 0)
     {
         auto& item = items[(size_t) scope.startIndex1];
+        item.arrivalTicks = arrivalTicks;
         item.device = device;
         item.timeMs = now;
         item.port = (uint8_t) std::clamp (port, 1, 255);
@@ -204,6 +205,12 @@ void KeyboardHub::discardQueued() noexcept
 {
     const auto ready = fifo.getNumReady();
     fifo.finishedRead (ready);
+    queued = 0;
+    for (auto& pr : profiles)
+    {
+        pr.awaitingRelease.fill (false);
+        pr.holdDown.fill (false);
+    }
 }
 
 void KeyboardHub::checkHolds (KeyboardHost& host, uint32_t nowMs) noexcept
@@ -222,18 +229,42 @@ void KeyboardHub::checkHolds (KeyboardHost& host, uint32_t nowMs) noexcept
 
 void KeyboardHub::process (KeyboardHost& host) noexcept
 {
+    beginBlock (host, 0, 0.0, 0, 0);
+    dispatchThrough (host, 0);
+}
+
+void KeyboardHub::beginBlock (KeyboardHost& host, int64_t nowTicks, double samplesPerTick, int bufferDelay, int frames) noexcept
+{
+    blockTicks = nowTicks;
+    framesPerTick = samplesPerTick;
+    blockDelay = bufferDelay;
+    blockFrames = frames;
+    queued = fifo.getNumReady();
     checkHolds (host, juce::Time::getMillisecondCounter());
     updateFocus (host);
     if (padsRequestPending.load (std::memory_order_acquire) && (padsTrack (host) >= 0 || ++padsRequestBlocks > 400))
         padsRequestPending.store (false, std::memory_order_release);
-    for (;;)
+}
+
+int KeyboardHub::dispatchThrough (KeyboardHost& host, int offset) noexcept
+{
+    while (queued > 0)
     {
-        const auto scope = fifo.read (1);
-        if (scope.blockSize1 <= 0)
-            break;
-        const auto item = items[(size_t) scope.startIndex1];
+        int first, size, second, size2;
+        fifo.prepareToRead (1, first, size, second, size2);
+        if (size <= 0) break;
+        const auto item = items[(size_t) first];
+        if (blockDelay > 0 && blockFrames > 0)
+        {
+            const auto age = (double) (blockTicks - item.arrivalTicks) * framesPerTick;
+            const int at = (int) std::lround (std::clamp (blockDelay - age, 0.0, (double) (blockFrames - 1)));
+            if (at > offset) return at;
+        }
+        fifo.finishedRead (1);
+        --queued;
         handle (host, item.device, item.data, item.size, item.port, item.timeMs);
     }
+    return blockFrames;
 }
 
 int KeyboardHub::padsTrack (const KeyboardHost& host) noexcept
@@ -650,13 +681,19 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
         if (valueButton && k.binding.value != value)
             continue;
         consumed = true;
+        const auto kind = layout.controls[(size_t) c].kind;
+        const bool trackButton = kind == KeyControlKind::Button && k.target == KeyTarget::Action
+                              && k.param >= (int) Action::CycleTrack1 && k.param <= (int) Action::CycleTrack8
+                              && ! layout.controls[(size_t) c].tapHold && type != KeyBinding::Mmc;
         if (valueButton)
         {
             // sent twice per press: the copy that follows is the release
             auto& waiting = pr.awaitingRelease[(size_t) c];
-            if (waiting && timeMs - pr.pressMs[(size_t) c] <= kButtonPairMs)
+            if (waiting && (trackButton || timeMs - pr.pressMs[(size_t) c] <= kButtonPairMs))
             {
                 waiting = false;
+                if (trackButton)
+                    host.trackButton (k.param - (int) Action::CycleTrack1, false);
                 continue;
             }
             waiting = true;
@@ -683,8 +720,15 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
             continue;
         }
         pr.controlValues[(size_t) c].store (value, std::memory_order_relaxed);
-        pr.controlHits[(size_t) c].fetch_add (1, std::memory_order_relaxed);
-        const auto kind = layout.controls[(size_t) c].kind;
+        if (! trackButton || valueButton || value > 0)
+            pr.controlHits[(size_t) c].fetch_add (1, std::memory_order_relaxed);
+        if (trackButton)
+        {
+            const auto down = valueButton || value > 0;
+            host.trackButton (k.param - (int) Action::CycleTrack1, down);
+            if (down) updateFocus (host);  // a note in this same buffer belongs to the new track
+            continue;
+        }
         const auto v01 = (float) value / 127.0f;
         // an encoder sends relative steps around 64 (binary offset); a (CC, value) button
         // presses whatever its value; anything else is absolute

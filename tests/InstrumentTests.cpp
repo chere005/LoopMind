@@ -3,6 +3,7 @@
 #include "TestRig.h"
 #include "AllocGuard.h"
 #include "instruments/Instrument.h"
+#include "instruments/ConcertGrand.h"
 #include "instruments/KeyboardHub.h"
 #include "midi/MidiDevices.h"
 #include "model/InstrumentTracks.h"
@@ -119,6 +120,52 @@ public:
                 const auto after = loud.render (19200, 4800);  // 400 to 500 ms
                 expect (after > attack * 0.08f && after < attack);
             }
+        }
+
+        beginTest ("the packaged stereo grand sustains through the first second and closes its dampers");
+        {
+            expect (ConcertGrand::create() != nullptr, "missing or invalid ConcertGrand.zip");
+            for (const double rate : { 44100.0, 48000.0, 96000.0 })
+            {
+                Player piano (presetIndex ("grand"), 127);
+                piano.instrument->prepare (rate, 512);
+                piano.instrument->setMacro (4, 0.0f);
+                piano.instrument->setMacro (2, 0.0f);
+                piano.on (48, 100);
+                piano.pedal (true);
+                piano.off (48);
+                expect (ConcertGrand::waitForTails());
+                const auto before = piano.render ((int) rate, 1200);
+                const auto after = piano.render ((int) (rate / 2), 2400);
+                expect (before > 0.001f && after > 0.001f && piano.finite);
+                expect (piano.left != piano.right);
+                piano.pedal (false);
+                expectLessThan (piano.render ((int) (rate * 2), 2400), 0.0001f);
+                expectEquals (piano.instrument->activeVoices(), 0);
+            }
+        }
+
+        beginTest ("a pedalled run keeps its bass and plays without callback allocation");
+        {
+            Player piano (presetIndex ("grand"));
+            const auto before = allocguard::count();
+            {
+                allocguard::Scope guard;
+                piano.pedal (true);
+                for (int note = 40; note < 64; ++note)
+                {
+                    piano.on (note, 80);
+                    piano.render (128);
+                    piano.off (note);
+                }
+            }
+            expectEquals (allocguard::count() - before, 0LL);
+            expectEquals (piano.instrument->activeVoices(), 24);
+            expect (ConcertGrand::waitForTails());
+            expect (piano.render (72000, 4800) > 0.001f);
+            piano.pedal (false);
+            piano.render (144000);
+            expectEquals (piano.instrument->activeVoices(), 0);
         }
 
         beginTest ("pitched pads hold their own alongside the kits");
@@ -364,6 +411,24 @@ public:
 
     void runTest() override
     {
+        beginTest ("controller notes keep their arrival times instead of bunching at the start of a buffer");
+        {
+            KeyboardHub hub;
+            FakeHost host;
+            host.instruments[0] = createInstrument (presetIndex ("ep-tine"));
+            host.instruments[0]->prepare (kRate, 512);
+            const uint8_t first[] { 0x90, 60, 100 }, second[] { 0x90, 64, 100 };
+            hub.push (5, first, 3, 1, 10000 - 2 * (256 - 17));
+            hub.push (5, second, 3, 1, 10000 - 2 * (256 - 201));
+            hub.beginBlock (host, 10000, 0.5, 256, 256);
+            expectEquals (hub.dispatchThrough (host, 0), 17);
+            expectEquals (host.instruments[0]->activeVoices(), 0);
+            expectEquals (hub.dispatchThrough (host, 17), 201);
+            expectEquals (host.instruments[0]->activeVoices(), 1);
+            expectEquals (hub.dispatchThrough (host, 201), 256);
+            expectEquals (host.instruments[0]->activeVoices(), 2);
+        }
+
         beginTest ("notes follow the focus track; note-off reaches the note-on's track");
         {
             KeyboardHub hub;
@@ -768,11 +833,11 @@ public:
             for (uint32_t m : { 0u, 6u, 120u, 126u })
                 send (hub, host, 0xb0, 15, 32, 1, 20000 + m);
             expectEquals ((int) host.actions.size(), 2);
-            // a lone copy long after the press is a new press
+            // A slow tap is still one press, even outside the old 400 ms window.
             host.actions.clear();
             send (hub, host, 0xb0, 15, 39, 1, 30000);
             send (hub, host, 0xb0, 15, 39, 1, 30000 + KeyboardHub::kButtonPairMs + 100);
-            expectEquals ((int) host.actions.size(), 2);
+            expectEquals ((int) host.actions.size(), 1);
             // a CC 15 value no button sends is no button
             host.actions.clear();
             send (hub, host, 0xb0, 15, 5, 1, 40000);
@@ -793,6 +858,64 @@ public:
             restored.fromVar (hub.toVar());
             expect (restored.getControl (control ("B3")).binding == learned);
             expect (restored.getControl (control ("Play")).binding == hub.getControl (control ("Play")).binding);
+        }
+
+        beginTest ("overlapping B8 and B1 holds undo independently at 600 ms and ignore their identical releases");
+        for (auto mode : { PressMode::Mute, PressMode::Overdub })
+        {
+            Rig rig (1000, 4, 0, 8);
+            rig.engine->setPressMode (PressMode::Overdub);
+            rig.engine->keyboardHub().attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            rig.sizes = { 64, 13, 101 };
+            rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            const uint8_t b8[] { 0xb0, 24, 0 };
+            const uint8_t b1[] { 0xb0, 15, 0 };
+            const auto edge = [&] { rig.engine->pushKeyboardMidi (kOxygen, b8, 3); };
+            const auto other = [&] { rig.engine->pushKeyboardMidi (kOxygen, b1, 3); };
+            const auto tap = [&] { edge(); edge(); other(); other(); rig.block (1); };
+            tap();
+            expect (rig.state (7, 0) == ClipState::Recording);
+            rig.run (399);
+            tap();
+            rig.run (40);
+            const auto first = rig.copyClip (7, 0);
+            const auto firstB1 = rig.copyClip (0, 0);
+            tap();
+            rig.run (500);
+            tap();
+            rig.run (20);
+            expectEquals (rig.slot (7, 0).layerCount.load(), 2);
+            expectEquals (rig.slot (0, 0).layerCount.load(), 2);
+            rig.engine->setPressMode (mode);
+            edge();
+            rig.run (100);
+            other();
+            rig.block (1);
+            rig.post (Command::Type::Select, 1, 1);
+            rig.run (498);
+            expect (rig.copyClip (7, 0) != first);
+            rig.block (1);
+            expectEquals (rig.slot (7, 0).layerCount.load(), 1);
+            expect (rig.copyClip (7, 0) == first);
+            expect (! rig.engine->trackParams (7).mute.load());
+            edge();
+            rig.run (99);
+            expect (rig.copyClip (0, 0) != firstB1);
+            rig.block (1);
+            expectEquals (rig.slot (0, 0).layerCount.load(), 1);
+            expect (rig.copyClip (0, 0) == firstB1);
+            expect (! rig.engine->trackParams (0).mute.load());
+            other();
+            rig.run (650);
+            expect (rig.state (0, 0) == ClipState::Playing);
+            expect (rig.state (7, 0) == ClipState::Playing && rig.state (7, 1) == ClipState::Empty);
+            rig.post (Command::Type::Select, 7, 0);
+            edge();
+            rig.run (601);
+            edge();
+            rig.run (32);
+            expect (rig.state (7, 0) == ClipState::Empty);
+            expectEquals (rig.callbackAllocations, 0LL);
         }
 
         beginTest ("DAW port: Mackie transport notes, never an instrument; the editor port is ignored");
@@ -1316,6 +1439,34 @@ public:
 
     void runTest() override
     {
+        beginTest ("live MIDI preserves a strike inside the buffer and compensates the collection and output delays");
+        for (const int offset : { 17, 201 })
+        {
+            Rig r;
+            r.source = [] (int64_t, int) { return 0.0f; };
+            r.engine->setTrackInstrument (0, createInstrument (presetIndex ("ep-tine")));
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 300, 256.0, 100);
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.block (64);
+            r.cycle (0, 0);
+            r.run (2048);
+            const auto blockStart = r.pos();
+            const auto now = juce::Time::getHighResolutionTicks();
+            const auto tickRate = (double) juce::Time::getHighResolutionTicksPerSecond();
+            const uint8_t on[] { 0x90, 60, 100 };
+            r.engine->keyboardHub().push (3, on, 3, 1, now - (int64_t) std::llround ((256 - offset) * tickRate / kRate));
+            r.engine->process (nullptr, 0, nullptr, 0, 256, nullptr, now);
+            r.run (4800);
+            r.cycle (0, 0);
+            r.run (1024);
+            const auto clip = r.copyClip (0, 0);
+            const auto onset = std::find_if (clip.begin(), clip.end(), [] (float v) { return std::abs (v) > 1.0e-5f; });
+            const auto frame = std::distance (clip.begin(), onset);
+            const auto expected = blockStart - 256 + offset - 100 - r.anchor (0, 0);
+            expect (frame >= expected && frame <= expected + 8,
+                    "recorded key at " + juce::String (frame) + " expected " + juce::String (expected));
+        }
+
         beginTest ("recording an instrument track makes a stereo loop, shifted by output latency only");
         {
             Rig r;

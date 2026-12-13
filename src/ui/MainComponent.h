@@ -64,7 +64,7 @@ private:
     bool boardKeyPressed (const juce::KeyPress&);
     void releaseBoardKeys (bool all);
     void sendBoardSlot (BoardSlot, int value);
-    struct HeldBoardKey { int keyCode; BoardSlot slot; };
+    struct HeldBoardKey { int keyCode; BoardSlot slot; int track = -1; };
     std::vector<HeldBoardKey> heldBoardKeys;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
 

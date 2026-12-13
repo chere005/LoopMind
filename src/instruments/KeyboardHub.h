@@ -58,6 +58,11 @@ struct KeyboardHost
     virtual float getValue (KeyTarget, int param) const noexcept = 0;
     virtual void setValue (KeyTarget, int param, float value01) noexcept = 0;
     virtual void action (Action) noexcept = 0;
+    /** Momentary track controls act down, then undo on a long press. */
+    virtual void trackButton (int track, bool down) noexcept
+    {
+        if (down) action ((Action) ((int) Action::CycleTrack1 + track));
+    }
     /** A pad was hit and no track plays pads: ask the message thread to create a pads track
         ("Pads", the default pads preset). False when it cannot (every track in use: the
         message thread says so). Audio thread; the hub asks at most once per pending request. */
@@ -88,8 +93,8 @@ class KeyboardHub
 public:
     static_assert (kMaxTracks <= 16, "track masks are 16 bits");
     static constexpr int kMaxKeyDevices = 4;
-    /** A (CC, value) button sends its message twice per press (press and release): the
-        second copy within this time is the release, not another press. */
+    /** Pair duplicate (CC, value) messages for ordinary buttons. Track buttons
+        always wait for the matching release, including across an undo hold. */
     static constexpr uint32_t kButtonPairMs = 400;
     /** A tap-and-hold button (KeyLayoutControl::tapHold) held this long fires its hold (Undo): the FBV's
         hold time, Engine::kHoldSeconds (asserted equal in Engine.cpp). */
@@ -102,11 +107,16 @@ public:
         1 = main port. System messages (clock, start / stop, system reset, sysex) are
         dropped here: they never reach the audio thread, except MMC (F0 7F <dev> 06 <cmd> F7), kept in
         the compact form of kCompactMmcStatus for controls bound to it. */
-    void push (uint32_t device, const uint8_t* data, int size, int port = 1) noexcept;
+    void push (uint32_t device, const uint8_t* data, int size, int port = 1,
+               int64_t arrivalTicks = juce::Time::getHighResolutionTicks()) noexcept;
 
     // ---- audio thread
     /** Start of a block: update the focus track and apply the queued messages. */
     void process (KeyboardHost&) noexcept;
+    /** Snapshot queued input once. Hardware events keep their relative positions
+        within the preceding device buffer. dispatchThrough returns the next offset. */
+    void beginBlock (KeyboardHost&, int64_t nowTicks, double samplesPerTick, int bufferDelay, int frames) noexcept;
+    int dispatchThrough (KeyboardHost&, int offset) noexcept;
     /** Fire the holds whose threshold has passed at `nowMs` (process does it with the real clock). */
     void checkHolds (KeyboardHost&, uint32_t nowMs) noexcept;
     /** One message. `timeMs` (a millisecond counter) pairs the doubled (CC, value) button
@@ -178,7 +188,7 @@ public:
     static void stepPadBank (KeyboardHost&, int step) noexcept;
 
 private:
-    struct Item { uint32_t device = 0; uint32_t timeMs = 0; uint8_t data[3] {}; uint8_t size = 0; uint8_t port = 1; };
+    struct Item { int64_t arrivalTicks = 0; uint32_t device = 0; uint32_t timeMs = 0; uint8_t data[3] {}; uint8_t size = 0; uint8_t port = 1; };
 
     struct Profile
     {
@@ -227,6 +237,9 @@ private:
     std::mutex producerLock;
     juce::AbstractFifo fifo { 1024 };
     std::array<Item, 1024> items {};
+    int queued = 0, blockDelay = 0, blockFrames = 0;
+    int64_t blockTicks = 0;
+    double framesPerTick = 0.0;
 
     std::array<Profile, kMaxKeyDevices> profiles;
     uint32_t attachCounter = 0;

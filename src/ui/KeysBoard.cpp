@@ -434,8 +434,14 @@ juce::String KeysDiagram::getTooltip()
     const auto& l = engine.keyboardHub().layoutOf (profile);
     for (int c = 0; c < l.numControls; ++c)
         if (controlRects[(size_t) c].contains (p))
+        {
+            const auto cfg = engine.keyboardHub().getControl (c, profile);
+            const bool undo = l.controls[(size_t) c].kind == KeyControlKind::Button && cfg.target == KeyTarget::Action
+                           && cfg.param >= (int) Action::CycleTrack1 && cfg.param <= (int) Action::CycleTrack8
+                           && ! l.controls[(size_t) c].tapHold && cfg.binding.type != KeyBinding::Mmc;
             return juce::String (l.controls[(size_t) c].name) + ": " + describeKeyControl (engine, project, c, profile)
-                   + " (click to change)";
+                   + (undo ? " (hold 600 ms to undo, click to change)" : " (click to change)");
+        }
     if (padArea.contains (p))
         return "Pads: click for the pad sounds, learn and mapping";
     return {};

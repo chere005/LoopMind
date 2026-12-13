@@ -2,6 +2,7 @@
 // WAVs and prints loudness and spectral balance per preset.
 //
 // Usage: LoopMindRender [outputFolder] [--mono]
+//   --grand  render a short Concert Grand dynamics and sustain study
 //   --mono  runs the stacks on one channel (how the engine monitored a mono input before
 //           the live chain went stereo).
 // Also: --levels (every preset at DI peaks of -6/-12/-18 dBFS), --amps, --cabs (cabinet responses), --bench, --chain N (metrics after each slot of
@@ -17,6 +18,8 @@
 #include "engine/CabIrLibrary.h"
 #include "engine/NamModel.h"
 #include "engine/VolumeLaw.h"
+#include "instruments/Instrument.h"
+#include "instruments/ConcertGrand.h"
 
 #include <complex>
 #include <cstdio>
@@ -45,6 +48,61 @@ void printRow (const juce::String& name, const Metrics& m, double realtime)
                  name.toRawUTF8(), m.lufs, m.peakDb, m.centroidHz, m.sideDb, m.sub, m.low, m.lowMid, m.mid,
                  m.presence, m.fizz, realtime, m.shortTerm, perceivedLoudness (m), m.truePeakDb, m.monoLossDb);
 }
+
+Stereo grandStudy (double rate)
+{
+    auto piano = lm::createInstrument (lm::InstrumentPresets::defaultIndex());
+    piano->prepare (rate, 512);
+    Stereo audio;
+    const auto play = [&] (int ms)
+    {
+        const auto frames = (int) std::lround (ms * rate / 1000.0);
+        const auto start = audio.size();
+        audio.left.resize (start + (size_t) frames);
+        audio.right.resize (audio.left.size());
+        for (int i = 0; i < frames; i += 512)
+        {
+            float* channels[] { audio.left.data() + start + i, audio.right.data() + start + i };
+            piano->process (channels, 2, std::min (512, frames - i));
+        }
+    };
+    const auto midi = [&] (int status, int key, int value)
+    {
+        const uint8_t data[] { (uint8_t) status, (uint8_t) key, (uint8_t) value };
+        piano->handleMidi (data, 3);
+    };
+    const auto note = [&] (int key, int velocity, int ms)
+    {
+        midi (0x90, key, velocity);
+        if (! lm::ConcertGrand::waitForTails())
+            throw std::runtime_error ("Could not load Concert Grand samples");
+        play (ms);
+        midi (0x80, key, 0);
+    };
+    for (int strength : { 38, 67, 93, 114 })
+    {
+        note (60, strength, 320);
+        play (180);
+    }
+    for (int root : { 45, 41, 48, 43 })
+    {
+        midi (0xb0, 64, 127);
+        note (root - 12, 75, 236);
+        note (root + 7, 62, 198);
+        note (root + (root == 45 ? 15 : 16), 70, 224);
+        note (root + 19, 78, 216);
+        note (root + 26, 87, 424);
+        midi (0xb0, 64, 0);
+        play (36);
+    }
+    midi (0xb0, 64, 127);
+    for (int key : { 36, 43, 52, 59, 62, 67, 76 })
+        note (key, key == 76 ? 86 : 64, 37);
+    play (2500);
+    midi (0xb0, 64, 0);
+    play (1200);
+    return audio;
+}
 } // namespace
 
 int main (int argc, char* argv[])
@@ -56,7 +114,7 @@ int main (int argc, char* argv[])
         const juce::String arg (argv[i]);
         if (arg == "--try" || arg == "--dump" || arg == "--irtrim" || arg == "--soak" || arg == "--cpu" || arg == "--gaps" || arg == "--gate")
             break;
-        if (arg == "--nouser")
+        if (arg == "--nouser" || arg == "--grand")
             continue;
         else if (arg == "--mono")
             stereo = false;
@@ -79,6 +137,12 @@ int main (int argc, char* argv[])
     }
 
     constexpr double rate = 48000.0;
+    if (std::any_of (argv + 1, argv + argc, [] (const char* a) { return juce::String (a) == "--grand"; }))
+    {
+        const auto audio = grandStudy (rate);
+        printRow ("Concert Grand", analyse (audio, rate), 0.0);
+        return writeWav (folder.getChildFile ("Concert Grand.wav"), audio, rate) ? 0 : 1;
+    }
     const auto di = diGuitar (rate);
     const auto seconds = (double) di.size() / rate;
 

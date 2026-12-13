@@ -582,11 +582,24 @@ To step sounds from the keyboard, click a button or
 encoder in the Keys view and choose **Action > Next instrument preset** (or Previous); the
 same actions are in the MIDI learn panel for the FBV.
 
-**LoopMind includes 28 synthesised instrument sounds.** The Concert Grand responds to
-touch with a softer or brighter hammer strike. Its strings decay at different rates,
-and the sustain pedal lets other strings ring in sympathy. The built-in instruments
-have individual output trims and a stereo peak guard. The track fader sets the level
-in the mix.
+**LoopMind includes 28 instrument sounds.** Concert Grand plays stereo recordings
+of a Yamaha C5 at 16 different strike velocities. Try the same phrase softly and
+then with more weight. Hold the sustain pedal to let the bass ring across chords.
+Recorded hammer releases and string resonance add detail as you lift your fingers.
+Bright and Mellow Grand retain their modelled sound. Each instrument has its own
+output trim and stereo peak guard. The track fader sets the level in the mix.
+
+The installer includes an adaptation of Alexander Holm's
+[Salamander Grand Piano v3](https://github.com/sfzinstruments/SalamanderGrandPiano)
+under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+See [the sample credits](assets/piano/NOTICE.txt) for attribution and changes.
+Keep `ConcertGrand.zip` with the app when copying a Windows build. If the bank
+is missing, Concert Grand uses the modelled piano. Developers can rebuild the
+bank from the source FLACs with [pack-grand.py](tools/piano/pack-grand.py).
+
+**Quantize** sets loop boundaries. Individual notes keep their timing within
+each audio buffer, including the spacing in a rolled chord. Recording compensates
+for the MIDI collection buffer and audio output latency.
 
 - **Pianos & keys** includes Concert, Bright and Mellow Grand, Tine, Suitcase and Reed EP,
   and Jazz, Rock and Full Organ. Use the mod wheel to change rotary speaker speed.
@@ -603,8 +616,9 @@ track the keys play; switch the pad sounds from the keyboard or the Keys view.
 **Keys** (under Panes or F8) shows the connected keyboard drawn as it looks, with what
 every fader, knob, encoder, button and pad does and their live values. Click any control to
 assign it or **Learn** it. Layouts: **Oxygen 49** (MKV in Preset mode: faders 1-8 track
-volumes, fader 9 master, knobs 1-5 the instrument's knobs, fader buttons 1-8 record / play
-track 1-8, button 9 play / stop all, transport Stop / Play / Record, Loop = next pad sounds;
+volumes, fader 9 master, knobs 1-5 the instrument's knobs, press B1–B8 to cycle tracks 1–8,
+hold for 600 ms to undo the last layer or clear the only layer, button 9 play / stop all,
+transport Stop / Play / Record, Loop = next pad sounds;
 its pads send the keys' own channel 1 notes, so they play as keys until **Pad mode** is
 turned on in the Keys view's pads menu, which makes notes 36-51 play the pads), **MiniLab 37**
 (knobs 1-5 the instrument, faders 1-4 track volumes, main encoder selects the track,
@@ -681,7 +695,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 |---|---|
 | Space | Cycle the selected loop in Loops mode, or play / stop in Multitrack mode |
 | R | In Multitrack mode, start or stop recording all armed tracks, or the selected track if none are armed |
-| 1–8 | rec / play / mute (or overdub) on track N (selected scene) |
+| 1–8 | Press to record / play / mute (or overdub) on track N in the selected scene. Hold 600 ms to undo that track's last layer or clear its only layer. |
 | S | Stop the selected Loops track, or split at the playhead in the Multitrack pane |
 | Esc | Close the tuner or board if open. Otherwise stop the song in Multitrack mode or all loops in Loops mode |
 | Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) | Undo / redo timeline edits when Multitrack is active or when Multitrack or Track has focus, otherwise undo / redo a loop layer |
