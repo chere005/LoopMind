@@ -46,6 +46,9 @@ struct ClipBuffer
     const int64_t capacity;
     FxAutomation fxAutomation;
     bool legacyPrintedFx = false; // an older take already has the track rack baked into its audio
+    /** Nonzero: this audio is the mix of a loop stack (model/LoopStack.h), which knows it by this
+        tag. Copies of the clip keep it; anything that changes the audio drops it. */
+    uint32_t stackTag = 0;
 
 private:
     std::vector<std::vector<float>> data;

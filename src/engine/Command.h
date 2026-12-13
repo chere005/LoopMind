@@ -62,7 +62,9 @@ struct Command
         Overdub,            // track, scene: a playing clip starts an overdub layer, an overdubbing one plays
                             // (the clip menu: a track press mutes in the default press mode)
         SongRecordStart,    // i64 = song track mask, gen = device epoch
-        SongRecordStop      // gen = device epoch
+        SongRecordStop,     // gen = device epoch
+        FadeSwap            // track, scene, a/b = new audio + empty undo of the same length, expected = old audio, gen:
+                            // the clip keeps playing in place and crossfades into the new audio (a loop stack's remix)
     };
 
     Type type = Type::None;

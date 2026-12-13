@@ -219,7 +219,7 @@ Engine::~Engine()
     while (commands.pop (c))
     {
         if (c.type == Command::Type::Install || c.type == Command::Type::SwapBuffers
-             || c.type == Command::Type::RegionEdit)
+             || c.type == Command::Type::RegionEdit || c.type == Command::Type::FadeSwap)
         {
             delete c.a;
             delete c.b;
@@ -1088,6 +1088,7 @@ void Engine::serviceCompaction()
             copyFxPoints (na->fxAutomation, a->fxAutomation, len);
             nu->fxAutomation = na->fxAutomation;
             na->legacyPrintedFx = nu->legacyPrintedFx = a->legacyPrintedFx;
+            na->stackTag = a->stackTag;   // the same audio, shorter buffer
             for (int c = 0; c < ch; ++c)
             {
                 std::memcpy (na->channel (c), a->channel (c), sizeof (float) * (size_t) len);
@@ -1168,7 +1169,8 @@ bool Engine::readClip (int t, int s, ClipSnapshot& out) const noexcept
 }
 
 bool Engine::installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                          double exactLength, int layerCount, const FxAutomation* automation, bool legacyPrintedFx)
+                          double exactLength, int layerCount, const FxAutomation* automation, bool legacyPrintedFx,
+                          uint32_t stackTag)
 {
     if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes || length <= 0 || numChannels <= 0)
         return false;
@@ -1181,6 +1183,7 @@ bool Engine::installClip (int track, int scene, const float* const* data, int nu
         a = new ClipBuffer (ch, length);
         u = new ClipBuffer (ch, length);
         a->legacyPrintedFx = u->legacyPrintedFx = legacyPrintedFx;
+        a->stackTag = stackTag;
         if (automation != nullptr)
         {
             copyFxPoints (a->fxAutomation, *automation, length);
@@ -1234,7 +1237,56 @@ bool Engine::copyClip (int st, int ss, int dt, int ds)
     auto* a = snap.audio;
     const float* ptrs[2] = { a->channel (0), a->channel (std::min (1, a->numChannels - 1)) };
     return installClip (dt, ds, ptrs, snap.channels, snap.length, snap.exactLength, snap.layerCount,
-                        &snap.audio->fxAutomation, snap.audio->legacyPrintedFx);
+                        &snap.audio->fxAutomation, snap.audio->legacyPrintedFx, snap.audio->stackTag);
+}
+
+bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
+                           uint32_t stackTag)
+{
+    ClipSnapshot snap;
+    if (! readClip (track, scene, snap) || numChannels <= 0 || length != snap.length)
+        return false;
+    if (snap.state != ClipState::Playing && snap.state != ClipState::Stopped)
+        return false;
+
+    const auto ch = std::clamp (numChannels, 1, 2);
+    ClipBuffer* a = nullptr;
+    ClipBuffer* u = nullptr;
+    try
+    {
+        a = new ClipBuffer (ch, length);
+        u = new ClipBuffer (ch, length);
+    }
+    catch (const std::bad_alloc&)
+    {
+        delete a;
+        delete u;
+        return false;
+    }
+    a->legacyPrintedFx = u->legacyPrintedFx = snap.audio->legacyPrintedFx;
+    copyFxPoints (a->fxAutomation, snap.audio->fxAutomation, length);
+    u->fxAutomation = a->fxAutomation;
+    a->stackTag = stackTag;
+    for (int c = 0; c < ch; ++c)
+        std::memcpy (a->channel (c), data[std::min (c, numChannels - 1)], sizeof (float) * (size_t) length);
+
+    Command cmd;
+    cmd.type = Command::Type::FadeSwap;
+    cmd.track = track;
+    cmd.scene = scene;
+    cmd.a = a;
+    cmd.b = u;
+    cmd.expected = snap.audio;
+    cmd.gen = snap.gen;
+    cmd.i64 = length;
+    cmd.channels = ch;
+    if (! post (cmd))
+    {
+        delete a;
+        delete u;
+        return false;
+    }
+    return true;
 }
 
 bool Engine::moveClip (int st, int ss, int dt, int ds)
@@ -2570,6 +2622,37 @@ void Engine::swapBuffers (const Command& cmd) noexcept
     ++c.gen;
 }
 
+void Engine::fadeSwap (const Command& cmd) noexcept
+{
+    auto& c = slot (cmd.track, cmd.scene);
+    const bool capturing = running && (c.recEnd > pos || c.dubEnd > pos);
+    const bool ok = c.audio == cmd.expected && c.gen == cmd.gen && c.length == cmd.i64 && c.layerWritten == 0
+                     && (c.state == ClipState::Playing || c.state == ClipState::Stopped)
+                     && ! capturing && c.undoPending == 0 && ! c.wrapPending && garbage.getFreeSpace() >= 4
+                     && cmd.a != nullptr && cmd.b != nullptr && cmd.a->capacity >= cmd.i64 && cmd.b->capacity >= cmd.i64
+                     && cmd.a->numChannels >= cmd.channels && cmd.b->numChannels >= cmd.channels;
+    if (! ok)
+    {
+        retire (cmd.a);
+        retire (cmd.b);
+        return;
+    }
+
+    // the old audio stays readable for the 10 ms crossfade (the loop-region fade), then goes
+    cancelTentativeDub (c);
+    startRegionFade (c);
+    retireAfterRegionFade (c.audio);
+    retireAfterRegionFade (c.undo);
+    c.audio = cmd.a;
+    c.undo = cmd.b;
+    c.channels = cmd.channels;
+    c.canUndo = c.canRedo = false;
+    c.layerWritten = 0;
+    c.layerStartIdx = 0;
+    ++c.gen;
+    ++c.contentVersion;
+}
+
 void Engine::resetAll() noexcept
 {
     trackButtons.fill ({});
@@ -3569,6 +3652,10 @@ void Engine::handleCommand (const Command& c) noexcept
             break;
         case Command::Type::SwapBuffers:
             if (validSlot) swapBuffers (c);
+            else { retire (c.a); retire (c.b); }
+            break;
+        case Command::Type::FadeSwap:
+            if (validSlot) fadeSwap (c);
             else { retire (c.a); retire (c.b); }
             break;
         case Command::Type::UndoInstall:

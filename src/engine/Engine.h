@@ -346,7 +346,13 @@ public:
         mode); 0 = length. The engine refuses to replace a slot that is capturing. */
     bool installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
                       double exactLength = 0.0, int layerCount = 1, const FxAutomation* automation = nullptr,
-                      bool legacyPrintedFx = false);
+                      bool legacyPrintedFx = false, uint32_t stackTag = 0);
+    /** Replace the audio of the playing or stopped clip on (track, scene) with `length` samples of the
+        same length, in place: it keeps its state and phase and crossfades into the new audio over
+        10 ms (the loop-region fade). False when the slot holds no such clip or the queue is full; the
+        audio thread also refuses it (dropping the new audio) when the clip changed meanwhile. */
+    bool fadeSwapClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
+                       uint32_t stackTag);
     bool copyClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
     bool moveClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
     /** Copies the clip to the next empty scene on the same track. Returns the scene or -1. */
@@ -870,6 +876,7 @@ private:
     void halve (Slot& c) noexcept;
     void install (const Command& c) noexcept;
     void swapBuffers (const Command& c) noexcept;
+    void fadeSwap (const Command& c) noexcept;
     void resetAll() noexcept;
     void tapTempo() noexcept;
     void setTempo (double requestedBpm) noexcept;
