@@ -429,6 +429,86 @@ public:
             expectEquals (host.instruments[0]->activeVoices(), 2);
         }
 
+        beginTest ("notes a driver delivers together keep the spacing of their own time stamps; no or a bad stamp: the arrival; never out of order");
+        {
+            const auto tickRate = (double) juce::Time::getHighResolutionTicksPerSecond();
+            const double nowMs = 5.0e6;       // Time::getMillisecondCounterHiRes() at the callback
+            const int64_t nowTicks = 7'000'000'000;
+            const auto framesPerTick = kRate / tickRate;
+            constexpr int buffer = 1024;      // a 1024-frame device buffer: 21.3 ms
+            // where in the next block each queued note plays (its frame), dispatching as the engine does
+            const auto positions = [&] (KeyboardHub& hub, FakeHost& host)
+            {
+                std::vector<int> at;
+                hub.beginBlock (host, nowTicks, framesPerTick, buffer, buffer);
+                int offset = 0, voices = 0;
+                while (offset < buffer)
+                {
+                    const auto next = hub.dispatchThrough (host, offset);
+                    for (int v = host.instruments[0]->activeVoices(); voices < v; ++voices)
+                        at.push_back (offset);
+                    offset = next;
+                }
+                for (int v = host.instruments[0]->activeVoices(); voices < v; ++voices)
+                    at.push_back (offset);
+                return at;
+            };
+            const auto makeHost = [] (FakeHost& host)
+            {
+                host.instruments[0] = createInstrument (presetIndex ("ep-tine"));
+                host.instruments[0]->prepare (kRate, 2048);
+            };
+            const uint8_t c[] { 0x90, 60, 100 }, e[] { 0x90, 64, 100 }, g[] { 0x90, 67, 100 };
+
+            // three notes played 10 ms, 6 ms and 1 ms ago, delivered in one callback (one arrival time)
+            {
+                KeyboardHub hub;
+                FakeHost host;
+                makeHost (host);
+                hub.pushStamped (5, c, 3, 1, (nowMs - 10.0) * 0.001, nowMs, nowTicks);
+                hub.pushStamped (5, e, 3, 1, (nowMs - 6.0) * 0.001, nowMs, nowTicks);
+                hub.pushStamped (5, g, 3, 1, (nowMs - 1.0) * 0.001, nowMs, nowTicks);
+                const auto at = positions (hub, host);
+                expectEquals ((int) at.size(), 3);
+                if (at.size() == 3)
+                {
+                    expectWithinAbsoluteError (at[0], buffer - 480, 1);   // 10 ms at 48 kHz before the block's end
+                    expectWithinAbsoluteError (at[1] - at[0], 192, 1);    // 4 ms apart, as played
+                    expectWithinAbsoluteError (at[2] - at[1], 240, 1);    // 5 ms
+                }
+            }
+            // no stamp, a stamp from another clock (5 s old, 50 ms ahead): the arrival (the block's end)
+            for (const auto stampMs : { 0.0, nowMs - 5000.0, nowMs + 50.0 })
+            {
+                KeyboardHub hub;
+                FakeHost host;
+                makeHost (host);
+                hub.pushStamped (5, c, 3, 1, stampMs * 0.001, nowMs, nowTicks);
+                const auto at = positions (hub, host);
+                expectEquals ((int) at.size(), 1);
+                if (! at.empty())
+                    expectEquals (at[0], buffer - 1, juce::String (stampMs));
+            }
+            // a note stamped before the one queued ahead of it is not placed before it
+            {
+                KeyboardHub hub;
+                FakeHost host;
+                makeHost (host);
+                hub.pushStamped (5, c, 3, 1, (nowMs - 3.0) * 0.001, nowMs, nowTicks);
+                hub.pushStamped (5, e, 3, 1, (nowMs - 8.0) * 0.001, nowMs, nowTicks);
+                const auto at = positions (hub, host);
+                expectEquals ((int) at.size(), 2);
+                if (at.size() == 2)
+                {
+                    expectWithinAbsoluteError (at[0], buffer - 144, 1);
+                    expectEquals (at[1], at[0]);
+                }
+            }
+            // the router hands the hub the message's own stamp
+            const auto router = juce::File (LOOPMIND_SOURCE_DIR).getChildFile ("src/midi/MidiInputRouter.cpp").loadFileAsString();
+            expect (router.contains ("m.getTimeStamp());"));
+        }
+
         beginTest ("notes follow the focus track; note-off reaches the note-on's track");
         {
             KeyboardHub hub;

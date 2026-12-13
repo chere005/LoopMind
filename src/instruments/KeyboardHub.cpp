@@ -192,13 +192,30 @@ void KeyboardHub::push (uint32_t device, const uint8_t* data, int size, int port
     if (scope.blockSize1 > 0)
     {
         auto& item = items[(size_t) scope.startIndex1];
-        item.arrivalTicks = arrivalTicks;
+        // the queue is played in order: a message is never placed before the one queued ahead of it
+        lastPushedTicks = std::max (lastPushedTicks, arrivalTicks);
+        item.arrivalTicks = lastPushedTicks;
         item.device = device;
         item.timeMs = now;
         item.port = (uint8_t) std::clamp (port, 1, 255);
         item.size = (uint8_t) size;
         std::copy (data, data + size, item.data);
     }
+}
+
+int64_t KeyboardHub::stampTicks (double stampSeconds, double nowMs, int64_t nowTicks, double ticksPerSecond) noexcept
+{
+    const auto ageMs = nowMs - stampSeconds * 1000.0;
+    if (! (stampSeconds > 0.0) || ! (ticksPerSecond > 0.0) || ! (ageMs >= -2.0 && ageMs <= kMaxStampAgeMs))
+        return nowTicks;   // no stamp, or one from another clock: the arrival
+    return nowTicks - (int64_t) std::llround (std::max (0.0, ageMs) * ticksPerSecond * 0.001);
+}
+
+void KeyboardHub::pushStamped (uint32_t device, const uint8_t* data, int size, int port, double stampSeconds,
+                               double nowMs, int64_t nowTicks) noexcept
+{
+    static const auto ticksPerSecond = (double) juce::Time::getHighResolutionTicksPerSecond();
+    push (device, data, size, port, stampTicks (stampSeconds, nowMs, nowTicks, ticksPerSecond));
 }
 
 void KeyboardHub::discardQueued() noexcept

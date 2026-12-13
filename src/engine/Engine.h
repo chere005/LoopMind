@@ -512,6 +512,12 @@ public:
     /** MIDI from a keyboard controller (any device that is not the foot controller): pads,
         faders / knobs and notes for the instrument tracks (see KeyboardHub). */
     void pushKeyboardMidi (uint32_t device, const uint8_t* data, int size, int port = 1) noexcept { keyboard.push (device, data, size, port); }
+    /** The same for a message from a MIDI device: placed at its own time stamp
+        (MidiMessage::getTimeStamp(), seconds), so a burst delivered in one callback keeps its spacing. */
+    void pushKeyboardMidi (uint32_t device, const uint8_t* data, int size, int port, double stampSeconds) noexcept
+    {
+        keyboard.pushStamped (device, data, size, port, stampSeconds);
+    }
     KeyboardHub& keyboardHub() noexcept                      { return keyboard; }
     const KeyboardHub& keyboardHub() const noexcept          { return keyboard; }
     /** What a keyboard control's target is set to now, 0..1 (message thread, for the Keys view):

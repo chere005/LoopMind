@@ -88,9 +88,12 @@ void MidiInputRouter::handleIncomingMidiMessage (juce::MidiInput* source, const 
     {
         // a keyboard controller: pads, faders / knobs and notes (never the board profile).
         // All its ports are one device (one profile); the port number tells the hub which
-        // port spoke (the Oxygen MKV's MIDIIN2 = its DAW / transport port)
+        // port spoke (the Oxygen MKV's MIDIIN2 = its DAW / transport port). The message's own
+        // time stamp (the device's timing) places it, not this callback's arrival: notes the
+        // driver delivers together keep their spacing
         engine.pushKeyboardMidi (midiDeviceId (MidiDevices::groupKey (source->getName())),
-                                 m.getRawData(), m.getRawDataSize(), KeyboardLayouts::portNumber (source->getName()));
+                                 m.getRawData(), m.getRawDataSize(), KeyboardLayouts::portNumber (source->getName()),
+                                 m.getTimeStamp());
         return;
     }
 

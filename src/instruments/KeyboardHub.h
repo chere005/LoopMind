@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 
 namespace lm
@@ -109,6 +110,20 @@ public:
         the compact form of kCompactMmcStatus for controls bound to it. */
     void push (uint32_t device, const uint8_t* data, int size, int port = 1,
                int64_t arrivalTicks = juce::Time::getHighResolutionTicks()) noexcept;
+    /** push() for a message a MIDI device delivered, placed at its own time stamp
+        (juce::MidiMessage::getTimeStamp(): seconds on Time::getMillisecondCounterHiRes()'s
+        clock, from the device's own timing), not at the callback's arrival: messages delivered
+        together in one callback keep their spacing. `nowMs` / `nowTicks` are the two clocks
+        read together (tests pass their own). See stampTicks for the fallback. */
+    void pushStamped (uint32_t device, const uint8_t* data, int size, int port, double stampSeconds,
+                      double nowMs = juce::Time::getMillisecondCounterHiRes(),
+                      int64_t nowTicks = juce::Time::getHighResolutionTicks()) noexcept;
+    /** A time stamp further back than this is not believed (a stale or foreign clock). */
+    static constexpr double kMaxStampAgeMs = 1000.0;
+    /** The high-resolution tick a message stamped `stampSeconds` was sent at, given the two
+        clocks read together now. A stamp that is missing (<= 0), more than 2 ms ahead of now or
+        older than kMaxStampAgeMs falls back to the arrival (`nowTicks`). */
+    static int64_t stampTicks (double stampSeconds, double nowMs, int64_t nowTicks, double ticksPerSecond) noexcept;
 
     // ---- audio thread
     /** Start of a block: update the focus track and apply the queued messages. */
@@ -237,6 +252,7 @@ private:
     std::mutex producerLock;
     juce::AbstractFifo fifo { 1024 };
     std::array<Item, 1024> items {};
+    int64_t lastPushedTicks = std::numeric_limits<int64_t>::min();   // producerLock: queued times never go back
     int queued = 0, blockDelay = 0, blockFrames = 0;
     int64_t blockTicks = 0;
     double framesPerTick = 0.0;
