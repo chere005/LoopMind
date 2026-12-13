@@ -169,7 +169,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         saveSettings();
     };
     pedalboard.onToggleBoardMode = [this] { setBoardMode (otherBoardMode (engine.fbv().mode())); };
-    pedalboard.onBoardSlot = [this] (BoardSlot slot, bool down) { sendBoardSlot (slot, down ? 127 : 0); };
+    pedalboard.onBoardSlot = [this] (BoardSlot slot, bool down) { sendBoardSwitch (slot, down); };
     boardController.onBoardChanged = [this]
     {
         settings.boardStomps = engine.stompAssignments();
@@ -855,7 +855,7 @@ bool MainComponent::boardKeyPressed (const juce::KeyPress& key)
         if (held.slot == slot)
             return true;   // key repeat: the switch is still down
     heldBoardKeys.push_back ({ code, slot });
-    sendBoardSlot (slot, 127);
+    sendBoardSwitch (slot, true);
     return true;
 }
 
@@ -885,7 +885,7 @@ void MainComponent::releaseBoardKeys (bool all)
                 engine.post (release);
             }
             else
-                sendBoardSlot (it->slot, 0);
+                sendBoardSwitch (it->slot, false);
             it = heldBoardKeys.erase (it);
         }
         else
@@ -897,6 +897,14 @@ void MainComponent::sendBoardSlot (BoardSlot slot, int value)
 {
     uint8_t data[3] {};
     if (const auto size = BoardKeys::message (BoardKeys::bindingFor (engine.mapping(), slot), value, data); size > 0)
+        engine.pushMidi (data, size);
+}
+
+void MainComponent::sendBoardSwitch (BoardSlot slot, bool down)
+{
+    // one click (or key) is one press, for a toggle CC as for a momentary one (BoardKeys::Switches)
+    uint8_t data[3] {};
+    if (const auto size = boardSwitches.message (slot, BoardKeys::bindingFor (engine.mapping(), slot), down, data); size > 0)
         engine.pushMidi (data, size);
 }
 

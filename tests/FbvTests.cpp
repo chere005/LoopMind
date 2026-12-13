@@ -1586,6 +1586,53 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
+        beginTest ("PEDALBOARD: a click on A is one press for a learned toggle CC and a momentary CC; STOMP still waits for the release");
+        {
+            for (const auto trigger : { TriggerMode::AnyChange, TriggerMode::Press })
+            {
+                const bool toggle = trigger == TriggerMode::AnyChange;
+                Board board;
+                auto& engine = board.engine;
+                auto& controller = board.controller;
+                bindBoard (engine, BoardSlot::A, 20, trigger);   // as learned from the board's own A switch
+                bindBoard (engine, BoardSlot::Stomp, 21, trigger);
+                BoardKeys::Switches switches;   // what MainComponent::sendBoardSwitch sends for a click
+                const auto edge = [&] (BoardSlot slot, bool down)
+                {
+                    uint8_t out[3] {};
+                    if (const auto size = switches.message (slot, BoardKeys::bindingFor (engine.mapping(), slot), down, out); size > 0)
+                        engine.pushMidi (out, size);
+                    board.rig.block (1);
+                    controller.update();
+                };
+                const auto kind = toggle ? juce::String ("toggle") : juce::String ("momentary");
+
+                const auto funk = controller.stompState (TrackSlot::AutoFunk);
+                expect (funk == 0 || funk == 1);
+                const auto hits = engine.transport().midiHits.load();
+                edge (BoardSlot::A, true);
+                expectEquals (controller.stompState (TrackSlot::AutoFunk), 1 - funk, kind + ": A switches on the press");
+                edge (BoardSlot::A, false);
+                expectEquals (controller.stompState (TrackSlot::AutoFunk), 1 - funk, kind + ": the release is no second press");
+                expectEquals ((int) (engine.transport().midiHits.load() - hits), 1, kind + ": one press registered");
+                edge (BoardSlot::A, true);   // a second click switches it back
+                edge (BoardSlot::A, false);
+                expectEquals (controller.stompState (TrackSlot::AutoFunk), funk, kind);
+
+                // STOMP: a momentary switch waits for the release (its hold recalls preset 1); a toggle has no hold
+                const auto trem = controller.stompState (TrackSlot::Tremolo);
+                edge (BoardSlot::Stomp, true);
+                expectEquals (controller.stompState (TrackSlot::Tremolo), toggle ? 1 - trem : trem, kind);
+                edge (BoardSlot::Stomp, false);
+                expectEquals (controller.stompState (TrackSlot::Tremolo), 1 - trem, kind);
+                expectEquals (board.rig.callbackAllocations, 0LL);
+            }
+
+            const auto text = juce::File (LOOPMIND_SOURCE_DIR).getChildFile ("src/ui/MainComponent.cpp").loadFileAsString();
+            expect (text.contains ("pedalboard.onBoardSlot = [this] (BoardSlot slot, bool down) { sendBoardSwitch (slot, down); };"));
+            expect (text.contains ("sendBoardSwitch (slot, true);") && text.contains ("sendBoardSwitch (it->slot, false);"));
+        }
+
         beginTest ("PEDALBOARD record: HOLD FUNCTION 2 records / closes / overdubs the live track at exactly 600 ms; "
                    "the loop is press to press; HOLD FUNCTION 1 undoes; tap FUNCTION 2 is still LOOPER");
         {

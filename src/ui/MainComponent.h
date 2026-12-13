@@ -13,6 +13,7 @@
 #include "StemEditor.h"
 #include "PluginWindows.h"
 #include "../engine/Engine.h"
+#include "../midi/BoardKeys.h"
 #include "../midi/MidiInputRouter.h"
 #include "../model/AppModeFocus.h"
 #include "../model/AppSettings.h"
@@ -64,6 +65,9 @@ private:
     bool boardKeyPressed (const juce::KeyPress&);
     void releaseBoardKeys (bool all);
     void sendBoardSlot (BoardSlot, int value);
+    /** A board switch pressed (down) or let go by a click or key: one press, whatever it was learned as. */
+    void sendBoardSwitch (BoardSlot, bool down);
+    BoardKeys::Switches boardSwitches;
     struct HeldBoardKey { int keyCode; BoardSlot slot; int track = -1; };
     std::vector<HeldBoardKey> heldBoardKeys;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;

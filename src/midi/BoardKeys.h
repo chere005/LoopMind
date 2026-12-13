@@ -3,6 +3,7 @@
 #include "FbvLoopMindProfile.h"
 #include "MidiMapping.h"
 
+#include <array>
 #include <cstdint>
 
 namespace lm
@@ -83,6 +84,35 @@ namespace BoardKeys
         }
         return 0;
     }
+
+    /** A click or key on a board switch, sent as the switch itself would send it, so one click is
+        one press whatever the switch was learned as. A momentary binding sends 127 on the press and
+        0 on the release (the engine keeps its 600 ms holds and its taps on the release). A toggle CC
+        (TriggerMode::AnyChange: every message is a press) sends one message per press, 127 and 0
+        on alternate presses like the board's toggle switch, and nothing on the release; a release
+        sent as a message would be a second press and switch the effect straight back.
+        Message thread (or any one thread); remembers the toggle switches' last value. */
+    class Switches
+    {
+    public:
+        /** The message for `slot` going down (`down`) or up under `binding`; returns its size
+            (0: nothing to send). */
+        int message (BoardSlot slot, const MidiBinding& binding, bool down, uint8_t (&out)[3]) noexcept
+        {
+            if (binding.type == MidiBinding::Type::CC && binding.mode == TriggerMode::AnyChange)
+            {
+                if (! down)
+                    return 0;
+                auto& value = high[(size_t) slot < high.size() ? (size_t) slot : 0];
+                value = ! value;
+                return BoardKeys::message (binding, value ? 127 : 0, out);
+            }
+            return BoardKeys::message (binding, down ? 127 : 0, out);
+        }
+
+    private:
+        std::array<bool, (size_t) kNumBoardSlots> high {};
+    };
 
     /** The pedal slot that is live: the wah position (CC34) or the volume position (CC35). */
     constexpr BoardSlot pedalSlot (bool wah) noexcept
