@@ -58,9 +58,6 @@ private:
     juce::TextButton brand;
     juce::TextButton play, record { "Record Loop" }, metronome { "Start Click" }, timeSig;
     MenuButton modeButton { "Free", MenuButton::Glyph::Chevron };
-    /** Tempo mode only: the count-in before a recording (click: on / off, right-click: bars). */
-    juce::TextButton countIn { "No count" };
-    int lastCountIn = 1;   // the bars a click turns the count-in back on to
     bool songShown = false;
     std::unique_ptr<juce::LookAndFeel> layoutPickerLook;
     juce::ComboBox layoutPicker;
@@ -108,6 +105,5 @@ private:
     int litBeat = -1;
     int beatCount = 4;
     bool playing = false;
-    bool freeShown = true;
 };
 } // namespace lm

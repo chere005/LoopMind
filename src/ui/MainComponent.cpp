@@ -1325,7 +1325,7 @@ void MainComponent::cycleArrangement()
     auto layout = panes.getLayout();
     if (layout.focused != Pane::Count)
         return;   // preserve the underlying split while only one pane is shown
-    layout.arrangement = (PaneArrangement) (((int) layout.arrangement + 1) % (int) PaneArrangement::Count);
+    layout.setArrangement ((PaneArrangement) (((int) layout.arrangement + 1) % (int) PaneArrangement::Count));
     setPanes (layout);
     showError (juce::String ("Views: ") + paneArrangementName (layout.arrangement));
 }
@@ -1345,7 +1345,7 @@ void MainComponent::showLayoutMenu (juce::Component& target)
         auto l = safe->panes.getLayout();
         if (l.focused != Pane::Count || result < 10 || result >= 10 + (int) PaneArrangement::Count)
             return;
-        l.arrangement = (PaneArrangement) (result - 10);
+        l.setArrangement ((PaneArrangement) (result - 10));
         safe->setPanes (l);
     });
 }
@@ -1648,7 +1648,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             if (token == "fullfooter") settings.footerBoard = FooterBoard::Full;
             if (token == "compactfooter") settings.footerBoard = FooterBoard::Hidden;
             if (token == "message") showError ("Show another view before hiding Loops");
-            if (token == "tempo")   // Tempo mode with a one-bar count-in (the Count button shows)
+            if (token == "tempo")   // Tempo mode with a one-bar count-in
             {
                 Command c;
                 c.type = Command::Type::SetMode;
@@ -1661,12 +1661,15 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         }
         if (layoutDemo)
         {
-            const auto preset = which.contains ("perform") ? PanePreset::Perform
+            const auto preset = which.contains ("default") ? PanePreset::Default
+                                : which.contains ("perform") ? PanePreset::Perform
                                 : which.contains ("studio") ? PanePreset::Studio : PanePreset::Arrange;
             layout.applyPreset (preset);
         }
         else if (layout.visibleCount() == 0)
             layout.showOnly (Pane::Looper);
+        else
+            layout.centreAll();
         ProjectIO::installTrackChains (engine, project);
         boardController.projectChanged();
         boardController.loadStartupSound (true);
@@ -1833,12 +1836,14 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             }
         }
         timerCallback();
-        // Preview the warning colours without stressing a real audio device.
-        if (which.contains ("cpu-high") || which.contains ("cpu-overload"))
+        // Preview connected inputs and warning colours without opening a real device.
+        const bool inputs = which.contains ("inputs");
+        if (inputs || which.contains ("cpu-high") || which.contains ("cpu-overload"))
         {
             const bool overloaded = which.contains ("cpu-overload");
-            transportBar.refresh (0.42, overloaded ? 1.1f : 0.85f, overloaded ? 1u : 0u,
-                                  latencyShort(), midiRouter.getSummary(), false, 0.0f);
+            const float peak = overloaded ? 1.1f : which.contains ("cpu-high") ? 0.85f : 0.45f;
+            transportBar.refresh (0.42, peak, overloaded ? 1u : 0u, latencyShort(),
+                                  inputs ? juce::String ("FBV: connected  |  Keys: 2/2") : midiRouter.getSummary(), inputs, 0.0f);
         }
         keys.refreshNow();
         resized();

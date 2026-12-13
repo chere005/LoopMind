@@ -26,7 +26,7 @@ constexpr int kPaneCount = (int) Pane::Count;
 enum class PaneArrangement : uint8_t { Columns, Row, Stack, Count };
 
 /** Focus shows one pane over the previous named or custom layout. */
-enum class PanePreset : uint8_t { Perform, Arrange, Studio, Focus, Custom };
+enum class PanePreset : uint8_t { Default, Perform, Arrange, Studio, Focus, Custom };
 
 const char* paneName (Pane) noexcept;   // user-facing name in every layout
 const char* paneId (Pane) noexcept;     // stable project, settings and snapshot identifier
@@ -45,7 +45,7 @@ struct PaneLayout
     Pane focused = Pane::Count;
     PaneArrangement arrangement = PaneArrangement::Columns;
     /** Main / tool divider: the main group's share (Columns / Row: width; Stack: height). */
-    double mainSplit = 0.58;
+    double mainSplit = 0.5;
     /** The Pedalboard's share of the space Pedalboard and Keys share (kept in step with weights). */
     double stackSplit = 0.5;
     /** Each pane's size relative to the others in its group (1 = an equal share). */
@@ -53,6 +53,8 @@ struct PaneLayout
 
     static constexpr double kMinSplit = 0.15, kMaxSplit = 0.85;
     static constexpr double kArrangeSplit = 0.46, kStudioSplit = 0.48;
+    // Loops and Multitrack share the left 70%, with Pedalboard above Keys on the right.
+    static constexpr double kDefaultSplit = 0.70, kDefaultLoops = 0.45, kDefaultStack = 0.485;
 
     /** The groups, each in screen order: Looper | Song, and Pedalboard / Keys / Edit. */
     static constexpr std::array<Pane, 2> kMainGroup { Pane::Looper, Pane::Song };
@@ -71,6 +73,7 @@ struct PaneLayout
     /** In Focus, switch to this pane. Otherwise show or hide it, keeping at least one pane visible. */
     bool toggle (Pane);
     bool setVisible (Pane, bool);
+    void setArrangement (PaneArrangement) noexcept;
     void showOnly (Pane);
     /** The main / tool divider and the Pedalboard / Keys one (weights follow the second). */
     void setSplits (double main, double stack) noexcept;
@@ -79,7 +82,8 @@ struct PaneLayout
     void setPairSplit (Pane a, Pane b, double fraction) noexcept;
     /** Double-click a divider between `a` and `b`: equal shares. */
     void resetPair (Pane a, Pane b) noexcept { setPairSplit (a, b, 0.5); }
-    /** Every divider back to its default. */
+    /** Balance the visible panes without replacing any saved preset's dividers. */
+    double balancedMainSplit() const noexcept;
     void centreAll() noexcept;
 
     /** Named layouts stay put on a board mode change. In custom layouts with just
@@ -96,6 +100,7 @@ private:
     // Custom arrangements share the same panes but their divider changes stay local.
     double arrangeSplit = kArrangeSplit;
     double studioSplit = kStudioSplit, studioStack = 0.5;
+    double defaultSplit = kDefaultSplit, defaultLoops = kDefaultLoops, defaultStack = kDefaultStack;
     void rememberPresetSplits() noexcept;
 };
 

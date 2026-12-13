@@ -380,7 +380,7 @@ void PaneArea::dragDivider (int which, juce::Point<int> at, bool reset)
     const auto offset = (link.horizontal ? at.x - link.region.getX() : at.y - link.region.getY()) - kDividerSize / 2;
     const auto fraction = (double) offset / (double) extent;
     if (link.b == Pane::Count)
-        layout.setMainSplit (reset ? (layout.preset() == PanePreset::Studio ? PaneLayout::kStudioSplit : PaneLayout().mainSplit) : fraction);
+        layout.setMainSplit (reset ? layout.balancedMainSplit() : fraction);
     else if (reset)
         layout.resetPair (link.a, link.b);
     else

@@ -176,10 +176,11 @@ the buffer if live monitoring crackles.
 ### Layouts and panes
 
 Choose a layout from the **Layout** dropdown below the transport. The first launch
-opens **Arrange**. LoopMind remembers the layout, including the active Focus view.
+opens **Default**. LoopMind remembers the layout, including the active Focus view.
 
 | Layout | What stays visible | When to use it |
 |---|---|---|
+| **Default** | Loops on the left, Multitrack in the middle, Pedalboard above Keys on the right | Record loops, arrange them and play instruments together |
 | **Perform** | Full-width Loops with the board strip when enabled | Record and launch loops from the floor |
 | **Arrange** | Loops on the left, Multitrack on the right | Drag a loop or scene onto the timeline |
 | **Studio** | Loops on the left, Pedalboard above Keys on the right | Switch effects and sounds while watching the grid |
@@ -197,8 +198,9 @@ strip and dividers stay hidden until you choose **Restore layout** or another la
 The **Focus** button above a split pane takes you straight to that view.
 
 In the other layouts, **Panes** turns individual views on and off. At least one stays
-open. Drag a divider to resize the panes. Arrange and Studio remember their splits
-separately. **Reset split** restores the current layout's defaults. Use the menu at
+open. New splits share the width evenly where space allows. Stacked tools share
+one column. Drag a divider to resize the panes. Default, Arrange and Studio each
+remember their own splits. **Reset split** restores the current layout's defaults. Use the menu at
 the right end of the row or **F5** to arrange panes in columns, side by side or stacked.
 
 Changing layout keeps the current transport target and footswitch assignments.
@@ -673,7 +675,8 @@ on macOS (no VST2, no CLAP). It never downloads anything.
 ### Click and count-in
 
 Click the time signature in the transport to choose the accent pattern, click sound, and subdivisions.
-In Tempo mode the **Count** button beside the mode turns the count-in before a recording on or off (right-click it for 1-4 bars). Count-in uses the click even when the regular click is disabled. Send it to up to four mono or stereo
+Open the **Tempo** dropdown and choose **No count-in** or a count-in of 1–4 bars.
+Count-in uses the click even when the regular click is disabled. Send it to up to four mono or stereo
 destinations with separate levels. They are saved per audio interface and stay across restarts, new or opened projects and device restarts. Scarlett 18i20 defaults to outputs 7/8, Scarlett 8i8 to 3/4, and other
 devices to 1/2 when available. Use **Audio / Settings** to enable the outputs you want to send to.
 

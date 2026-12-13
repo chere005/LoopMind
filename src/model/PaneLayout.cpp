@@ -49,6 +49,7 @@ const char* panePresetName (PanePreset p) noexcept
 {
     switch (p)
     {
+        case PanePreset::Default: return "Default";
         case PanePreset::Perform: return "Perform";
         case PanePreset::Arrange: return "Arrange";
         case PanePreset::Studio:  return "Studio";
@@ -63,6 +64,7 @@ namespace
 // Columns places the main panes side by side and stacks the tools on the right.
 constexpr std::array<std::array<bool, kPaneCount>, (size_t) PanePreset::Focus> presetPanes {{
     // Looper, Keys, Pedalboard, Song, Edit
+    { true, true,  true,  true,  false },   // Default
     { true, false, false, false, false },   // Perform
     { true, false, false, true,  false },   // Arrange
     { true, true,  true,  false, false }    // Studio
@@ -132,7 +134,14 @@ void PaneLayout::applyPreset (PanePreset p, bool reset) noexcept
     setFocus (Pane::Count);
     arrangement = PaneArrangement::Columns;
     visible = presetPanes[(size_t) p];
-    if (p == PanePreset::Arrange)
+    if (p == PanePreset::Default)
+    {
+        const auto loops = reset ? kDefaultLoops : defaultLoops;
+        weights[(size_t) Pane::Looper] = clampWeight (2.0 * loops);
+        weights[(size_t) Pane::Song] = clampWeight (2.0 - 2.0 * loops);
+        setSplits (reset ? kDefaultSplit : defaultSplit, reset ? kDefaultStack : defaultStack);
+    }
+    else if (p == PanePreset::Arrange)
     {
         weights[(size_t) Pane::Looper] = weights[(size_t) Pane::Song] = 1.0;
         setPairSplit (Pane::Looper, Pane::Song, reset ? kArrangeSplit : arrangeSplit);
@@ -155,6 +164,12 @@ void PaneLayout::rememberPresetSplits() noexcept
         studioSplit = mainSplit;
         studioStack = share (Pane::Pedalboard, Pane::Keys);
     }
+    else if (current == PanePreset::Default)
+    {
+        defaultSplit = mainSplit;
+        defaultLoops = share (Pane::Looper, Pane::Song);
+        defaultStack = share (Pane::Pedalboard, Pane::Keys);
+    }
 }
 
 bool PaneLayout::setVisible (Pane p, bool show)
@@ -164,7 +179,22 @@ bool PaneLayout::setVisible (Pane p, bool show)
     if (! show && visibleCount() <= 1)
         return false;   // one view always stays up
     visible[(size_t) p] = show;
+    if (const auto named = preset(); ! show && named != PanePreset::Custom)
+        applyPreset (named);
+    else
+        centreAll();
     return true;
+}
+
+void PaneLayout::setArrangement (PaneArrangement next) noexcept
+{
+    if (focused < Pane::Count || next >= PaneArrangement::Count || arrangement == next)
+        return;
+    arrangement = next;
+    if (const auto named = preset(); named != PanePreset::Custom)
+        applyPreset (named);
+    else
+        centreAll();
 }
 
 bool PaneLayout::toggle (Pane p)
@@ -218,10 +248,23 @@ void PaneLayout::setPairSplit (Pane a, Pane b, double fraction) noexcept
     rememberPresetSplits();
 }
 
+double PaneLayout::balancedMainSplit() const noexcept
+{
+    const int main = (int) isVisible (Pane::Looper) + (int) isVisible (Pane::Song);
+    const int tools = visibleCount() - main;
+    if (main == 0 || tools == 0)
+        return 0.5;
+    // A vertical tool stack takes one column. In a row or stack every pane takes one share.
+    const auto shares = main + (arrangement == PaneArrangement::Columns ? 1 : tools);
+    // Keep recurring fractions such as 2/3 stable through the settings JSON round trip.
+    return std::round (1.0e9 * main / shares) / 1.0e9;
+}
+
 void PaneLayout::centreAll() noexcept
 {
     weights.fill (1.0);
-    setSplits (preset() == PanePreset::Studio ? kStudioSplit : PaneLayout().mainSplit, 0.5);
+    mainSplit = balancedMainSplit();
+    stackSplit = 0.5;
 }
 
 void PaneLayout::boardModeChanged (BoardMode now)
@@ -254,6 +297,9 @@ juce::var PaneLayout::toVar() const
     o->setProperty ("arrangeSplit", arrangeSplit);
     o->setProperty ("studioSplit", studioSplit);
     o->setProperty ("studioStack", studioStack);
+    o->setProperty ("defaultSplit", defaultSplit);
+    o->setProperty ("defaultLoops", defaultLoops);
+    o->setProperty ("defaultStack", defaultStack);
     auto* w = new juce::DynamicObject();
     for (int p = 0; p < kPaneCount; ++p)
         w->setProperty (paneId ((Pane) p), weights[(size_t) p]);
@@ -307,6 +353,9 @@ PaneLayout PaneLayout::fromVar (const juce::var& v, BoardMode legacyMode)
     layout.arrangeSplit = split ("arrangeSplit", layout.arrangeSplit);
     layout.studioSplit = split ("studioSplit", layout.studioSplit);
     layout.studioStack = split ("studioStack", layout.studioStack);
+    layout.defaultSplit = split ("defaultSplit", layout.defaultSplit);
+    layout.defaultLoops = split ("defaultLoops", layout.defaultLoops);
+    layout.defaultStack = split ("defaultStack", layout.defaultStack);
     // Read the base layout first so legacy divider settings still seed the correct preset.
     if (const auto focus = v.getProperty ("focused", {}); focus.isString())
         for (int p = 0; p < kPaneCount; ++p)

@@ -24,6 +24,12 @@ juce::Path layoutDiagram (PanePreset preset)
     };
     switch (preset)
     {
+        case PanePreset::Default:
+            pane (0, 0, 6, 16);
+            pane (8, 0, 6, 16);
+            pane (16, 0, 6, 7);
+            pane (16, 9, 6, 7);
+            break;
         case PanePreset::Perform:
             pane (0, 0, 22, 10);
             pane (0, 12, 22, 4);
@@ -171,19 +177,6 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     tempo.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 58, 30);
     tempo.setIncDecButtonsMode (juce::Slider::incDecButtonsDraggable_Vertical);
     tempo.setTooltip ("Tempo in BPM: click - / + for 1 BPM, drag them up or down, scroll, or double-click the number to type it");
-    countIn.setTooltip ("Count-in before recording a loop (Tempo mode): click to turn it on or off, right-click for 1-4 bars");
-    countIn.setClickingTogglesState (false);
-    countIn.setColour (juce::TextButton::buttonOnColourId, Palette::accent);
-    countIn.onClick = [this]
-    {
-        if (juce::ModifierKeys::currentModifiers.isPopupMenu())
-            return;
-        const auto bars = engine.transport().countInBars.load();
-        if (bars > 0)
-            lastCountIn = bars;
-        post (Command::Type::SetCountIn, bars > 0 ? 0 : std::max (1, lastCountIn));
-    };
-    countIn.addMouseListener (this, false);
     tempo.onValueChange = [this] { post (Command::Type::SetTempo, 0, tempo.getValue()); };
 
     timeSig.setTooltip ("Metronome settings, accents and routing");
@@ -233,7 +226,6 @@ TransportBar::TransportBar (Engine& e) : engine (e)
 
     position.setBorderSize ({ 0, 1, 0, 1 });
     timeSig.setComponentID ("compact-control");
-    countIn.setComponentID ("compact-control");
     revealTarget.setComponentID ("compact-control");
     position.setJustificationType (juce::Justification::centred);
     cpu.setButtonText ("CPU");
@@ -245,7 +237,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
         label->setColour (juce::Label::textColourId, Palette::textDim);
         label->setMinimumHorizontalScale (Type::minimumScale);
         label->setBorderSize ({ 0, 2, 0, 2 });
-        label->setJustificationType (juce::Justification::centredLeft);
+        label->setJustificationType (juce::Justification::centredRight);
         label->setMouseCursor (juce::MouseCursor::PointingHandCursor);
         label->addMouseListener (this, false);
     }
@@ -254,7 +246,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     layoutPicker.setLookAndFeel (layoutPickerLook.get());
     layoutPicker.setTitle ("Layout");
     layoutPicker.setTooltip ("Select a layout. In Focus, choose one view to fill the workspace.");
-    for (const auto preset : { PanePreset::Perform, PanePreset::Arrange, PanePreset::Studio, PanePreset::Focus })
+    for (const auto preset : { PanePreset::Default, PanePreset::Perform, PanePreset::Arrange, PanePreset::Studio, PanePreset::Focus })
     {
         auto icon = std::make_unique<juce::DrawablePath>();
         icon->setPath (layoutDiagram (preset));
@@ -288,7 +280,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     layoutButton.onClick = [this] { if (onLayoutMenu) onLayoutMenu (layoutButton); };
 
     for (juce::Component* child : std::initializer_list<juce::Component*> {
-             &brand, &play, &record, &tempo, &timeSig, &countIn, &metronome, &modeButton, &sceneLoop, &position,
+             &brand, &play, &record, &tempo, &timeSig, &metronome, &modeButton, &sceneLoop, &position,
              &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel, &masterVolume, &masterVolumeLabel,
              &layoutPicker, &resetSplit, &boardMode, &revealTarget, &layoutButton })
     {
@@ -296,7 +288,6 @@ TransportBar::TransportBar (Engine& e) : engine (e)
         child->setWantsKeyboardFocus (false);
         child->setMouseClickGrabsKeyboardFocus (false);
     }
-    countIn.setVisible (false);   // Tempo mode only (refresh shows it)
     refresh (0.0, 0.0f, 0, {}, {}, false, 0.0f);
 }
 
@@ -412,17 +403,6 @@ void TransportBar::mouseUp (const juce::MouseEvent& e)
         else if (e.eventComponent == &latency && onSettings)
             onSettings();
     }
-    if (e.eventComponent == &countIn && e.mods.isPopupMenu())
-    {
-        juce::PopupMenu menu;
-        for (int bars = 0; bars <= 4; ++bars)
-            menu.addItem (kCountInBase + bars, countInText (bars), true, engine.transport().countInBars.load() == bars);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (countIn),
-                            [safe = juce::Component::SafePointer<TransportBar> (this)] (int item)
-        {
-            if (safe != nullptr && item > 0) safe->recordingChosen (item);
-        });
-    }
 }
 
 void TransportBar::applyPreset (int index)
@@ -500,7 +480,6 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
         songShown = songMode;
         modeButton.setVisible (! songMode);
         sceneLoop.setVisible (false);   // resized shows it again in Loop mode when there is room
-        countIn.setVisible (! songMode && ts.mode.load() != (int) LoopMode::Free);
         resized();
     }
 
@@ -529,16 +508,6 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
                             : "Quantize " + juce::String (quantizeNames[juce::jlimit (0, 3, ts.quantize.load())]).toLowerCase()
                                   + dot + countInText (ts.countInBars.load()),
                        juce::dontSendNotification);
-    const auto bars = ts.countInBars.load();
-    countIn.setButtonText (bars <= 0 ? juce::String ("No count") : "Count " + juce::String (bars));
-    countIn.setToggleState (bars > 0, juce::dontSendNotification);
-    if (free != freeShown)
-    {
-        freeShown = free;
-        modeButton.repaint();
-        countIn.setVisible (! free && ! songShown);
-        resized();
-    }
 
     beatCount = juce::jlimit (1, 32, numerator);
     litBeat = -1;
@@ -734,7 +703,7 @@ void TransportBar::layoutWorkspaceBar()
         row.removeFromRight (6);
     }
     resetSplit.setBounds (row.removeFromRight (focus ? 146 : 100));
-    // Keep the CPU indicator available even with the count-in on a compact window.
+    // Keep the CPU indicator available on a compact window.
     if (getWidth() < cpuTopMinWidth)
         cpu.setBounds (row.removeFromRight (cpuWidth + 2 * cpuGap).reduced (cpuGap, 0));
     row.removeFromRight (wide ? 28 : 12);
@@ -811,19 +780,20 @@ void TransportBar::paintOverChildren (juce::Graphics& g)
 void TransportBar::resized()
 {
     auto row = getLocalBounds().removeFromTop (56).reduced (12, 7);
-    const bool small = getWidth() < 1120, tight = getWidth() < 1330;
+    // Keep the compact brand and transport until a full MIDI summary fits beside CPU.
+    const bool small = getWidth() < 1120, tight = getWidth() < 1580;
     const int gap = small ? 6 : 12;
     const int brandW = small ? 54 : tight ? 60 : 148;
-    const int freeW = small ? 68 : tight ? 74 : 80, countW = small ? 62 : tight ? 68 : 86, clickW = small ? 70 : tight ? 88 : 98;
+    const int freeW = small ? 68 : tight ? 74 : 80, clickW = small ? 70 : tight ? 88 : 98;
     const int playW = 40, recordW = songShown ? 160 : tight ? 100 : 106;
-    // Keep room for both BPM step buttons and the whole signature even with a count-in.
+    // Keep room for both BPM step buttons and the whole signature.
     const int positionW = tight ? 78 : 98, tempoW = 124, meterW = 52;
     position.setFont (monoFont (tight ? Type::label : Type::displayClock));
     modeButton.setComponentID (small ? "compact-control" : "");
     const int centreW = playW + 2 + recordW + positionW + tempoW + meterW;
     const int liveW = small ? 66 : tight ? 80 : 92, outW = small ? 72 : tight ? 84 : 98, ioW = liveW + 4 + outW;
     const int boardW = small ? 82 : tight ? 90 : 108;
-    const int leftW = brandW + 8 + (songShown ? 0 : freeW + 4 + (countIn.isVisible() ? countW : 0)) + clickW;
+    const int leftW = brandW + 8 + (songShown ? 0 : freeW + 4) + clickW;
 
     const int left = row.getX(), right = row.getRight();
     const int cpuSpace = getWidth() >= cpuTopMinWidth ? cpuWidth + cpuGap : 0;
@@ -857,8 +827,6 @@ void TransportBar::resized()
         {
             modeButton.setBounds (l.removeFromLeft (freeW).reduced (1, 0));
             l.removeFromLeft (4);
-            if (countIn.isVisible())
-                countIn.setBounds (l.removeFromLeft (countW).reduced (1, 0));
         }
         metronome.setBounds (l.removeFromLeft (clickW).reduced (2, 0));
     }
@@ -877,15 +845,14 @@ void TransportBar::resized()
     if (cpuSpace > 0)
         cpu.setBounds (x - cpuSpace, row.getY() + 4, cpuWidth, 34);
 
-    // Place MIDI and device details beside the menu when there is room.
+    // Anchor the input status to the CPU indicator, with a fallback on the far right.
     constexpr int statusMin = 80, statusMax = 340, sceneMin = 160, sceneMax = 300;
     auto leftRoom = row.withX (left + leftW).withRight (x - gap - cpuSpace);
     auto rightRoom = row.withX (targetBounds.getRight() + gap).withRight (boardX - gap);
     leftRoom.setWidth (juce::jmax (0, leftRoom.getWidth()));
     rightRoom.setWidth (juce::jmax (0, rightRoom.getWidth()));
-    const bool statusLeft = leftRoom.getWidth() >= statusMin;
-    if (statusLeft)
-        statusArea = leftRoom.removeFromLeft (juce::jmin (statusMax, leftRoom.getWidth())).withTrimmedLeft (6);
+    if (leftRoom.getWidth() >= statusMin)
+        statusArea = leftRoom.removeFromRight (juce::jmin (statusMax, leftRoom.getWidth())).withTrimmedLeft (6);
     else if (rightRoom.getWidth() >= statusMin)
     {
         statusArea = rightRoom.removeFromRight (juce::jmin (statusMax, rightRoom.getWidth()));
