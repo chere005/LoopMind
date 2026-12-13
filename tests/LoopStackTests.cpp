@@ -1,0 +1,553 @@
+// Loop stacks (a scene folded into one loop cell) and Copy loop / Paste loop: docs/DESIGN.md "Loop stacks".
+
+#include "TestRig.h"
+#include "engine/VolumeLaw.h"
+#include "model/LoopStack.h"
+#include "model/Project.h"
+#include "model/SceneMerge.h"
+
+#include <juce_core/juce_core.h>
+
+#include <cmath>
+
+namespace
+{
+using namespace lmtest;
+
+template <typename F>
+void putMono (Rig& r, int track, int scene, int64_t length, F f)
+{
+    std::vector<float> data ((size_t) length);
+    for (int64_t i = 0; i < length; ++i)
+        data[(size_t) i] = f (i);
+    const float* ptrs[] { data.data() };
+    r.engine->installClip (track, scene, ptrs, 1, length);
+    r.block (16);
+    r.engine->service();
+}
+
+/** A quiet rig: no live input, no limiter, the click off, launches at once. */
+struct StackRig
+{
+    StackRig() : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f)
+    {
+        r.source = [] (int64_t, int) { return 0.0f; };
+        for (int t = 0; t < kMaxTracks; ++t)
+            r.engine->trackParams (t).monitor.store (false);
+        r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+        ProjectIO::installTrackChains (*r.engine, info);
+        r.block (16);
+    }
+
+    Engine& e() { return *r.engine; }
+
+    /** Run, then keep the model in step (the UI tick). */
+    void settle (int64_t samples = 960)
+    {
+        r.run (samples);
+        LoopStacks::service (e(), info, &flattened);
+    }
+
+    void launch (int scene)
+    {
+        r.post (Command::Type::StopAll);
+        r.run (4800);
+        r.post (Command::Type::LaunchScene, 0, scene);
+        r.run (4800);
+    }
+
+    /** Both output channels' averages over `samples` (the transport keeps running). */
+    std::pair<float, float> measure (int64_t samples = 960)
+    {
+        double l = 0.0, rr = 0.0;
+        for (int64_t done = 0; done < samples; done += 64)
+        {
+            r.block (64);
+            for (int i = 0; i < 64; ++i)
+            {
+                l += r.out[0][(size_t) i];
+                rr += r.out[1][(size_t) i];
+            }
+        }
+        return { (float) (l / (double) samples), (float) (rr / (double) samples) };
+    }
+
+    std::pair<float, float> heard (int scene)
+    {
+        launch (scene);
+        r.run (43200);
+        return measure();
+    }
+
+    std::vector<float> clip (int t, int s, int ch) const { return r.copyClip (t, s, ch); }
+    LoopStack* stack (int t, int s) { return LoopStacks::find (info, t, s); }
+
+    Rig r;
+    ProjectInfo info;
+    std::vector<std::pair<int, int>> flattened;
+};
+
+juce::File tempProject (const juce::String& name)
+{
+    auto f = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                 .getChildFile ("LoopMindLoopStack-" + name + "-" + juce::String (juce::Random::getSystemRandom().nextInt()));
+    f.deleteRecursively();
+    return f;
+}
+}
+
+//==============================================================================
+class LoopStackDropTest : public juce::UnitTest
+{
+public:
+    LoopStackDropTest() : juce::UnitTest ("LoopStackDrop", "LoopMind") {}
+
+    void runTest() override
+    {
+        beginTest ("a stack's mix is SceneMerge's mix of the same scene, sample for sample (levels, pan, replay effects, mutes)");
+        {
+            const auto build = [] (StackRig& s)
+            {
+                auto& e = s.e();
+                auto gain = defaultFxSlot (FxType::Gain);
+                gain.values[0] = 6.0f;
+                s.info.trackFx[1] = { gain };   // track 2's replay rack: +6 dB
+                ProjectIO::installTrackChains (e, s.info);
+                s.r.block (64);
+                putMono (s.r, 0, 0, 4800, [] (int64_t i) { return 0.2f * std::sin ((float) i * 0.01f); });
+                putMono (s.r, 1, 0, 2400, [] (int64_t i) { return 0.1f + 0.0001f * (float) (i % 300); });
+                putMono (s.r, 2, 0, 3000, [] (int64_t) { return 0.3f; });
+                e.trackParams (0).volume.store (0.5f);
+                e.trackParams (1).volume.store (2.0f);
+                e.trackParams (1).pan.store (0.5f);
+                e.trackParams (2).mute.store (true);
+            };
+            StackRig a, b;
+            build (a);
+            build (b);
+            juce::String error;
+            int landed = -1;
+            expect (SceneMerge::merge (a.e(), a.info, 0, true, error, &landed), error);
+            a.r.run (480);
+            expect (LoopStacks::dropScene (b.e(), b.info, 0, 0, landed, error), error);
+            b.settle();
+            const auto* st = b.stack (0, landed);
+            expect (st != nullptr && st->tag != 0, "the stack is bound to its clip");
+            expectEquals ((int) st->members.size(), 3);
+            expect (st->members[2].muted, "the muted track comes in muted");
+            expectEquals (b.r.length (0, landed), a.r.length (0, landed));
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const auto x = a.clip (0, landed, ch), y = b.clip (0, landed, ch);
+                expect (x == y, "channel " + juce::String (ch) + " identical");
+            }
+            ClipSnapshot snap;
+            expect (b.e().readClip (0, landed, snap) && snap.audio->legacyPrintedFx, "printed: the target's rack is not run again");
+            expectEquals (b.info.clipNames[0][(size_t) landed], juce::String ("Scene 1"));
+        }
+
+        beginTest ("collapse in place: the scene becomes one stack cell that sounds as the scene did");
+        {
+            StackRig s;
+            auto& e = s.e();
+            putMono (s.r, 0, 0, 4800, [] (int64_t) { return 0.2f; });
+            putMono (s.r, 1, 0, 4800, [] (int64_t) { return 0.1f; });
+            putMono (s.r, 2, 0, 4800, [] (int64_t) { return 0.05f; });
+            e.trackParams (0).volume.store (0.5f);
+            e.trackParams (1).volume.store (2.0f);
+            e.trackParams (1).pan.store (0.5f);
+            e.trackParams (2).mute.store (true);
+            s.info.trackNames[1] = "Bass";
+            const auto before = s.heard (0);
+            juce::String error;
+            expect (LoopStacks::dropScene (e, s.info, 0, 1, 0, error), error);   // onto track 2's cell in its own column
+            s.settle (4800);
+            expect (s.r.state (1, 0) == ClipState::Playing, "it plays on");
+            for (int t : { 0, 2 })
+                expect (s.r.state (t, 0) == ClipState::Empty, "the other loops are cleared");
+            const auto* st = s.stack (1, 0);
+            expect (st != nullptr && st->members.size() == 3);
+            expectEquals (st->members[1].name, juce::String ("Bass"));
+            expectEquals (st->members[0].name, juce::String ("Track 1"));
+            expectWithinAbsoluteError (st->members[1].volume, 2.0f, 1.0e-6f);
+            s.r.run (24000);
+            const auto after = s.measure();
+            expectWithinAbsoluteError (after.first, before.first, 1.0e-3f);
+            expectWithinAbsoluteError (after.second, before.second, 1.0e-3f);
+            expectEquals (s.r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("copy: an empty cell of another scene takes the stack, the source scene is left as it is");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 2000, [] (int64_t) { return 0.2f; });
+            putMono (s.r, 1, 0, 2000, [] (int64_t) { return 0.1f; });
+            const auto a0 = s.clip (0, 0, 0), b0 = s.clip (1, 0, 0);
+            juce::String error;
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 3, 2, error), error);
+            s.settle();
+            expect (s.clip (0, 0, 0) == a0 && s.clip (1, 0, 0) == b0, "the scene's loops are untouched");
+            expect (s.stack (3, 2) != nullptr && s.stack (3, 2)->members.size() == 2);
+            expect (s.r.state (3, 2) == ClipState::Stopped);
+            expectWithinAbsoluteError (s.clip (3, 2, 0)[100], 0.3f, 1.0e-5f);
+        }
+
+        beginTest ("unequal lengths: the stack is as long as the longest member, the others repeat on their own period");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 4000, [] (int64_t i) { return (float) i / 4000.0f; });
+            putMono (s.r, 1, 0, 1500, [] (int64_t i) { return 0.5f + (float) i / 3000.0f; });
+            putMono (s.r, 2, 0, 2000, [] (int64_t) { return 0.125f; });
+            juce::String error;
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, 0, error), error);
+            s.settle();
+            expectEquals (s.r.length (0, 0), (int64_t) 4000);
+            const auto left = s.clip (0, 0, 0);
+            double worst = 0.0;
+            for (int64_t n = 0; n < 4000; ++n)
+                worst = std::max (worst, (double) std::abs (left[(size_t) n] - ((float) n / 4000.0f + 0.5f + (float) (n % 1500) / 3000.0f + 0.125f)));
+            expectLessThan (worst, 1.0e-4);
+            const auto* st = s.stack (0, 0);
+            expectEquals (st->members[1].length, (int64_t) 1500);
+        }
+
+        beginTest ("a scene with one loop is a stack of one; an empty or recording scene is refused");
+        {
+            StackRig s;
+            juce::String error;
+            expect (! LoopStacks::dropScene (s.e(), s.info, 0, 0, 1, error), "empty scene");
+            putMono (s.r, 2, 0, 1000, [] (int64_t) { return 0.25f; });
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, 1, error), error);
+            s.settle();
+            expect (s.stack (0, 1) != nullptr && s.stack (0, 1)->members.size() == 1);
+            expectWithinAbsoluteError (s.clip (0, 1, 0)[10], 0.25f, 1.0e-6f);
+            s.r.cycle (3, 0);   // a take starts in the scene
+            s.r.run (480);
+            expect (! LoopStacks::dropScene (s.e(), s.info, 0, 0, 2, error) && error.containsIgnoreCase ("recording"));
+        }
+
+        beginTest ("a target fader at -6 dB: the stack is stored against it and heard at the scene's level");
+        {
+            StackRig s;
+            auto& e = s.e();
+            putMono (s.r, 0, 0, 4800, [] (int64_t) { return 0.2f; });
+            putMono (s.r, 1, 0, 4800, [] (int64_t) { return 0.1f; });
+            e.trackParams (3).volume.store (0.5f);
+            const auto before = s.heard (0);
+            juce::String error;
+            expect (LoopStacks::dropScene (e, s.info, 0, 3, 1, error), error);
+            s.settle();
+            expectWithinAbsoluteError (s.clip (3, 1, 0)[50], 0.6f, 1.0e-5f);
+            expectWithinAbsoluteError (s.heard (1).first, before.first, 1.0e-3f);
+        }
+    }
+};
+
+static LoopStackDropTest loopStackDropTest;
+
+//==============================================================================
+class LoopStackMembersTest : public juce::UnitTest
+{
+public:
+    LoopStackMembersTest() : juce::UnitTest ("LoopStackMembers", "LoopMind") {}
+
+    void runTest() override
+    {
+        beginTest ("a member's level and mute change only that member, in place and in time, with no jump");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 4800, [] (int64_t) { return 0.2f; });
+            putMono (s.r, 1, 0, 4800, [] (int64_t) { return 0.1f; });
+            juce::String error;
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, 0, error), error);
+            s.settle (4800);
+            s.launch (0);
+            s.r.run (24000);
+            const auto anchor = s.r.anchor (0, 0);
+            expectWithinAbsoluteError (s.measure().first, 0.3f, 1.0e-4f);
+
+            expect (LoopStacks::setMember (s.info, 0, 0, 1, 2.0f, 0.0f, false));
+            expect (s.stack (0, 0)->needsRemix());
+            expect (LoopStacks::remixNow (s.e(), s.info, 0, 0));
+            // watch every sample through the swap: the 10 ms crossfade, never a step
+            float worstStep = 0.0f, last = s.r.out[0][63];
+            for (int b = 0; b < 40; ++b)
+            {
+                s.r.block (64);
+                for (int i = 0; i < 64; ++i)
+                {
+                    worstStep = std::max (worstStep, std::abs (s.r.out[0][(size_t) i] - last));
+                    last = s.r.out[0][(size_t) i];
+                }
+            }
+            expectLessThan (worstStep, 0.1f / 400.0f, "a 0.1 change spread over 480 samples");
+            LoopStacks::service (s.e(), s.info, &s.flattened);
+            expect (s.r.state (0, 0) == ClipState::Playing, "it never stopped");
+            expectEquals (s.r.anchor (0, 0), anchor, "same phase");
+            expectEquals (s.stack (0, 0)->mixedRevision, s.stack (0, 0)->revision);
+            expectWithinAbsoluteError (s.measure().first, 0.4f, 1.0e-4f);
+
+            expect (LoopStacks::setMember (s.info, 0, 0, 0, 1.0f, 0.0f, true));
+            expect (LoopStacks::remixNow (s.e(), s.info, 0, 0));
+            s.settle();
+            expectWithinAbsoluteError (s.measure().first, 0.2f, 1.0e-4f);
+            expectWithinAbsoluteError (s.stack (0, 0)->members[1].volume, 2.0f, 1.0e-6f);
+            expect (LoopStacks::setMember (s.info, 0, 0, 0, 1.0f, 0.0f, false));
+            expect (LoopStacks::remixNow (s.e(), s.info, 0, 0));
+            s.settle();
+            expectWithinAbsoluteError (s.measure().first, 0.4f, 1.0e-4f);
+            expect (s.flattened.empty());
+            expectEquals (s.r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a remix refused by the engine (the clip changed) is not lost: it renders again");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 2000, [] (int64_t) { return 0.2f; });
+            putMono (s.r, 1, 0, 2000, [] (int64_t) { return 0.1f; });
+            juce::String error;
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, 1, error), error);
+            s.settle();
+            auto* st = s.stack (0, 1);
+            expect (LoopStacks::setMember (s.info, 0, 1, 0, 0.0f, 0.0f, false));
+            expect (LoopStacks::remixNow (s.e(), s.info, 0, 1));
+            // a second swap built from the same clip: the engine takes the first, refuses this one
+            std::vector<float> l (2000, 0.9f), r (2000, 0.9f);
+            const float* ptrs[] { l.data(), r.data() };
+            expect (s.e().fadeSwapClip (0, 1, ptrs, 2, 2000, 77u));
+            s.settle();
+            expect (s.stack (0, 1) == st);
+            expectWithinAbsoluteError (s.clip (0, 1, 0)[5], 0.1f, 1.0e-6f);
+        }
+
+        beginTest ("an edit of the audio (double length, overdub) turns the stack into a plain loop");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 2000, [] (int64_t) { return 0.2f; });
+            putMono (s.r, 1, 0, 2000, [] (int64_t) { return 0.1f; });
+            juce::String error;
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, 1, error), error);
+            s.settle();
+            expect (s.e().doubleClipLength (0, 1));
+            s.settle();
+            expect (s.stack (0, 1) == nullptr);
+            expect (s.flattened.size() == 1 && s.flattened[0] == std::make_pair (0, 1));
+            expectEquals (s.r.length (0, 1), (int64_t) 4000);
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 2, 2, error), error);
+            s.settle();
+            s.r.source = [] (int64_t, int) { return 0.01f; };
+            s.launch (2);
+            s.r.post (Command::Type::Overdub, 2, 2);
+            s.settle (4800);
+            expect (s.stack (2, 2) == nullptr, "overdubbed: a plain loop");
+        }
+
+        beginTest ("a copy (Alt-drag, move, duplicate scene) takes its own copy of the stack");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 2000, [] (int64_t) { return 0.2f; });
+            putMono (s.r, 1, 0, 2000, [] (int64_t) { return 0.1f; });
+            juce::String error;
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, 1, error), error);
+            s.settle();
+            expect (s.e().copyClip (0, 1, 2, 2));
+            expect (s.e().moveClip (0, 1, 3, 3));
+            s.settle();
+            expect (s.stack (0, 1) == nullptr && s.stack (2, 2) != nullptr && s.stack (3, 3) != nullptr);
+            expect (s.stack (2, 2) != s.stack (3, 3));
+            int copied = 0;
+            const auto dup = ProjectIO::duplicateScene (s.e(), s.info, 3, copied);
+            s.settle();
+            expect (dup > 3 && s.stack (3, dup) != nullptr);
+
+            expect (LoopStacks::setMember (s.info, 2, 2, 0, 0.0f, 0.0f, true));
+            expect (LoopStacks::remixNow (s.e(), s.info, 2, 2));
+            s.settle();
+            expectWithinAbsoluteError (s.clip (2, 2, 0)[3], 0.1f, 1.0e-6f);
+            expectWithinAbsoluteError (s.clip (3, 3, 0)[3], 0.3f, 1.0e-6f, "the other copy keeps its own levels");
+            expect (! s.stack (3, 3)->members[0].muted);
+        }
+    }
+};
+
+static LoopStackMembersTest loopStackMembersTest;
+
+//==============================================================================
+class LoopStackFileTest : public juce::UnitTest
+{
+public:
+    LoopStackFileTest() : juce::UnitTest ("LoopStackFile", "LoopMind") {}
+
+    void runTest() override
+    {
+        beginTest ("saved and opened again: members' audio, levels, pans, mutes and names, and it still edits");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 3000, [] (int64_t i) { return 0.2f * std::sin ((float) i * 0.02f); });
+            putMono (s.r, 1, 0, 1000, [] (int64_t i) { return 0.001f * (float) (i % 97); });
+            s.e().trackParams (1).pan.store (-0.25f);
+            s.e().trackParams (1).volume.store (0.7f);
+            s.e().trackParams (2).mute.store (true);
+            putMono (s.r, 2, 0, 3000, [] (int64_t) { return 0.05f; });
+            s.info.trackNames[0] = "Guitar";
+            juce::String error;
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, 0, error), error);
+            s.settle();
+            expect (LoopStacks::setMember (s.info, 0, 0, 0, 1.5f, 0.1f, false));
+            expect (LoopStacks::remixNow (s.e(), s.info, 0, 0));
+            s.settle();
+            const auto mixL = s.clip (0, 0, 0), mixR = s.clip (0, 0, 1);
+            const auto folder = tempProject ("roundtrip");
+            expect (ProjectIO::save (s.e(), s.info, folder, error), error);
+            const auto json = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+            expect (json.getProperty ("clips", {})[0].hasProperty ("stack"));
+
+            StackRig o;
+            expect (ProjectIO::load (o.e(), o.info, folder, error), error);
+            o.settle();
+            const auto* a = s.stack (0, 0);
+            const auto* b = o.stack (0, 0);
+            expect (b != nullptr && b->tag != 0);
+            expectEquals ((int) b->members.size(), 3);
+            for (size_t i = 0; i < 3; ++i)
+            {
+                expectEquals (b->members[i].name, a->members[i].name);
+                expectEquals (b->members[i].sourceTrack, a->members[i].sourceTrack);
+                expectWithinAbsoluteError (b->members[i].volume, a->members[i].volume, 1.0e-6f);
+                expectWithinAbsoluteError (b->members[i].pan, a->members[i].pan, 1.0e-6f);
+                expect (b->members[i].muted == a->members[i].muted);
+                expectEquals (b->members[i].length, a->members[i].length);
+                expect ((*b->members[i].audio)[0] == (*a->members[i].audio)[0] && (*b->members[i].audio)[1] == (*a->members[i].audio)[1]);
+            }
+            expectEquals (b->members[0].name, juce::String ("Guitar"));
+            expect (b->members[2].muted);
+            expect (o.clip (0, 0, 0) == mixL && o.clip (0, 0, 1) == mixR);
+            std::vector<float> l, r;
+            LoopStacks::renderMix (*b, l, r);
+            expect (l == mixL && r == mixR, "the members make the saved mix");
+            expect (LoopStacks::setMember (o.info, 0, 0, 2, 1.0f, 0.0f, false));
+            expect (LoopStacks::remixNow (o.e(), o.info, 0, 0));
+            o.settle();
+            expectWithinAbsoluteError (o.clip (0, 0, 0)[10] - mixL[10], 0.05f, 1.0e-5f);
+
+            // saved again: the member files are replaced, the previous ones removed
+            const auto before = folder.getChildFile ("audio").findChildFiles (juce::File::findFiles, false, "*.wav").size();
+            expect (ProjectIO::save (o.e(), o.info, folder, error), error);
+            expectEquals (folder.getChildFile ("audio").findChildFiles (juce::File::findFiles, false, "*.wav").size(), before);
+            folder.deleteRecursively();
+        }
+
+        beginTest ("a project without stacks loads unchanged; one an older LoopMind reads (no \"stack\") plays the mix");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 2000, [] (int64_t) { return 0.2f; });
+            putMono (s.r, 1, 0, 2000, [] (int64_t) { return 0.1f; });
+            putMono (s.r, 0, 1, 2000, [] (int64_t) { return 0.4f; });
+            const auto folder = tempProject ("old");
+            juce::String error;
+            expect (ProjectIO::save (s.e(), s.info, folder, error), error);
+            StackRig o;
+            expect (ProjectIO::load (o.e(), o.info, folder, error), error);
+            o.settle();
+            for (int t = 0; t < kMaxTracks; ++t)
+                for (int sc = 0; sc < kMaxScenes; ++sc)
+                    expect (o.stack (t, sc) == nullptr);
+            expect (o.clip (1, 0, 0) == s.clip (1, 0, 0) && o.clip (0, 1, 0) == s.clip (0, 1, 0));
+
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, 2, error), error);
+            s.settle();
+            expect (ProjectIO::save (s.e(), s.info, folder, error), error);
+            auto json = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+            for (auto& c : *json.getProperty ("clips", {}).getArray())
+                if (auto* obj = c.getDynamicObject())
+                    obj->removeProperty ("stack");
+            folder.getChildFile (ProjectIO::kProjectFileName).replaceWithText (juce::JSON::toString (json));
+            StackRig p;
+            expect (ProjectIO::load (p.e(), p.info, folder, error), error);
+            p.settle();
+            expect (p.stack (0, 2) == nullptr);
+            expect (p.clip (0, 2, 0) == s.clip (0, 2, 0));
+            ClipSnapshot snap;
+            expect (p.e().readClip (0, 2, snap) && snap.audio->legacyPrintedFx);
+            folder.deleteRecursively();
+        }
+    }
+};
+
+static LoopStackFileTest loopStackFileTest;
+
+//==============================================================================
+class CopyLoopTest : public juce::UnitTest
+{
+public:
+    CopyLoopTest() : juce::UnitTest ("CopyLoop", "LoopMind") {}
+
+    void runTest() override
+    {
+        beginTest ("Copy loop / Paste loop: independent audio with the loop's own properties, through the destination track");
+        {
+            StackRig s;
+            auto& e = s.e();
+            auto gain = defaultFxSlot (FxType::Gain);
+            gain.values[0] = 6.0f;
+            s.info.trackFx[3] = { gain };   // the destination track's replay rack: +6 dB
+            ProjectIO::installTrackChains (e, s.info);
+            s.r.block (64);
+            std::vector<float> data (3000, 0.1f);
+            const float* ptrs[] { data.data() };
+            e.installClip (0, 0, ptrs, 1, 3000, 2999.5, 2);
+            s.r.block (16);
+            s.info.clipNames[0][0] = "Riff";
+            LoopStacks::Clipboard board;
+            juce::String error;
+            expect (LoopStacks::copyLoop (e, s.info, 0, 0, board, error), error);
+            // the source changes after the copy: the clipboard keeps what was copied
+            putMono (s.r, 0, 0, 3000, [] (int64_t) { return 0.5f; });
+            expect (LoopStacks::pasteLoop (e, s.info, board, 3, 2, error), error);
+            s.settle();
+            expectEquals (s.r.length (3, 2), (int64_t) 3000);
+            expectEquals (s.r.slot (3, 2).layerCount.load(), 2);
+            expectWithinAbsoluteError (s.r.slot (3, 2).exactLength.load(), 2999.5, 1.0e-9);
+            expectEquals (s.info.clipNames[3][2], juce::String ("Riff"));
+            expectWithinAbsoluteError (s.clip (3, 2, 0)[7], 0.1f, 1.0e-7f);
+            expectWithinAbsoluteError (s.clip (0, 0, 0)[7], 0.5f, 1.0e-7f);
+            // an edit of one never changes the other
+            expect (e.doubleClipLength (3, 2));
+            s.settle();
+            expectEquals (s.r.length (0, 0), (int64_t) 3000);
+            expectWithinAbsoluteError (s.heard (2).first, 0.1f * 0.5f * std::pow (10.0f, 0.3f), 2.0e-3f);
+        }
+
+        beginTest ("a stack copies as a stack with its own members' settings; paste replaces, a recording slot refuses");
+        {
+            StackRig s;
+            auto& e = s.e();
+            putMono (s.r, 0, 0, 2000, [] (int64_t) { return 0.2f; });
+            putMono (s.r, 1, 0, 2000, [] (int64_t) { return 0.1f; });
+            juce::String error;
+            expect (LoopStacks::dropScene (e, s.info, 0, 0, 1, error), error);
+            s.settle();
+            LoopStacks::Clipboard board;
+            expect (LoopStacks::copyLoop (e, s.info, 0, 1, board, error), error);
+            expect (board.stack != nullptr);
+            expect (LoopStacks::pasteLoop (e, s.info, board, 1, 0, error), error);   // onto an occupied cell
+            s.settle();
+            expect (s.stack (1, 0) != nullptr && s.stack (1, 0) != s.stack (0, 1));
+            expectWithinAbsoluteError (s.clip (1, 0, 0)[3], 0.3f, 1.0e-6f);
+            expect (LoopStacks::setMember (s.info, 1, 0, 1, 0.0f, 0.0f, false));
+            expect (LoopStacks::remixNow (e, s.info, 1, 0));
+            s.settle();
+            expectWithinAbsoluteError (s.clip (1, 0, 0)[3], 0.2f, 1.0e-6f);
+            expectWithinAbsoluteError (s.clip (0, 1, 0)[3], 0.3f, 1.0e-6f);
+
+            s.r.source = [] (int64_t, int) { return 0.01f; };
+            s.r.cycle (2, 3);
+            s.r.run (480);
+            expect (! LoopStacks::pasteLoop (e, s.info, board, 2, 3, error) && error.containsIgnoreCase ("recording"));
+            expect (! LoopStacks::copyLoop (e, s.info, 3, 3, board, error), "an empty cell copies nothing");
+            expect (board.stack != nullptr, "and leaves the clipboard alone");
+        }
+    }
+};
+
+static CopyLoopTest copyLoopTest;

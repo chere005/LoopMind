@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "LoopStack.h"
 #include "SongModel.h"
 #include "FxStackJson.h"
 #include "InstrumentTracks.h"
@@ -635,7 +636,10 @@ static juce::StringArray referencedFiles (const juce::File& projectFile)
     const auto root = juce::JSON::parse (projectFile.loadFileAsString());
     if (const auto* clips = root.getProperty ("clips", {}).getArray())
         for (const auto& c : *clips)
+        {
             files.addIfNotAlreadyThere (c.getProperty ("file", "").toString());
+            LoopStacks::referencedFiles (c.getProperty ("stack", {}), files);
+        }
     SongIO::referencedFiles (root.getProperty ("song", {}), files);
     return files;
 }
@@ -757,6 +761,19 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
                 c->setProperty ("fxChanges", fxChanges);
             if (snap.exactLength != (double) snap.length)
                 c->setProperty ("exactLength", snap.exactLength);
+            if (const auto* stack = LoopStacks::find (info, t, s);
+                stack != nullptr && stack->tag != 0 && stack->tag == snap.audio->stackTag && snap.layerCount <= 1)
+            {
+                // the members, so the stack can be opened again (an older LoopMind ignores this and plays the mix)
+                auto saved = LoopStacks::save (*stack, audioDir, name.upToLastOccurrenceOf (".wav", false, false),
+                                               engine.getSampleRate(), written, referenced, error);
+                if (saved.isVoid())
+                {
+                    rollback();
+                    return false;
+                }
+                c->setProperty ("stack", saved);
+            }
             clipList.add (juce::var (c));
             referenced.add ("audio/" + name);
         }
@@ -1173,10 +1190,26 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
                     shortestClip[(size_t) s] = length;
                 const auto motion = fxAutomationFromVar (c.getProperty ("fxChanges", {}), length);
                 const auto legacyPrinted = (bool) c.getProperty ("legacyPrintedFx", legacyPrintedTracks[(size_t) t]);
+                std::shared_ptr<LoopStack> stack;
+                if (c.hasProperty ("stack"))
+                {
+                    juce::String stackError;
+                    stack = LoopStacks::load (c.getProperty ("stack", {}), folder, rate, ratio, length,
+                                              exact > 0.0 ? exact : (double) length, stackError);
+                    if (stack == nullptr)
+                        error += stackError + " (the loop stack loads as one loop)\n";
+                }
+                const auto tag = stack != nullptr ? LoopStacks::newTag() : 0u;
                 ok = engine.installClip (t, s, ptrs, (int) data.size(), length, exact, layers,
-                                         motion->count > 0 ? motion.get() : nullptr, legacyPrinted);
+                                         motion->count > 0 ? motion.get() : nullptr, legacyPrinted, tag);
                 if (! ok)
                     err = "Engine command queue is full (or not enough memory): " + audioFile.getFileName();
+                else if (stack != nullptr)
+                {
+                    stack->pendingTag = tag;
+                    stack->pendingBlock = engine.transport().blocksProcessed.load();
+                    info.loopStacks[(size_t) t][(size_t) s] = std::move (stack);
+                }
             }
             if (! ok)
             {

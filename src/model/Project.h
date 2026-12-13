@@ -43,6 +43,8 @@ struct SongTrackInfo
     int instrumentPreset = -1;
 };
 
+struct LoopStack;   // model/LoopStack.h
+
 /** Names and other non-audio project data owned by the message thread. */
 struct ProjectInfo
 {
@@ -53,6 +55,9 @@ struct ProjectInfo
     std::array<juce::String, kMaxTracks> trackNames;
     std::array<juce::String, kMaxScenes> sceneNames;
     std::array<std::array<juce::String, kMaxScenes>, kMaxTracks> clipNames;
+    /** A loop stack per cell (null: a plain loop). The cell's clip is the stack's mix; LoopStacks::service
+        keeps this in step with the engine (copies follow the clip, an edit of the audio flattens it). */
+    std::array<std::array<std::shared_ptr<LoopStack>, kMaxScenes>, kMaxTracks> loopStacks;
     std::array<juce::String, kMixerBusCount> busNames;
     /** Every track's stack is the full track chain (MixerFx.h trackChain): fixed slots in a
         fixed order, switched on and off. A scene override is a full chain as well. */

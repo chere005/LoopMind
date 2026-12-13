@@ -74,6 +74,7 @@ set(LOOPMIND_CORE_SOURCES
     src/model/PaneLayout.cpp
     src/model/SongModel.cpp
     src/model/SceneMerge.cpp
+    src/model/LoopStack.cpp
     src/instruments/Instrument.cpp
     src/instruments/PianoInstrument.cpp
     src/instruments/ConcertGrand.cpp
@@ -324,7 +325,8 @@ if(LOOPMIND_BUILD_TESTS)
         tests/SongTrackModelTests.cpp
         tests/SongCaptureTests.cpp
         tests/AppModeFocusTests.cpp
-        tests/StemTests.cpp)
+        tests/StemTests.cpp
+        tests/LoopStackTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests plugins/stack/src plugins/pedalboard/src)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
         LOOPMIND_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -379,6 +381,10 @@ if(LOOPMIND_BUILD_TESTS)
         MonitorLevels
         MonitorRule
         MergeScene
+        LoopStackDrop
+        LoopStackMembers
+        LoopStackFile
+        CopyLoop
         MasterVolume
         AkCabs
         PedalboardFx

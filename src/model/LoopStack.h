@@ -1,0 +1,135 @@
+#pragma once
+
+#include "Project.h"
+#include "SceneMerge.h"
+
+#include <memory>
+#include <vector>
+
+namespace lm
+{
+/** One loop inside a loop stack: its audio as its track played it (printed through that track's
+    replay effects for the scene, layers averaged; SceneMerge::printSource), and its own level,
+    pan and mute in the stack. */
+struct LoopStackMember
+{
+    juce::String name;                 // the source track's name when the stack was made
+    int sourceTrack = -1;
+    std::shared_ptr<const std::vector<std::vector<float>>> audio;   // 1 or 2 channels, `length` samples, never changed
+    int64_t length = 0;
+    double exactLength = 0.0;          // its loop period (repeats on it inside the stack)
+    float volume = 1.0f;               // track-law gain (VolumeLaw), starts at its track's fader
+    float pan = 0.0f;                  // -1 .. 1, starts at its track's pan
+    bool muted = false;                // starts muted when its track was muted or soloed out
+};
+
+/** A scene folded into one loop cell (docs/DESIGN.md "Loop stacks"). The cell's clip is the stack's
+    mix, made like SceneMerge's: each member at its level and pan relative to the gains the target
+    track had when the stack was made (`refLeft` / `refRight`), summed, as long as the longest
+    member, installed with `legacyPrintedFx` so the target's replay rack does not run again. A member
+    edit renders a new mix off the audio thread and swaps it in with Engine::fadeSwapClip. */
+struct LoopStack
+{
+    std::vector<LoopStackMember> members;
+    float refLeft = 1.0f, refRight = 1.0f;
+    int64_t length = 0;                // the mix (the clip)
+    double exactLength = 0.0;
+    int sourceScene = -1;
+
+    // ---- the binding to the engine (message thread; not saved)
+    uint32_t tag = 0;                  // ClipBuffer::stackTag of the mix the slot holds (0: not seen yet)
+    uint32_t pendingTag = 0;           // a mix posted to the engine, not in the slot yet
+    uint32_t pendingBlock = 0;         // TransportStatus::blocksProcessed when it was posted
+    uint64_t revision = 0;             // member settings; bumped by every edit
+    uint64_t mixedRevision = 0;        // the settings the slot's mix was made from
+    uint64_t pendingRevision = 0;
+    bool rendering = false;            // a remix is being rendered
+
+    /** A copy with the same members and settings and no binding (the copy's own mix binds it). */
+    std::shared_ptr<LoopStack> clone() const;
+    bool needsRemix() const noexcept { return tag != 0 && pendingTag == 0 && ! rendering && revision != mixedRevision; }
+};
+
+namespace LoopStacks
+{
+    /** A fresh nonzero tag for a mix. */
+    uint32_t newTag();
+
+    /** A member's left / right gain in the mix (0 when muted). */
+    void memberGains (const LoopStack&, const LoopStackMember&, float& left, float& right);
+
+    /** Any thread: the stack's mix, `stack.length` samples per channel. */
+    void renderMix (const LoopStack&, std::vector<float>& left, std::vector<float>& right);
+
+    /** The live stack on (track, scene): bound to the clip the slot holds. Null otherwise. */
+    LoopStack* find (const ProjectInfo&, int track, int scene);
+
+    // ---- a scene dropped on a loop cell
+    struct SceneDrop
+    {
+        std::unique_ptr<SceneMerge::Prepared> prepared;
+        int track = 0, scene = 0;       // where the stack goes
+        bool inPlace = false;           // the scene's own column: its loops become the stack
+        juce::String name;              // the clip name (the scene's)
+        std::vector<juce::String> memberNames;
+        std::shared_ptr<LoopStack> stack;   // render()'s result
+        std::vector<float> left, right;     // its mix
+    };
+
+    /** Message thread. Null with `error` when the scene has no loops, a take is still running in it,
+        or the destination is recording. */
+    std::unique_ptr<SceneDrop> prepareDrop (Engine&, const ProjectInfo&, int sourceScene, int track, int scene,
+                                            juce::String& error);
+    /** Any thread: the members' prints and the mix. */
+    void renderDrop (SceneDrop&);
+    /** Message thread: installs the mix (and, in place, clears the scene's other loops). */
+    bool commitDrop (Engine&, ProjectInfo&, SceneDrop&, juce::String& error);
+    /** All three on the calling thread (tests, previews). */
+    bool dropScene (Engine&, ProjectInfo&, int sourceScene, int track, int scene, juce::String& error);
+
+    // ---- members
+    /** Set member `index` of the stack on (track, scene); the mix follows (service / remixNow). */
+    bool setMember (ProjectInfo&, int track, int scene, int index, float volume, float pan, bool muted);
+
+    /** Message thread: render the stack's mix now and swap it in (tests; the grid renders on a worker). */
+    bool remixNow (Engine&, ProjectInfo&, int track, int scene);
+    /** Message thread: swap a rendered mix of `stack` (made from `revision`) into its slot. */
+    bool installRemix (Engine&, ProjectInfo&, int track, int scene, const std::shared_ptr<LoopStack>& stack,
+                       uint64_t revision, const std::vector<float>& left, const std::vector<float>& right);
+
+    /** Message thread, every UI tick (and after loads in tests): binds posted mixes, lets copies of a
+        stack's clip (copy, move, duplicate) take a copy of the stack, drops a stack whose clip was
+        cleared, and flattens one whose audio was changed (overdub, region fix, double / halve): it
+        stays as a plain loop. `flattened` (optional) gets those cells. */
+    void service (const Engine&, ProjectInfo&, std::vector<std::pair<int, int>>* flattened = nullptr);
+
+    // ---- Copy loop / Paste loop
+    struct Clipboard
+    {
+        std::vector<std::vector<float>> audio;
+        int64_t length = 0;
+        double exactLength = 0.0;
+        int layers = 1;
+        std::shared_ptr<FxAutomation> automation;
+        bool legacyPrintedFx = false;
+        std::shared_ptr<LoopStack> stack;
+        juce::String name;
+        bool empty() const noexcept { return length <= 0; }
+    };
+    /** Message thread: an independent copy of the loop on (track, scene). */
+    bool copyLoop (const Engine&, const ProjectInfo&, int track, int scene, Clipboard&, juce::String& error);
+    /** Message thread: install the copy on (track, scene) (replacing what is there). */
+    bool pasteLoop (Engine&, ProjectInfo&, const Clipboard&, int track, int scene, juce::String& error);
+
+    // ---- project file
+    /** The "stack" value of a saved clip; member WAVs are written next to the clips. */
+    juce::var save (const LoopStack&, const juce::File& audioDir, const juce::String& baseName, double sampleRate,
+                    juce::Array<juce::File>& written, juce::StringArray& referenced, juce::String& error);
+    /** A saved "stack" value: the members' audio read at `rate` (resampled by `ratio` from the saved
+        rate). Null (with `error`) when any member cannot be read: the clip then loads as a plain loop. */
+    std::shared_ptr<LoopStack> load (const juce::var&, const juce::File& folder, double rate, double ratio,
+                                     int64_t length, double exactLength, juce::String& error);
+    /** The member files a saved "stack" value names. */
+    void referencedFiles (const juce::var&, juce::StringArray& files);
+}
+} // namespace lm

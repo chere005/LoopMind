@@ -41,6 +41,8 @@ namespace SceneMerge
             std::vector<float> left, right;                // the dry loop, its layers averaged (the fallback)
             std::shared_ptr<Engine::ReplayPrint> print;    // its replay effects, when they apply
             float gainL = 1.0f, gainR = 1.0f;              // level and pan, relative to the target track's
+            float volume = 1.0f, pan = 0.0f;               // its track's fader (clamped) and pan
+            bool silent = false;                           // muted, or silenced by another track's solo (Options::keepSilent)
         };
 
         int scene = -1;
@@ -48,6 +50,8 @@ namespace SceneMerge
         int64_t length = 0;
         double exactLength = 0.0;
         bool wasPlaying = false;       // the target's loop was playing: the merged one resumes
+        bool anyPlaying = false;       // some loop of the scene was playing
+        float targetLeft = 1.0f, targetRight = 1.0f;   // the target's gains the mix is made against
         bool targetMuted = false;      // the target track is muted, or another track's solo silences it
         bool targetResets = false;     // its fader / pan are so low the merged loop would stay silent: back to unity, centre
         bool pluginsDry = false;       // a track with replay plug-in inserts comes in without its effects
@@ -62,8 +66,24 @@ namespace SceneMerge
         in-place merge wants at least two loops. */
     std::unique_ptr<Prepared> prepare (Engine&, const ProjectInfo&, int scene, bool needTwo, juce::String& error);
 
+    struct Options
+    {
+        int targetTrack = -1;      // the track the result plays on (-1: the scene's first track with a loop)
+        bool keepSilent = false;   // keep muted / soloed-out loops as `silent` sources (a loop stack keeps them muted)
+    };
+    std::unique_ptr<Prepared> prepare (Engine&, const ProjectInfo&, int scene, bool needTwo, juce::String& error,
+                                       const Options&);
+
     /** Any thread: the replay effects of each source, then the mix. */
     void render (Prepared&);
+
+    /** Any thread: one source as it is heard before its gains, one pass of `length` samples per channel:
+        its replay print, else the dry loop with its layers averaged. Releases the source's copies. */
+    void printSource (Prepared::Source&, std::vector<float>& left, std::vector<float>& right);
+
+    /** Add `src` (one loop, `period` samples long in exact terms) into `dst` from sample 0, repeating it
+        on its own period up to the end of `dst`, each pass scaled by `gain`. */
+    void addRepeating (std::vector<float>& dst, const std::vector<float>& src, int64_t length, double period, float gain);
 
     /** Message thread. `newScene`: the merged loop goes into the next empty scene (one is added
         when there is none) and the scene itself is left as it is; otherwise it replaces the

@@ -16,9 +16,8 @@ bool takeInProgress (ClipState state)
 {
     return state == ClipState::ArmedRecord || state == ClipState::Recording || state == ClipState::Overdubbing;
 }
+}
 
-/** Add `src` (one loop, `period` samples long in exact terms) into `dst` from sample 0, repeating it
-    on its own period up to the end of `dst`, each pass scaled by `gain`. */
 void addRepeating (std::vector<float>& dst, const std::vector<float>& src, int64_t length, double period, float gain)
 {
     if (gain == 0.0f || length <= 0 || src.empty())
@@ -37,7 +36,6 @@ void addRepeating (std::vector<float>& dst, const std::vector<float>& src, int64
             dst[(size_t) (start + i)] += src[(size_t) i] * gain;
     }
 }
-}
 
 int loopCount (const Engine& engine, int scene)
 {
@@ -49,6 +47,12 @@ int loopCount (const Engine& engine, int scene)
 }
 
 std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int scene, bool needTwo, juce::String& error)
+{
+    return prepare (engine, info, scene, needTwo, error, Options {});
+}
+
+std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int scene, bool needTwo, juce::String& error,
+                                   const Options& options)
 {
     const auto& ts = engine.transport();
     const auto numTracks = ts.numTracks.load();
@@ -85,7 +89,7 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
 
     auto out = std::make_unique<Prepared>();
     out->scene = scene;
-    out->targetTrack = tracks.front();
+    out->targetTrack = options.targetTrack >= 0 && options.targetTrack < numTracks ? options.targetTrack : tracks.front();
     const auto& target = engine.trackParams (out->targetTrack);
     {
         // the clip will play on the target track: its own fader, pan and layer gain (1 here) apply again
@@ -103,6 +107,8 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
         return vol * std::min (1.0f, left ? 1.0f - pan : 1.0f + pan);
     };
     const auto dl = targetGain (true), dr = targetGain (false);
+    out->targetLeft = dl;
+    out->targetRight = dr;
     out->targetMuted = target.mute.load() || (anySolo && ! target.solo.load());
 
     for (const auto t : tracks)
@@ -112,6 +118,7 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
             continue;
         if (t == out->targetTrack)
             out->wasPlaying = snap.state == ClipState::Playing;
+        out->anyPlaying = out->anyPlaying || snap.state == ClipState::Playing;
         if (snap.length > out->length)
         {
             out->length = snap.length;
@@ -121,11 +128,13 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
             out->clearTracks.push_back (t);
 
         const auto& params = engine.trackParams (t);
-        if (params.mute.load() || (anySolo && ! params.solo.load()))
+        const bool silent = params.mute.load() || (anySolo && ! params.solo.load());
+        if (silent && ! options.keepSilent)
             continue;   // silent in the scene: nothing to add to the mix
 
         Prepared::Source source;
         source.track = t;
+        source.silent = silent;
         source.length = snap.length;
         source.exactLength = snap.exactLength > 0.0 ? snap.exactLength : (double) snap.length;
         source.channels = std::clamp (snap.channels, 1, 2);
@@ -134,6 +143,8 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
         const auto pan = params.pan.load();
         source.gainL = vol * std::min (1.0f, 1.0f - pan) / dl;
         source.gainR = vol * std::min (1.0f, 1.0f + pan) / dr;
+        source.volume = vol;
+        source.pan = pan;
 
         const auto length = (size_t) snap.length;
         const auto layers = 1.0f / (float) std::max (1, snap.layerCount);
@@ -156,10 +167,32 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
 
     if (out->sources.empty())
     {
-        error = "Every loop in this scene is muted: there is nothing to hear to merge.";
+        error = options.keepSilent ? "This scene has no loops." : "Every loop in this scene is muted: there is nothing to hear to merge.";
         return nullptr;
     }
     return out;
+}
+
+void printSource (Prepared::Source& s, std::vector<float>& left, std::vector<float>& right)
+{
+    std::vector<float> wetL, wetR;
+    const bool printed = s.print != nullptr && Engine::finishReplayPrint (*s.print, wetL, wetR)
+                          && (int64_t) wetL.size() >= s.length && (int64_t) wetR.size() >= s.length;
+    if (printed)
+    {
+        left = std::move (wetL);
+        right = std::move (wetR);
+    }
+    else
+    {
+        right = s.channels > 1 ? std::move (s.right) : s.left;
+        left = std::move (s.left);
+    }
+    left.resize ((size_t) s.length, 0.0f);
+    right.resize ((size_t) s.length, 0.0f);
+    s.print.reset();
+    s.left = {};
+    s.right = {};
 }
 
 void render (Prepared& p)
@@ -168,16 +201,12 @@ void render (Prepared& p)
     p.right.assign ((size_t) p.length, 0.0f);
     for (auto& s : p.sources)
     {
-        std::vector<float> wetL, wetR;
-        const bool printed = s.print != nullptr && Engine::finishReplayPrint (*s.print, wetL, wetR)
-                              && (int64_t) wetL.size() >= s.length && (int64_t) wetR.size() >= s.length;
-        const auto& l = printed ? wetL : s.left;
-        const auto& r = printed ? wetR : (s.channels > 1 ? s.right : s.left);
+        std::vector<float> l, r;
+        printSource (s, l, r);
+        if (s.silent)
+            continue;
         addRepeating (p.left, l, s.length, s.exactLength, s.gainL);
         addRepeating (p.right, r, s.length, s.exactLength, s.gainR);
-        s.print.reset();
-        s.left = {};
-        s.right = {};
     }
 }
 
@@ -239,6 +268,7 @@ bool commit (Engine& engine, ProjectInfo& info, Prepared& p, bool newScene, int&
     };
 
     info.clipNames[(size_t) p.targetTrack][(size_t) dest] = "Merged loop";
+    info.loopStacks[(size_t) p.targetTrack][(size_t) dest] = nullptr;   // a loop stack that was here is merged in
     if (newScene)
     {
         // install gave the new scene the merged loop's length; the scene keeps the length rules of the original
@@ -253,6 +283,7 @@ bool commit (Engine& engine, ProjectInfo& info, Prepared& p, bool newScene, int&
         {
             post (Command::Type::Clear, t, dest);
             info.clipNames[(size_t) t][(size_t) dest] = {};
+            info.loopStacks[(size_t) t][(size_t) dest] = nullptr;
         }
         if (p.targetResets)
         {
