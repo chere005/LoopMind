@@ -180,6 +180,8 @@ private:
     {
         if (slot == BoardSlot::BankUp)   return juce::String::fromUTF8 ("hold: preset \xe2\x96\xb2");
         if (slot == BoardSlot::BankDown) return juce::String::fromUTF8 ("hold: preset \xe2\x96\xbc");
+        if (slot >= BoardSlot::A && slot <= BoardSlot::D)   // preset 1-4 of the current page
+            return "hold: preset " + juce::String ((int) slot - (int) BoardSlot::A + 1);
         return {};
     }
 

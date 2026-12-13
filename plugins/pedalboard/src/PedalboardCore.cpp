@@ -7,9 +7,16 @@ namespace lm
 {
 namespace
 {
-constexpr double kHoldSeconds = 0.6;      // Engine::kHoldSeconds: HOLD BANK steps the preset
+constexpr double kHoldSeconds = 0.6;      // Engine::kHoldSeconds: HOLD BANK steps the preset, HOLD A-D recalls one
 constexpr double kToeHintSeconds = 0.3;   // Engine::kToeHintSeconds: the pedal's own CC decides the mode
 constexpr size_t kPedalboard = (size_t) BoardMode::Pedalboard;
+
+/** The switches with a 600 ms hold on a momentary board (defaultBoardHold, PEDALBOARD): BANK steps
+    the preset, A-D recall preset 1-4 of the current page. */
+constexpr bool hasPresetHold (BoardSlot slot) noexcept
+{
+    return slot == BoardSlot::BankUp || slot == BoardSlot::BankDown || (slot >= BoardSlot::A && slot <= BoardSlot::D);
+}
 }
 
 PedalboardCore::PedalboardCore()
@@ -227,6 +234,7 @@ void PedalboardCore::process (float* const* channels, int numChannels, int numSa
     adoptPending();
     runCommands();
     clock += numSamples;
+    fireHolds();
     const auto* chain = current();
     if (chain == nullptr || numChannels <= 0 || numSamples <= 0)
         return;
@@ -276,20 +284,24 @@ void PedalboardCore::handleMidi (const uint8_t* data, int size) noexcept
         }
         if (slot == BoardSlot::None || (int) slot >= kNumBoardSlots)
             continue;
+        const auto action = hit.target.getAction();
+        // HOLD BANK UP / DOWN steps the preset, HOLD A-D recalls preset 1-4 of the page: on a
+        // momentary switch the hold fires at 600 ms (fireHolds) and the tap waits for the release,
+        // so holding never switches the effect as well (Engine::handleMidi, tapWaitsForRelease)
+        const bool holds = hit.mapping.supportsHold() && hasPresetHold (slot);
         if (hit.mapping.supportsHold())
         {
             if (down[(size_t) slot])
                 continue;   // a repeated high CC before the switch was released
             down[(size_t) slot] = true;
             pressedAt[(size_t) slot] = clock;
+            holdArmed[(size_t) slot] = holds;
+            tapOnRelease[(size_t) slot] = holds && action == Action::StompSwitch;
         }
         pressCount[(size_t) slot].fetch_add (1);
-        const auto action = hit.target.getAction();
         if (action == Action::StompSwitch)
         {
-            // HOLD BANK UP / DOWN steps the preset, so a tap waits for the release (Engine::handleMidi)
-            const bool waits = hit.mapping.supportsHold() && (slot == BoardSlot::BankUp || slot == BoardSlot::BankDown);
-            if (! waits)
+            if (! holds)
                 toggleStomp (slot);
         }
         else if (action == Action::TogglePedalMode)
@@ -322,6 +334,7 @@ void PedalboardCore::idle (PedalboardLive::Handle& handle, int64_t elapsedSample
     adoptPending();
     runCommands();
     clock += std::max<int64_t> (0, elapsedSamples);
+    fireHolds();
     RawMidi direct;
     while (handle.inbox.pop (direct))
         handleMidi (direct.data, direct.size);
@@ -332,13 +345,28 @@ void PedalboardCore::release (BoardSlot slot) noexcept
     if (slot == BoardSlot::None || (int) slot >= kNumBoardSlots || ! down[(size_t) slot])
         return;
     down[(size_t) slot] = false;
-    if (slot != BoardSlot::BankUp && slot != BoardSlot::BankDown)
-        return;
-    const auto held = clock - pressedAt[(size_t) slot];
-    if (held >= (int64_t) std::llround (kHoldSeconds * sampleRate))
-        presetStepRequest.fetch_add (slot == BoardSlot::BankUp ? 1 : -1);   // the message thread recalls it
-    else
+    const bool tap = tapOnRelease[(size_t) slot] && holdArmed[(size_t) slot];   // after a fired hold: nothing
+    holdArmed[(size_t) slot] = false;
+    tapOnRelease[(size_t) slot] = false;
+    if (tap)
         toggleStomp (slot);
+}
+
+void PedalboardCore::fireHolds() noexcept
+{
+    // runs as the clock moves (process, idle): a switch held 600 ms fires its hold while still down
+    const auto holdSamples = (int64_t) std::llround (kHoldSeconds * sampleRate);
+    for (int s = 0; s < kNumBoardSlots; ++s)
+    {
+        if (! holdArmed[(size_t) s] || ! down[(size_t) s] || clock - pressedAt[(size_t) s] < holdSamples)
+            continue;
+        holdArmed[(size_t) s] = false;
+        // the message thread recalls the preset (building a chain allocates)
+        if (s == (int) BoardSlot::BankUp || s == (int) BoardSlot::BankDown)
+            presetStepRequest.fetch_add (s == (int) BoardSlot::BankUp ? 1 : -1);
+        else
+            presetSlotRequest.store (s - (int) BoardSlot::A);   // preset 1-4 of the current page
+    }
 }
 
 bool PedalboardCore::flip (int code) noexcept

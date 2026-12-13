@@ -58,7 +58,8 @@ public:
         target is on while the pedal is aimed at it. */
     int stompState (BoardSlot) const;
 
-    /** A request the audio thread leaves for the message thread (preset switches, hold BANK). */
+    /** A request the audio thread leaves for the message thread (preset switches, HOLD BANK steps,
+        HOLD A-D: preset 1-4 of the current page). */
     struct PresetRequest { int slot = -1; int step = 0; };
     PresetRequest takePresetRequest();
 
@@ -113,6 +114,7 @@ private:
     void applyPedal (float v) noexcept;
     void toeSwitch() noexcept;
     void release (BoardSlot) noexcept;
+    void fireHolds() noexcept;
     bool flip (int code) noexcept;
     bool setParameter (int code, int parameter, float value) noexcept;
     int stateOfIndex (const Installed&, int index) const noexcept;
@@ -136,6 +138,8 @@ private:
     std::array<std::atomic<uint32_t>, kNumBoardSlots> pressCount {};
     std::array<bool, kNumBoardSlots> down {};
     std::array<int64_t, kNumBoardSlots> pressedAt {};
+    std::array<bool, kNumBoardSlots> holdArmed {};     // held, its 600 ms hold not fired yet
+    std::array<bool, kNumBoardSlots> tapOnRelease {};  // its effect switches on the release (if the hold did not fire)
     std::atomic<int> presetSlotRequest { -1 };
     std::atomic<int> presetStepRequest { 0 };
 

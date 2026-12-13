@@ -26,6 +26,11 @@ changes. Here the footswitch -> effect assignments live inside the plugin, by ef
   16 effects, a pedal target GAIN / WHAMMY / DLY TIME, or a preset); EDIT (or right-click) opens the
   effect's settings; effects on no switch sit in the RACK strip. The pedal drags with the mouse; its
   label flips WAH / VOL. Defaults are the app's PEDALBOARD layout.
+- **Holds (FBV).** As in the app's PEDALBOARD: hold A, B, C or D for 600 ms to recall preset 1-4 of
+  the current page (four presets a page); hold BANK up / down to step to the next / previous preset.
+  The hold fires while the switch is still down. On these six switches a tap switches the effect on
+  the release, and a hold never switches it. A latching (toggle) mapping has no holds and switches
+  on the press; a click on the screen always switches at once.
 - **FBV, directly (macOS).** The plugin opens the FBV's MIDI port itself (CoreMIDI shares ports), so it
   answers whichever track is selected. "Listen to the FBV directly" is on by default on macOS and off on
   Windows, where a MIDI port is exclusive: there the FBV's MIDI reaches the plugin through the DAW. Host
