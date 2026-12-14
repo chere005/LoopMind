@@ -2072,30 +2072,30 @@ void Engine::requestEndRecord (int t, int s, bool stopAfter) noexcept
             // the latency tail still lands in [length, length + over); folded in once it has
             c.wrapLen = over;
             c.wrapSeam = std::clamp<int64_t> (pressedAt - c.anchor, 0, c.length);
+            // An overshoot that reaches the take fades out under the take's fade-in there
+            // (foldOvershoot). One that ends inside that fade is recorded on until it is
+            // over, as a take closed on its end is (armSeamFold): the start never dips.
+            const auto need = std::min ({ c.wrapSeam + declickSamples, c.length, c.audio->capacity - c.length });
+            if (over >= c.wrapSeam && over < need)
+            {
+                c.recEnd += need - over;
+                c.wrapLen = need;
+            }
             // (Whether it is one is known once the overshoot has all arrived, the record latency
             // from now. A loop that wraps before that plays its start at once: its overshoot is
             // folded like an audio take's.)
-            if (c.fromInstrument && liveInstrument (t) != nullptr && over < c.length && c.length - over > c.recLatency)
+            if (c.fromInstrument && liveInstrument (t) != nullptr && c.wrapLen < c.length && c.length - c.wrapLen > c.recLatency)
             {
                 // An instrument rings on past the loop end: unless a new note was struck there,
                 // the overshoot is the start of the take's tail (decided once it has all arrived)
                 armTail (c, t, c.recEnd, c.recLatency, false);
                 c.tailNotesFrom = c.anchor + c.length + c.recLatency;
-                c.tailMax = std::max<int64_t> (0, std::min (c.tailMax, c.length - over - 1));
+                c.tailMax = std::max<int64_t> (0, std::min (c.tailMax, c.length - c.wrapLen - 1));
                 c.wrapPending = true;
                 c.wrapDeferred = true;
             }
             else
             {
-                // An overshoot that reaches the take fades out under the take's fade-in there
-                // (foldOvershoot). One that ends inside that fade is recorded on until it is
-                // over, as a take closed on its end is (armSeamFold): the start never dips.
-                const auto need = std::min ({ c.wrapSeam + declickSamples, c.length, c.audio->capacity - c.length });
-                if (over >= c.wrapSeam && over < need)
-                {
-                    c.recEnd += need - over;
-                    c.wrapLen = need;
-                }
                 requestWrap (t, s);
             }
         }

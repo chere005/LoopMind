@@ -74,7 +74,7 @@ protected:
             for (int i = 0; i < n; ++i)
             {
                 v.env = v.held ? std::min (1.0f, v.env + attack) : std::max (0.0f, v.env - release);
-                const auto x = kAmplitude * v.env * (float) std::sin (juce::MathConstants<double>::twoPi * v.phase);
+                const auto x = kAmplitude * v.env * (steady ? 1.0f : (float) std::sin (juce::MathConstants<double>::twoPi * v.phase));
                 v.phase += v.inc;
                 v.phase -= std::floor (v.phase);
                 left[i] += x;
@@ -87,6 +87,7 @@ protected:
 
 public:
     static constexpr float kAmplitude = 0.15f;
+    bool steady = false;   // a level instead of a sine: shows a dip that a sine's zero crossings can hide
 
 private:
     struct Voice
@@ -537,6 +538,59 @@ public:
             expectLessThan (k.maxStep (closed, k.mark()), kPop);
             expectEquals (k.r.callbackAllocations, 0LL);
         }
+
+        // A new note in the overshoot: the overshoot is no tail, it fades out under the take's own
+        // fade-in where the take starts. One that ends inside that fade is recorded on until the
+        // fade is over, so the loop keeps its level there.
+        for (const int lat : { 0, 480 })
+            for (const int past : { 1, 100, 239, 240, 1000 })   // samples the overshoot reaches into the take
+            {
+                beginTest ("a late close after a new note, the overshoot ending " + juce::String (past)
+                           + " samples into the take's start; " + juce::String (lat) + " samples of output latency");
+                constexpr int64_t kStart = 5000;
+                KeysRig k;
+                k.r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, lat);
+                auto keys = std::make_unique<SineKeys>();
+                keys->steady = true;
+                k.r.engine->setTrackInstrument (1, std::move (keys));
+                k.step (64);
+                k.r.cycle (0, 0);
+                k.step();
+                k.run (kSecond - 1);
+                k.r.cycle (0, 0);
+                k.step();
+                k.r.post (Command::Type::Select, 1, 0);
+                k.step();
+                k.key (0x90, 50);                     // held from before the take
+                const auto boundary = k.r.anchor (0, 0) + 2 * kSecond;
+                while (k.r.pos() < boundary + kStart - 1)
+                    k.run (std::min<int64_t> (64, boundary + kStart - 1 - k.r.pos()));
+                k.r.cycle (1, 0);                     // pressed 5000 samples into the loop
+                k.step();
+                k.run (kSecond - kStart + 500 - 1);
+                k.key (0x90, 57);                     // a new note 500 samples past the loop end,
+                k.key (0x80, 50);                     // the old one let go: one level again 30 ms on
+                k.run (kStart + past - 500);
+                k.r.cycle (1, 0);                     // closed where the overshoot is `past` into the take
+                k.step();
+                expect (k.r.state (1, 0) == ClipState::Playing);
+                expectEquals (k.r.length (1, 0), kSecond);
+                k.run (kSecond * 3);
+                expect (! k.r.slot (1, 0).wrapPending.load() && ! k.r.slot (1, 0).capturing.load(), "the fold was installed");
+                const auto clip = k.r.copyClip (1, 0);
+                float lowest = 1.0f, highest = 0.0f;
+                for (auto i = kStart - 1500; i < kStart + 1500; ++i)
+                {
+                    lowest = std::min (lowest, clip[(size_t) i]);
+                    highest = std::max (highest, clip[(size_t) i]);
+                }
+                const auto level = clip[(size_t) kStart + 5000];   // (the held note, well inside the take)
+                expectGreaterThan (level, 0.1f);
+                expectGreaterThan (lowest, level * 0.97f, "no dip where the overshoot ends and the take starts");
+                expectLessThan (highest, level * 1.03f, "no bump there");
+                expectLessThan (clipMaxStep (clip), kPop);
+                expectEquals (k.r.callbackAllocations, 0LL);
+            }
 
         // The same when the loop wraps before the engine can know whether a new note was struck in
         // the overshoot (its last samples arrive the record latency after the close).
