@@ -950,6 +950,166 @@ public:
             }
             folder.deleteRecursively();
         }
+
+        beginTest ("an instrument track with no audio FX from before goes back to an audio input with a new track's sound");
+        {
+            const auto grand = InstrumentPresets::indexOf ("grand");
+            const auto keysFx = InstrumentTracks::defaultFx (InstrumentPresets::get (grand).engine);
+            const auto back = [] (Stage& s, int track)
+            {
+                InstrumentTracks::chooseSlot (*s.rig.engine, s.project, track, InstrumentTracks::kNoInstrument);
+                s.rig.block (64);
+                s.controller.update();
+                s.rig.block (64);
+                s.controller.update();
+            };
+            {
+                // created as an instrument track beside the guitar: the guitar's sound, as + Track gives
+                Stage s;
+                act (s.rig, s.controller, Action::RecallPreset2);   // Crunch on track 1, the live audio track
+                int created = -1;
+                juce::String error;
+                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, grand, created, error), error);
+                s.rig.block (64);
+                s.controller.update();
+                s.rig.block (64);
+                expectEquals (created, 1);
+                expectEquals (s.live(), 0);
+                // the instrument has a chain of its own in scene 1 as well
+                s.project.sceneTrackFx[1][0] = keysFx;
+                s.project.applyFxStack (*s.rig.engine, MixerStripKind::Track, 1, 0);
+                back (s, 1);
+                expect (s.rig.engine->getTrackInstrument (1) == nullptr);
+                expectEquals (s.live(), 1);
+                expect (! s.project.sceneTrackFx[1][0].has_value(), "the instrument's scene chain is gone");
+                expect (s.project.trackFx[1] == factoryStack ("Crunch"), "the live audio track's sound, not the instrument's EQ");
+                expect (s.fx (1) == factoryStack ("Crunch"));
+                expectEquals (s.controller.soundName (1, 0), juce::String ("Crunch"));
+                expect (s.project.trackFx[0] == factoryStack ("Crunch"), "the guitar track keeps its sound");
+            }
+            {
+                // the only track, an instrument track of a project saved before 4.0.1 (no stash): the default sound
+                Stage s;
+                act (s.rig, s.controller, Action::RecallPreset2);
+                s.makeInstrument (0);
+                s.project.audioFxBeforeInstrument[0].reset();
+                s.project.sceneTrackFx[0][1] = keysFx;
+                s.project.applyFxStack (*s.rig.engine, MixerStripKind::Track, 0, 1);
+                back (s, 0);
+                expect (s.project.trackFx[0] == factoryStack ("Clean"), "the default sound, not the instrument's EQ");
+                expect (s.fx (0) == factoryStack ("Clean"));
+                expect (! s.project.sceneTrackFx[0][1].has_value());
+                expectEquals (s.controller.soundName (0, 0), juce::String ("Clean"));
+                expect (s.messages[s.messages.size() - 1].contains ("starts with"), s.messages[s.messages.size() - 1]);
+            }
+            {
+                // the board sat on another instrument track that was a guitar track: its audio FX from before
+                Stage s;
+                act (s.rig, s.controller, Action::RecallPreset2);
+                s.makeInstrument (0);
+                int created = -1;
+                juce::String error;
+                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, grand, created, error), error);
+                s.rig.block (64);
+                s.controller.update();
+                s.rig.block (64);
+                select (s.rig, s.controller, 0);
+                expectEquals (s.live(), 0);
+                back (s, 1);
+                expect (s.project.trackFx[1] == factoryStack ("Crunch"));
+                expect (s.project.audioFxBeforeInstrument[0].has_value(), "a copy: track 1 still goes back to it");
+            }
+            {
+                // FX the user has on an audio track are never replaced: a track that was an audio track gets its own back
+                Stage s;
+                act (s.rig, s.controller, Action::AddTrack);
+                act (s.rig, s.controller, Action::RecallPreset3);   // track 2 has its own preset
+                const auto own = s.project.trackFx[1];
+                select (s.rig, s.controller, 0);
+                act (s.rig, s.controller, Action::RecallPreset2);
+                s.makeInstrument (1);
+                back (s, 1);
+                expect (s.project.trackFx[1] == own);
+            }
+        }
+
+        beginTest ("the user plugins from before the instrument: copied to + Track, restored by Back to an audio input, saved with the project");
+        {
+            std::array<juce::var, kMaxTracks> rack;
+            const auto savedHooks = FxPresets::pluginHooks();
+            FxPresets::pluginHooks().capture = [&rack] (int track) { return rack[(size_t) track]; };
+            FxPresets::pluginHooks().apply = [&rack] (int track, const juce::var& plugins) { rack[(size_t) track] = plugins; };
+            const auto isAmp = [] (const juce::var& plugins) { return plugins.isArray() && plugins.size() == 1 && plugins[0].toString() == "plugin amp"; };
+            juce::Array<juce::var> amp, chorus;
+            amp.add (juce::var ("plugin amp"));
+            chorus.add (juce::var ("keys chorus"));
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getNonexistentChildFile ("LoopMindPluginStash", "");
+            expect (folder.createDirectory().wasOk());
+            juce::String error;
+            {
+                Stage s;
+                auto& engine = *s.rig.engine;
+                act (s.rig, s.controller, Action::RecallPreset2);   // Crunch and a plugin amp on track 1
+                rack[0] = amp;
+                s.makeInstrument (0);
+                expect (isAmp (rack[0]), "the plugins stay on the track");
+                rack[0] = chorus;                                   // the keys get a plugin of their own
+                expect (ProjectIO::save (engine, s.project, folder, error), error);
+
+                act (s.rig, s.controller, Action::AddTrack);
+                expectEquals (s.live(), 1);
+                expect (s.project.trackFx[1] == factoryStack ("Crunch"));
+                expect (isAmp (rack[1]), "the new track gets the plugins the guitar track had");
+                expect (rack[0] == juce::var (chorus), "a copy: the instrument track's are untouched");
+
+                InstrumentTracks::chooseSlot (engine, s.project, 0, InstrumentTracks::kNoInstrument);
+                expect (isAmp (rack[0]), "back to an audio input: its plugins are back");
+                expect (s.project.trackFx[0] == factoryStack ("Crunch"));
+            }
+            const auto saved = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+            expect (isAmp (saved.getProperty ("tracks", {})[0].getProperty ("audioFxBeforeInstrument", {}).getProperty ("plugins", {})),
+                    "saved with the stash");
+            for (const bool goBack : { false, true })
+            {
+                rack = {};
+                Stage s;
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error), error);
+                s.controller.projectChanged();
+                for (int i = 0; i < 3; ++i)
+                {
+                    s.rig.block (64);
+                    s.controller.update();
+                }
+                expect (s.rig.engine->getTrackInstrument (0) != nullptr);
+                if (goBack)
+                {
+                    InstrumentTracks::chooseSlot (*s.rig.engine, s.project, 0, InstrumentTracks::kNoInstrument);
+                    expect (isAmp (rack[0]), "after a reopen: back to an audio input restores the plugins");
+                }
+                else
+                {
+                    act (s.rig, s.controller, Action::AddTrack);
+                    expectEquals (s.live(), 1);
+                    expect (isAmp (rack[1]), "after a reopen: + Track gets the plugins");
+                    expect (s.project.trackFx[1] == factoryStack ("Crunch"));
+                }
+            }
+            {
+                // a track that had no plugins as an audio track: nothing is stashed, and plugins
+                // added while it plays an instrument stay when it goes back
+                rack = {};
+                Stage s;
+                s.makeInstrument (0);
+                rack[0] = chorus;
+                act (s.rig, s.controller, Action::AddTrack);
+                expect (rack[1].isVoid());
+                InstrumentTracks::chooseSlot (*s.rig.engine, s.project, 0, InstrumentTracks::kNoInstrument);
+                expect (rack[0] == juce::var (chorus));
+            }
+            folder.deleteRecursively();
+            FxPresets::pluginHooks() = savedHooks;
+        }
     }
 };
 

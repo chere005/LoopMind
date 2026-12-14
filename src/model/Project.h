@@ -76,8 +76,15 @@ struct ProjectInfo
         /** Its MON then (none: not known, a project saved before it was kept): "Back to an audio
             input" gives it back, and never switches on a MON the player had off. */
         std::optional<bool> monitor;
+        /** The user plugins it had then (FxPresets::pluginHooks().capture: what a preset
+            keeps), or void: it had none. */
+        juce::var plugins;
     };
     std::array<std::optional<AudioFxStash>, kMaxTracks> audioFxBeforeInstrument;
+    /** An instrument track with no such stash went back to an audio input
+        (InstrumentTracks::chooseSlot): the board gives it the sound a new track would get at its
+        next update (BoardController). Not saved. */
+    std::array<bool, kMaxTracks> wantsAudioSound {};
     std::array<FxStackConfig, kMixerBusCount> busFx;
     std::array<FxStackConfig, kMixerOutputCount> outputFx;
     /** Instrument tracks: the keyboard (MIDI device group) that plays the track; empty = all. */

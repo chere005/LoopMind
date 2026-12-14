@@ -1,4 +1,5 @@
 #include "InstrumentTracks.h"
+#include "FxPresets.h"
 #include "../instruments/KeyboardHub.h"
 
 #include <algorithm>
@@ -144,7 +145,26 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
         {
             info.trackFx[(size_t) track] = std::move (stash->track);
             info.sceneTrackFx[(size_t) track] = std::move (stash->scenes);
+            // its user plugins too, when the track no longer holds the ones it had (comparing
+            // what would be saved: the same plugins are not loaded again)
+            const auto& hooks = FxPresets::pluginHooks();
+            if (stash->plugins.isArray() && stash->plugins.size() > 0 && hooks.apply
+                 && (! hooks.capture || juce::JSON::toString (hooks.capture (track), true) != juce::JSON::toString (stash->plugins, true)))
+                hooks.apply (track, stash->plugins);
             stash.reset();
+            info.applyFxStack (engine, MixerStripKind::Track, track);
+            for (int scene = 0; scene < kMaxScenes; ++scene)
+                info.applyFxStack (engine, MixerStripKind::Track, track, scene);
+        }
+        else
+        {
+            // It never was an audio track here (created as an instrument track, or a project
+            // saved before the stash was): the instrument's chain is not an audio sound. The
+            // track starts over with no FX, and the board gives it the sound a new track would
+            // get (BoardController::update). Its user plugins stay.
+            info.trackFx[(size_t) track] = trackChain();
+            info.sceneTrackFx[(size_t) track] = {};
+            info.wantsAudioSound[(size_t) track] = true;
             info.applyFxStack (engine, MixerStripKind::Track, track);
             for (int scene = 0; scene < kMaxScenes; ++scene)
                 info.applyFxStack (engine, MixerStripKind::Track, track, scene);
@@ -161,6 +181,7 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
         successor = engine.monitorSuccessor (track, engine.transport().numTracks.load(), engine.transport().liveTrack.load());
     if (current == nullptr)
     {
+        info.wantsAudioSound[(size_t) track] = false;
         // an audio track becoming an instrument track: keep its FX to go back to. What it plays
         // now, not the stored copy: the board's switches, the pedal and TAP act on the live
         // chain on the audio thread (ProjectIO::liveTrackFx, what Save preset writes)
@@ -170,6 +191,11 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
             if (info.sceneTrackFx[(size_t) track][(size_t) scene])
                 stash.scenes[(size_t) scene] = ProjectIO::liveTrackFx (engine, info, track, scene);
         stash.monitor = params.monitor.load();
+        // and its user plugins (a plugin amp), as a preset keeps them: they stay on the track,
+        // the copy is what a + Track beside it gets and what "Back to an audio input" restores
+        if (const auto& hooks = FxPresets::pluginHooks(); hooks.capture)
+            if (const auto plugins = hooks.capture (track); plugins.isArray() && plugins.size() > 0)
+                stash.plugins = plugins;
         info.audioFxBeforeInstrument[(size_t) track] = std::move (stash);
     }
     setInstrument (engine, info, track, presetIndex, nullptr, current == nullptr);
@@ -249,6 +275,7 @@ bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int
     info.trackNames[(size_t) target] = preset.engine == InstrumentEngine::Pads ? juce::String ("Pads") : juce::String (preset.name);
     info.clipNames[(size_t) target] = {};
     info.audioFxBeforeInstrument[(size_t) target].reset();
+    info.wantsAudioSound[(size_t) target] = false;
     engine.setTrackMidiInput (target, 0);
     setInstrument (engine, info, target, presetIndex, nullptr, true);
 

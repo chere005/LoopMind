@@ -2,6 +2,7 @@
 #include "InstrumentTracks.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace lm
 {
@@ -666,19 +667,21 @@ bool BoardController::isFresh (int track, int scene) const
     return true;
 }
 
+bool BoardController::hasPlugins (int track) const
+{
+    // a count, not a capture: capture serialises every plugin's state
+    const auto& hooks = FxPresets::pluginHooks();
+    if (hooks.count)
+        return hooks.count (track) > 0;
+    const auto plugins = hooks.capture ? hooks.capture (track) : juce::var();
+    return plugins.isArray() && plugins.size() > 0;
+}
+
 void BoardController::inherit (int from, int to, int scene)
 {
     const auto stack = ProjectIO::liveTrackFx (engine, project, from, scene);
     // the sound's user plugins come along (a preset's plugin amp), onto a track that has none
     const auto& hooks = FxPresets::pluginHooks();
-    // whether a track has plugins is a count, not a capture: capture serialises every plugin's state
-    const auto hasPlugins = [&hooks] (int track)
-    {
-        if (hooks.count)
-            return hooks.count (track) > 0;
-        const auto plugins = hooks.capture ? hooks.capture (track) : juce::var();
-        return plugins.isArray() && plugins.size() > 0;
-    };
     const bool carryPlugins = hooks.capture && hooks.apply && hasPlugins (from) && ! hasPlugins (to);
     const auto plugins = carryPlugins ? hooks.capture (from) : juce::var();
     if (fxStackIsDry (stack) && ! carryPlugins)
@@ -700,7 +703,8 @@ void BoardController::giveBoardSound (int instrumentTrack, int to, int scene)
     // starts with (the saved default, else the factory "Clean").
     // The stash holds what was live on that track for each scene: the scene's own chain where
     // the scene had one (sceneTrackFx), else the track's. The sound carried over is the one the
-    // player heard in this scene.
+    // player heard in this scene. The user plugins it had then come along as well (a copy: the
+    // stash keeps its own), onto a track that has none, as inherit() carries them.
     juce::String name;
     const auto& stash = project.audioFxBeforeInstrument[(size_t) instrumentTrack];
     const FxStackConfig* before = nullptr;
@@ -709,16 +713,17 @@ void BoardController::giveBoardSound (int instrumentTrack, int to, int scene)
         const bool sceneOwn = scene >= 0 && scene < kMaxScenes && stash->scenes[(size_t) scene].has_value();
         before = sceneOwn ? &*stash->scenes[(size_t) scene] : &stash->track;
     }
-    if (before != nullptr && ! fxStackIsDry (*before))
+    const auto& hooks = FxPresets::pluginHooks();
+    const bool carryPlugins = stash && stash->plugins.isArray() && stash->plugins.size() > 0 && hooks.apply && ! hasPlugins (to);
+    if (before != nullptr && (! fxStackIsDry (*before) || carryPlugins))
     {
-        const auto stack = *before;   // copy: applying edits the project
+        const auto stack = *before;   // copies: applying edits the project
+        const auto plugins = carryPlugins ? stash->plugins : juce::var();
         const auto& known = sounds[(size_t) instrumentTrack];
-        // the preset's name only when nothing of it stayed behind: its plugins are not carried
-        const auto& hooks = FxPresets::pluginHooks();
-        const bool hadPlugins = hooks.count ? hooks.count (instrumentTrack) > 0
-                                            : (hooks.capture && hooks.capture (instrumentTrack).size() > 0);
-        name = known.name.isNotEmpty() && known.stack == stack && ! hadPlugins ? known.name : juce::String();
+        name = known.name.isNotEmpty() && known.stack == stack ? known.name : juce::String();
         FxPresets::applyToTrack (engine, project, to, scene, stack);
+        if (carryPlugins)
+            hooks.apply (to, plugins);
         if (name.isEmpty())
             name = soundName (to, scene);
     }
@@ -771,6 +776,19 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
     if (removedTrack >= 0 && engine.transport().blocksProcessed.load (std::memory_order_acquire) - blocksAtRemoval >= 2)
         removedTrack = -1;
     const bool removedIsLive = removedTrack >= 0 && TransportStatus::liveTrackOf (word) >= removedTrack;
+    // An instrument track with no audio FX to go back to returned to its audio input
+    // (InstrumentTracks::chooseSlot left it with no FX): it gets what a + Track would get now.
+    // The sound of the audio track the board was on, else (the board was on this track or on
+    // another instrument track) that track's audio FX from before, else the default sound.
+    for (int t = 0; t < kMaxTracks; ++t)
+        if (std::exchange (project.wantsAudioSound[(size_t) t], false) && engine.getTrackInstrument (t) == nullptr)
+        {
+            const auto from = lastLive >= 0 && lastLive < kMaxTracks ? lastLive : live;
+            if (from != t && engine.getTrackInstrument (from) == nullptr && ! TransportStatus::playsInstrument (word, from))
+                inherit (from, t, liveScene());
+            else
+                giveBoardSound (from, t, liveScene());
+        }
     if (awaitingBlocks)
         lastLive = -1;
     else if (! removedIsLive && chosen && lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && ! TransportStatus::playsInstrument (word, live)
@@ -828,6 +846,7 @@ void BoardController::lastTrackRemoved (int track, TrackInput newTrackInput)
     InstrumentTracks::clearInstrument (engine, track);
     project.trackMidiInputs[t].clear();
     project.audioFxBeforeInstrument[t].reset();
+    project.wantsAudioSound[t] = false;
     project.trackFx[t] = trackChain();
     project.sceneTrackFx[t] = {};
     project.applyFxStack (engine, MixerStripKind::Track, track);
@@ -858,6 +877,7 @@ void BoardController::projectChanged()
     lastLive = -1;
     removedTrack = -1;
     awaitingBlocks = true;
+    project.wantsAudioSound = {};
     blocksAtChange = engine.transport().blocksProcessed.load (std::memory_order_acquire);
     sounds = {};
     followedPosition = -1;
