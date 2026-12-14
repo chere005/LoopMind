@@ -998,6 +998,50 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
+        beginTest ("fader buttons through the engine, as the router feeds them: device-stamped press / release pairs record an audio track and a piano track");
+        {
+            // the app's setup: MUTE press mode, the default quantize, a 512-frame device buffer,
+            // the Oxygen attached under its port's device id, track 8 a piano (instrument) track
+            Rig rig (48000.0, 20.0, 0, 8);
+            rig.sizes = { 512 };
+            rig.engine->setPressMode (PressMode::Mute);
+            ProjectInfo info;
+            expect (InstrumentTracks::chooseSlot (*rig.engine, info, 7, presetIndex ("grand")));
+            const auto id = midiDeviceId (MidiDevices::groupKey ("Oxygen 49 MKV"));
+            rig.engine->keyboardHub().attachDevice (id, KeyboardLayouts::kOxygen49);
+            rig.post (Command::Type::SetDeviceLatency, 0, 0, 512, 512.0, 512);
+            rig.block (512);
+            // one message as the Oxygen sends it (measured: B0 0F vv / B0 18 vv on the main port,
+            // once on press and once on release ~80-160 ms later), stamped 2 ms before it arrives
+            const auto send = [&] (uint8_t cc, uint8_t value)
+            {
+                const uint8_t m[] { 0xb0, cc, value };
+                rig.engine->pushKeyboardMidi (id, m, 3, KeyboardLayouts::portNumber ("Oxygen 49 MKV"),
+                                              juce::Time::getMillisecondCounterHiRes() * 0.001 - 0.002);
+            };
+            const auto tap = [&] (uint8_t cc, uint8_t value) { send (cc, value); rig.run (4608); send (cc, value); rig.run (4608); };
+
+            tap (15, 0);                                       // B1: track 1 (audio) records
+            expect (rig.state (0, 0) == ClipState::Recording);
+            expectEquals (rig.engine->transport().selectedTrack.load(), 0);
+            rig.run (96000);                                   // past the hold: still recording
+            expect (rig.state (0, 0) == ClipState::Recording);
+            tap (15, 0);                                       // B1 again: the loop closes and plays
+            rig.run (48000);
+            expect (rig.state (0, 0) == ClipState::Playing);
+            expect (rig.length (0, 0) > 0);
+
+            tap (24, 0);                                       // B8: track 8 (the piano) records
+            rig.run (192000);                                  // armed to the loop's end, then recording
+            expect (rig.state (7, 0) == ClipState::Recording);
+            expectEquals (rig.engine->transport().selectedTrack.load(), 7);
+            tap (24, 0);
+            rig.run (192000);
+            expect (rig.state (7, 0) == ClipState::Playing);
+            expect (rig.state (0, 0) == ClipState::Playing);   // B8 never touched track 1
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
         beginTest ("DAW port: Mackie transport notes, never an instrument; the editor port is ignored");
         {
             using namespace KeyboardLayouts;
