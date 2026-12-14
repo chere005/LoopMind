@@ -126,10 +126,12 @@ Gone: track `sceneFx`, `audioFxBeforeInstrument`, and `fx` / `plugins` / `liveFx
 
 Opening a version 1 project (`ProjectMigration`):
 
-1. **The input chain** starts from the first audio track's sound (the live track of a freshly
-   opened 4.x project: its scene 1 chain if it had one, else its track chain, with its plugins
-   and trim), and the board input is that track's input. A project with no audio track gets
-   the saved default sound, else Clean, like a new project.
+1. **The input chain** starts from the sound of one track (`ProjectMigration::inputSource`):
+   track 1 when it is an audio track (the live track of a freshly opened 4.x project), else
+   the lowest audio track that monitors, else the lowest audio track. It takes that track's
+   scene 1 chain if the scene had its own, else its track chain, with its plugins and trim,
+   and the board input becomes that track's input (when it names a valid one). A project with
+   no audio track gets the saved default sound, else Clean, like a new project.
 2. **Every loop on an audio track** that was not already printed is rendered once, offline,
    through the chain it played through: the scene's own chain where the scene had one, else
    the track's; its recorded FX moves when the track replayed them; its layer gain; its
