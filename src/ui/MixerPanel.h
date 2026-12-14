@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../model/FxPresetData.h"
 #include "../model/Project.h"
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -42,6 +43,8 @@ public:
     std::function<void()> onEdited;
     std::function<void()> onAudioSettings;
     std::function<void (MixerStripKind, int)> onStackChanged;
+    /** The Input strip's Presets menu: recall the preset as the board does (switch table too). */
+    std::function<void (const FxPreset&)> onRecallInputPreset;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (int channel, bool stereo)> onTrackInputChosen;   // the user picked an input
     /** A SONG track strip's name was edited (the song model owns the name). */

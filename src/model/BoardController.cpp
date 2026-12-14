@@ -318,6 +318,16 @@ void BoardController::recallPresetAt (int index)
     followLivePreset();
 }
 
+void BoardController::recallPreset (const FxPreset& chosen)
+{
+    const auto preset = chosen;   // copy: the caller's list may be reloaded by what follows
+    applyWithBoard (preset);
+    remember (preset.name);
+    if (onFxChanged) onFxChanged();
+    status ("Preset: " + preset.name);
+    followLivePreset();
+}
+
 void BoardController::recallPresetSwitch (int pageSlot)
 {
     reloadPresets();

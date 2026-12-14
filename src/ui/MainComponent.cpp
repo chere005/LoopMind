@@ -1064,6 +1064,11 @@ void MainComponent::showMixer (int track)
         project.applyFxStack (engine, kind, index);
         mixerEdited = true;
     };
+    panel->onRecallInputPreset = [this] (const FxPreset& preset)
+    {
+        boardController.recallPreset (preset);
+        mixerEdited = true;
+    };
     panel->onDuplicateTrack = [this] (int t) { duplicateTrack (t); };
     panel->onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     panel->onRenameSongTrack = [this] (int st, const juce::String& text) { song.renameTrack (st, text); };

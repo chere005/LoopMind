@@ -142,6 +142,9 @@ public:
     void recallPresetSwitch (int pageSlot);
     /** Recall presetList()[index] on the input chain (the screen's preset list). */
     void recallPresetAt (int index);
+    /** Recall `preset` on the input chain as a preset switch would: its sound, its plugins and
+        its switch table (the mixer's Presets menu on the Input strip). */
+    void recallPreset (const FxPreset& preset);
     /** The input chain's wah is on: the pedal (wah position) moves it. */
     bool liveHasWah() const;
 

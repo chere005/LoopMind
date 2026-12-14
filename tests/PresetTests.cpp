@@ -725,6 +725,14 @@ public:
             // the factory presets never touch the table either
             controller.recall (0, 0);
             expect (r.engine->stompAssignments() == custom() && saved == 1);
+            // the mixer's Presets menu (Input strip) recalls through the board: the table comes too
+            r.engine->setStompAssignments (BoardStomps::defaults());
+            for (const auto& preset : controller.presetList())
+                if (preset.name == "B new")
+                    controller.recallPreset (preset);
+            expect (r.engine->stompAssignments() == custom(), "the mixer's Presets menu brings the switch table");
+            expect (project.inputFx == stack);
+            expectEquals (saved, 2);
             root.deleteRecursively();
         }
 
@@ -843,6 +851,38 @@ public:
                 expect (controller.loadStartupSound() && project.inputFx == cleanStack);
             }
             root.deleteRecursively();
+        }
+
+        beginTest ("an edit in the mixer keeps what the board, the pedal and TAP set on the live chain");
+        {
+            Rig r;
+            ProjectInfo project;
+            ProjectIO::installTrackChains (*r.engine, project);
+            FxPresets::applyToInput (*r.engine, project, trackChain());
+            r.block (64);
+            auto* live = dynamic_cast<MixerFxStack*> (r.engine->getInputChain());
+            expect (live != nullptr);
+            if (live == nullptr)
+                return;
+            // TAP sets the delay time, the board switches the delay on, the VOL / wah pedal moves the wah
+            live->setEffectParameter (FxType::Delay, DelayParam::Time, 500.0f);
+            live->setEffectBypassed (FxType::Delay, false);
+            live->setWahPosition (0.8f);
+            r.block (64);
+            const auto delay = (size_t) TrackSlot::Delay, wah = (size_t) TrackSlot::Wah;
+            expect (project.inputFx[delay].values[DelayParam::Time] != 500.0f, "(the project's copy does not have them yet)");
+
+            // what the mixer does before an edit: take the live settings, then change one knob
+            auto edited = ProjectIO::withLiveSettings (project.inputFx, r.engine->getInputChain());
+            expectEquals (edited[delay].values[DelayParam::Time], 500.0f);
+            expect (! edited[delay].bypassed);
+            expectWithinAbsoluteError (edited[wah].values[0], 0.8f, 1.0e-6f);
+            edited[(size_t) TrackSlot::Reverb].mix = 0.5f;
+            FxPresets::applyToInput (*r.engine, project, edited);
+            r.block (64);
+            const auto after = live->readSlot (TrackSlot::Delay);
+            expect (after.has_value() && after->values[DelayParam::Time] == 500.0f && ! after->bypassed,
+                    "the edit wrote the stack back without reverting TAP or the switch");
         }
     }
 };
