@@ -143,9 +143,18 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
     presetIndex = juce::jlimit (0, InstrumentPresets::count() - 1, presetIndex);
     const bool changed = current == nullptr || current->isPlugin() || current->getPresetIndex() != presetIndex
                          || ! params.instrumentOn.load();
-    if (current == nullptr)   // an audio track becoming an instrument track: keep its FX to go back to
-        info.audioFxBeforeInstrument[(size_t) track] = ProjectInfo::AudioFxStash { info.trackFx[(size_t) track],
-                                                                                   info.sceneTrackFx[(size_t) track] };
+    if (current == nullptr)
+    {
+        // an audio track becoming an instrument track: keep its FX to go back to. What it plays
+        // now, not the stored copy: the board's switches, the pedal and TAP act on the live
+        // chain on the audio thread (ProjectIO::liveTrackFx, what Save preset writes)
+        ProjectInfo::AudioFxStash stash;
+        stash.track = ProjectIO::liveTrackFx (engine, info, track, -1);
+        for (int scene = 0; scene < kMaxScenes; ++scene)
+            if (info.sceneTrackFx[(size_t) track][(size_t) scene])
+                stash.scenes[(size_t) scene] = ProjectIO::liveTrackFx (engine, info, track, scene);
+        info.audioFxBeforeInstrument[(size_t) track] = std::move (stash);
+    }
     setInstrument (engine, info, track, presetIndex, nullptr, current == nullptr);
     params.instrumentOn.store (true);
     if (current == nullptr)

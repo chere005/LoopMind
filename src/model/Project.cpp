@@ -534,6 +534,44 @@ static std::unique_ptr<FxAutomation> rescaleFxAutomation (const FxAutomation& au
     return owned;
 }
 
+static juce::var audioFxStashToVar (const ProjectInfo::AudioFxStash& stash)
+{
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("fx", fxStackToVar (stash.track, nullptr));
+    juce::Array<juce::var> sceneFx;
+    for (int scene = 0; scene < kMaxScenes; ++scene)
+        if (const auto& custom = stash.scenes[(size_t) scene])
+        {
+            auto* entry = new juce::DynamicObject();
+            entry->setProperty ("scene", scene);
+            entry->setProperty ("fx", fxStackToVar (*custom, nullptr));
+            sceneFx.add (juce::var (entry));
+        }
+    if (! sceneFx.isEmpty())
+        o->setProperty ("sceneFx", sceneFx);
+    return juce::var (o);
+}
+
+/** The stash of a project file, or none: absent (an older project, or the track never was an
+    audio track) or not the object audioFxStashToVar writes. */
+static std::optional<ProjectInfo::AudioFxStash> audioFxStashFromVar (const juce::var& value)
+{
+    const auto fx = value.getProperty ("fx", {});
+    if (! value.isObject() || ! fx.isArray())
+        return {};
+    ProjectInfo::AudioFxStash stash;
+    stash.track = toTrackChain (fxStackFromVar (fx)).chain;
+    if (const auto* overrides = value.getProperty ("sceneFx", {}).getArray())
+        for (const auto& entry : *overrides)
+        {
+            const auto scene = (int) entry.getProperty ("scene", -1);
+            const auto stack = entry.getProperty ("fx", {});
+            if (scene >= 0 && scene < kMaxScenes && stack.isArray())
+                stash.scenes[(size_t) scene] = toTrackChain (fxStackFromVar (stack)).chain;
+        }
+    return stash;
+}
+
 static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
 {
     const auto& tp = e.trackParams (t);
@@ -568,7 +606,13 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     if (! sceneFx.isEmpty())
         o->setProperty ("sceneFx", sceneFx);
     if (const auto instrument = InstrumentTracks::toVar (e, info, t); instrument.isObject())
+    {
         o->setProperty ("instrument", instrument);
+        // the audio FX it goes back to (and a + Track beside it gets): an optional property, like
+        // "sceneFx" and "instrument" (a LoopMind that does not know it ignores it)
+        if (const auto& stash = info.audioFxBeforeInstrument[(size_t) t])
+            o->setProperty ("audioFxBeforeInstrument", audioFxStashToVar (*stash));
+    }
     if (const auto plugins = savedPlugins (MixerStripKind::Track, t); plugins.isArray())
         o->setProperty ("plugins", plugins);
     return juce::var (o);
@@ -1116,6 +1160,9 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
                     info.applyFxStack (engine, MixerStripKind::Track, t, scene);
                 }
             InstrumentTracks::fromVar (engine, info, t, v.getProperty ("instrument", {}));
+            // only an instrument track goes back to audio FX (a file edited by hand may say otherwise)
+            if (engine.getTrackInstrument (t) != nullptr)
+                info.audioFxBeforeInstrument[(size_t) t] = audioFxStashFromVar (v.getProperty ("audioFxBeforeInstrument", {}));
             if (pluginHooks().load && v.hasProperty ("plugins"))
                 pluginHooks().load (MixerStripKind::Track, t, v.getProperty ("plugins", {}));
         }

@@ -362,8 +362,9 @@ expression pedal in the board's jack).
     `FxPresets::pluginHooks`): a second track keeps the same sound and preset. The source is
     always an audio-input track. When there was none (the board sat on an instrument track),
     the new track gets the audio FX that instrument track had before it became one
-    (`ProjectInfo::audioFxBeforeInstrument`), else the default sound (the saved default, else
-    "Clean"): never an instrument's FX, and never an empty chain. An instrument track is
+    (`ProjectInfo::audioFxBeforeInstrument`: the chain as it played, live settings included,
+    saved with the project as the track's optional `audioFxBeforeInstrument`), else the default
+    sound (the saved default, else "Clean"): never an instrument's FX, and never an empty chain. An instrument track is
     never the target either: it keeps its own FX.
   - An effect switch toggles the bypass of that effect instance in the live chain on the
     audio thread (settings kept; `MixerFxStack::toggleEffect (type, instance)`). Every

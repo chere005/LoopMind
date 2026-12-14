@@ -621,6 +621,128 @@ public:
             agrees ("the keys track back to audio");
             expectEquals (s.rig.callbackAllocations, 0LL);
         }
+
+        beginTest ("the audio FX a track had before its instrument are what it played live, not the stored copy");
+        {
+            Stage s;
+            auto& engine = *s.rig.engine;
+            act (s.rig, s.controller, Action::RecallPreset2);   // Crunch on track 1
+            // the board on the audio thread: TAP sets the delay time, a switch turns the delay on.
+            // Neither writes the project's copy of the chain
+            auto* chain = dynamic_cast<MixerFxStack*> (engine.getTrackChain (0));
+            expect (chain != nullptr);
+            if (chain == nullptr)
+                return;
+            expect (chain->setEffectParameter (FxType::Delay, DelayParam::Time, 432.0f));
+            expect (chain->setEffectBypassed (FxType::Delay, false));
+            const auto played = s.fx (0);
+            expect (s.project.trackFx[0] == factoryStack ("Crunch"), "the stored copy does not have the tweak");
+            expect (! (played == factoryStack ("Crunch")));
+
+            s.makeInstrument (0);
+            expect (s.project.audioFxBeforeInstrument[0].has_value());
+            if (! s.project.audioFxBeforeInstrument[0].has_value())
+                return;
+            expect (s.project.audioFxBeforeInstrument[0]->track == played, "the stash is the live chain");
+
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (s.live(), 1);
+            expect (s.project.trackFx[1] == played, "+ Track carries the sound as it was played");
+            expect (s.fx (1) == played);
+
+            InstrumentTracks::chooseSlot (engine, s.project, 0, InstrumentTracks::kNoInstrument);
+            expect (s.project.trackFx[0] == played && s.fx (0) == played, "back to an audio input: the same");
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the audio FX before the instrument are saved with the project: + Track after a reopen gets the guitar sound");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getNonexistentChildFile ("LoopMindAudioFxStash", "");
+            expect (folder.createDirectory().wasOk());
+            const auto file = folder.getChildFile (ProjectIO::kProjectFileName);
+            juce::String error;
+            {
+                Stage s (2);
+                auto& engine = *s.rig.engine;
+                engine.setTrackInput (1, 1, false);                 // track 2: an audio track on another input
+                act (s.rig, s.controller, Action::RecallPreset2);   // Crunch on track 1; scene 2 has its own chain (Lead)
+                s.project.sceneTrackFx[0][1] = s.project.trackFx[0];
+                FxPresets::applyToTrack (engine, s.project, 0, 1, factoryStack ("Lead"));
+                s.makeInstrument (0);
+                expect (ProjectIO::save (engine, s.project, folder, error), error);
+            }
+            auto saved = juce::JSON::parse (file.loadFileAsString());
+            expectEquals ((int) saved.getProperty ("version", 0), 1, "the format version is unchanged: an optional property");
+            const auto savedTracks = saved.getProperty ("tracks", {});
+            expectEquals (savedTracks.size(), 2);
+            expect (savedTracks[0].getProperty ("audioFxBeforeInstrument", {}).getProperty ("fx", {}).isArray());
+            expectEquals (savedTracks[0].getProperty ("audioFxBeforeInstrument", {}).getProperty ("sceneFx", {}).size(), 1);
+            expect (! savedTracks[1].hasProperty ("audioFxBeforeInstrument"), "an audio track saves none");
+
+            const auto reopen = [&] (Stage& s)
+            {
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error), error);
+                s.controller.projectChanged();
+                for (int i = 0; i < 3; ++i)
+                {
+                    s.rig.block (64);
+                    s.controller.update();
+                }
+                expectEquals (s.numTracks(), 2);
+                s.removeLastTrack();   // the dry audio track 2 goes: the keys track is the only track in use
+            };
+            {
+                Stage s;
+                reopen (s);
+                auto& engine = *s.rig.engine;
+                expect (engine.getTrackInstrument (0) != nullptr);
+                const auto& stash = s.project.audioFxBeforeInstrument[0];
+                expect (stash.has_value());
+                if (stash.has_value())
+                {
+                    expect (stash->track == factoryStack ("Crunch"));
+                    expect (stash->scenes[1].has_value() && *stash->scenes[1] == factoryStack ("Lead"));
+                    expect (! stash->scenes[0].has_value());
+                }
+                expect (! s.project.audioFxBeforeInstrument[1].has_value());
+                act (s.rig, s.controller, Action::AddTrack);
+                expectEquals (s.live(), 1);
+                expect (s.project.trackFx[1] == factoryStack ("Crunch"), "the guitar sound from before the save");
+                expectEquals (s.controller.soundName (1, 0), juce::String ("Crunch"));
+                // "Back to an audio input" after the reopen: the track's chain and the scene's own
+                InstrumentTracks::chooseSlot (engine, s.project, 0, InstrumentTracks::kNoInstrument);
+                expect (s.project.trackFx[0] == factoryStack ("Crunch"));
+                expect (s.project.sceneTrackFx[0][1].has_value() && *s.project.sceneTrackFx[0][1] == factoryStack ("Lead"));
+            }
+
+            // a project saved before 4.0.1 has no such property: it opens, and + Track gets the default sound
+            // (a var copy shares the object: `saved` itself is edited from here on)
+            const auto stashVar = savedTracks[0].getProperty ("audioFxBeforeInstrument", {});
+            saved.getProperty ("tracks", {}).getArray()->getReference (0).getDynamicObject()->removeProperty ("audioFxBeforeInstrument");
+            expect (file.replaceWithText (juce::JSON::toString (saved)));
+            {
+                Stage s;
+                reopen (s);
+                expect (s.rig.engine->getTrackInstrument (0) != nullptr);
+                expect (! s.project.audioFxBeforeInstrument[0].has_value());
+                act (s.rig, s.controller, Action::AddTrack);
+                expectEquals (s.live(), 1);
+                expect (s.project.trackFx[1] == factoryStack ("Clean"));
+            }
+
+            // a file edited by hand: the property on an audio track, or of the wrong shape, is ignored
+            auto* editedTracks = saved.getProperty ("tracks", {}).getArray();
+            editedTracks->getReference (1).getDynamicObject()->setProperty ("audioFxBeforeInstrument", stashVar);
+            editedTracks->getReference (0).getDynamicObject()->setProperty ("audioFxBeforeInstrument", "Crunch");
+            expect (file.replaceWithText (juce::JSON::toString (saved)));
+            {
+                Stage s;
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error), error);
+                expect (! s.project.audioFxBeforeInstrument[0].has_value() && ! s.project.audioFxBeforeInstrument[1].has_value());
+            }
+            folder.deleteRecursively();
+        }
     }
 };
 
