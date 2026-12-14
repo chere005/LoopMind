@@ -110,7 +110,8 @@ int BoardController::liveTrack() const noexcept
     const auto& ts = engine.transport();
     // the engine's rule (Engine::liveInputTrack): the selected track unless that plays an
     // instrument while an audio-input track exists
-    return juce::jlimit (0, juce::jmax (0, ts.numTracks.load() - 1), ts.liveTrack.load());
+    return juce::jlimit (0, juce::jmax (0, ts.numTracks.load() - 1),
+                         TransportStatus::liveTrackOf (ts.liveInput.load (std::memory_order_acquire)));
 }
 
 int BoardController::liveScene() const noexcept
@@ -689,10 +690,20 @@ void BoardController::giveBoardSound (int instrumentTrack, int to, int scene)
     // instrument's own FX are never copied onto an input. The track gets the audio FX that
     // track had before it became an instrument track, else the default sound a new project
     // starts with (the saved default, else the factory "Clean").
+    // The stash holds what was live on that track for each scene: the scene's own chain where
+    // the scene had one (sceneTrackFx), else the track's. The sound carried over is the one the
+    // player heard in this scene.
     juce::String name;
-    if (const auto& stash = project.audioFxBeforeInstrument[(size_t) instrumentTrack]; stash && ! fxStackIsDry (stash->track))
+    const auto& stash = project.audioFxBeforeInstrument[(size_t) instrumentTrack];
+    const FxStackConfig* before = nullptr;
+    if (stash)
     {
-        const auto stack = stash->track;   // copy: applying edits the project
+        const bool sceneOwn = scene >= 0 && scene < kMaxScenes && stash->scenes[(size_t) scene].has_value();
+        before = sceneOwn ? &*stash->scenes[(size_t) scene] : &stash->track;
+    }
+    if (before != nullptr && ! fxStackIsDry (*before))
+    {
+        const auto stack = *before;   // copy: applying edits the project
         const auto& known = sounds[(size_t) instrumentTrack];
         name = known.name.isNotEmpty() && known.stack == stack ? known.name : juce::String();
         FxPresets::applyToTrack (engine, project, to, scene, stack);
@@ -727,12 +738,17 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
 
     // The live input track changed to a track with no sound of its own (+ Track, an empty track
     // switch): it keeps the sound of the previous live input track. An instrument track is never
-    // the source or the target: its FX belong to the instrument.
-    const auto live = liveTrack();
-    if (lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && engine.getTrackInstrument (live) == nullptr
-         && isFresh (live, liveScene()))
+    // the source or the target: its FX belong to the instrument. Which tracks are instrument
+    // tracks is the engine's judgment of the block that chose the live track (one word: never
+    // two blocks, and never the slots' newer pointers the engine has not judged yet).
+    const auto word = engine.transport().liveInput.load (std::memory_order_acquire);
+    const auto live = juce::jlimit (0, juce::jmax (0, engine.transport().numTracks.load() - 1), TransportStatus::liveTrackOf (word));
+    // a slot given an instrument since that block is left alone: the next block judges it
+    const bool takenSince = engine.getTrackInstrument (live) != nullptr;
+    if (lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && ! TransportStatus::playsInstrument (word, live)
+         && ! takenSince && isFresh (live, liveScene()))
     {
-        if (engine.getTrackInstrument (lastLive) == nullptr)
+        if (! TransportStatus::playsInstrument (word, lastLive))
             inherit (lastLive, live, liveScene());
         else
             giveBoardSound (lastLive, live, liveScene());

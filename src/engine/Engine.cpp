@@ -5605,7 +5605,8 @@ int Engine::liveInputTrack() const noexcept
 {
     const auto count = std::clamp (numTracks, 1, kMaxTracks);
     const auto selected = std::clamp (selTrack, 0, count - 1);
-    const auto isAudio = [this] (int track) { return liveInstrument (track) == nullptr; };
+    // the block's one judgment (instrumentTracks), the one the board is shown (TransportStatus::liveInput)
+    const auto isAudio = [this] (int track) { return ! isInstrumentTrack (track); };
     if (isAudio (selected))
         return selected;
     // an instrument track is selected: the board stays on the audio input being played
@@ -5622,6 +5623,18 @@ int Engine::liveInputTrack() const noexcept
         if (isAudio (track))
             return track;
     return selected;   // instrument tracks only
+}
+
+void Engine::judgeInstrumentTracks (bool afterCommands) noexcept
+{
+    // A track plays an instrument when this block's chain snapshot has one, or its slot's current one is set (given one
+    // after the snapshot: a Select posted after that, handled in this block's commands, must find it an instrument track).
+    // After the commands the judgment only gains tracks: a block never takes back what it already told its actions.
+    uint32_t judged = afterCommands ? instrumentTracks : 0u;
+    for (size_t t = 0; t < instrumentSlots.size(); ++t)
+        if (instrumentSlots[t].active != nullptr || instrumentSlots[t].current.load (std::memory_order_acquire) != nullptr)
+            judged |= 1u << t;
+    instrumentTracks = judged;
 }
 
 void Engine::render (int offset, int numSamples) noexcept
@@ -5751,6 +5764,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     snapshotChains (replayInserts);
     snapshotChains (busInserts);
     snapshotChains (outputInserts);
+    judgeInstrumentTracks (false);
     const auto hostTempo = [this] (auto& chains)
     {
         for (auto& chain : chains)
@@ -5787,6 +5801,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     Command cmd;
     while (commands.pop (cmd))
         handleCommand (cmd);
+    judgeInstrumentTracks (true);   // a Select of a track given an instrument after the snapshot
 
     RawMidi m;
     if (! wasRunning)
@@ -5981,13 +5996,15 @@ void Engine::publish() noexcept
     ts.masterLength.store (masterLength, rl);
     for (size_t t = 0; t < muteAt.size(); ++t)
         ts.mutePending[t].store (muteAt[t] < 0 ? 0 : muteTo[t] ? 1 : 2, rl);
-    // The audio track that was live last (liveInputTrack). A track that has just been given an instrument (its slot's current
-    // set, this block's chain snapshot taken before) is not one: checking `current` too keeps it from replacing the real one.
-    if (selTrack >= 0 && selTrack < numTracks && liveInstrument (selTrack) == nullptr
-        && instrumentSlots[(size_t) selTrack].current.load() == nullptr)
+    // The audio track that was live last (liveInputTrack), judged like everything else in this block (instrumentTracks):
+    // a track just given an instrument (its slot's current set after the chain snapshot, its Select handled in this block)
+    // is already an instrument track there, so it never replaces the real one.
+    if (selTrack >= 0 && selTrack < numTracks && ! isInstrumentTrack (selTrack))
         audioLiveTrack = selTrack;
     ts.selectedTrack.store (selTrack, rl);
-    ts.liveTrack.store (liveInputTrack(), rl);
+    const auto live = liveInputTrack();
+    ts.liveTrack.store (live, rl);
+    ts.liveInput.store (TransportStatus::packLiveInput (live, instrumentTracks), std::memory_order_release);
     ts.selectedScene.store (selScene, rl);
     ts.numTracks.store (numTracks, rl);
     ts.numScenes.store (numScenes, rl);

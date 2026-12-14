@@ -5,6 +5,7 @@
 
 #include "TestRig.h"
 #include "instruments/Instrument.h"
+#include "midi/BoardKeys.h"
 #include "midi/BoardStomps.h"
 #include "model/BoardController.h"
 #include "model/FxPresets.h"
@@ -344,15 +345,128 @@ public:
             expectEquals (s.rig.callbackAllocations + keys.rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("every + Track is the same route: the Loops pane's button posts AddTrack");
+        beginTest ("FUNCTION 1 as the on-screen board sends it: selected, MON on, the live track's chain, preset and plugins");
         {
-            const juce::File root (LOOPMIND_SOURCE_DIR);
-            const auto grid = root.getChildFile ("src/ui/GridComponent.cpp").loadFileAsString();
-            expect (grid.contains ("addTrack.onClick = [this] { engine.postAction (Action::AddTrack); };"));
-            expect (! grid.contains ("setGridSize (numTracks + 1"));
-            // the board's target on the message thread is the engine's live input track, in one place
-            const auto board = root.getChildFile ("src/model/BoardController.cpp").loadFileAsString();
-            expect (board.contains ("ts.liveTrack.load()") && ! board.contains ("ts.selectedTrack"));
+            // (the Loops pane's button and the board's switches pressed in the app itself:
+            // the WindowsAddTrackRoutes ctest, MainComponent's add-track-routes check)
+            std::array<juce::var, kMaxTracks> rack;
+            const auto saved = FxPresets::pluginHooks();
+            FxPresets::pluginHooks().capture = [&rack] (int track) { return rack[(size_t) track]; };
+            FxPresets::pluginHooks().apply = [&rack] (int track, const juce::var& plugins) { rack[(size_t) track] = plugins; };
+            {
+                Stage s;
+                auto& engine = *s.rig.engine;
+                act (s.rig, s.controller, Action::RecallPreset2);   // Crunch on track 1
+                juce::Array<juce::var> amp;
+                amp.add (juce::var ("plugin amp"));
+                rack[0] = amp;
+                BoardKeys::Switches switches;
+                const auto send = [&] (BoardSlot slot, bool down)
+                {
+                    uint8_t data[3] {};
+                    if (const auto size = switches.message (slot, BoardKeys::bindingFor (engine.mapping(), slot), down, data); size > 0)
+                        engine.pushMidi (data, size);
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        s.rig.block (64);
+                        s.controller.update();
+                    }
+                };
+                send (BoardSlot::Function1, true);
+                send (BoardSlot::Function1, false);
+                s.rig.block (64);
+                expectEquals (s.numTracks(), 2);
+                expectEquals (s.selected(), 1, "the new track is selected");
+                expectEquals (s.live(), 1, "and live");
+                expect (engine.trackParams (1).monitor.load(), "MON on");
+                expect (s.project.trackFx[1] == factoryStack ("Crunch"), "the chain carried over");
+                expectEquals (s.controller.soundName (1, 0), juce::String ("Crunch"), "the preset carried over");
+                expectEquals (s.controller.presetPosition (1, 0), s.controller.presetPosition (0, 0));
+                expect (rack[1] == rack[0] && rack[1].size() == 1, "the user plugins carried over");
+                expect (s.rig.state (1, 0) == ClipState::Empty, "nothing records");
+                expectEquals (s.rig.callbackAllocations, 0LL);
+            }
+            FxPresets::pluginHooks() = saved;
+        }
+
+        beginTest ("from an instrument track, the sound is what was live in this scene: the scene's own chain, else the track's");
+        {
+            for (const int scene : { 0, 1 })
+            {
+                Stage s;
+                act (s.rig, s.controller, Action::RecallPreset2);   // Crunch on track 1
+                // scene 1 has its own chain on track 1 (Lead); scene 2 plays the track's (Crunch)
+                s.project.sceneTrackFx[0][0] = s.project.trackFx[0];
+                FxPresets::applyToTrack (*s.rig.engine, s.project, 0, 0, factoryStack ("Lead"));
+                expect (s.project.sceneTrackFx[0][0] == factoryStack ("Lead"));
+                s.rig.post (Command::Type::Select, 0, scene);
+                s.rig.block (64);
+                s.controller.update();
+                expectEquals (s.controller.liveScene(), scene);
+                const auto expected = ProjectIO::liveTrackFx (*s.rig.engine, s.project, 0, scene);
+                expect (expected == factoryStack (scene == 0 ? "Lead" : "Crunch"));
+                s.makeInstrument (0);                               // the stash keeps both
+                act (s.rig, s.controller, Action::AddTrack);
+                expectEquals (s.live(), 1);
+                expect (s.project.trackFx[1] == expected,
+                        "scene " + juce::String (scene + 1) + ": " + (scene == 0 ? "the scene's own chain" : "the track's chain"));
+                expect (s.messages[s.messages.size() - 1].contains ("starts with"), s.messages[s.messages.size() - 1]);
+            }
+        }
+
+        beginTest ("the engine and the board judge instrument tracks from one block: the live track and the judgment in one word");
+        {
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            const auto word = [&engine] { return engine.transport().liveInput.load(); };
+            const auto agrees = [&] (const juce::String& when)
+            {
+                // the word's live track is the one published beside it, and its judgment is the
+                // slots' instruments as that block saw them
+                const auto w = word();
+                expectEquals (TransportStatus::liveTrackOf (w), engine.transport().liveTrack.load(), when);
+                for (int t = 0; t < kMaxTracks; ++t)
+                    expect (TransportStatus::playsInstrument (w, t) == (engine.getTrackInstrument (t) != nullptr),
+                            when + ": track " + juce::String (t + 1));
+            };
+            engine.setTrackInput (1, 1, false);                     // tracks 1 and 2 both monitor
+            act (s.rig, s.controller, Action::RecallPreset2);
+            select (s.rig, s.controller, 1);                        // track 2 is the live audio track
+            expectEquals (s.live(), 1);
+            agrees ("track 2 selected");
+            const auto guitar = s.fx (1);
+
+            int created = -1;
+            juce::String error;
+            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            expectEquals (created, 2);
+            const auto keysFx = s.project.trackFx[2];
+            // the slot holds the instrument and the Select is queued; no block has judged either:
+            // the board goes on the last block's word, which does not know track 3 yet
+            expect (! TransportStatus::playsInstrument (word(), 2));
+            s.controller.update();
+            expectEquals (s.live(), 1);
+
+            // one block takes the Select and the instrument together: track 3 is an instrument
+            // track in the very block that selected it, so the guitar stays the live audio track
+            s.rig.block (64);
+            expectEquals (s.selected(), 2);
+            expect (TransportStatus::playsInstrument (word(), 2));
+            expectEquals (s.live(), 1, "not the lowest monitoring track (1): the audio track that was live last");
+            agrees ("the keys track added");
+            s.controller.update();
+            s.rig.block (64);
+            s.controller.update();
+            expect (s.project.trackFx[2] == keysFx, "the keys keep their own FX");
+            expect (s.fx (1) == guitar);
+
+            // back to an audio input: the next block judges it an audio track, and it is live
+            InstrumentTracks::chooseSlot (engine, s.project, 2, -1);
+            s.rig.block (64);
+            expect (! TransportStatus::playsInstrument (word(), 2));
+            expectEquals (s.live(), 2);
+            agrees ("the keys track back to audio");
+            expectEquals (s.rig.callbackAllocations, 0LL);
         }
     }
 };
