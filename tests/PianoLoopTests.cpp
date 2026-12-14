@@ -829,6 +829,48 @@ public:
             expectLessThan (k.maxStep (at, k.mark()), kPop, "heard");
         }
 
+        // An overdub ended, started again while its tail is recorded and stopped inside the new
+        // layer's fade-in, a note held: the tail goes on fading out under the new layer, to its end.
+        for (const int lat : { 0, 37, 138 })
+            for (const int again : { 88, 400 })
+                for (const int stop : { 20, 49, 150 })
+                {
+                    beginTest ("an instrument's overdub started again " + juce::String (again) + " samples after its end and stopped "
+                               + juce::String (stop) + " samples later; latency " + juce::String (lat));
+                    KeysRig k;
+                    k.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                    auto keys = std::make_unique<SineKeys>();
+                    keys->steady = true;
+                    k.r.engine->setTrackInstrument (0, std::move (keys));
+                    k.step (64);
+                    k.r.cycle (0, 0);
+                    k.step();
+                    k.run (kSecond - 1);
+                    k.r.cycle (0, 0);                     // a silent one second loop
+                    k.step();
+                    k.run (300);
+                    k.key (0x90, 45);
+                    k.run (kSecond / 10);
+                    k.r.post (Command::Type::Overdub, 0, 0);
+                    k.step();
+                    k.run (kSecond / 5);
+                    k.r.post (Command::Type::Overdub, 0, 0);
+                    k.step();
+                    k.run (again - 1);
+                    k.r.post (Command::Type::Overdub, 0, 0);
+                    k.step();
+                    expect (k.r.state (0, 0) == ClipState::Overdubbing, "overdubbing again");
+                    k.run (stop - 1);
+                    k.r.post (Command::Type::StopTrack, 0);
+                    k.step();
+                    k.run (kSecond / 5);
+                    k.key (0x80, 45);
+                    k.run (kSecond * 2);
+                    expect (k.r.state (0, 0) == ClipState::Stopped, "stopped");
+                    expectLessThan (clipMaxStep (k.r.copyClip (0, 0)), kPop, "neither layer has a cut");
+                    expectEquals (k.r.callbackAllocations, 0LL);
+                }
+
         // The buffer runs full under a held note: the take closes itself, in whole lengths of the
         // scene (or bars) where there are any, and the note runs over its end without a jump.
         for (const int lat : { 0, 480 })

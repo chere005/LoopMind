@@ -2948,9 +2948,13 @@ void Engine::decideTail (Slot& c, int t, int s, const Instrument* instrument) no
 
 void Engine::endTail (Slot& c, int64_t at, bool fade) noexcept
 {
-    if (c.tailOpen())
-        c.tailEnd = std::clamp (at, c.tailFrom, c.tailEnd);
     const auto t = trackOfSlot (c);
+    // (a tail already fading out to a set end, with no record left of what it wrote to fade it
+    // back by, under an overdub that began over it: it runs to that end, a stop does not cut it)
+    const bool fadesOut = fade && c.tailFadeOut > 0 && c.tailEnd != kForever
+                          && ! (t >= 0 && tailRings[(size_t) t].owner == &c);
+    if (c.tailOpen() && ! fadesOut)
+        c.tailEnd = std::clamp (at, c.tailFrom, c.tailEnd);
     if (t < 0)
         return;
     auto& ring = tailRings[(size_t) t];
@@ -5365,12 +5369,15 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                  && (! playing || instrument == nullptr || instrument != c.tailInstrument
                      || (c.tailFadeOut == 0 && instrument->noteOnCount() != c.tailNotes)))
                 endTail (c, std::max (pos, c.tailFrom), true);
-            const bool tailOn = playing && c.tailOpen() && c.tailDecided && c.tailEnd > pos && c.tailFrom < pos + n;
+            // (a tail fading out under an overdub that began over it runs to its end after a stop,
+            // like the overdub's own fade: endTail)
+            const bool tailOn = (playing || (c.tailFadeOut > 0 && c.tailEnd != kForever))
+                                && c.tailOpen() && c.tailDecided && c.tailEnd > pos && c.tailFrom < pos + n;
             // (after the tail's decision: with no tail, the capture window stays open for its fade)
             const bool rec = c.recEnd > pos && c.recStart < pos + n;
             const bool dub = c.length > 0 && c.dubEnd > pos && c.dubStart < pos + n;
 
-            if (! playing && ! rec && ! dub)
+            if (! playing && ! rec && ! dub && ! tailOn)
                 continue;
 
             float* a0 = c.audio->channel (0);
