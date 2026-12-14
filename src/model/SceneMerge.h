@@ -17,7 +17,7 @@ namespace lm
 
     The result goes onto the FIRST track that has a loop in the scene. That track's replay
     effects must not run again over a mix that already has every track's effects in it, so the
-    merged clip is installed with `legacyPrintedFx` set (the flag an older, already-printed take
+    merged clip is installed with `printedFx` set (the flag an older, already-printed take
     carries): playback skips the replay rack for it, exactly as it skips it for a printed take.
     The track's own fader and pan do still apply to the clip on that track, so the mix is made
     against them (each loop is scaled by its level relative to the target's) and the clip plays

@@ -3,6 +3,7 @@
 #include "SongModel.h"
 #include "FxStackJson.h"
 #include "InstrumentTracks.h"
+#include "ProjectMigration.h"
 #include "../engine/Resampler.h"
 #include "../engine/VolumeLaw.h"
 
@@ -18,36 +19,12 @@ ProjectInfo::ProjectInfo()
         sceneNames[(size_t) s] = "Scene " + juce::String (s + 1);
     for (int i = 0; i < kMixerBusCount; ++i)
         busNames[(size_t) i] = "Bus " + juce::String (i + 1);
-    trackFx.fill (trackChain());   // every track starts with the whole chain loaded, all off
+    inputFx = trackChain();        // the whole chain loaded, all off
+    trackFx.fill (trackChain());
 }
 
-const FxStackConfig& ProjectInfo::trackFxForScene (int track, int scene) const
+void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index) const
 {
-    const auto i = (size_t) track;
-    if (scene >= 0 && scene < kMaxScenes)
-        if (const auto& custom = sceneTrackFx[i][(size_t) scene])
-            return *custom;
-    return trackFx[i];
-}
-
-void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index, int scene) const
-{
-    if (kind == MixerStripKind::Track && index >= 0 && index < kMaxTracks && scene >= 0 && scene < kMaxScenes)
-    {
-        const auto& custom = sceneTrackFx[(size_t) index][(size_t) scene];
-        auto* existing = engine.getSceneTrackChain (index, scene);
-        if (! custom)
-        {
-            if (existing != nullptr)
-                engine.setSceneTrackChain (index, scene, nullptr);
-            return;
-        }
-        if (auto* stack = dynamic_cast<MixerFxStack*> (existing); stack != nullptr && stack->updateConfig (*custom))
-            return;
-        engine.setSceneTrackChain (index, scene, std::make_unique<MixerFxStack> (*custom));
-        return;
-    }
-
     using GetChain = InputProcessor* (Engine::*) (int) const noexcept;
     using SetChain = void (Engine::*) (int, std::unique_ptr<InputProcessor>);
     const auto apply = [&] (const auto& stacks, GetChain get, SetChain set)
@@ -65,7 +42,25 @@ void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index, 
 
     switch (kind)
     {
-        case MixerStripKind::Track:  apply (trackFx, &Engine::getTrackChain, &Engine::setTrackChain); break;
+        case MixerStripKind::Input:
+        {
+            auto* chain = engine.getInputChain();
+            if (auto* stack = dynamic_cast<MixerFxStack*> (chain); stack != nullptr && stack->updateConfig (inputFx))
+                break;
+            if (! inputFx.empty() || chain != nullptr)
+                engine.setInputChain (inputFx.empty() ? nullptr : std::make_unique<MixerFxStack> (inputFx));
+            break;
+        }
+        case MixerStripKind::Track:
+            // only an instrument track has FX of its own (docs/INPUT-FX.md)
+            if (index >= 0 && index < kMaxTracks && engine.getTrackInstrument (index) == nullptr)
+            {
+                if (engine.getTrackChain (index) != nullptr)
+                    engine.setTrackChain (index, nullptr);
+                break;
+            }
+            apply (trackFx, &Engine::getTrackChain, &Engine::setTrackChain);
+            break;
         case MixerStripKind::Bus:    apply (busFx, &Engine::getBusChain, &Engine::setBusChain); break;
         case MixerStripKind::Output: apply (outputFx, &Engine::getOutputChain, &Engine::setOutputChain); break;
         case MixerStripKind::Master: break;
@@ -143,10 +138,11 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
         track.sendLevel.store (defaults.sendLevel.load());
         if (engine.getTrackChain (t) != nullptr) engine.setTrackChain (t, nullptr);
         InstrumentTracks::clearInstrument (engine, t);
-        for (int scene = 0; scene < kMaxScenes; ++scene)
-            if (engine.getSceneTrackChain (t, scene) != nullptr)
-                engine.setSceneTrackChain (t, scene, nullptr);
     }
+    // the input chain: on the input new tracks record, at unity. Its stack is the project's
+    // (installTrackChains); its plugins go with the previous project's, below.
+    engine.setBoardInput (newTrackInput.valid() ? newTrackInput : TrackInput {});
+    engine.setBoardTrim (1.0f);
     engine.setNumSongTracks (0);
     for (int st = 0; st < kMaxSongTracks; ++st)
     {
@@ -181,6 +177,7 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
     }
     if (pluginHooks().load)
     {
+        pluginHooks().load (MixerStripKind::Input, 0, {});
         for (int t = 0; t < kMaxTracks; ++t)
             pluginHooks().load (MixerStripKind::Track, t, {});
         for (int i = 0; i < kMixerBusCount; ++i)
@@ -534,51 +531,6 @@ static std::unique_ptr<FxAutomation> rescaleFxAutomation (const FxAutomation& au
     return owned;
 }
 
-static juce::var audioFxStashToVar (const ProjectInfo::AudioFxStash& stash)
-{
-    auto* o = new juce::DynamicObject();
-    o->setProperty ("fx", fxStackToVar (stash.track, nullptr));
-    juce::Array<juce::var> sceneFx;
-    for (int scene = 0; scene < kMaxScenes; ++scene)
-        if (const auto& custom = stash.scenes[(size_t) scene])
-        {
-            auto* entry = new juce::DynamicObject();
-            entry->setProperty ("scene", scene);
-            entry->setProperty ("fx", fxStackToVar (*custom, nullptr));
-            sceneFx.add (juce::var (entry));
-        }
-    if (! sceneFx.isEmpty())
-        o->setProperty ("sceneFx", sceneFx);
-    if (stash.monitor)
-        o->setProperty ("monitor", *stash.monitor);
-    if (stash.plugins.isArray() && stash.plugins.size() > 0)
-        o->setProperty ("plugins", stash.plugins);   // as a track's own "plugins"
-    return juce::var (o);
-}
-
-/** The stash of a project file, or none: absent (an older project, or the track never was an
-    audio track) or not the object audioFxStashToVar writes. */
-static std::optional<ProjectInfo::AudioFxStash> audioFxStashFromVar (const juce::var& value)
-{
-    const auto fx = value.getProperty ("fx", {});
-    if (! value.isObject() || ! fx.isArray())
-        return {};
-    ProjectInfo::AudioFxStash stash;
-    stash.track = toTrackChain (fxStackFromVar (fx)).chain;
-    if (const auto* overrides = value.getProperty ("sceneFx", {}).getArray())
-        for (const auto& entry : *overrides)
-        {
-            const auto scene = (int) entry.getProperty ("scene", -1);
-            const auto stack = entry.getProperty ("fx", {});
-            if (scene >= 0 && scene < kMaxScenes && stack.isArray())
-                stash.scenes[(size_t) scene] = toTrackChain (fxStackFromVar (stack)).chain;
-        }
-    if (const auto monitor = value.getProperty ("monitor", {}); monitor.isBool())
-        stash.monitor = (bool) monitor;
-    if (const auto plugins = value.getProperty ("plugins", {}); plugins.isArray() && plugins.size() > 0)
-        stash.plugins = plugins;
-    return stash;
-}
 
 static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
 {
@@ -590,10 +542,6 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     o->setProperty ("mute", tp.mute.load());
     o->setProperty ("solo", tp.solo.load());
     o->setProperty ("monitor", tp.monitor.load());
-    o->setProperty ("liveFx", tp.liveFx.load());
-    o->setProperty ("replayFx", tp.replayFx.load());
-    o->setProperty ("captureFxChanges", tp.captureFxChanges.load());
-    o->setProperty ("replayFxChanges", tp.replayFxChanges.load());
     o->setProperty ("inputChannel", tp.inputChannel.load());
     o->setProperty ("stereoInput", tp.stereoInput.load());
     o->setProperty ("outputChannel", tp.outputChannel.load());
@@ -601,28 +549,35 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     o->setProperty ("outputBus", tp.outputBus.load());
     o->setProperty ("sendBus", tp.sendBus.load());
     o->setProperty ("sendLevel", tp.sendLevel.load());
-    o->setProperty ("fx", fxStackToVar (info.trackFx[(size_t) t], e.getTrackChain (t)));
-    juce::Array<juce::var> sceneFx;
-    for (int scene = 0; scene < kMaxScenes; ++scene)
-        if (const auto& custom = info.sceneTrackFx[(size_t) t][(size_t) scene])
-        {
-            auto* entry = new juce::DynamicObject();
-            entry->setProperty ("scene", scene);
-            entry->setProperty ("fx", fxStackToVar (*custom, e.getSceneTrackChain (t, scene)));
-            sceneFx.add (juce::var (entry));
-        }
-    if (! sceneFx.isEmpty())
-        o->setProperty ("sceneFx", sceneFx);
+    // only an instrument track has FX of its own: its chain, its plugins, its four FX switches
     if (const auto instrument = InstrumentTracks::toVar (e, info, t); instrument.isObject())
     {
         o->setProperty ("instrument", instrument);
-        // the audio FX it goes back to (and a + Track beside it gets): an optional property, like
-        // "sceneFx" and "instrument" (a LoopMind that does not know it ignores it)
-        if (const auto& stash = info.audioFxBeforeInstrument[(size_t) t])
-            o->setProperty ("audioFxBeforeInstrument", audioFxStashToVar (*stash));
+        o->setProperty ("liveFx", tp.liveFx.load());
+        o->setProperty ("replayFx", tp.replayFx.load());
+        o->setProperty ("captureFxChanges", tp.captureFxChanges.load());
+        o->setProperty ("replayFxChanges", tp.replayFxChanges.load());
+        o->setProperty ("fx", fxStackToVar (info.trackFx[(size_t) t], e.getTrackChain (t)));
+        if (const auto plugins = savedPlugins (MixerStripKind::Track, t); plugins.isArray())
+            o->setProperty ("plugins", plugins);
+        if (const auto& monitor = info.audioMonitorBeforeInstrument[(size_t) t])
+            o->setProperty ("audioMonitor", *monitor);
     }
-    if (const auto plugins = savedPlugins (MixerStripKind::Track, t); plugins.isArray())
+    return juce::var (o);
+}
+
+/** The looper's input chain: its stack (live settings), its plugins, the input it is on, its trim. */
+static juce::var inputFxToVar (const Engine& e, const ProjectInfo& info)
+{
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("fx", fxStackToVar (info.inputFx, e.getInputChain()));
+    if (const auto plugins = savedPlugins (MixerStripKind::Input, 0); plugins.isArray())
         o->setProperty ("plugins", plugins);
+    auto* input = new juce::DynamicObject();
+    input->setProperty ("channel", e.boardInput().channel);
+    input->setProperty ("stereo", e.boardInput().stereo);
+    o->setProperty ("input", juce::var (input));
+    o->setProperty ("trim", e.getBoardTrim());
     return juce::var (o);
 }
 
@@ -696,6 +651,44 @@ static juce::StringArray referencedFiles (const juce::File& projectFile)
     return files;
 }
 
+/** The project file there is a version 1 project (LoopMind 4 or older). */
+static bool isVersion1Project (const juce::File& projectFile)
+{
+    if (! projectFile.existsAsFile())
+        return false;
+    const auto root = juce::JSON::parse (projectFile.loadFileAsString());
+    return root.isObject() && root.getProperty ("format", "").toString() == kFormatV1;
+}
+
+/** Copies the version 1 project in `folder` (its project file and the audio `files` it names)
+    into a new folder inside it: a complete project LoopMind 4 opens. All or nothing. */
+static bool backupVersion1 (const juce::File& folder, const juce::StringArray& files, juce::File& backup, juce::String& error)
+{
+    backup = folder.getChildFile (kBackupFolderName);
+    for (int n = 2; backup.exists(); ++n)
+        backup = folder.getChildFile (juce::String (kBackupFolderName) + "-" + juce::String (n));
+    const auto fail = [&] (const juce::String& what)
+    {
+        error = "Cannot keep a backup of the LoopMind 4 project (" + what + "). Nothing was saved.";
+        backup.deleteRecursively();   // only what was just made here: the name did not exist
+        return false;
+    };
+    if (! backup.getChildFile ("audio").createDirectory())
+        return fail ("cannot create " + backup.getFullPathName());
+    if (! folder.getChildFile (kProjectFileName).copyFileTo (backup.getChildFile (kProjectFileName)))
+        return fail (kProjectFileName);
+    for (const auto& rel : files)
+    {
+        const auto source = projectAudioFile (folder, rel);   // never a path out of the folder
+        const auto target = projectAudioFile (backup, rel);
+        if (source == juce::File() || target == juce::File() || ! source.existsAsFile())
+            continue;   // a file the old project named but did not have: nothing to keep
+        if (! source.copyFileTo (target) || target.getSize() != source.getSize())
+            return fail (source.getFileName());
+    }
+    return true;
+}
+
 bool save (const Engine& engine, const ProjectInfo& info, const juce::File& folder, juce::String& error)
 {
     if (! folder.createDirectory())
@@ -716,8 +709,9 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
     const auto& ts = engine.transport();
     auto* root = new juce::DynamicObject();
     const juce::var rootVar (root);
-    root->setProperty ("format", "LoopMind");
+    root->setProperty ("format", kFormat);
     root->setProperty ("version", kFormatVersion);
+    root->setProperty ("requires", "LoopMind 5.0 or newer");   // for whoever reads the file after an older LoopMind refused it
     root->setProperty ("sampleRate", engine.getSampleRate());
     root->setProperty ("bpm", ts.bpm.load());
     root->setProperty ("numerator", ts.numerator.load());
@@ -806,8 +800,8 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             c->setProperty ("file", "audio/" + name);
             c->setProperty ("length", (juce::int64) snap.length);
             c->setProperty ("layers", snap.layerCount);
-            if (snap.audio->legacyPrintedFx)
-                c->setProperty ("legacyPrintedFx", true);
+            if (snap.audio->printedFx)
+                c->setProperty ("printedFx", true);
             const auto fxChanges = fxAutomationToVar (snap.audio->fxAutomation, snap.length);
             if (! fxChanges.isEmpty())
                 c->setProperty ("fxChanges", fxChanges);
@@ -861,6 +855,7 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
         }
     }
 
+    root->setProperty ("inputFx", inputFxToVar (engine, info));
     root->setProperty ("tracks", trackList);
     root->setProperty ("scenes", sceneList);
     root->setProperty ("clips", clipList);
@@ -878,7 +873,22 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
         root->setProperty ("song", song);
     }
 
-    // 3. JSON via a temporary file, swapped in only when fully written
+    // 3. Over a version 1 project: that project first goes into its backup folder, whole (its
+    //    loops are dry, the new ones are rendered through the effects they played through).
+    juce::File backup;
+    if (isVersion1Project (projectFile) && ! backupVersion1 (folder, previouslyReferenced, backup, error))
+    {
+        rollback();
+        return false;
+    }
+    const auto rollbackAll = [&]
+    {
+        rollback();
+        if (backup != juce::File())
+            backup.deleteRecursively();   // made by this save: the old project is still in place
+    };
+
+    // 4. JSON via a temporary file, swapped in only when fully written
     {
         juce::TemporaryFile temp (projectFile);
         {
@@ -886,7 +896,7 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             if (! out.openedOk())
             {
                 error = "Cannot write project file";
-                rollback();
+                rollbackAll();
                 return false;
             }
             out.writeText (juce::JSON::toString (rootVar, false), false, false, nullptr);
@@ -894,19 +904,19 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             if (! out.getStatus().wasOk())
             {
                 error = "Cannot write project file: " + out.getStatus().getErrorMessage();
-                rollback();
+                rollbackAll();
                 return false;
             }
         }
         if (! temp.overwriteTargetFileWithTemporary())
         {
             error = "Cannot replace " + projectFile.getFullPathName();
-            rollback();
+            rollbackAll();
             return false;
         }
     }
 
-    // 4. only now: remove the WAVs the previous save used and this one does not. Files no
+    // 5. only now: remove the WAVs the previous save used and this one does not. Files no
     //    project file ever referenced, and clips that failed to load, are never touched.
     //    Only audio/<name>.wav inside this folder: a hand-edited or received project file can
     //    name anything, and a path out of the folder must never be deleted.
@@ -1100,9 +1110,19 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
     }
 
     const auto root = juce::JSON::parse (file.loadFileAsString());
-    if (! root.isObject() || root.getProperty ("format", "").toString() != "LoopMind")
+    const auto format = root.getProperty ("format", "").toString();
+    if (! root.isObject() || ! format.startsWith (kFormatV1))
     {
         error = "Not a LoopMind project";
+        return false;
+    }
+    // Version 1 (LoopMind 4 and older) is converted below. Anything else must be this version:
+    // a newer project is refused here, before the session is touched, never half loaded.
+    const bool version1 = format == kFormatV1;
+    if (! version1 && (format != kFormat || (int) root.getProperty ("version", kFormatVersion) > kFormatVersion))
+    {
+        error = "This project was saved by a newer LoopMind (" + root.getProperty ("requires", "a newer version").toString()
+                + "). Update LoopMind to open it.";
         return false;
     }
 
@@ -1125,6 +1145,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
     loadMixer (engine, info, root.getProperty ("mixer", {}));
 
     std::array<bool, kMaxTracks> legacyPrintedTracks {};
+    std::vector<ProjectMigration::Track> oldTracks;   // version 1: what each track played through
     if (const auto* tracks = root.getProperty ("tracks", {}).getArray())
     {
         for (int t = 0; t < tracks->size() && t < kMaxTracks; ++t)
@@ -1139,13 +1160,8 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             tp.mute.store ((bool) v.getProperty ("mute", false));
             tp.solo.store ((bool) v.getProperty ("solo", false));
             tp.monitor.store ((bool) v.getProperty ("monitor", true));
-            // Migrate previously printed WAVs clip by clip. New takes on these
-            // tracks still record dry and can use scene FX on playback.
+            // WAVs printed by a much older LoopMind, clip by clip
             legacyPrintedTracks[(size_t) t] = v.hasProperty ("printFx") && (bool) v.getProperty ("printFx", true);
-            tp.liveFx.store ((bool) v.getProperty ("liveFx", true));
-            tp.replayFx.store ((bool) v.getProperty ("replayFx", true));
-            tp.captureFxChanges.store ((bool) v.getProperty ("captureFxChanges", false));
-            tp.replayFxChanges.store ((bool) v.getProperty ("replayFxChanges", true));
             tp.inputChannel.store ((int) v.getProperty ("inputChannel", t));
             tp.stereoInput.store ((bool) v.getProperty ("stereoInput", false));
             tp.outputChannel.store ((int) v.getProperty ("outputChannel", 0));
@@ -1153,30 +1169,94 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             tp.outputBus.store (readBus (v.getProperty ("outputBus", kMixerHardware)));
             tp.sendBus.store (readBus (v.getProperty ("sendBus", kMixerHardware)));
             tp.sendLevel.store (mixerValue (v.getProperty ("sendLevel", {}), 0.5f, 0.0f, 1.0f));
-            // a stack saved before the fixed chain is mapped onto it (same rules as presets)
-            info.trackFx[(size_t) t] = trackChainFromVar (v.getProperty ("fx", {}), info, t, -1);
-            info.applyFxStack (engine, MixerStripKind::Track, t);
-            const auto sceneFx = v.getProperty ("sceneFx", {});
-            if (const auto* overrides = sceneFx.getArray())
-                for (const auto& entry : *overrides)
-                {
-                    const auto scene = (int) entry.getProperty ("scene", -1);
-                    const auto stack = entry.getProperty ("fx", {});
-                    if (scene < 0 || scene >= kMaxScenes || ! stack.isArray())
-                        continue;
-                    info.sceneTrackFx[(size_t) t][(size_t) scene] = trackChainFromVar (stack, info, t, scene);
-                    info.applyFxStack (engine, MixerStripKind::Track, t, scene);
-                }
             InstrumentTracks::fromVar (engine, info, t, v.getProperty ("instrument", {}));
-            // only an instrument track goes back to audio FX (a file edited by hand may say otherwise)
-            if (engine.getTrackInstrument (t) != nullptr)
-                info.audioFxBeforeInstrument[(size_t) t] = audioFxStashFromVar (v.getProperty ("audioFxBeforeInstrument", {}));
-            if (pluginHooks().load && v.hasProperty ("plugins"))
-                pluginHooks().load (MixerStripKind::Track, t, v.getProperty ("plugins", {}));
+            const bool instrument = engine.getTrackInstrument (t) != nullptr;
+            // Only an instrument track has FX of its own: its chain (a stack saved before the
+            // fixed chain is mapped onto it, same rules as presets), its plugins, its switches.
+            if (instrument)
+            {
+                tp.liveFx.store ((bool) v.getProperty ("liveFx", true));
+                tp.replayFx.store ((bool) v.getProperty ("replayFx", true));
+                tp.captureFxChanges.store ((bool) v.getProperty ("captureFxChanges", false));
+                tp.replayFxChanges.store ((bool) v.getProperty ("replayFxChanges", true));
+                info.trackFx[(size_t) t] = trackChainFromVar (v.getProperty ("fx", {}), info, t, -1);
+                if (pluginHooks().load && v.hasProperty ("plugins"))
+                    pluginHooks().load (MixerStripKind::Track, t, v.getProperty ("plugins", {}));
+                // the MON it had as an audio track (4.0.1 kept it in "audioFxBeforeInstrument")
+                const auto monitor = v.hasProperty ("audioMonitor") ? v.getProperty ("audioMonitor", {})
+                                                                    : v.getProperty ("audioFxBeforeInstrument", {}).getProperty ("monitor", {});
+                if (monitor.isBool())
+                    info.audioMonitorBeforeInstrument[(size_t) t] = (bool) monitor;
+            }
+            if (version1)
+            {
+                // what its loops played through, for the conversion below
+                ProjectMigration::Track old;
+                old.instrument = instrument;
+                old.fx = instrument ? info.trackFx[(size_t) t] : trackChainFromVar (v.getProperty ("fx", {}), info, t, -1);
+                if (const auto* overrides = v.getProperty ("sceneFx", {}).getArray())
+                    for (const auto& entry : *overrides)
+                    {
+                        const auto scene = (int) entry.getProperty ("scene", -1);
+                        const auto stack = entry.getProperty ("fx", {});
+                        if (scene >= 0 && scene < kMaxScenes && stack.isArray())
+                            old.scenes[(size_t) scene] = trackChainFromVar (stack, info, t, scene);
+                    }
+                old.plugins = v.getProperty ("plugins", {});
+                old.monitor = tp.monitor.load();
+                old.replayFx = (bool) v.getProperty ("replayFx", true);
+                old.replayFxChanges = (bool) v.getProperty ("replayFxChanges", true);
+                old.input = { tp.inputChannel.load(), tp.stereoInput.load() };
+                old.inputTrim = tp.inputTrim.load();
+                oldTracks.push_back (std::move (old));
+            }
         }
     }
 
-    installTrackChains (engine, info);   // tracks the file does not list get the empty chain
+    // The input chain. Version 2: the project's. Version 1: the sound of the track that was
+    // live when LoopMind 4 opened the project (its scene 1 chain when that scene had its own),
+    // with that track's plugins, trim and input; no audio track: the app's default sound.
+    if (! version1)
+    {
+        const auto input = root.getProperty ("inputFx", {});
+        info.inputFx = toTrackChain (fxStackFromVar (input.getProperty ("fx", {}))).chain;
+        info.inputFxLoaded = true;
+        const auto where = input.getProperty ("input", {});
+        const TrackInput boardInput { (int) where.getProperty ("channel", 0), (bool) where.getProperty ("stereo", false) };
+        if (where.isObject() && boardInput.valid())
+            engine.setBoardInput (boardInput);
+        engine.setBoardTrim (mixerValue (input.getProperty ("trim", {}), 1.0f, 0.0f, 4.0f));
+        if (pluginHooks().load && input.hasProperty ("plugins"))
+            pluginHooks().load (MixerStripKind::Input, 0, input.getProperty ("plugins", {}));
+    }
+    else if (const auto source = ProjectMigration::inputSource (oldTracks); source >= 0)
+    {
+        const auto& old = oldTracks[(size_t) source];
+        info.inputFx = old.fxFor (0);
+        info.inputFxLoaded = true;
+        if (old.input.valid())
+            engine.setBoardInput (old.input);
+        engine.setBoardTrim (old.inputTrim);
+        if (pluginHooks().load && old.hasPlugins())
+            pluginHooks().load (MixerStripKind::Input, 0, old.plugins);
+    }
+    if (version1)
+    {
+        const auto source = ProjectMigration::inputSource (oldTracks);
+        for (size_t t = 0; t < oldTracks.size(); ++t)
+        {
+            const auto& old = oldTracks[t];
+            if (engine.recordsBoardInput ((int) t))
+                engine.trackParams ((int) t).inputTrim.store (1.0f);   // its trim was before its chain: the board trim now
+            // a track that had another sound than the one the input chain starts from: say so
+            // (4.x gave a new track the live track's sound, so most tracks match)
+            if (! old.instrument && (int) t != source && source >= 0 && (int) t < nt
+                && ! fxStackIsDry (old.fx) && ! (old.fx == oldTracks[(size_t) source].fx))
+                info.fxNotes.add ("Track " + juce::String ((int) t + 1) + " had effects of its own: its loops keep them, new takes use the Input FX");
+        }
+    }
+
+    installTrackChains (engine, info);   // the input chain and every instrument track's
 
     if (const auto* scenes = root.getProperty ("scenes", {}).getArray())
         for (int s = 0; s < scenes->size() && s < kMaxScenes; ++s)
@@ -1204,8 +1284,27 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             sceneTempo[(size_t) s] = (double) loop.getProperty ("bpm", 0.0);
         }
 
+    // Clips: read them all (1), render the version 1 loops that played through effects (2),
+    // then install (3).
+    struct PendingClip
+    {
+        juce::var entry;
+        int track = 0, scene = 0, layers = 1;
+        std::vector<std::vector<float>> data;
+        double exact = 0.0;
+        std::unique_ptr<FxAutomation> motion;
+        bool printed = false;
+        std::shared_ptr<LoopStack> stack;
+        juce::String fileName;
+    };
+    std::vector<PendingClip> pending;
+    std::vector<ProjectMigration::Bake> bakes;
+    std::vector<size_t> bakeClip;   // bakes[i] renders pending[bakeClip[i]]
+    const auto projectBpm = (double) root.getProperty ("bpm", 120.0);
+
     if (const auto* clips = root.getProperty ("clips", {}).getArray())
     {
+        pending.reserve ((size_t) clips->size());   // Bake::audio points into it
         for (const auto& c : *clips)
         {
             const auto t = (int) c.getProperty ("track", -1);
@@ -1237,41 +1336,101 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
                 err = "Clip file " + rel.quoted() + " is not a file in the project's audio folder";
             else
                 ok = readAudio (audioFile, rate, data, err, opt);
-            if (ok)
-            {
-                const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
-                const auto length = (int64_t) data[0].size();
-                if (shortestClip[(size_t) s] == 0 || length < shortestClip[(size_t) s])
-                    shortestClip[(size_t) s] = length;
-                const auto motion = fxAutomationFromVar (c.getProperty ("fxChanges", {}), length);
-                const auto legacyPrinted = (bool) c.getProperty ("legacyPrintedFx", legacyPrintedTracks[(size_t) t]);
-                std::shared_ptr<LoopStack> stack;
-                if (c.hasProperty ("stack"))
-                {
-                    juce::String stackError;
-                    stack = LoopStacks::load (c.getProperty ("stack", {}), folder, rate, ratio, length,
-                                              exact > 0.0 ? exact : (double) length, stackError);
-                    if (stack == nullptr)
-                        error += stackError + " (the loop stack loads as one loop)\n";
-                }
-                const auto tag = stack != nullptr ? LoopStacks::newTag() : 0u;
-                ok = engine.installClip (t, s, ptrs, (int) data.size(), length, exact, layers,
-                                         motion->count > 0 ? motion.get() : nullptr, legacyPrinted, tag);
-                if (! ok)
-                    err = "Engine command queue is full (or not enough memory): " + audioFile.getFileName();
-                else if (stack != nullptr)
-                {
-                    stack->pendingTag = tag;
-                    stack->pendingBlock = engine.transport().blocksProcessed.load();
-                    info.loopStacks[(size_t) t][(size_t) s] = std::move (stack);
-                }
-            }
             if (! ok)
             {
                 error += err + "\n";
                 info.unloadedClips.add (c);   // kept in the project, file never deleted
+                if (version1 && t < (int) oldTracks.size()
+                    && ProjectMigration::fateOf (oldTracks[(size_t) t], s, false, false) == ProjectMigration::Fate::Print)
+                    info.fxNotes.add ("Track " + juce::String (t + 1) + ", scene " + juce::String (s + 1)
+                                      + ": the loop could not be read, so it was not rendered through its effects");
+                continue;
             }
+
+            PendingClip clip;
+            clip.entry = c;
+            clip.track = t;
+            clip.scene = s;
+            clip.layers = layers;
+            clip.exact = exact;
+            clip.fileName = audioFile.getFileName();
+            const auto length = (int64_t) data[0].size();
+            if (shortestClip[(size_t) s] == 0 || length < shortestClip[(size_t) s])
+                shortestClip[(size_t) s] = length;
+            clip.motion = fxAutomationFromVar (c.getProperty ("fxChanges", {}), length);
+            // "legacyPrintedFx": the key up to LoopMind 4 (its takes were dry unless an older one printed them)
+            clip.printed = (bool) c.getProperty ("printedFx", c.getProperty ("legacyPrintedFx", legacyPrintedTracks[(size_t) t]));
+            if (c.hasProperty ("stack"))
+            {
+                juce::String stackError;
+                clip.stack = LoopStacks::load (c.getProperty ("stack", {}), folder, rate, ratio, length,
+                                               exact > 0.0 ? exact : (double) length, stackError);
+                if (clip.stack == nullptr)
+                    error += stackError + " (the loop stack loads as one loop)\n";
+            }
+            clip.data = std::move (data);
+
+            if (version1 && t < (int) oldTracks.size())
+            {
+                const auto& old = oldTracks[(size_t) t];
+                const auto fate = ProjectMigration::fateOf (old, s, clip.printed, clip.motion->count > 0);
+                if (fate == ProjectMigration::Fate::Print)
+                {
+                    ProjectMigration::Bake bake;
+                    bake.track = t;
+                    bake.scene = s;
+                    bake.layers = layers;
+                    bake.stack = old.fxFor (s);
+                    if (old.replayFxChanges)
+                        bake.points.assign (clip.motion->points.begin(), clip.motion->points.begin() + clip.motion->count);
+                    bake.plugins = old.hasPlugins() ? old.plugins : juce::var();
+                    bake.bpm = sceneTempo[(size_t) s] > 0.0 ? sceneTempo[(size_t) s] : projectBpm;
+                    bake.rate = rate;
+                    bakes.push_back (std::move (bake));
+                    bakeClip.push_back (pending.size());
+                }
+                if (fate != ProjectMigration::Fate::Keep)
+                {
+                    clip.printed = true;        // final: the effects are in the audio (or it never had any)
+                    clip.motion->count = 0;     // its recorded effect changes are in the print
+                }
+            }
+            pending.push_back (std::move (clip));
         }
+    }
+
+    // (2) version 1: the loops as they sounded
+    if (! bakes.empty())
+    {
+        for (size_t i = 0; i < bakes.size(); ++i)
+            bakes[i].audio = &pending[bakeClip[i]].data;
+        ProjectMigration::render (bakes, info.fxNotes);
+        info.fxNotes.insert (0, juce::String ((int) bakes.size()) + (bakes.size() == 1 ? " loop was" : " loops were")
+                                + " rendered through the effects of " + (bakes.size() == 1 ? "its track" : "their tracks")
+                                + " (LoopMind 5: loops carry their sound). Saving keeps the LoopMind 4 project in "
+                                + juce::String (kBackupFolderName) + " inside the project folder.");
+    }
+
+    // (3)
+    for (auto& clip : pending)
+    {
+        const auto& data = clip.data;
+        const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
+        const auto length = (int64_t) data[0].size();
+        const auto tag = clip.stack != nullptr ? LoopStacks::newTag() : 0u;
+        if (! engine.installClip (clip.track, clip.scene, ptrs, (int) data.size(), length, clip.exact, clip.layers,
+                                  clip.motion->count > 0 ? clip.motion.get() : nullptr, clip.printed, tag))
+        {
+            error += "Engine command queue is full (or not enough memory): " + clip.fileName + "\n";
+            info.unloadedClips.add (clip.entry);   // kept in the project, file never deleted
+        }
+        else if (clip.stack != nullptr)
+        {
+            clip.stack->pendingTag = tag;
+            clip.stack->pendingBlock = engine.transport().blocksProcessed.load();
+            info.loopStacks[(size_t) clip.track][(size_t) clip.scene] = std::move (clip.stack);
+        }
+        clip.data = {};   // the engine has its copy
     }
 
     {
@@ -1399,7 +1558,7 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
                 const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
                 const auto motion = rescaleFxAutomation (snap.audio->fxAutomation, snap.length, len);
                 if (! engine.installClip (t, s, ptrs, snap.channels, len, exact, snap.layerCount,
-                                          motion->count > 0 ? motion.get() : nullptr, snap.audio->legacyPrintedFx))
+                                          motion->count > 0 ? motion.get() : nullptr, snap.audio->printedFx))
                 {
                     error += "Could not convert track " + juce::String (t + 1) + " scene " + juce::String (s + 1) + "\n";
                     ok = false;
@@ -1457,11 +1616,6 @@ int duplicateScene (Engine& engine, ProjectInfo& info, int scene, int& copied)
         if (engine.copyClip (t, scene, t, target))
             ++copied;
         info.clipNames[(size_t) t][(size_t) target] = info.clipNames[(size_t) t][(size_t) scene];
-        if (const auto& fx = info.sceneTrackFx[(size_t) t][(size_t) scene]; fx.has_value())
-        {
-            info.sceneTrackFx[(size_t) t][(size_t) target] = *fx;   // the copy's own scene effects
-            info.applyFxStack (engine, MixerStripKind::Track, t, target);
-        }
     }
     info.sceneNames[(size_t) target] = info.sceneNames[(size_t) scene] + " 2";
     return target;
@@ -1469,8 +1623,9 @@ int duplicateScene (Engine& engine, ProjectInfo& info, int scene, int& copied)
 
 void installTrackChains (Engine& engine, const ProjectInfo& info)
 {
+    info.applyFxStack (engine, MixerStripKind::Input, 0);
     for (int t = 0; t < kMaxTracks; ++t)
-        info.applyFxStack (engine, MixerStripKind::Track, t);
+        info.applyFxStack (engine, MixerStripKind::Track, t);   // an audio track: none
 }
 
 juce::var fxStackToJson (const FxStackConfig& stack)
@@ -1493,13 +1648,16 @@ static FxStackConfig withLiveSettings (const FxStackConfig& stored, const InputP
     return stack;
 }
 
-FxStackConfig liveTrackFx (const Engine& engine, const ProjectInfo& info, int track, int scene)
+FxStackConfig liveInputFx (const Engine& engine, const ProjectInfo& info)
+{
+    return withLiveSettings (info.inputFx, engine.getInputChain());
+}
+
+FxStackConfig liveTrackFx (const Engine& engine, const ProjectInfo& info, int track)
 {
     if (track < 0 || track >= kMaxTracks)
         return {};
-    const bool sceneOverride = scene >= 0 && scene < kMaxScenes && info.sceneTrackFx[(size_t) track][(size_t) scene];
-    return withLiveSettings (info.trackFxForScene (track, scene),
-                             sceneOverride ? engine.getSceneTrackChain (track, scene) : engine.getTrackChain (track));
+    return withLiveSettings (info.trackFx[(size_t) track], engine.getTrackChain (track));
 }
 
 void setNewTrackInput (Engine& engine, int firstTrack, TrackInput input)
@@ -1512,6 +1670,8 @@ void setNewTrackInput (Engine& engine, int firstTrack, TrackInput input)
         params.inputChannel.store (input.channel);
         params.stereoInput.store (input.stereo);
     }
+    if (firstTrack <= 0)
+        engine.setBoardInput (input);   // every track moved: the input chain is on their input
 }
 
 void applyDeviceTrackInput (Engine& engine, TrackInput input, bool freshTracksToo)
@@ -1534,9 +1694,25 @@ void applyDeviceTrackInput (Engine& engine, TrackInput input, bool freshTracksTo
             engine.trackParams (t).stereoInput.store (input.stereo);
         }
     }
+    // The input chain stays with the tracks it was on: when none of the tracks in use records
+    // the board input any more (they all followed the device), the board follows too.
+    if (engine.countBoardTracks (count) == 0)
+    {
+        bool anyAudio = false, anyOnInput = false;
+        for (int t = 0; t < count; ++t)
+            if (engine.getTrackInstrument (t) == nullptr)
+            {
+                anyAudio = true;
+                const auto& params = engine.trackParams (t);
+                anyOnInput = anyOnInput || TrackInput { params.inputChannel.load(), params.stereoInput.load() } == input;
+            }
+        if (anyOnInput || ! anyAudio)
+            engine.setBoardInput (input);
+    }
 }
 
-bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created, juce::String& error){
+bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created, juce::String& error)
+{
     const auto& ts = engine.transport();
     const auto count = ts.numTracks.load();
     if (count >= kMaxTracks)
@@ -1582,21 +1758,12 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     const auto sourceName = info.trackNames[s].isEmpty() ? "Track " + juce::String (source + 1) : info.trackNames[s];
     info.trackNames[t] = sourceName + " copy";
     info.clipNames[t] = {};
-    info.audioFxBeforeInstrument[t] = info.audioFxBeforeInstrument[s];   // a copy goes back to the same audio FX
+    // an instrument track's copy plays the same instrument through the same FX and plugins; an
+    // audio track has none to copy (it records the input chain like its source)
     info.trackFx[t] = withLiveSettings (info.trackFx[s], engine.getTrackChain (source));
-    for (size_t scene = 0; scene < (size_t) kMaxScenes; ++scene)
-    {
-        auto& stack = info.sceneTrackFx[t][scene];
-        if (const auto& original = info.sceneTrackFx[s][scene])
-            stack = withLiveSettings (*original, engine.getSceneTrackChain (source, (int) scene));
-        else
-            stack.reset();
-    }
-
-    info.applyFxStack (engine, MixerStripKind::Track, target);
-    for (int scene = 0; scene < kMaxScenes; ++scene)
-        info.applyFxStack (engine, MixerStripKind::Track, target, scene);
+    info.audioMonitorBeforeInstrument[t] = info.audioMonitorBeforeInstrument[s];
     InstrumentTracks::copy (engine, info, source, target);
+    info.applyFxStack (engine, MixerStripKind::Track, target);
     if (pluginHooks().copyTrack)
         pluginHooks().copyTrack (source, target);
 

@@ -10,9 +10,11 @@
 
 namespace lm
 {
-/** `SongTrack`: a SONG track's strip (docs/SONG-TRACKS.md): its chain and settings are edited
-    like a LOOPER track's, with no scenes or plugin inserts. */
-enum class MixerStripKind { Track, Bus, Output, Master, SongTrack };
+/** `Input`: the looper's one input chain (docs/INPUT-FX.md; index 0): the pedalboard on the
+    board input, with its user plugins. `Track`: a LOOPER track; it has FX of its own (a chain
+    and plugins) only while it plays an instrument. `SongTrack`: a SONG track's strip
+    (docs/SONG-TRACKS.md): its chain and settings, no plugin inserts. */
+enum class MixerStripKind { Track, Bus, Output, Master, SongTrack, Input };
 
 /** A SONG track's settings (the engine's songTrackParams hold the live values). */
 struct SongTrackSettings
@@ -49,8 +51,10 @@ struct LoopStack;   // model/LoopStack.h
 struct ProjectInfo
 {
     ProjectInfo();
-    void applyFxStack (Engine&, MixerStripKind, int index, int scene = -1) const;
-    const FxStackConfig& trackFxForScene (int track, int scene) const;
+    /** Message thread: the strip's stack into the engine (edited in place when the engine's
+        chain has the same layout, else swapped). A LOOPER track only has a chain in the engine
+        while it plays an instrument: for an audio track this removes one that is left. */
+    void applyFxStack (Engine&, MixerStripKind, int index) const;
 
     std::array<juce::String, kMaxTracks> trackNames;
     std::array<juce::String, kMaxScenes> sceneNames;
@@ -59,36 +63,28 @@ struct ProjectInfo
         keeps this in step with the engine (copies follow the clip, an edit of the audio flattens it). */
     std::array<std::array<std::shared_ptr<LoopStack>, kMaxScenes>, kMaxTracks> loopStacks;
     std::array<juce::String, kMixerBusCount> busNames;
-    /** Every track's stack is the full track chain (MixerFx.h trackChain): fixed slots in a
-        fixed order, switched on and off. A scene override is a full chain as well. */
+    /** The looper's input chain (docs/INPUT-FX.md): the full track chain (MixerFx.h trackChain),
+        fixed slots in a fixed order, switched on and off. The board's presets, switches, TAP
+        and pedal act on it; every loop recorded from the board input is recorded through it. */
+    FxStackConfig inputFx;
+    /** Set by load: the project gave the input chain its sound (a version 2 project always; a
+        version 1 project when it had an audio track). Unset, the app starts the chain from the
+        saved default sound, else Clean (BoardController::loadStartupSound). */
+    bool inputFxLoaded = false;
+    /** An INSTRUMENT track's own FX (the full track chain as well): on its monitor and, through
+        the replay rack, on its loops. An audio track's entry is the chain all off and is not
+        used: audio tracks have no FX. */
     std::array<FxStackConfig, kMaxTracks> trackFx;
-    std::array<std::array<std::optional<FxStackConfig>, kMaxScenes>, kMaxTracks> sceneTrackFx;
-    /** The FX an audio track played when it became an instrument track in place
-        (InstrumentTracks::chooseSlot: the live settings, ProjectIO::liveTrackFx): "Back to an
-        audio input" puts them back, and a + Track off that instrument track gets them
-        (BoardController::giveBoardSound). Saved with the project (the track's optional
-        "audioFxBeforeInstrument", only while it plays an instrument); a new track starts
-        without one, a duplicate has its source's. */
-    struct AudioFxStash
-    {
-        FxStackConfig track;
-        std::array<std::optional<FxStackConfig>, kMaxScenes> scenes;
-        /** Its MON then (none: not known, a project saved before it was kept): "Back to an audio
-            input" gives it back, and never switches on a MON the player had off. */
-        std::optional<bool> monitor;
-        /** The user plugins it had then (FxPresets::pluginHooks().capture: what a preset
-            keeps), or void: it had none. */
-        juce::var plugins;
-    };
-    std::array<std::optional<AudioFxStash>, kMaxTracks> audioFxBeforeInstrument;
-    /** An instrument track with no such stash went back to an audio input
-        (InstrumentTracks::chooseSlot): the board gives it the sound a new track would get at its
-        next update (BoardController). Not saved. */
-    std::array<bool, kMaxTracks> wantsAudioSound {};
     std::array<FxStackConfig, kMixerBusCount> busFx;
     std::array<FxStackConfig, kMixerOutputCount> outputFx;
     /** Instrument tracks: the keyboard (MIDI device group) that plays the track; empty = all. */
     std::array<juce::String, kMaxTracks> trackMidiInputs;
+    /** The MON an audio track had when it became an instrument track in place
+        (InstrumentTracks::chooseSlot): "Back to an audio input" gives it back and never switches
+        on a MON the player had off (a microphone beside the speakers). Unset: not known, or off
+        only because another track held its input. Saved with the project (the track's optional
+        "audioMonitor", only while it plays an instrument). */
+    std::array<std::optional<bool>, kMaxTracks> audioMonitorBeforeInstrument;
     juce::File folder;   // empty until saved / loaded
 
     /** The multitrack song (SONG view, SongModel): items with their audio. */
@@ -102,7 +98,8 @@ struct ProjectInfo
         a failed open can never turn into lost recordings. */
     juce::Array<juce::var> unloadedClips;
 
-    /** Set by load: effects of an older project that had no slot in the track chain. */
+    /** Set by load: effects of an older project that had no slot in the track chain, and what
+        opening a version 1 project changed (loops rendered through their track effects). */
     juce::StringArray fxNotes;
 };
 
@@ -110,18 +107,31 @@ struct ProjectInfo
 namespace ProjectIO
 {
     constexpr const char* kProjectFileName = "project.loopmind";
-    constexpr int kFormatVersion = 1;
+    /** Version 2 (LoopMind 5.0, docs/INPUT-FX.md): one input chain, loops recorded through it.
+        Its "format" is kFormat, which LoopMind 4 and older do not accept: they refuse the
+        project ("Not a LoopMind project") instead of loading it without its effects. Version 1
+        (kFormatV1) is opened and converted (ProjectMigration). */
+    constexpr int kFormatVersion = 2;
+    constexpr const char* kFormat = "LoopMind2";
+    constexpr const char* kFormatV1 = "LoopMind";
+    /** Where the first save of a converted version 1 project keeps that project: its
+        project.loopmind and every audio file it used, a complete LoopMind 4 project. */
+    constexpr const char* kBackupFolderName = "backup-before-5.0";
 
     /** Saves without ever damaging the previous save: every clip is written to a new,
         uniquely named WAV and verified, the JSON is written to a temporary file and then
         swapped in, and only after that are the WAVs the old JSON used (and the new one does
         not) deleted. If anything fails, the files written so far are removed and the
-        existing project is left exactly as it was. */
+        existing project is left exactly as it was. Saving over a version 1 project first
+        copies it into kBackupFolderName (a failed copy fails the save). */
     bool save (const Engine& engine, const ProjectInfo& info, const juce::File& folder, juce::String& error);
 
     /** Posts commands to the engine (ResetAll, settings, clip installs). The engine applies
         them at its next block. Clips are resampled to the engine's rate when the project
-        was saved at another rate, keeping whole multiples of the master loop. */
+        was saved at another rate, keeping whole multiples of the master loop. A project of a
+        newer format is refused before anything is reset. A version 1 project is converted in
+        memory (ProjectMigration: its loops rendered through the effects they played through);
+        the file is not touched until the next save. */
     bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error,
                TrackInput newTrackInput = {});
 
@@ -175,8 +185,9 @@ namespace ProjectIO
     /** The JSON form of an FX stack used by projects and presets. Unknown effect types
         (e.g. from a newer LoopMind) are skipped; missing parameters keep their defaults. */
     juce::var fxStackToJson (const FxStackConfig&);
-    /** Message thread. Installs every track's chain (ProjectInfo::trackFx) in the engine, so
-        the board and the mixer switch slots on the audio thread from the start. */
+    /** Message thread. Installs the input chain (ProjectInfo::inputFx) and every instrument
+        track's chain (ProjectInfo::trackFx) in the engine, so the board and the mixer switch
+        slots on the audio thread from the start. */
     void installTrackChains (Engine&, const ProjectInfo&);
     /** Message thread. Installs the SONG tracks in the engine (setNumSongTracks, every track's
         settings and chain; strips beyond the list are reset), the way installTrackChains does for
@@ -186,7 +197,7 @@ namespace ProjectIO
     SongTrackInfo makeSongTrack (int index, const juce::String& name);
     /** The SONG tracks as the project saves them (live values from the engine). */
     juce::var songTracksToVar (const Engine&, const ProjectInfo&);
-    /** Message thread: copy every loop of `scene` (its scene effects, its name + " 2") into the
+    /** Message thread: copy every loop of `scene` (its name + " 2") into the
         first empty scene after it, adding a scene at the end when there is none. Returns that
         scene, -1 when there is no room; `copied` = loops copied (one still recording is skipped). */
     int duplicateScene (Engine&, ProjectInfo&, int scene, int& copied);
@@ -195,11 +206,14 @@ namespace ProjectIO
     int duplicateTargetScene (Engine&, int scene);
     FxStackConfig fxStackFromJson (const juce::var&);
 
-    /** The stack a track's live chain uses in `scene`, with the live bypass and wah moves. */
-    FxStackConfig liveTrackFx (const Engine&, const ProjectInfo&, int track, int scene);
+    /** The input chain's stack with the live bypass, pedal and TAP moves (what Save preset
+        writes and the project saves). */
+    FxStackConfig liveInputFx (const Engine&, const ProjectInfo&);
+    /** An instrument track's stack with the live bypass moves. */
+    FxStackConfig liveTrackFx (const Engine&, const ProjectInfo&, int track);
 
-    /** Message thread. Appends a track after the last one with a copy of `source`'s FX
-        stacks (shared and per-scene), input, routing, levels and monitoring. Its clips are
+    /** Message thread. Appends a track after the last one with a copy of `source`'s
+        instrument and its FX, input, routing, levels and monitoring. Its clips are
         empty. Fails with a message when all kMaxTracks tracks are in use. The new track
         exists once the engine applied the grid change (its next block). */
     bool duplicateTrack (Engine&, ProjectInfo&, int source, int& created, juce::String& error);
@@ -217,12 +231,17 @@ namespace ProjectIO
     /** User plugin slots (src/plugins/PluginRack) of a track, bus or output. The app installs
         these; projects store save()'s value as "plugins" (identity + base64 state) and hand
         it to load() (void = no plugins: resetMixer clears every strip this way). copyTrack
-        runs for duplicateTrack. Message thread. Unset in the tests that do not host plugins. */
+        runs for duplicateTrack. `offline` builds a prepared plugin set of its own from a saved
+        "plugins" value (fresh instances, used by nothing else; null when it holds no plugin
+        that loads; `missing` gets the names of those that do not): the project migration
+        renders a version 1 project's loops through it. Message thread. Unset in the tests
+        that do not host plugins. */
     struct PluginHooks
     {
         std::function<juce::var (MixerStripKind, int index)> save;
         std::function<void (MixerStripKind, int index, const juce::var&)> load;
         std::function<void (int source, int target)> copyTrack;
+        std::function<std::shared_ptr<FxInserts> (const juce::var& plugins, double rate, juce::StringArray& missing)> offline;
     };
     PluginHooks& pluginHooks();
 }

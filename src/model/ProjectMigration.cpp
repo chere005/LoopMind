@@ -1,0 +1,189 @@
+#include "ProjectMigration.h"
+
+#include "engine/AmpCab.h"
+#include "engine/CabIrLibrary.h"
+#include "engine/NamModel.h"
+
+#include <atomic>
+#include <thread>
+
+namespace lm
+{
+namespace ProjectMigration
+{
+Fate fateOf (const Track& track, int scene, bool printed, bool automated)
+{
+    const bool sceneOwn = scene >= 0 && scene < kMaxScenes && track.scenes[(size_t) scene].has_value();
+    if (track.instrument && ! sceneOwn)
+        return Fate::Keep;   // (a printed flag stays as it is)
+    if (printed || ! track.replayFx)
+        return Fate::MarkFinal;
+    const bool moves = automated && track.replayFxChanges;
+    if (! moves && ! track.hasPlugins() && fxStackIsDry (track.fxFor (scene)))
+        return Fate::MarkFinal;   // the replay rack passed it through
+    return Fate::Print;
+}
+
+int inputSource (const std::vector<Track>& tracks)
+{
+    if (! tracks.empty() && ! tracks.front().instrument)
+        return 0;
+    for (size_t t = 0; t < tracks.size(); ++t)
+        if (! tracks[t].instrument && tracks[t].monitor)
+            return (int) t;
+    for (size_t t = 0; t < tracks.size(); ++t)
+        if (! tracks[t].instrument)
+            return (int) t;
+    return -1;
+}
+
+namespace
+{
+bool renderOne (Bake& bake, FxInserts* inserts)
+{
+    if (bake.audio == nullptr || bake.audio->empty() || (*bake.audio)[0].empty())
+        return false;
+    try
+    {
+        auto& audio = *bake.audio;
+        const auto length = (int64_t) audio[0].size();
+        const auto layers = (float) std::max (1, bake.layers);
+        Engine::PrintSource source;
+        source.left = audio[0].data();
+        source.right = audio.size() > 1 && (int64_t) audio[1].size() >= length ? audio[1].data() : nullptr;
+        source.length = length;
+        source.gain = 1.0f / layers;   // as the loop played: its layers averaged, then the rack
+        source.bpm = bake.bpm;
+        source.rate = bake.rate;
+        source.stack = bake.stack;
+        source.points = bake.points;
+        source.inserts = inserts;
+        std::vector<float> left, right;
+        if (! Engine::renderPrint (source, left, right))
+            return false;
+        // the clip keeps its layer count (a later overdub averages as before): stored at the
+        // level its playback gain (1 / layers) brings back to the print
+        for (auto* channel : { &left, &right })
+            for (auto& v : *channel)
+                v = std::isfinite (v) ? v * layers : 0.0f;
+        audio.resize (2);
+        audio[0] = std::move (left);
+        audio[1] = std::move (right);
+        return true;
+    }
+    catch (const std::bad_alloc&)
+    {
+        return false;
+    }
+}
+} // namespace
+
+/** The amp model and cabinet IR files `stack` plays that are not on this computer. Calling thread. */
+static juce::StringArray missingModels (const FxStackConfig& stack, double rate)
+{
+    juce::StringArray missing;
+    for (const auto& slot : stack)
+    {
+        if (slot.bypassed)
+            continue;
+        if (slot.type == FxType::Amp && (int) std::lround (slot.values[AmpParam::Voicing]) == kNamVoicing)
+        {
+            NamLibrary::instance().scan();   // cheap when nothing changed
+            if (NamLibrary::instance().find ((uint32_t) std::lround (slot.values[AmpParam::Model])) == nullptr)
+                missing.addIfNotAlreadyThere ("amp model (NAM file)");
+        }
+        if (slot.type == FxType::Cab)
+        {
+            const bool main = (int) std::lround (slot.values[CabParam::Cabinet]) == kUserIrCabinet;
+            const bool right = slot.values[CabParam::Stereo] > 0.0f
+                               && (int) std::lround (slot.values[CabParam::RightCabinet]) == kUserIrCabinet;
+            if (! main && ! right)
+                continue;
+            CabIrLibrary::instance().prepareRate (rate);
+            if (CabIrLibrary::instance().find ((uint32_t) std::lround (slot.values[CabParam::UserIr]), rate) == nullptr)
+                missing.addIfNotAlreadyThere ("cabinet IR");
+        }
+    }
+    return missing;
+}
+
+void render (std::vector<Bake>& bakes, juce::StringArray& notes)
+{
+    // 0. an amp model or a cabinet IR that is not on this computer: the loop is rendered as
+    //    LoopMind 4 would play it here (without it), and the user is told
+    for (const auto& bake : bakes)
+    {
+        auto missing = missingModels (bake.stack, bake.rate);
+        for (const auto& point : bake.points)   // its recorded effect changes
+        {
+            const auto count = std::clamp (point.state.count, 0, kMaxFxSlots);
+            missing.mergeArray (missingModels ({ point.state.slots.begin(), point.state.slots.begin() + count }, bake.rate));
+        }
+        for (const auto& what : missing)
+            notes.addIfNotAlreadyThere ("Track " + juce::String (bake.track + 1) + ": its " + what
+                                        + " is not on this computer, so its loops were rendered without it");
+    }
+
+    // The model and IR libraries load here, once, on the calling thread: the racks the worker
+    // threads prepare below then find everything loaded.
+    if (! bakes.empty())
+        NamLibrary::instance().scan();
+    for (const auto& bake : bakes)
+    {
+        CabIrLibrary::instance().prepareBuiltIns (bake.rate);   // cheap after the first call for a rate
+        CabIrLibrary::instance().prepareRate (bake.rate);
+    }
+
+    // 1. loops with plugins: here, one after another, each through instances of its own
+    std::vector<Bake*> plain;
+    for (auto& bake : bakes)
+    {
+        if (! bake.plugins.isArray() || bake.plugins.size() == 0)
+        {
+            plain.push_back (&bake);
+            continue;
+        }
+        std::shared_ptr<FxInserts> inserts;
+        juce::StringArray missing;
+        if (const auto& offline = ProjectIO::pluginHooks().offline)
+            inserts = offline (bake.plugins, bake.rate, missing);
+        else
+            missing.add ("its plugins");
+        for (const auto& name : missing)
+            notes.addIfNotAlreadyThere ("Track " + juce::String (bake.track + 1) + ": " + name
+                                        + " is not available here, so its loops were rendered without it");
+        bake.done = renderOne (bake, inserts.get());
+    }
+
+    // 2. the others on worker threads (the DSP is the offline replay render: any thread)
+    if (! plain.empty())
+    {
+        std::atomic<size_t> next { 0 };
+        const auto work = [&]
+        {
+            for (auto i = next.fetch_add (1); i < plain.size(); i = next.fetch_add (1))
+                plain[i]->done = renderOne (*plain[i], nullptr);
+        };
+        const auto workers = std::min<size_t> ({ plain.size(), (size_t) std::max (1u, std::thread::hardware_concurrency()), (size_t) 8 });
+        std::vector<std::thread> threads;
+        try
+        {
+            for (size_t i = 1; i < workers; ++i)
+                threads.emplace_back (work);
+        }
+        catch (const std::system_error&)
+        {
+            // no more threads: this one does the rest
+        }
+        work();
+        for (auto& thread : threads)
+            thread.join();
+    }
+
+    for (const auto& bake : bakes)
+        if (! bake.done)
+            notes.add ("Track " + juce::String (bake.track + 1) + ", scene " + juce::String (bake.scene + 1)
+                       + ": the loop could not be rendered through its effects and plays as recorded");
+}
+} // namespace ProjectMigration
+} // namespace lm

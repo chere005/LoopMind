@@ -21,10 +21,12 @@ namespace InstrumentTracks
     FxStackConfig defaultFx (InstrumentEngine);
 
     /** Give `track` the preset (a pads bank switch keeps the instrument and its sound).
-        `macros` (optional) are restored; `freshFx` replaces the track's FX with defaultFx(). */
+        `macros` (optional) are restored; `freshFx` gives the track defaultFx() as its FX (an
+        audio track has none: the instrument brings its own). */
     void setInstrument (Engine&, ProjectInfo&, int track, int presetIndex,
                         const float* macros = nullptr, bool freshFx = false);
-    /** Back to an audio-input track. */
+    /** Back to an audio-input track (the engine's side: the slot, its MIDI input, its switch).
+        chooseSlot (kNoInstrument) also takes the instrument's FX and plugins away. */
     void clearInstrument (Engine&, int track);
 
     /** Appends a new track (after the last one) playing `presetIndex`. False with a message
@@ -44,8 +46,9 @@ namespace InstrumentTracks
 
     //==========================================================================
     // The instrument slot: the first row of a track's FX panel and the Keys picker. A track
-    // with an instrument in its slot records and monitors the instrument; "None" returns it
-    // to its audio input (the input it had is kept, so it comes back as it was).
+    // with an instrument in its slot records and monitors the instrument, through FX of its
+    // own; "None" returns it to its audio input (the input it had is kept) and takes those FX
+    // away: an audio track has none, it records the input chain (docs/INPUT-FX.md).
 
     /** chooseSlot() value of "None": the track records its audio input. */
     constexpr int kNoInstrument = -1;
@@ -62,8 +65,12 @@ namespace InstrumentTracks
     std::vector<int> pickerOrder();
 
     /** Put `presetIndex` in the track's slot (kNoInstrument: empty it, back to the audio
-        input). An audio track becoming an instrument track gets defaultFx() (amp / cab off);
-        an instrument track keeps its FX. The slot is switched on. False if nothing changed. */
+        input: the instrument's FX and plugins go with it, and its loops play as recorded). An
+        audio track becoming an instrument track gets defaultFx() (amp / cab off); an
+        instrument track keeps its FX. The slot is switched on. Its MON: a track going back to
+        its input takes it when it is the selected track, else only when no other track
+        monitors that input; a track that leaves its input hands MON to a track that stays on
+        it. False if nothing changed. */
     bool chooseSlot (Engine&, ProjectInfo&, int track, int presetIndex);
     /** The slot's On switch (TrackParams::instrumentOn): off = the instrument is silent. */
     void setSlotOn (Engine&, int track, bool on);

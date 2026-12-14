@@ -155,10 +155,10 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
             for (auto& v : *channel)
                 v *= layers;   // as the loop plays: its overdub layers averaged
 
-        const bool replay = params.replayFx.load() && ! snap.audio->legacyPrintedFx;
+        const bool replay = engine.replaysTrackFx (t, *snap.audio);   // an instrument track's loop: through its FX
         if (replay)
         {
-            source.print = engine.beginReplayPrint (t, scene, info.trackFxForScene (t, scene));
+            source.print = engine.beginReplayPrint (t, scene, ProjectIO::liveTrackFx (engine, info, t));
             if (source.print == nullptr)
                 out->pluginsDry = true;   // plug-in inserts cannot run off the audio thread: the loop comes in dry
         }

@@ -417,7 +417,7 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
     c.length = snap.length;
     c.exactLength = snap.exactLength;
     c.layers = std::max (1, snap.layerCount);
-    c.legacyPrintedFx = snap.audio->legacyPrintedFx;
+    c.printedFx = snap.audio->printedFx;
     c.name = info.clipNames[(size_t) track][(size_t) scene];
     if (const auto* st = find (info, track, scene); st != nullptr && st->tag == snap.audio->stackTag && st->tag != 0)
         c.stack = st->clone();
@@ -447,7 +447,7 @@ bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track
     const float* ptrs[2] = { c.audio[0].data(), c.audio[std::min<size_t> (1, c.audio.size() - 1)].data() };
     const auto* motion = c.automation != nullptr && c.automation->count > 0 ? c.automation.get() : nullptr;
     if (! engine.installClip (track, scene, ptrs, (int) c.audio.size(), c.length, c.exactLength, c.layers, motion,
-                              c.legacyPrintedFx, tag))
+                              c.printedFx, tag))
     {
         error = "Not enough memory (or the engine is busy) - not pasted.";
         return false;

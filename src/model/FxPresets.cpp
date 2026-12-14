@@ -4,21 +4,11 @@ namespace lm
 {
 namespace FxPresets
 {
-void applyToTrack (Engine& engine, ProjectInfo& info, int track, int scene, const FxStackConfig& stack)
+void applyToInput (Engine& engine, ProjectInfo& info, const FxStackConfig& stack)
 {
-    if (track < 0 || track >= kMaxTracks)
-        return;
-    // the whole track chain is replaced in place: same slots, same order, new on/off and settings
-    auto limited = toTrackChain (stack).chain;
-    if (scene >= 0 && scene < kMaxScenes)
-        if (auto& custom = info.sceneTrackFx[(size_t) track][(size_t) scene])
-        {
-            *custom = std::move (limited);
-            info.applyFxStack (engine, MixerStripKind::Track, track, scene);
-            return;
-        }
-    info.trackFx[(size_t) track] = std::move (limited);
-    info.applyFxStack (engine, MixerStripKind::Track, track);
+    // the whole chain is replaced in place: same slots, same order, new on/off and settings
+    info.inputFx = toTrackChain (stack).chain;
+    info.applyFxStack (engine, MixerStripKind::Input, 0);
 }
 
 PluginHooks& pluginHooks()
@@ -27,11 +17,11 @@ PluginHooks& pluginHooks()
     return hooks;
 }
 
-void applyPreset (Engine& engine, ProjectInfo& info, int track, int scene, const FxPreset& preset)
+void applyPreset (Engine& engine, ProjectInfo& info, const FxPreset& preset)
 {
-    applyToTrack (engine, info, track, scene, preset.stack);
+    applyToInput (engine, info, preset.stack);
     if (preset.plugins.isArray() && pluginHooks().apply)
-        pluginHooks().apply (track, preset.plugins);
+        pluginHooks().apply (preset.plugins);
 }
 } // namespace FxPresets
 } // namespace lm

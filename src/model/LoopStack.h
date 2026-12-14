@@ -26,7 +26,7 @@ struct LoopStackMember
 /** A scene folded into one loop cell (docs/DESIGN.md "Loop stacks"). The cell's clip is the stack's
     mix, made like SceneMerge's: each member at its level and pan relative to the gains the target
     track had when the stack was made (`refLeft` / `refRight`), summed, as long as the longest
-    member, installed with `legacyPrintedFx` so the target's replay rack does not run again. A member
+    member, installed with `printedFx` so the target's replay rack does not run again. A member
     edit renders a new mix off the audio thread and swaps it in with Engine::fadeSwapClip. */
 struct LoopStack
 {
@@ -111,7 +111,7 @@ namespace LoopStacks
         double exactLength = 0.0;
         int layers = 1;
         std::shared_ptr<FxAutomation> automation;
-        bool legacyPrintedFx = false;
+        bool printedFx = false;
         std::shared_ptr<LoopStack> stack;
         juce::String name;
         bool empty() const noexcept { return length <= 0; }

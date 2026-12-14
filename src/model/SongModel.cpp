@@ -100,11 +100,13 @@ SongModel::Print SongModel::printLoop (int track, int scene, const ClipSnapshot&
     Print out;
     out.take = std::make_shared<SongTake>();
     const auto& params = engine.trackParams (track);
-    const bool replay = params.replayFx.load() && ! snap.audio->legacyPrintedFx;
+    // An audio loop carries its sound (it was recorded through the input chain): it moves as it
+    // is. An instrument track's loop plays through that track's FX in the LOOPER and is printed.
+    const bool replay = engine.replaysTrackFx (track, *snap.audio);
     std::vector<float> wetL, wetR;
-    if (replay && engine.renderReplayPrint (track, scene, info.trackFxForScene (track, scene), wetL, wetR))
+    if (replay && engine.renderReplayPrint (track, scene, ProjectIO::liveTrackFx (engine, info, track), wetL, wetR))
     {
-        // as it sounds in the LOOPER: through the track's replay effects (the print carries its layer gain)
+        // as it sounds in the LOOPER: through the instrument's replay effects (the print carries its layer gain)
         out.take->channels = { std::move (wetL), std::move (wetR) };
         out.printed = true;
         out.gain = 1.0f;

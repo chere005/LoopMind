@@ -37,6 +37,8 @@ PluginRack::~PluginRack()
         InstrumentTracks::pluginHooks() = {};
     }
     // the engine lets go of every plugin set (they are freed by its housekeeping)
+    if (! input.empty())
+        engine.setInputInserts (nullptr);
     for (int t = 0; t < kMaxTracks; ++t)
         if (! tracks[(size_t) t].empty())
             engine.setTrackInserts (t, nullptr, nullptr);
@@ -54,9 +56,11 @@ void PluginRack::installHooks()
     ProjectIO::pluginHooks().save = [this] (MixerStripKind kind, int index) { return toVar (kind, index); };
     ProjectIO::pluginHooks().load = [this] (MixerStripKind kind, int index, const juce::var& v) { fromVar (kind, index, v); };
     ProjectIO::pluginHooks().copyTrack = [this] (int source, int target) { copyTrack (source, target); };
-    FxPresets::pluginHooks().capture = [this] (int track) { return toVar (MixerStripKind::Track, track); };
-    FxPresets::pluginHooks().apply = [this] (int track, const juce::var& v) { fromVar (MixerStripKind::Track, track, v); };
-    FxPresets::pluginHooks().count = [this] (int track) { return slotCount (MixerStripKind::Track, track); };
+    ProjectIO::pluginHooks().offline = [this] (const juce::var& v, double rate, juce::StringArray& missing) { return offlineSet (v, rate, missing); };
+    // a preset's plugins are the input chain's
+    FxPresets::pluginHooks().capture = [this] { return toVar (MixerStripKind::Input, 0); };
+    FxPresets::pluginHooks().apply = [this] (const juce::var& v) { fromVar (MixerStripKind::Input, 0, v); };
+    FxPresets::pluginHooks().count = [this] { return slotCount (MixerStripKind::Input, 0); };
     InstrumentTracks::pluginHooks().save = [this] (const Instrument& i) { return instrumentToVar (i); };
     InstrumentTracks::pluginHooks().load = [this] (const juce::var& v) { return instrumentFromVar (v); };
 }
@@ -97,7 +101,9 @@ PluginRack::Strip* PluginRack::strip (MixerStripKind kind, int index)
         case MixerStripKind::Track:  return index >= 0 && index < kMaxTracks ? &tracks[(size_t) index] : nullptr;
         case MixerStripKind::Bus:    return index >= 0 && index < kMixerBusCount ? &buses[(size_t) index] : nullptr;
         case MixerStripKind::Output: return index >= 0 && index < kMixerOutputCount ? &outputs[(size_t) index] : nullptr;
-        case MixerStripKind::Master: break;
+        case MixerStripKind::Input:  return &input;
+        case MixerStripKind::Master:
+        case MixerStripKind::SongTrack: break;
     }
     return nullptr;
 }
@@ -126,7 +132,9 @@ juce::String PluginRack::stripLabel (MixerStripKind kind, int index) const
         case MixerStripKind::Track:  return "Track " + juce::String (index + 1);
         case MixerStripKind::Bus:    return "Bus " + juce::String (index + 1);
         case MixerStripKind::Output: return "Output " + juce::String (index * 2 + 1) + "/" + juce::String (index * 2 + 2);
-        case MixerStripKind::Master: break;
+        case MixerStripKind::Input:  return "Input FX";
+        case MixerStripKind::Master:
+        case MixerStripKind::SongTrack: break;
     }
     return "Master";
 }
@@ -187,13 +195,17 @@ void PluginRack::install (MixerStripKind kind, int index)
     for (size_t i = 0; i < s->size(); ++i)
     {
         const auto& slot = (*s)[i];
-        const auto point = kind == MixerStripKind::Track ? slot.point : InsertPoint::End;
+        const auto point = hasInsertPoints (kind) ? slot.point : InsertPoint::End;
         live.push_back ({ slot.live, point, (int) i });
         if (slot.replay != nullptr)
             replay.push_back ({ slot.replay, point, (int) i });
     }
     switch (kind)
     {
+        case MixerStripKind::Input:
+            if (! live.empty() || engine.getInputInserts() != nullptr)
+                engine.setInputInserts (live.empty() ? nullptr : std::make_unique<PluginInsertSet> (std::move (live)));
+            break;
         case MixerStripKind::Track:
             if (live.empty())
             {
@@ -213,6 +225,7 @@ void PluginRack::install (MixerStripKind kind, int index)
                 engine.setOutputInserts (index, live.empty() ? nullptr : std::make_unique<PluginInsertSet> (std::move (live)));
             break;
         case MixerStripKind::Master:
+        case MixerStripKind::SongTrack:
             break;
     }
 }
@@ -267,7 +280,7 @@ bool PluginRack::addPlugin (MixerStripKind kind, int index, const juce::PluginDe
     Slot slot;
     if (! makeSlot (kind, PluginIdentity::from (description), nullptr, slot, error, false))
         return false;
-    slot.point = kind == MixerStripKind::Track ? point : InsertPoint::End;
+    slot.point = hasInsertPoints (kind) ? point : InsertPoint::End;
     s->push_back (std::move (slot));
     install (kind, index);
     changed();
@@ -302,17 +315,17 @@ void PluginRack::setBypassed (MixerStripKind kind, int index, int which, bool by
 void PluginRack::setInsertPoint (MixerStripKind kind, int index, int which, InsertPoint point)
 {
     auto* s = strip (kind, index);
-    if (kind != MixerStripKind::Track || s == nullptr || which < 0 || which >= (int) s->size())
+    if (! hasInsertPoints (kind) || s == nullptr || which < 0 || which >= (int) s->size())
         return;
     (*s)[(size_t) which].point = point;
     install (kind, index);
     changed();
 }
 
-void PluginRack::setBoardSwitch (int track, int which, int code)
+void PluginRack::setBoardSwitch (int which, int code)
 {
-    auto* s = strip (MixerStripKind::Track, track);
-    if (s == nullptr || which < 0 || which >= (int) s->size())
+    auto* s = &input;   // the board plays the input chain
+    if (which < 0 || which >= (int) s->size())
         return;
     for (auto& slot : *s)
         if (code >= 0 && slot.control->boardSwitch.load() == code)
@@ -386,10 +399,10 @@ void PluginRack::fromVar (MixerStripKind kind, int index, const juce::var& v)
             Slot slot;
             juce::String error;
             makeSlot (kind, id, &state, slot, error, true);
-            slot.point = kind == MixerStripKind::Track ? pointFromId (entry.getProperty ("point", "end").toString())
-                                                       : InsertPoint::End;
+            slot.point = hasInsertPoints (kind) ? pointFromId (entry.getProperty ("point", "end").toString())
+                                                : InsertPoint::End;
             slot.control->bypassed.store ((bool) entry.getProperty ("bypassed", false));
-            slot.control->boardSwitch.store (kind == MixerStripKind::Track ? (int) entry.getProperty ("switch", -1) : -1);
+            slot.control->boardSwitch.store (kind == MixerStripKind::Input ? (int) entry.getProperty ("switch", -1) : -1);
             fresh.push_back (std::move (slot));
         }
     *s = std::move (fresh);
@@ -402,6 +415,43 @@ void PluginRack::copyTrack (int source, int target)
     if (source == target)
         return;
     fromVar (MixerStripKind::Track, target, toVar (MixerStripKind::Track, source));
+}
+
+std::shared_ptr<FxInserts> PluginRack::offlineSet (const juce::var& v, double rate, juce::StringArray& missing)
+{
+    const auto* list = v.getArray();
+    if (list == nullptr || rate <= 0.0)
+        return {};
+    std::vector<PluginInsertSet::Entry> entries;
+    for (const auto& entry : *list)
+    {
+        if ((int) entries.size() >= kMaxSlots || ! entry.isObject())
+            continue;
+        const auto id = PluginIdentity::fromVar (entry);
+        juce::String error;
+        auto instance = instantiate (id, error);
+        if (instance == nullptr)
+        {
+            missing.addIfNotAlreadyThere (id.name);   // it passed audio through where it is missing, too
+            continue;
+        }
+        auto control = std::make_shared<PluginSlotControl>();
+        control->name = id.name;
+        control->bypassed.store ((bool) entry.getProperty ("bypassed", false));
+        auto hosted = std::make_shared<HostedPlugin> (std::move (instance), control, false);
+        if (entry.hasProperty ("state"))
+        {
+            juce::MemoryBlock state;
+            state.fromBase64Encoding (entry.getProperty ("state", "").toString());
+            applyState (hosted.get(), state);
+        }
+        entries.push_back ({ std::move (hosted), pointFromId (entry.getProperty ("point", "end").toString()), (int) entries.size() });
+    }
+    if (entries.empty())
+        return {};
+    auto set = std::make_shared<PluginInsertSet> (std::move (entries));
+    set->prepare (rate, kBlockSize);
+    return set;
 }
 
 std::unique_ptr<Instrument> PluginRack::createInstrument (const juce::PluginDescription& description, juce::String& error)
@@ -495,6 +545,8 @@ juce::StringArray PluginRack::poll()
             slot.reportedOverloads = overloads;
         }
     };
+    for (auto& slot : input)
+        check (MixerStripKind::Input, 0, slot);
     for (int t = 0; t < kMaxTracks; ++t)
         for (auto& slot : tracks[(size_t) t])
             check (MixerStripKind::Track, t, slot);

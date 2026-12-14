@@ -64,7 +64,7 @@ enum class Action : uint8_t
     // ---- two-mode board (LOOPER / PEDALBOARD), append only
     StompSwitch,        // the effect this board switch is assigned in the current mode (BoardStomps.h)
     UndoLive,           // undo the live track's last layer in the selected scene (one layer left: clear it)
-    NextPreset,         // the next FX preset (factory, then user) on the live track
+    NextPreset,         // the next FX preset (factory, then user) on the input chain
     PrevPreset,         // the previous one
     // ---- pedal targets (PEDALBOARD, Logic layout), append only: what the pedal's WAH position plays
     AimPedalWah,        // the wah (the default target); turns the Whammy off
@@ -140,7 +140,7 @@ enum class Continuous : uint8_t
     MetronomeLevel,
     Expression,         // switchable: selected track volume or overdub feedback (toe switch)
     FxExpression,
-    LivePedal,          // live track: wah if its stack has one (toe in wah position), else volume
+    LivePedal,          // the input chain: wah if it has one (toe in wah position), else volume
     // ---- the FCB1010's pedals, append only: the fader's own position law (heel silent, halfway 0 dB, toe +12 dB)
     LiveTrackFader,     // the live track's volume fader
     MasterFader,        // the master output fader
@@ -209,10 +209,10 @@ inline const char* actionName (Action a)
         case Action::ClearTrack2: return "Clear track 2 slot";
         case Action::ClearTrack3: return "Clear track 3 slot";
         case Action::ClearTrack4: return "Clear track 4 slot";
-        case Action::RecallPreset1: return "FX preset 1 of bank (live track)";
-        case Action::RecallPreset2: return "FX preset 2 of bank (live track)";
-        case Action::RecallPreset3: return "FX preset 3 of bank (live track)";
-        case Action::RecallPreset4: return "FX preset 4 of bank (live track)";
+        case Action::RecallPreset1: return "FX preset 1 of bank (Input FX)";
+        case Action::RecallPreset2: return "FX preset 2 of bank (Input FX)";
+        case Action::RecallPreset3: return "FX preset 3 of bank (Input FX)";
+        case Action::RecallPreset4: return "FX preset 4 of bank (Input FX)";
         case Action::PrevPresetBank: return "Previous preset bank";
         case Action::NextPresetBank: return "Next preset bank";
         case Action::ToggleDrive: return "Drive on/off";
@@ -233,9 +233,9 @@ inline const char* actionName (Action a)
         case Action::PageSwitchesUp: return "A-D: next four";
         case Action::PageSwitchesDown: return "A-D: previous four";
         case Action::StompSwitch: return "Assigned scene, effect or preset";
-        case Action::UndoLive: return "Undo layer on the live track (clear if one)";
-        case Action::NextPreset: return "Next FX preset (live track)";
-        case Action::PrevPreset: return "Previous FX preset (live track)";
+        case Action::UndoLive: return "Undo layer on the selected track (clear if one)";
+        case Action::NextPreset: return "Next FX preset (Input FX)";
+        case Action::PrevPreset: return "Previous FX preset (Input FX)";
         case Action::AimPedalWah: return "Pedal: wah (Whammy off)";
         case Action::AimPedalWhammy: return "Pedal: Whammy on / off";
         case Action::AimPedalGain: return "Pedal: Drive 1 gain";
@@ -255,10 +255,10 @@ inline const char* actionName (Action a)
         case Action::FcbScene4: return "FCB: launch scene 4 (8 on page 2)";
         case Action::ToggleFcbScenePage: return "FCB: scenes 1-4 / 5-8";
         case Action::ToggleSceneSwitch: return "Scene switch: at loop end / immediately";
-        case Action::PagePreset1: return "Preset 1 of page (live track)";
-        case Action::PagePreset2: return "Preset 2 of page (live track)";
-        case Action::PagePreset3: return "Preset 3 of page (live track)";
-        case Action::PagePreset4: return "Preset 4 of page (live track)";
+        case Action::PagePreset1: return "Preset 1 of page (Input FX)";
+        case Action::PagePreset2: return "Preset 2 of page (Input FX)";
+        case Action::PagePreset3: return "Preset 3 of page (Input FX)";
+        case Action::PagePreset4: return "Preset 4 of page (Input FX)";
         case Action::Count:           break;
     }
     return "?";
