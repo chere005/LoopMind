@@ -1,0 +1,165 @@
+# LoopMind 5.0: one input chain, loops record wet
+
+Sean, 2026-12-14: in the LOOPER, effects are no longer per track. One pedalboard chain sits on
+the live input, before the looper, and loops record wet, like a hardware pedalboard into a
+hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their own FX.
+
+## The model
+
+```
+ board input (In 1) -> trim -> VOL pedal -> INPUT CHAIN (16 slots + user plugins) -+-> monitor (the track holding MON)
+                                                                                   +-> record / overdub (every track on that input)
+ other input (In 2) -> track trim ------------------------------------------------+-> monitor, record (dry)
+ instrument --------> track trim -> record (dry) ; monitor and loops -> the instrument's own FX (live / replay racks)
+```
+
+- **The input chain** (`Engine::setInputChain` / `setInputInserts`, `ProjectInfo::inputFx`,
+  `MixerStripKind::Input`) is one `MixerFxStack` (the fixed track chain) with one live set of
+  user plugin inserts. It owns the preset, the board's effect switches, TAP, the pedal (VOL
+  before the chain, WAH / WHAMMY / GAIN / DLY TIME inside it), the wah latch and the tuner tap.
+  Every board action in the engine goes through `boardStack()` / `boardInserts()`; no action
+  names a track. `Engine::liveInputTrack`, `TransportStatus::liveTrack` / `liveInput` are gone.
+- **The board input** (`Engine::setBoardInput`, saved with the project) is the device input the
+  chain is on: a channel, or a stereo pair. An audio track records the chain's output when its
+  input is exactly the board input; a track on any other input records and monitors that input
+  dry (a microphone beside the guitar). It is not derived from the selection, so selecting a
+  track, + Track, FUNCTION 1 and an empty switch never move it. It changes in two ways only:
+  the Pedalboard view's input menu, and a track's input menu when that track was the last one
+  on the board input (the board follows its only track). The device opening does the same for
+  a fresh project.
+- **Input trim** of the board input is one value (`Engine::setBoardTrim`), before the chain: it
+  sets how hard the guitar hits the amp. The mixer's trim knob of every track on the board
+  input shows and edits it. Tracks on other inputs keep their own trim.
+- **Audio tracks have no FX.** No live chain, no replay rack, no plugin inserts, no scene
+  chains, no captured FX moves. A take from an audio input is marked printed
+  (`ClipBuffer::printedFx`, formerly `legacyPrintedFx`) and plays back as recorded. A take from
+  the board input is stereo when the board has a chain or plugins (a mono guitar leaves a
+  stereo chorus or reverb in stereo); with neither it has the input's own channels.
+- **Instrument tracks** are as before: the instrument renders into the track, the take is the
+  instrument's dry output, and the track's own chain (EQ, delay, reverb...) and plugins run on
+  the monitor and, through the replay rack (frozen when settled), on its loops. Captured FX
+  moves stay there too. The FX belong to the instrument slot: emptying the slot ("None")
+  clears them; its loops then play as recorded. The replay rack only runs on a track with an
+  instrument (`renderTrack`), so an audio track can never be coloured by a leftover chain.
+- **MON, arm, input, mixer** are unchanged: one monitoring track per input
+  (`setTrackMonitor`, `enforceMonitorRule`, `monitorSuccessor`), faders, mute, solo, sends. The
+  chain's output is heard through the strip of the track that holds the board input's MON.
+  What stays of the old hand-overs is about the input only: a track that becomes an instrument
+  track remembers the MON it had as an audio track (`ProjectInfo::audioMonitorBeforeInstrument`,
+  saved as the track's `audioMonitor`), so "Back to an audio input" never switches on a MON
+  the player had off; and a project that starts here (new, reset) has its first track heard
+  (`BoardController::loadStartupSound`).
+- **Multitrack** is unchanged: every lane has its chain, monitor and playback instances. A
+  loop moved to the Multitrack carries its audio as it is (wet for an audio loop); an
+  instrument loop is printed through its instrument FX as before.
+
+## What was removed
+
+`liveInputTrack` and its instrument-track judgment word; `BoardController::inherit`,
+`giveBoardSound`, `isFresh`, `lastLive`, the per-track `sounds` memory, `lastTrackRemoved`'s
+sound clean-up; `ProjectInfo::audioFxBeforeInstrument`, `wantsAudioSound`, `sceneTrackFx`;
+`Engine::setSceneTrackChain` and the scene chain slots; the MON hand-over stored with a
+stashed sound (the MON itself is kept, see above); the mixer's Shared / This Scene / Relink
+scope and the scene picker.
+
+## Per-scene sound
+
+Dropped. A scene's own chain existed so that loops of different scenes could play through
+different effects while sharing a track. Loops now carry their sound, so the playback reason
+is gone. What would remain is "launching a scene recalls a preset on the live input". That is
+a new behaviour, not a migration of the old one: it would change the sound under the player's
+hands at a scene's quantised launch point, including while a take is running, and it would
+need its own rule for scenes launched by the engine (follow, loop end). The board already
+recalls presets by foot (hold STOMP / MOD / DELAY / REVERB, in both modes). Not clean enough to
+keep: scenes hold loops only.
+
+## Latency and PDC
+
+Recording writes input arriving at transport position `p` to clip index
+`p - recLatency - anchor`. Before 5.0, `recLatency` was device input + output + calibration,
+plus the latency of the track's replay plugins, because the dry take had to come out of them
+on the grid. Now the delay is in the signal being recorded, and the same sum compensates it:
+
+```
+ recLatency (track on the board input) = device in + out + calibrationMs
+                                        + input chain latency (the Amp's oversampler)
+                                        + input plugin latency
+ recLatency (track on another input)   = device in + out + calibrationMs
+ recLatency (instrument track)         = keyboard buffer + device out + instrument latency
+                                        + its replay plugins' latency (unchanged)
+```
+
+So a note played on the beat lands on the beat in the clip whatever the chain's latency, and
+`calibrationMs` keeps its meaning (the round trip the device does not report). The chain's
+latency is read when the take or the overdub starts and held for it (`Slot::recLatency`,
+`dubLatency`), exactly as the device latency already was. It is the delay the signal really
+has (`InputProcessor::signalLatencySamples`): the Amp's oversampler only while the Amp is on,
+because a slot that is off passes the signal undelayed (a chain with every slot off records
+sample for sample what came in). Plugin inserts keep their latency when bypassed, so theirs
+always counts. The capture window stays open for
+`recLatency` after the close press, so the chain's tail of the last note is in the clip.
+The Whammy's shifted path keeps its uncompensated nominal delay, as before.
+
+The monitor is delayed by the chain's latency and nothing can compensate that; it was already so.
+
+## Real time
+
+The chain runs once per chunk in `Engine::renderBoardInput`, before the tracks, into a fixed
+scratch buffer the tracks read. It runs while a track on the board input exists (in
+Multitrack mode only while such a track captures), so the amp's leveller and the tails are
+already settled when a take starts. Swaps use the existing chain slots (prepared on the
+message thread, exchanged atomically, retired after two blocks). No allocation, no lock.
+
+## Project format 2 and migration
+
+`"format": "LoopMind2"`, `"version": 2`. An older LoopMind checks the format string only, so
+it refuses the project ("Not a LoopMind project") before it resets anything, instead of
+loading it and dropping the input chain. From 5.0 on a newer format is refused with "saved by
+a newer LoopMind".
+
+New keys: `inputFx { fx, plugins, input { channel, stereo }, trim }`, clip `printedFx`, an
+instrument track's `audioMonitor`.
+Gone: track `sceneFx`, `audioFxBeforeInstrument`, and `fx` / `plugins` / `liveFx` /
+`replayFx` / `captureFxChanges` / `replayFxChanges` of audio tracks.
+
+Opening a version 1 project (`ProjectMigration`):
+
+1. **The input chain** starts from the first audio track's sound (the live track of a freshly
+   opened 4.x project: its scene 1 chain if it had one, else its track chain, with its plugins
+   and trim), and the board input is that track's input. A project with no audio track gets
+   the saved default sound, else Clean, like a new project.
+2. **Every loop on an audio track** that was not already printed is rendered once, offline,
+   through the chain it played through: the scene's own chain where the scene had one, else
+   the track's; its recorded FX moves when the track replayed them; its layer gain; its
+   plugins (fresh instances from the saved state, never the engine's). It is the frozen-replay
+   render (`Engine::renderPrint`, the DSP of `MixerFxPlayback`): 12 s of loop passes so tails
+   wrap the seam, then one pass kept. The result replaces the clip in memory, stereo, marked
+   printed. A track with Replay FX off was heard dry and is only marked printed.
+3. **Instrument tracks** keep their chain and plugins. A scene of an instrument track that had
+   its own chain has its loops rendered through that chain and marked printed, so they sound
+   the same without scene chains.
+4. NAM models and cabinet IRs are loaded by the render rack itself (`MixerFxPlayback::prepare`:
+   `NamLibrary::scan`, `CabIrLibrary::prepareRate`; both libraries lock, so the worker threads
+   may). A NAM file, user IR or plugin that is missing on this computer is reported in the open
+   message (`ProjectInfo::fxNotes`, once per track); the loop is rendered as 4.x would have
+   played it here (without the model or IR, the plugin passed through). The dry recording is in
+   the backup, so nothing is lost.
+5. Nothing on disk changes at open. The first **save into the same folder** copies the version 1
+   `project.loopmind` and every audio file it used into `backup-before-5.0/` (a complete 4.x
+   project, openable in LoopMind 4; `-2`, `-3`... when a folder of that name is already
+   there), then writes the version 2 project. A failed backup fails
+   the save and leaves the old project as it was. Save As to another folder leaves the
+   original untouched.
+
+Settings need no migration: presets and the default sound are a chain, plugins and the switch
+table as before and are now applied to the input chain; the FBV / FCB mapping profile stays
+`loopmind-9` and every action and continuous id keeps its name (`UndoLive`, `LiveTrackFader`
+and `LivePedal` keep their saved ids).
+
+## Tests
+
+`InputFxHook` (engine: wet takes, PDC through the chain, loops unchanged by the chain,
+instrument tracks), `InputChain` (board and track routes: nothing moves a sound, MON rules),
+`ProjectMigration` and `PluginMigration` (version 1 projects, the backup, refusal of a newer
+format), `PluginLatency` / `PluginNoAllocation` (plugins on the input chain), the
+`WindowsAddTrackRoutes` self-check in the app.
