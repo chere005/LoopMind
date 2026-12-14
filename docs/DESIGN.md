@@ -632,15 +632,24 @@ A monitored instrument is scaled by its track's volume and pan in `renderTrack` 
   ignored. Buttons may be bound by (CC, value) (the Oxygen MKV fader buttons); their doubled
   press / release message is paired into one press. A layout may carry a second factory map
   (the Oxygen MKV's other measured Preset-mode preset: F1 / F2 = CC 33 / 34, B1 / B2 = CC 49 / 50
-  momentary); the hub picks the map from the first fader or fader-button message only one map
-  sends, waits on messages the two maps read differently (CC 33 / 34), saves the map found
-  ("preset", "altControls") and learns into the active map. "Learn this keyboard" (Keys view,
+  momentary; nothing else of it is measured). The map in use follows the keyboard's map choice
+  (Keys view, Pads & mapping > Keyboard preset; saved as "mapChoice"): Auto, or one map for good,
+  which detects nothing. On Auto a control message only one map binds settles that map, from not
+  known or from another map (the Dec 14 preset: B1 / B2; the Dec 5 preset: any fader, fader button
+  or knob but K2 / K3). Nothing else changes it: a message no map binds (CC 7 / 10 / 91, an
+  unmeasured control; bank select not even that) only marks the map as lacking it, and one two maps read
+  differently (CC 33 / 34: Dec 5 K2 / K3, Dec 14 F1 / F2) cannot tell them apart, so with the Dec 5
+  map in use the Dec 14 faders 1-2 turn K2 / K3 until B1 / B2 is pressed. While no map is known such a
+  message acts only where the maps agree. The map found is saved ("preset", "altControls") and
+  learning goes into the active map. "Learn this keyboard" (Keys view,
   Pads & mapping) steps through the faders and fader buttons, then optionally the knobs and other
   main-port buttons, taking the first fitting message per control (momentary press / release, or
   one CC with a value per button); it saves a learned map per device ("learnedMaps", up to
   `KeyboardHub::kMaxKeyMaps` maps in all), found from what arrives by the same unique-message rule.
-  With more than one map the Keys view shows which one is active (and the main window, briefly, when
-  it changes); a control message no map knows marks the preset as not recognised. Pads that share the keys' channel and
+  With more than one map the Keys view shows which one is in use and how it was chosen (and the main
+  window, briefly, when it changes), naming a control that settles the map from any known preset (one
+  whose message, in every map, only that map binds: the Oxygen's B1), or the pick when there is none.
+  Pads that share the keys' channel and
   notes (Oxygen MKV) start as keys until pad mode is turned on (the pads menu, or a pad
   learn). A saved map older than its layout's `mapVersion` keeps its targets and takes the
   new default bindings and pads.

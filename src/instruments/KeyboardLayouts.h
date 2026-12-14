@@ -72,8 +72,9 @@ struct KeyLayoutControl
     /** The control's MIDI binding in the layout's second factory map (KeyboardLayout::hasAltMap); type
         None where that map is not known. Same target as `defaults`. */
     KeyBinding altBinding {};
-    /** A message bound to this control in one map and to nothing in the other tells KeyboardHub which
-        map the hardware is on (faders and fader buttons; never knobs, whose other-map CCs are unknown). */
+    /** A fader or fader button: a learned map with the same ones as an earlier learned map replaces it,
+        and one moved before the map is known whose message another map binds too makes KeyboardHub say
+        so. (Which map the hardware is on comes from any control message only one map binds.) */
     bool identifiesMap = false;
 };
 

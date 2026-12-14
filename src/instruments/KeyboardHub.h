@@ -197,18 +197,32 @@ public:
     /** Forget a learned map (a factory map stays). The keyboard's map is found again if it was that one. */
     bool removeLearnedMap (int map, int profile = 0);
 
-    /** Which map (preset) the keyboard is on: -1 not known yet, else a map index. With more than one map it
-        is found from the first fader or fader-button message that only one map sends, found again when
-        another map's own messages arrive, and saved with the profile. getControl / setControl / learning
-        work on the active map (map 0 while it is not known). */
+    /** Which map (preset) the keyboard is on: -1 not known yet, else a map index; with a fixed map choice,
+        that map. With more than one map and the choice Auto it is found from what arrives: a control
+        message that only one map binds (the Oxygen's Dec 14 B1 / B2, CC 49 / 50; its Dec 5 faders, knobs
+        and fader buttons) settles that map, from not known or from another map. A message no map binds
+        (bank select, CC 7, a control nobody measured) or one two maps read differently (CC 33: Dec 5 K2,
+        Dec 14 F1) never changes it. It is saved with the profile ("preset"), so the next launch starts on
+        it. getControl / setControl / learning work on the active map (map 0 while it is not known).
+        setPreset (-1) forgets it (the choice becomes Auto); setPreset (m) with a fixed choice fixes m. */
     int getPreset (int profile = 0) const noexcept;
     void setPreset (int preset, int profile = 0) noexcept;
 
+    /** The player's choice of map (Keys > Pads & mapping > Keyboard preset): -1 Auto (found from what
+        the keyboard sends, see getPreset), else that map always, and nothing is detected. Saved with the
+        profile ("mapChoice"), so the next launch uses it. Auto keeps the map in use as its start. */
+    int getMapChoice (int profile = 0) const noexcept;
+    void setMapChoice (int map, int profile = 0) noexcept;
+
     /** With more than one map: is the keyboard's map known (and did its last control message belong to
-        some map)? Always true with a single map. */
+        some map)? Always true with a single map or a fixed map choice. */
     bool isMapRecognised (int profile = 0) const noexcept;
-    /** "Oxygen 49: full map (Dec 5 preset)" or "Oxygen 49: preset not recognised - press < or > ...";
-        empty with a single map (nothing to pick). Message thread. */
+    /** What the Keys view and the main window say about the map, with what to do when it may be wrong:
+        "Oxygen 49: full map (Dec 5 preset), found automatically - if that is wrong, press the button under
+        fader 1 or pick the map in Keys > Pads & mapping", "..., picked in Keys > Pads & mapping", or
+        "Oxygen 49: preset not recognised - ...". The control it names sends, in every map, a message only
+        that map binds, so it settles whichever known preset the keyboard is on (the Oxygen: B1); with no
+        such control only the pick is offered. Empty with a single map (nothing to pick). Message thread. */
     juce::String mapStatus (int profile = 0) const;
     /** Bumps when the recognised map changes or the first control message arrives (the main window shows
         mapStatus briefly then). */
@@ -250,7 +264,8 @@ public:
 
     /** A profile's layout and map: { layout, controls: [...], pads: {...} }; with a second factory map
         also altControls: [...]; with learned maps learnedMaps: [{ name, controls }]; preset: "a" | "b" |
-        "learned-<n>" when known (older versions read "controls" and ignore the rest). */
+        "learned-<n>" when known; mapChoice: the same ids when the map choice is fixed (older versions read
+        "controls" and ignore the rest). */
     juce::var toVar (int profile = 0) const;
     void fromVar (const juce::var&, int profile = 0);
 
@@ -281,9 +296,17 @@ private:
         std::array<juce::String, kMaxKeyMaps> mapNames;   // learned maps' names (message thread)
         /** Which map the hardware is on: -1 not known yet, else a map index (a single map: 0). */
         std::atomic<int> preset { 0 };
+        /** The player's map choice: -1 Auto (preset is found from what arrives), else that map always. */
+        std::atomic<int> mapChoice { -1 };
+        /** The map in use: the fixed choice, else the one found (-1 not known). */
+        int presetIndex() const noexcept
+        {
+            const auto fixed = mapChoice.load (std::memory_order_relaxed);
+            return fixed >= 0 ? fixed : preset.load (std::memory_order_relaxed);
+        }
         int activeIndex() const noexcept
         {
-            const auto m = preset.load (std::memory_order_relaxed);
+            const auto m = presetIndex();
             return m > 0 && m < numMaps.load (std::memory_order_relaxed) ? m : 0;
         }
         ControlMap& active() noexcept { return maps[(size_t) activeIndex()]; }
@@ -331,6 +354,9 @@ private:
     static KeyBinding factoryBinding (const KeyboardLayout&, int map, int control) noexcept;
     static bool identifiesMap (const KeyboardLayout&, int control) noexcept;
     void setMapState (Profile&, int preset, bool stray, bool sharedControl = false) noexcept;
+    /** "a", "b" (the factory maps), "learned-<n>"; and back (-1 if none of the profile's maps). */
+    static juce::String mapId (int map, int factoryMaps);
+    static int mapFromId (const juce::String&, int factoryMaps, int numMaps);
     /** The map learn's handling of one message (audio thread): true if it took or swallowed it. */
     bool mapLearnMessage (Profile&, int status, int channel, int d1, int d2, bool noteOn, bool noteOff) noexcept;
     int indexOf (const Profile& p) const noexcept { return (int) (&p - profiles.data()); }
