@@ -237,6 +237,9 @@ public:
     juce::String mapLearnPrompt() const;
     /** The last step taken, as a live check: "F2: CC 34". Empty before the first. */
     juce::String mapLearnCheck() const;
+    /** Why the last message was not taken: "CC 64 (sustain pedal) is a performance controller: ...". Empty
+        once a step takes a message (and after Skip / Back). */
+    juce::String mapLearnRefusal() const;
     void mapLearnSkip() noexcept;
     void mapLearnBack() noexcept;
     void cancelMapLearn() noexcept;
@@ -286,6 +289,9 @@ private:
         ControlMap& active() noexcept { return maps[(size_t) activeIndex()]; }
         const ControlMap& active() const noexcept { return maps[(size_t) activeIndex()]; }
         std::atomic<bool> stray { false };          // the last control message was in no map
+        /** Map not known, and the last control message is a fader / fader button of one map that another
+            map binds too (the Oxygen's CC 33 / 34): it cannot say which map this is. */
+        std::atomic<bool> sharedControl { false };
         std::atomic<bool> controlSeen { false };
         std::atomic<uint32_t> mapStatusVersion { 0 };
         std::array<std::atomic<int8_t>, 128> padOfNote {};
@@ -324,7 +330,7 @@ private:
     /** The factory binding of a control in factory map `map` (0 defaults, 1 altBinding). */
     static KeyBinding factoryBinding (const KeyboardLayout&, int map, int control) noexcept;
     static bool identifiesMap (const KeyboardLayout&, int control) noexcept;
-    void setMapState (Profile&, int preset, bool stray) noexcept;
+    void setMapState (Profile&, int preset, bool stray, bool sharedControl = false) noexcept;
     /** The map learn's handling of one message (audio thread): true if it took or swallowed it. */
     bool mapLearnMessage (Profile&, int status, int channel, int d1, int d2, bool noteOn, bool noteOff) noexcept;
     int indexOf (const Profile& p) const noexcept { return (int) (&p - profiles.data()); }
@@ -335,8 +341,9 @@ private:
     std::array<int, kMaxKeyControls> mapLearnControls {};
     std::array<std::atomic<uint64_t>, kMaxKeyControls> mapLearnCaptures {};   // packed binding, value = the value sent
     std::atomic<int> mapLearnLast { -1 };   // the step taken last (the live check)
+    std::atomic<int> mapLearnRefused { -1 };   // the performance CC a step just refused (-1 none)
     // audio thread: the press just taken, whose release is swallowed
-    struct PendingRelease { uint8_t type = 0, number = 0, value = 0; };
+    struct PendingRelease { uint8_t type = 0, number = 0, value = 0, step = 0; };
     PendingRelease mapLearnRelease {};
     std::atomic<bool> mapLearnReleaseClear { false };
     void updateFocus (const KeyboardHost&) noexcept;

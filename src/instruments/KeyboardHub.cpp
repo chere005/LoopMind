@@ -108,9 +108,12 @@ void KeyboardHub::applyLayout (Profile& p, int layout) noexcept
         name = {};
     p.preset.store (factory > 1 ? -1 : 0);
     p.stray.store (false);
+    p.sharedControl.store (false);
     p.controlSeen.store (false);
     p.mapStatusVersion.fetch_add (1);
     p.takeoverReset.store (true);
+    if (mapLearnProfile.load() == indexOf (p))
+        cancelMapLearn();   // its steps are the old layout's controls
     p.learnControl.store (-1);
     p.padLearnWanted.store (0);
     int notes[kMaxPads];
@@ -728,7 +731,8 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
     };
     const auto bindingOf = [] (const Profile::ControlMap& map, int c) { return unpack (map[(size_t) c].load (std::memory_order_relaxed)).binding; };
 
-    if (! pr.controlSeen.exchange (true, std::memory_order_relaxed))
+    // a key (a note on the main port) is not a control message
+    if (! (type == KeyBinding::Note && port == KeyBinding::MainPort) && ! pr.controlSeen.exchange (true, std::memory_order_relaxed))
         pr.mapStatusVersion.fetch_add (1, std::memory_order_relaxed);   // the first control: show the map
 
     // More than one map (presets): the map is the one this message belongs to when it is a fader or
@@ -762,11 +766,18 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
             }
         // a control message no map knows: the keyboard is on a preset LoopMind does not know
         auto stray = pr.stray.load (std::memory_order_relaxed);
-        if (inMask == 0 && type == KeyBinding::CC && port == KeyBinding::MainPort && ! isPerformance (0xb0, number))
+        auto shared = pr.sharedControl.load (std::memory_order_relaxed);
+        const bool unknownControl = inMask == 0 && type == KeyBinding::CC && port == KeyBinding::MainPort && ! isPerformance (0xb0, number);
+        if (unknownControl)
             stray = true;
         else if (preset >= 0 && (identifyMask & (1u << preset)) != 0)
             stray = false;
-        setMapState (pr, preset, stray);
+        // a fader or fader button of one map that another map binds too: it cannot tell them apart
+        if (preset >= 0 || unknownControl)
+            shared = false;
+        else if (identifyMask != 0)
+            shared = true;
+        setMapState (pr, preset, stray, shared);
         if (preset < 0 && inMask != 0)
         {
             for (int m = count; --m >= 0;)
@@ -941,11 +952,12 @@ bool KeyboardHub::identifiesMap (const KeyboardLayout& l, int c) noexcept
     return control.identifiesMap || control.kind == KeyControlKind::Fader || control.underFaders;
 }
 
-void KeyboardHub::setMapState (Profile& p, int preset, bool stray) noexcept
+void KeyboardHub::setMapState (Profile& p, int preset, bool stray, bool sharedControl) noexcept
 {
     const bool presetChanged = p.preset.exchange (preset, std::memory_order_relaxed) != preset;
     const bool strayChanged = p.stray.exchange (stray, std::memory_order_relaxed) != stray;
-    if (presetChanged || strayChanged)
+    const bool sharedChanged = p.sharedControl.exchange (sharedControl, std::memory_order_relaxed) != sharedControl;
+    if (presetChanged || strayChanged || sharedChanged)
         p.mapStatusVersion.fetch_add (1, std::memory_order_relaxed);
 }
 
@@ -1029,9 +1041,16 @@ juce::String KeyboardHub::mapStatus (int profile) const
     const juce::String name (layout.name);
     if (isMapRecognised (profile))
         return name + ": " + getMapName (p->preset.load(), profile);
-    bool fader = false;
+    bool fader = false, faderButton = false;
     for (int c = 0; c < layout.numControls; ++c)
+    {
         fader = fader || layout.controls[(size_t) c].kind == KeyControlKind::Fader;
+        faderButton = faderButton || layout.controls[(size_t) c].underFaders;
+    }
+    // the control just moved is on more than one preset's map: moving it again never settles it
+    if (p->preset.load() < 0 && p->sharedControl.load())
+        return name + ": preset not recognised - this control is on more than one preset's map: "
+               + (faderButton ? "press a fader button" : "move another control") + ", or pick the map in Keys > Pads & mapping";
     return name + ": preset not recognised - " + juce::String (layout.presetHint) + " and move "
            + (fader ? "fader 1" : "a control") + " until this says recognised, or Learn this keyboard";
 }
@@ -1090,6 +1109,7 @@ bool KeyboardHub::beginMapLearn (int profile)
     for (auto& c : mapLearnCaptures)
         c.store (0);
     mapLearnLast.store (-1);
+    mapLearnRefused.store (-1);
     mapLearnStep.store (0);
     mapLearnReleaseClear.store (true);
     mapLearnProfile.store (profile, std::memory_order_release);
@@ -1146,10 +1166,22 @@ juce::String KeyboardHub::mapLearnCheck() const
                   ? " (value " + juce::String (b.value) + ")" : juce::String());
 }
 
+juce::String KeyboardHub::mapLearnRefusal() const
+{
+    const auto cc = mapLearnRefused.load();
+    if (mapLearnProfile.load() < 0 || cc < 0)
+        return {};
+    const char* what = cc == 1 ? "mod wheel" : cc == 2 ? "breath" : cc == 4 ? "foot pedal" : cc == 11 ? "expression"
+                     : cc == 64 ? "sustain pedal" : cc == 65 ? "portamento" : cc == 66 ? "sostenuto" : cc == 67 ? "soft pedal"
+                     : "channel mode";
+    return "CC " + juce::String (cc) + " (" + what + ") is a performance controller: it stays with the instrument - Skip this control";
+}
+
 void KeyboardHub::mapLearnSkip() noexcept
 {
     if (mapLearnProfile.load() < 0)
         return;
+    mapLearnRefused.store (-1);
     const auto step = mapLearnStep.load();
     if (step < mapLearnSteps)
     {
@@ -1167,6 +1199,7 @@ void KeyboardHub::mapLearnBack() noexcept
     mapLearnStep.store (step);
     if (mapLearnLast.load() >= step)
         mapLearnLast.store (step - 1);
+    mapLearnRefused.store (-1);
     mapLearnReleaseClear.store (true);
 }
 
@@ -1182,13 +1215,30 @@ bool KeyboardHub::mapLearnMessage (Profile& pr, int status, int channel, int d1,
     if (! cc && ! noteOn && ! noteOff)
         return false;
     if (cc && isPerformance (status, d1))
-        return false;   // mod wheel, sustain...: still the instrument's
+    {
+        // mod wheel, sustain...: still the instrument's. A control that sends it cannot be learned: say so
+        if (const auto s = mapLearnStep.load (std::memory_order_acquire); s >= 0 && s < mapLearnSteps)
+            mapLearnRefused.store (d1);
+        return false;
+    }
     if (mapLearnReleaseClear.exchange (false, std::memory_order_acquire))
         mapLearnRelease = {};
     // the release of the button just taken
     if (auto& r = mapLearnRelease; r.type != KeyBinding::None && r.number == d1
         && ((cc && r.type == KeyBinding::CC && (d2 == 0 || d2 == r.value)) || (! cc && r.type == KeyBinding::Note && noteOff)))
     {
+        // a release that repeats the press's value: a paired (CC, value) button, which keeps its value
+        // (marked in the capture's unused param)
+        if (cc && d2 == r.value && r.step < kMaxKeyControls)
+        {
+            auto raw = mapLearnCaptures[(size_t) r.step].load();
+            auto k = unpack (raw);
+            if (k.binding.type == KeyBinding::CC && k.binding.number == d1 && k.binding.value == r.value)
+            {
+                k.param = 1;
+                mapLearnCaptures[(size_t) r.step].compare_exchange_strong (raw, pack (k));   // unless Back cleared it
+            }
+        }
         r = {};
         return true;
     }
@@ -1223,8 +1273,9 @@ bool KeyboardHub::mapLearnMessage (Profile& pr, int status, int channel, int d1,
         return true;   // the UI moved the step meanwhile
     mapLearnCaptures[(size_t) step].store (pack (k));
     mapLearnLast.store (step);
+    mapLearnRefused.store (-1);
     if (button)
-        mapLearnRelease = { k.binding.type, (uint8_t) d1, (uint8_t) d2 };
+        mapLearnRelease = { k.binding.type, (uint8_t) d1, (uint8_t) d2, (uint8_t) step };
     return true;
 }
 
@@ -1259,7 +1310,10 @@ int KeyboardHub::finishMapLearn (const juce::String& name)
             shared = shared || (o != s && other.type == KeyBinding::CC && other.number == b.number
                                 && layout.controls[(size_t) mapLearnControls[(size_t) o]].kind == KeyControlKind::Button);
         }
-        if (! shared)
+        // ... or when its release repeated the press's value (a lone paired button: any-value would
+        // read a value 0 press as a release)
+        const bool paired = button && b.type == KeyBinding::CC && unpack (mapLearnCaptures[(size_t) s].load()).param != 0;
+        if (! shared && ! paired)
             b.value = KeyBinding::kAnyValue;
         b.channel = 0;
         b.port = KeyBinding::MainPort;

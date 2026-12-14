@@ -1390,6 +1390,9 @@ void KeysOverlay::timerCallback()
 
     const auto& layout = hub.layoutOf (p);
     // "Learn this keyboard" and which map (preset) the keyboard is on
+    for (int other = 0; other < KeyboardHub::kMaxKeyDevices; ++other)
+        if (other != p && hub.isMapLearning (other))
+            hub.cancelMapLearn();   // another keyboard came forward: no learn runs unseen (its controls would stay dead)
     const bool mapLearning = hub.isMapLearning (p);
     const auto mapText = hub.mapStatus (p);
     const bool unknownMap = mapText.isNotEmpty() && ! hub.isMapRecognised (p);
@@ -1422,8 +1425,9 @@ void KeysOverlay::timerCallback()
     }
     else if (mapLearning)
     {
-        const auto check = hub.mapLearnCheck();
-        text = check.isNotEmpty() ? "Got " + check + ".  Faders, knobs and buttons do nothing else until you save or cancel."
+        const auto check = hub.mapLearnCheck(), refusal = hub.mapLearnRefusal();
+        text = refusal.isNotEmpty() ? refusal
+             : check.isNotEmpty() ? "Got " + check + ".  Faders, knobs and buttons do nothing else until you save or cancel."
                                   : "Waiting for the keyboard (Skip a control it does not have). Faders, knobs and buttons do nothing else until you save or cancel.";
     }
     else if (const auto learning = hub.getControlLearn (p); learning >= 0 && learning < layout.numControls)
