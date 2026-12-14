@@ -19,8 +19,8 @@ struct FxInsertTap
 
 /** Real-time insert for a track, group bus, or physical output pair.
 
-    Tracks record the dry input. Monitoring and loop playback have independent
-    effects processing and join at the track output.
+    The looper's input chain is one (audio tracks record its output); an instrument track has
+    one for its monitor and a separate playback rack for its loops (docs/INPUT-FX.md).
 
     prepare() is called on the message thread before the chain is swapped in (and again
     whenever the device restarts). process() runs on the audio thread and must obey the
@@ -31,6 +31,10 @@ struct InputProcessor
     virtual void prepare (double sampleRate, int maxBlock) = 0;
     virtual void process (float* const* channels, int numChannels, int numSamples) noexcept = 0;
     virtual int latencySamples() const noexcept = 0;
+    /** The delay the signal has through it right now (audio thread): latencySamples() unless
+        part of that latency is switched out of the path (MixerFxStack: an Amp that is off).
+        A take recorded through the chain is placed by this (Engine::recordLatencyFor). */
+    virtual int signalLatencySamples() const noexcept { return latencySamples(); }
     virtual bool toggleEffect (FxType) noexcept { return false; }
     /** Tempo-synced effects (Tremolo) follow this BPM. Audio thread, every block. */
     virtual void setHostTempo (double) noexcept {}

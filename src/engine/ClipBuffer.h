@@ -45,7 +45,7 @@ struct ClipBuffer
     const int numChannels;
     const int64_t capacity;
     FxAutomation fxAutomation;
-    bool legacyPrintedFx = false; // an older take already has the track rack baked into its audio
+    bool printedFx = false; // final audio: plays as recorded (an audio take, a converted or printed loop), never through a track rack
     /** Nonzero: this audio is the mix of a loop stack (model/LoopStack.h), which knows it by this
         tag. Copies of the clip keep it; anything that changes the audio drops it. */
     uint32_t stackTag = 0;

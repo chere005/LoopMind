@@ -275,7 +275,7 @@ public:
         double exactLength = 0.0;
         int channels = 1;
         int layerCount = 1;
-        bool legacyPrintedFx = false;
+        bool printedFx = false;
         std::vector<std::vector<float>> data;
         std::unique_ptr<FxAutomation> automation;
     };
@@ -548,7 +548,7 @@ private:
         out.exactLength = snap.exactLength;
         out.channels = std::clamp (snap.channels, 1, 2);
         out.layerCount = snap.layerCount;
-        out.legacyPrintedFx = snap.audio->legacyPrintedFx;
+        out.printedFx = snap.audio->printedFx;
         out.automation = std::make_unique<FxAutomation> (snap.audio->fxAutomation);
         out.data.assign ((size_t) out.channels, {});
         for (int c = 0; c < out.channels; ++c)
@@ -558,7 +558,7 @@ private:
     void finishBuffers (const Clip& c, const std::vector<LoopRegion::Window>& windows, int64_t slip,
                         ClipBuffer& a, ClipBuffer& b) const
     {
-        a.legacyPrintedFx = b.legacyPrintedFx = c.legacyPrintedFx;
+        a.printedFx = b.printedFx = c.printedFx;
         LoopRegion::remapFxAutomation (*c.automation, windows, slip, a.fxAutomation);
         b.fxAutomation = a.fxAutomation;
     }

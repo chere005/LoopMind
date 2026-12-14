@@ -300,6 +300,8 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
         metroRouteSm[i].current = metronomeRouteGains[i];
     inputMonitorSm.current = inputMonitorTarget.load();
     inputPedalSm.current = inputPedalTarget.load();
+    boardTrimSm.current = mixerGain (boardTrimTarget.load(), 4.0f);
+    boardValid = false;
     pedalCoeff = (float) (1.0 - std::exp (-1.0 / (0.010 * sampleRate)));   // ~10 ms: click-free swells
     for (int t = 0; t < kMaxTracks; ++t)
     {
@@ -347,11 +349,13 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
             if (chain.owned != nullptr)
                 chain.owned->prepare (sampleRate, kChunk);
     };
+    if (inputChain.owned != nullptr)
+        inputChain.owned->prepare (sampleRate, kChunk);
+    if (inputInserts.owned != nullptr)
+        inputInserts.owned->prepare (sampleRate, kChunk);
     prepareChains (trackChains);
     prepareChains (songMonitorChains);
     prepareChains (songPlaybackChains);
-    for (auto& chains : sceneTrackChains)
-        prepareChains (chains);
     prepareChains (replayChains);
     prepareChains (busChains);
     prepareChains (outputChains);
@@ -431,13 +435,53 @@ void Engine::setTrackChain (int track, std::unique_ptr<InputProcessor> chain)
     setChain (trackChains[(size_t) track], std::move (chain));
 }
 
-void Engine::setSceneTrackChain (int track, int scene, std::unique_ptr<InputProcessor> chain)
+void Engine::setInputChain (std::unique_ptr<InputProcessor> chain)
 {
-    if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
+    setChain (inputChain, std::move (chain));
+}
+
+InputProcessor* Engine::getInputChain() const noexcept
+{
+    return inputChain.current.load();
+}
+
+void Engine::setInputInserts (std::unique_ptr<FxInserts> inserts)
+{
+    setChain (inputInserts, std::move (inserts));
+}
+
+FxInserts* Engine::getInputInserts() const noexcept
+{
+    return static_cast<FxInserts*> (inputInserts.current.load());
+}
+
+bool Engine::recordsBoardInput (int track) const noexcept
+{
+    if (track < 0 || track >= kMaxTracks || getTrackInstrument (track) != nullptr)
+        return false;
+    const auto& params = tracks[(size_t) track];
+    return TrackInput { params.inputChannel.load (std::memory_order_relaxed), params.stereoInput.load (std::memory_order_relaxed) } == boardInput();
+}
+
+int Engine::countBoardTracks (int count) const noexcept
+{
+    int found = 0;
+    for (int t = 0, n = std::clamp (count, 0, kMaxTracks); t < n; ++t)
+        found += recordsBoardInput (t) ? 1 : 0;
+    return found;
+}
+
+void Engine::chooseTrackInput (int track, int channel, bool stereo) noexcept
+{
+    if (track < 0 || track >= kMaxTracks)
         return;
-    if (dynamic_cast<MixerFxStack*> (chain.get()) != nullptr)
-        ensureReplayChain (track);
-    setChain (sceneTrackChains[(size_t) track][(size_t) scene], std::move (chain));
+    // the board follows its only track: one guitar track moved to the other jack keeps its sound.
+    // With another track still on the board input the board stays, and this track records its
+    // new input dry (a microphone beside the guitar).
+    const TrackInput next { channel, stereo };
+    if (next.valid() && recordsBoardInput (track) && countBoardTracks (transport().numTracks.load()) == 1)
+        setBoardInput (next);
+    setTrackInput (track, channel, stereo);
 }
 
 void Engine::ensureReplayChain (int track)
@@ -603,12 +647,19 @@ int64_t Engine::recordLatencyFor (int track) const noexcept
     // delayed by MIDI collection, output and instrument latency. No device audio input is involved.
     int64_t lat = latencySamples;
     if (const auto* instrument = liveInstrument (track))
+    {
         lat = keyboardBuffer + std::max<int64_t> (0, latency.outputSamples) + std::max (0, instrument->latencySamples());
-    // Loop playback runs through the replay plugins: a dry take written that much earlier
-    // comes out of them exactly where it was played.
-    if (tracks[(size_t) track].replayFx.load (std::memory_order_relaxed))
-        if (const auto* replay = activeInserts (replayInserts[(size_t) track]))
-            lat += std::max (0, replay->latencySamples());
+        // Its loops play through the replay plugins: a dry take written that much earlier
+        // comes out of them exactly where it was played.
+        if (tracks[(size_t) track].replayFx.load (std::memory_order_relaxed))
+            if (const auto* replay = activeInserts (replayInserts[(size_t) track]))
+                lat += std::max (0, replay->latencySamples());
+        return lat;
+    }
+    // A board take is the input chain's output: what was played comes out of the chain and its
+    // plugins that much later, so it is written that much earlier and lands where it was played.
+    if (recordsBoard (track))
+        lat += boardLatencyNow();
     return lat;
 }
 
@@ -750,12 +801,6 @@ InputProcessor* Engine::getTrackChain (int track) const noexcept
     return track >= 0 && track < kMaxTracks ? trackChains[(size_t) track].current.load() : nullptr;
 }
 
-InputProcessor* Engine::getSceneTrackChain (int track, int scene) const noexcept
-{
-    if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
-        return nullptr;
-    return sceneTrackChains[(size_t) track][(size_t) scene].current.load();
-}
 
 InputProcessor* Engine::getBusChain (int bus) const noexcept
 {
@@ -926,7 +971,7 @@ void Engine::serviceUndo()
         try { na = new ClipBuffer (ch, len); }
         catch (const std::bad_alloc&) { ++it; continue; }
         copyFxPoints (na->fxAutomation, it->audio->fxAutomation, len);
-        na->legacyPrintedFx = it->audio->legacyPrintedFx;
+        na->printedFx = it->audio->printedFx;
 
         const auto start = std::clamp<int64_t> (it->start, 0, len - 1);
         const auto written = std::clamp<int64_t> (it->written, 0, len);
@@ -1007,12 +1052,12 @@ void Engine::serviceWrap()
             continue;
         }
         copyFxPoints (na->fxAutomation, it->audio->fxAutomation, len);
-        na->legacyPrintedFx = it->audio->legacyPrintedFx;
+        na->printedFx = it->audio->printedFx;
         const auto* u = it->undo;
         if (u != nullptr)
         {
             copyFxPoints (nu->fxAutomation, u->fxAutomation, len);
-            nu->legacyPrintedFx = u->legacyPrintedFx;
+            nu->printedFx = u->printedFx;
         }
 
         const auto seamFade = std::max<int64_t> (1, (int64_t) std::llround (kWrapSeamFadeSeconds * sampleRate));
@@ -1087,7 +1132,7 @@ void Engine::serviceCompaction()
             auto* nu = new ClipBuffer (ch, len);
             copyFxPoints (na->fxAutomation, a->fxAutomation, len);
             nu->fxAutomation = na->fxAutomation;
-            na->legacyPrintedFx = nu->legacyPrintedFx = a->legacyPrintedFx;
+            na->printedFx = nu->printedFx = a->printedFx;
             na->stackTag = a->stackTag;   // the same audio, shorter buffer
             for (int c = 0; c < ch; ++c)
             {
@@ -1169,7 +1214,7 @@ bool Engine::readClip (int t, int s, ClipSnapshot& out) const noexcept
 }
 
 bool Engine::installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                          double exactLength, int layerCount, const FxAutomation* automation, bool legacyPrintedFx,
+                          double exactLength, int layerCount, const FxAutomation* automation, bool printedFx,
                           uint32_t stackTag)
 {
     if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes || length <= 0 || numChannels <= 0)
@@ -1182,7 +1227,9 @@ bool Engine::installClip (int track, int scene, const float* const* data, int nu
     {
         a = new ClipBuffer (ch, length);
         u = new ClipBuffer (ch, length);
-        a->legacyPrintedFx = u->legacyPrintedFx = legacyPrintedFx;
+        // audio put on an audio track is final, like a take recorded there: only a clip given
+        // to an instrument track can still play through that track's FX
+        a->printedFx = u->printedFx = printedFx || getTrackInstrument (track) == nullptr;
         a->stackTag = stackTag;
         if (automation != nullptr)
         {
@@ -1237,7 +1284,7 @@ bool Engine::copyClip (int st, int ss, int dt, int ds)
     auto* a = snap.audio;
     const float* ptrs[2] = { a->channel (0), a->channel (std::min (1, a->numChannels - 1)) };
     return installClip (dt, ds, ptrs, snap.channels, snap.length, snap.exactLength, snap.layerCount,
-                        &snap.audio->fxAutomation, snap.audio->legacyPrintedFx, snap.audio->stackTag);
+                        &snap.audio->fxAutomation, snap.audio->printedFx, snap.audio->stackTag);
 }
 
 bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
@@ -1263,7 +1310,7 @@ bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int n
         delete u;
         return false;
     }
-    a->legacyPrintedFx = u->legacyPrintedFx = snap.audio->legacyPrintedFx;
+    a->printedFx = u->printedFx = snap.audio->printedFx;
     copyFxPoints (a->fxAutomation, snap.audio->fxAutomation, length);
     u->fxAutomation = a->fxAutomation;
     a->stackTag = stackTag;
@@ -1337,7 +1384,7 @@ bool Engine::doubleClipLength (int track, int scene)
             appendFxPoint (automation, point.sample + second, point.state);
     }
     nu->fxAutomation = na->fxAutomation;
-    na->legacyPrintedFx = nu->legacyPrintedFx = snap.audio->legacyPrintedFx;
+    na->printedFx = nu->printedFx = snap.audio->printedFx;
     for (int c = 0; c < snap.channels; ++c)
     {
         const auto* src = snap.audio->channel (c);
@@ -1810,7 +1857,11 @@ void Engine::startRecord (int t, int s) noexcept
 {
     auto& c = slot (t, s);
     const auto lat = recordLatencyFor (t);
-    const auto stereo = tracks[(size_t) t].stereoInput.load() || liveInstrument (t) != nullptr;
+    const bool instrumentTake = liveInstrument (t) != nullptr;
+    // the input chain's output is stereo (a mono guitar leaves its chorus or reverb in stereo);
+    // a board input with no chain and no plugins is the input as it is
+    const bool boardFx = recordsBoard (t) && (inputChain.active != nullptr || boardInserts() != nullptr);
+    const auto stereo = tracks[(size_t) t].stereoInput.load() || instrumentTake || boardFx;
 
     // Free mode with a scene loop L: start now, phase-locked. The clip's phase 0 is the
     // scene's last loop boundary, so audio played at loop position p is stored at p (the
@@ -1838,19 +1889,22 @@ void Engine::startRecord (int t, int s) noexcept
     c.recStart = pos + lat;
     c.recEnd = kForever;
     c.recLatency = lat;
+    // A take from an audio input is final: it holds the input as it was heard (the input
+    // chain's output on the board input) and plays back as recorded. An instrument's take is
+    // its dry output, and its track's own FX play on it (the replay rack, its captured moves).
     c.audio->fxAutomation.count = 0;
-    c.audio->legacyPrintedFx = false;
+    c.audio->printedFx = ! instrumentTake;
     if (c.undo != nullptr)
     {
         c.undo->fxAutomation.count = 0;
-        c.undo->legacyPrintedFx = false;
+        c.undo->printedFx = ! instrumentTake;
     }
-    c.capturingFx = tracks[(size_t) t].captureFxChanges.load (std::memory_order_relaxed);
+    c.capturingFx = instrumentTake && tracks[(size_t) t].captureFxChanges.load (std::memory_order_relaxed);
     c.fxPointSpacing = std::max<int64_t> (1, (int64_t) (sampleRate / 60.0));
     if (c.capturingFx)
     {
         const bool liveFx = tracks[(size_t) t].liveFx.load (std::memory_order_relaxed);
-        captureTrackFx (c, 0, liveFx ? trackFxState (t, s) : FxState {});
+        captureTrackFx (c, 0, liveFx ? trackFxState (t) : FxState {});
     }
     c.dubStart = c.dubEnd = 0;
     c.layerWritten = 0;
@@ -2665,7 +2719,6 @@ void Engine::resetAll() noexcept
     masterLength = 0;
     origin = 0;
     selTrack = selScene = 0;
-    audioLiveTrack = -1;
     sceneLen.fill (0);
     sceneOrigin.fill (0);
     sceneTempo.fill (0.0);
@@ -2702,11 +2755,9 @@ void Engine::tapTempo() noexcept
 }
 
 //==============================================================================
-MixerFxStack* Engine::liveStack (int track) const noexcept
+MixerFxStack* Engine::boardStack() const noexcept
 {
-    if (track < 0 || track >= kMaxTracks)
-        return nullptr;
-    return dynamic_cast<MixerFxStack*> (liveTrackChain (track));
+    return dynamic_cast<MixerFxStack*> (inputChain.active);
 }
 
 void Engine::stepBoardBank (int step) noexcept
@@ -2722,11 +2773,12 @@ void Engine::cycleTrack (int t) noexcept
         numTracks = t + 1;   // B on a one-track project: the second track appears
     if (t >= 0 && t < numTracks)
     {
-        selTrack = t;   // the highlight follows the feet: this is the live track now
+        selTrack = t;   // the highlight follows the feet
         if (added)
         {
-            // the same new live track as addTrack(): the message thread turns its MON on and
-            // gives it the live input track's sound (instance 1: it starts recording at once)
+            // the same new track as addTrack(): the message thread turns its MON on (instance 1:
+            // it starts recording at once). No sound moves: it records the input chain like
+            // every track on the board input.
             UiRequest request;
             request.action = Action::AddTrack;
             request.track = t;
@@ -2744,11 +2796,11 @@ static_assert (KeyboardHub::kHoldMs == (uint32_t) (Engine::kHoldSeconds * 1000.0
 
 void Engine::addTrack() noexcept
 {
-    // a new empty track becomes live: the input monitors through it (its input is the
-    // remembered one, set while it was unused) and the message thread turns its MON on and
-    // copies the previous live INPUT track's chain onto it (BoardController: never an
-    // instrument track's FX). Nothing records and the transport is untouched. Every "+ Track"
-    // comes here: FUNCTION 1, a mapped control and the Loops pane's button.
+    // a new empty track, selected: the input monitors through it (its input is the remembered
+    // one, set while it was unused) and the message thread turns its MON on. Nothing else
+    // changes: no sound is copied, the input chain plays on, nothing records and the transport
+    // is untouched. Every "+ Track" comes here: FUNCTION 1, a mapped control and the Loops
+    // pane's button.
     UiRequest request;
     request.action = Action::AddTrack;
     request.scene = selScene;
@@ -2775,9 +2827,9 @@ void Engine::pageSwitches (int step) noexcept
 
 bool Engine::togglePluginSwitch (int bankSlot, Action source) noexcept
 {
-    // The live track's plugin slot assigned to this effects-bank switch flips its bypass
-    // (live and replay instances share it). Nothing to build: the message thread only reports.
-    auto* live = activeInserts (trackInserts[(size_t) liveInputTrack()]);
+    // The input chain's plugin slot assigned to this effects-bank switch flips its bypass.
+    // Nothing to build: the message thread only reports.
+    auto* live = boardInserts();
     if (live == nullptr)
         return false;
     const auto slot = live->toggleBoardSwitch (boardBank, bankSlot);
@@ -2785,7 +2837,7 @@ bool Engine::togglePluginSwitch (int bankSlot, Action source) noexcept
         return false;
     UiRequest request;
     request.action = source;
-    request.track = liveInputTrack();
+    request.track = selTrack;
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = kPluginEffect;
@@ -2798,14 +2850,14 @@ bool Engine::togglePluginSwitch (int bankSlot, Action source) noexcept
 
 bool Engine::togglePluginSlot (int pluginSlot, Action source) noexcept
 {
-    // the live track's user plugin in strip slot `pluginSlot` flips its bypass (live and
-    // replay instances share it); the message thread only reports
-    auto* live = activeInserts (trackInserts[(size_t) liveInputTrack()]);
+    // the input chain's user plugin in strip slot `pluginSlot` flips its bypass; the message
+    // thread only reports
+    auto* live = boardInserts();
     if (live == nullptr || live->toggleSlot (pluginSlot) < 0)
         return false;
     UiRequest request;
     request.action = source;
-    request.track = liveInputTrack();
+    request.track = selTrack;
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = kPluginEffect;
@@ -2818,10 +2870,10 @@ bool Engine::togglePluginSlot (int pluginSlot, Action source) noexcept
 
 void Engine::requestPresetSwitch (int pageSlot) noexcept
 {
-    // building a stack allocates: the message thread recalls the preset on the live track
+    // building a stack allocates: the message thread recalls the preset on the input chain
     UiRequest request;
     request.action = Action::StompSwitch;
-    request.track = liveInputTrack();
+    request.track = selTrack;
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = kPresetSwitchEffect;
@@ -2846,9 +2898,9 @@ void Engine::toggleStomp (BoardMode boardMode, BoardSlot boardSlot) noexcept
     {
         if (! togglePluginSlot (code - BoardStomps::kPluginBase, Action::StompSwitch))
         {
-            UiRequest request;   // no such plugin on the live track: the message thread says so
+            UiRequest request;   // no such plugin on the input chain: the message thread says so
             request.action = Action::StompSwitch;
-            request.track = liveInputTrack();
+            request.track = selTrack;
             request.scene = selScene;
             request.effect = kPluginEffect;
             request.instance = code - BoardStomps::kPluginBase;
@@ -2871,11 +2923,11 @@ void Engine::toggleStomp (BoardMode boardMode, BoardSlot boardSlot) noexcept
 
 void Engine::toggleBankEffect (FxType type, int instance, Action source) noexcept
 {
-    // Every track carries the whole chain: the switch flips the slot's bypass at once
-    // (settings kept). Only a track with no live stack yet falls back to the message thread.
+    // The input chain carries every slot: the switch flips the slot's bypass at once (settings
+    // kept). Only with no chain installed yet does it fall back to the message thread.
     UiRequest request;
     request.action = source;
-    request.track = liveInputTrack();
+    request.track = selTrack;
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = (int) type;
@@ -2892,7 +2944,7 @@ void Engine::toggleBankEffect (FxType type, int instance, Action source) noexcep
         uiRequests.push (request);
         return;
     }
-    auto* stack = liveStack (liveInputTrack());
+    auto* stack = boardStack();
     request.done = stack != nullptr && stack->toggleEffect (type, instance);
     if (request.done && type == FxType::Whammy && stack->effectState (FxType::Whammy) == 1)
         stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, fbvPerformance.pedalPosition());
@@ -2902,8 +2954,8 @@ void Engine::toggleBankEffect (FxType type, int instance, Action source) noexcep
 
 void Engine::tapDelay() noexcept
 {
-    // TAP: two taps set the live track's delay time. Never turns the delay on or off (with no
-    // live stack yet, the message thread stores the time in the track's chain).
+    // TAP: two taps set the input chain's delay time. Never turns the delay on or off (with no
+    // chain installed yet, the message thread stores the time in the project's copy).
     const auto previous = lastDelayTapClock;
     lastDelayTapClock = clock;
     if (previous < 0)
@@ -2913,12 +2965,12 @@ void Engine::tapDelay() noexcept
         return;
     const auto& spec = fxTypeInfo (FxType::Delay).parameters[DelayParam::Time];
     const auto ms = std::clamp ((float) ((double) interval * 1000.0 / sampleRate), spec.minimum, spec.maximum);
-    auto* stack = liveStack (liveInputTrack());
+    auto* stack = boardStack();
     if (stack != nullptr && stack->setEffectParameter (FxType::Delay, DelayParam::Time, ms))
         return;
     UiRequest request;
     request.action = Action::TapDelay;
-    request.track = liveInputTrack();
+    request.track = selTrack;
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = (int) FxType::Delay;
@@ -2944,10 +2996,10 @@ void Engine::aimPedal (PedalAim target) noexcept
     // only aim the pedal. Pressing the aimed target again releases it: the pedal is the wah again.
     const auto current = fbvPerformance.pedalAim();
     const auto next = target == current ? PedalAim::Wah : target;
-    auto* stack = liveStack (liveInputTrack());
+    auto* stack = boardStack();
     UiRequest request;
     request.action = aimAction (target);
-    request.track = liveInputTrack();
+    request.track = selTrack;
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = kPedalAimEffect;
@@ -2978,27 +3030,24 @@ void Engine::engageWah (bool on) noexcept
 {
     if (! on && wahLatch)
         return;   // the latched wah stays on until its switch releases it
+    auto* stack = boardStack();
     if (! on)
     {
-        if (auto* stack = liveStack (wahTrack))
+        if (wahEngaged && stack != nullptr)
             stack->setEffectBypassed (FxType::Wah, true);
-        wahTrack = -1;
+        wahEngaged = false;
         return;
     }
 
-    if (wahTrack >= 0 && wahTrack != liveInputTrack())
-        if (auto* stack = liveStack (wahTrack))
-            stack->setEffectBypassed (FxType::Wah, true);
-    wahTrack = liveInputTrack();
-    auto* stack = liveStack (liveInputTrack());
+    wahEngaged = true;
     if (stack != nullptr && stack->setEffectBypassed (FxType::Wah, false))
     {
         stack->setWahPosition (fbvPerformance.pedalPosition());
         return;
     }
-    UiRequest request;   // no live stack yet: the message thread switches the chain's wah on
+    UiRequest request;   // no chain installed yet: the message thread switches the chain's wah on
     request.action = Action::TogglePedalMode;
-    request.track = liveInputTrack();
+    request.track = selTrack;
     request.scene = selScene;
     request.bank = boardBank;
     request.effect = (int) FxType::Wah;
@@ -3087,11 +3136,11 @@ void Engine::doAction (Action a) noexcept
                 toggleBankEffect (effect.type, effect.instance, a);
                 break;
             }
-            // Building a stack allocates: the message thread installs the preset on the live
-            // input track (liveInputTrack). Other tracks keep playing untouched.
+            // Building a stack allocates: the message thread installs the preset on the input
+            // chain. The loops keep playing untouched: they carry their own sound.
             UiRequest request;
             request.action = a;
-            request.track = liveInputTrack();
+            request.track = selTrack;
             request.scene = selScene;
             request.bank = boardBank;
             uiRequests.push (request);
@@ -3103,7 +3152,7 @@ void Engine::doAction (Action a) noexcept
             stepBoardBank (a == Action::NextPresetBank ? 1 : -1);
             UiRequest request;
             request.action = a;
-            request.track = liveInputTrack();
+            request.track = selTrack;
             request.scene = selScene;
             request.bank = boardBank;
             uiRequests.push (request);
@@ -3163,10 +3212,10 @@ void Engine::doAction (Action a) noexcept
         case Action::NextPreset:
         case Action::PrevPreset:
         {
-            // building a stack allocates: the message thread steps the live track's preset
+            // building a stack allocates: the message thread steps the input chain's preset
             UiRequest request;
             request.action = a;
-            request.track = liveInputTrack();
+            request.track = selTrack;
             request.scene = selScene;
             request.bank = boardBank;
             uiRequests.push (request);
@@ -3270,7 +3319,7 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
                 inputMonitorTarget.store (vol);
             else
             {
-                auto* stack = dynamic_cast<MixerFxStack*> (liveTrackChain (liveInputTrack()));
+                auto* stack = boardStack();
                 if (stack == nullptr || ! stack->setWahPosition (v))
                     fbvPerformance.requestFx();
             }
@@ -3281,10 +3330,10 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
             // The pedal's target (PedalAim, the GAIN / WHAMMY / DLY TIME switches) in its WAH
             // position: GAIN = Drive 1's drive, DLY TIME = the delay time (100-800 ms). A
             // Whammy that is on owns the pedal in both positions, unless GAIN or DLY TIME is
-            // aimed. Otherwise VOL mode: a volume pedal on the live input (before recording and
-            // the FX); WAH mode or the latched wah: the live track's wah (engaged when the
-            // mode was entered).
-            auto* stack = liveStack (liveInputTrack());
+            // aimed. Otherwise VOL mode: a volume pedal on the board input (before the input
+            // chain, so before recording); WAH mode or the latched wah: the input chain's wah
+            // (engaged when the mode was entered).
+            auto* stack = boardStack();
             const auto aim = fbvPerformance.pedalAim();
             const bool aimedAtParameter = aim == PedalAim::Gain || aim == PedalAim::DelayTime;
             if (! aimedAtParameter && stack != nullptr && stack->effectState (FxType::Whammy) == 1)
@@ -3312,9 +3361,9 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
                 break;
             }
             if (aim == PedalAim::Whammy)
-                break;   // WHAMMY aimed but this track's Whammy is off: the wah stays out
-            if (wahTrack != liveInputTrack())
-                engageWah (true);   // the live track changed while in wah mode
+                break;   // WHAMMY aimed but the chain's Whammy is off: the wah stays out
+            if (! wahEngaged)
+                engageWah (true);   // a preset replaced the chain while in wah mode
             if (stack != nullptr)
                 stack->setWahPosition (v);
             break;
@@ -4186,30 +4235,103 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
     }
 }
 
-InputProcessor* Engine::activeTrackChain (int track, int scene) const noexcept
+FxState Engine::trackFxState (int track) const noexcept
 {
-    const auto index = (size_t) track;
-    if (auto* chain = sceneTrackChains[index][(size_t) scene].active)
-        return chain;
-    return trackChains[index].active;
-}
-
-InputProcessor* Engine::liveTrackChain (int track) const noexcept
-{
-    for (int scene = 0; scene < numScenes; ++scene)
-    {
-        const auto state = slots[(size_t) track][(size_t) scene].state;
-        if (state == ClipState::Recording || state == ClipState::Overdubbing)
-            return activeTrackChain (track, scene);
-    }
-    return activeTrackChain (track, selScene);
-}
-
-FxState Engine::trackFxState (int track, int scene) const noexcept
-{
-    if (const auto* fx = dynamic_cast<const MixerFxStack*> (activeTrackChain (track, scene)))
+    if (const auto* fx = dynamic_cast<const MixerFxStack*> (trackChains[(size_t) track].active))
         return fx->snapshot();
     return {};
+}
+
+//==============================================================================
+// The input chain (docs/INPUT-FX.md)
+
+bool Engine::recordsBoard (int track) const noexcept
+{
+    if (liveInstrument (track) != nullptr)
+        return false;
+    const auto& params = tracks[(size_t) track];
+    return TrackInput { params.inputChannel.load (std::memory_order_relaxed), params.stereoInput.load (std::memory_order_relaxed) } == boardInput();
+}
+
+bool Engine::boardWanted() const noexcept
+{
+    // Looper mode: while a track is on the board input, so the amp's leveller and every tail
+    // are already settled when a take starts. Multitrack mode: the looper's input is not
+    // heard, so only while such a track captures (or waits to).
+    const bool song = appMode() == AppMode::Song;
+    for (int t = 0; t < numTracks; ++t)
+    {
+        if (! recordsBoard (t))
+            continue;
+        if (! song)
+            return true;
+        for (int s = 0; s < numScenes; ++s)
+        {
+            const auto& c = slots[(size_t) t][(size_t) s];
+            // (anything pending counts: an overdub that starts inside this chunk must find the
+            // chain already rendered)
+            if (c.state == ClipState::ArmedRecord || c.state == ClipState::Recording || c.state == ClipState::Overdubbing
+                || c.pending != Pending::None || c.recEnd > pos || c.dubEnd > pos)
+                return true;
+        }
+    }
+    return false;
+}
+
+int Engine::boardLatencyNow() const noexcept
+{
+    int samples = 0;
+    if (const auto* chain = inputChain.active)
+        samples += std::max (0, chain->signalLatencySamples());   // an Amp that is off delays nothing
+    if (const auto* plugins = boardInserts())
+        samples += std::max (0, plugins->latencySamples());
+    return samples;
+}
+
+const float* Engine::boardInputPtr() const noexcept
+{
+    const auto input = boardInput();
+    if (const auto* left = inPtr (input.channel))
+        return left;
+    return input.stereo ? inPtr (input.channel + 1) : nullptr;
+}
+
+void Engine::renderBoardInput (int off, int n) noexcept
+{
+    boardValid = false;
+    const bool wanted = boardWanted();
+    const auto trimTarget = mixerGain (boardTrimTarget.load (std::memory_order_relaxed), 4.0f);
+    if (! wanted)
+    {
+        boardTrimSm.current = trimTarget;
+        return;
+    }
+
+    // board input -> trim -> volume pedal -> the chain and its plugins. A mono input feeds
+    // both channels, so stereo effects (chorus, room, reverb) keep their width.
+    const auto input = boardInput();
+    const float* inL = inPtr (input.channel);
+    const float* inR = input.stereo ? inPtr (input.channel + 1) : nullptr;
+    float* board[] { scratchBoard[0].data(), scratchBoard[1].data() };
+    const auto* pedal = scratchPedal.data();
+    // The guitar's level before the pedal keys the chain's amp gate: a swell or a pedal left
+    // part way down must not close it on a ringing note.
+    auto* gateKey = scratchGateKey.data();
+    for (int i = 0; i < n; ++i)
+    {
+        const auto gain = boardTrimSm.next (trimTarget, smoothCoeff);
+        const auto l = inL != nullptr ? inL[off + i] * gain : 0.0f;
+        const auto r = input.stereo ? (inR != nullptr ? inR[off + i] * gain : 0.0f) : l;
+        board[0][i] = l * pedal[i];
+        board[1][i] = r * pedal[i];
+        gateKey[i] = std::max (std::abs (l), std::abs (r));
+    }
+    auto* chain = inputChain.active;
+    auto* plugins = boardInserts();
+    if (chain != nullptr)
+        chain->setGateKey (gateKey);
+    runFx (chain, plugins, board, 2, n);
+    boardValid = true;
 }
 
 void Engine::captureTrackFx (Slot& clip, int64_t sample, const FxState& state) noexcept
@@ -4245,7 +4367,7 @@ void Engine::captureTrackFx (Slot& clip, int64_t sample, const FxState& state) n
     }
 }
 
-void Engine::renderReplayFx (int track, int scene, const FxAutomation* automation,
+void Engine::renderReplayFx (int track, int /*scene*/, const FxAutomation* automation,
                              float* left, float* right, int n) noexcept
 {
     auto* replay = static_cast<MixerFxPlayback*> (replayChains[(size_t) track].active);
@@ -4261,7 +4383,7 @@ void Engine::renderReplayFx (int track, int scene, const FxAutomation* automatio
 
     if (automation == nullptr || automation->count == 0)
     {
-        replay->setState (trackFxState (track, scene));
+        replay->setState (trackFxState (track));
         renderPart (0, n);
         return;
     }
@@ -4343,38 +4465,40 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         inR = rendered[1];
     }
     const int readOff = instrument != nullptr ? 0 : off;
-    const bool liveFx = tp.liveFx.load (std::memory_order_relaxed);
-    const bool replayFx = tp.replayFx.load (std::memory_order_relaxed);
+    // the FX switches are the instrument's: an audio track has no chain, no replay rack
+    const bool liveFx = instrument != nullptr && tp.liveFx.load (std::memory_order_relaxed);
+    const bool replayFx = instrument != nullptr && tp.replayFx.load (std::memory_order_relaxed);
     const bool replayChanges = tp.replayFxChanges.load (std::memory_order_relaxed);
+    // A track on the board input takes the input chain's output (stereo, trimmed and pedalled
+    // before the chain): that is what it monitors and what it records.
+    const bool board = boardValid && recordsBoard (t);
 
-    // 1. input -> trim -> scratch (dry)
+    // 1. input -> trim -> scratch: what the track records
     float* x0 = scratchIn[0].data();
     float* x1 = scratchIn[1].data();
     auto& trim = inputTrimSm[index];
     const auto trimTarget = mixerGain (tp.inputTrim.load (std::memory_order_relaxed), 4.0f);
     auto& inputPeak = inputPeaks[index];
-    // The volume pedal scales the physical input the live track records from, before
-    // recording and before the FX: every track on that input hears (and records) the swell.
-    const bool pedalInstrument = instrument != nullptr && t == selTrack;
-    const bool pedalL = pedalInstrument || (instrument == nullptr && (inCh == pedalChannel || inCh == pedalChannel2));
-    const bool pedalR = pedalInstrument || (stereoIn && instrument == nullptr && (inCh + 1 == pedalChannel || inCh + 1 == pedalChannel2));
-    const auto* pedal = scratchPedal.data();
-    // The guitar's level before the pedal keys the live chain's amp gate: a swell or a pedal
-    // left part way down must not close it on a ringing note.
-    auto* gateKey = pedalL || pedalR ? scratchGateKey.data() : nullptr;
-    for (int i = 0; i < n; ++i)
+    if (board)
     {
-        const auto gain = trim.next (trimTarget, smoothCoeff);
-        const auto l = inL != nullptr ? inL[readOff + i] * gain : 0.0f;
-        const auto r = stereoIn && inR != nullptr ? inR[readOff + i] * gain : 0.0f;
-        x0[i] = l * (pedalL ? pedal[i] : 1.0f);
-        x1[i] = stereoIn ? r * (pedalR ? pedal[i] : 1.0f) : x0[i];
-        if (gateKey != nullptr)
-            gateKey[i] = std::max (std::abs (l), std::abs (r));
-        inputPeak.observe (x0[i], x1[i]);
+        trim.current = trimTarget;   // the board input has its own trim, before the chain
+        std::copy_n (scratchBoard[0].data(), n, x0);
+        std::copy_n (scratchBoard[1].data(), n, x1);
+        for (int i = 0; i < n; ++i)
+            inputPeak.observe (x0[i], x1[i]);
+    }
+    else
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            const auto gain = trim.next (trimTarget, smoothCoeff);
+            x0[i] = inL != nullptr ? inL[readOff + i] * gain : 0.0f;
+            x1[i] = stereoIn ? (inR != nullptr ? inR[readOff + i] * gain : 0.0f) : x0[i];
+            inputPeak.observe (x0[i], x1[i]);
+        }
     }
 
-    // 2. The looper always captures the trimmed dry input and collects dry playback.
+    // 2. The looper captures that input and collects playback.
     float* b0 = scratchBus[0].data();
     float* b1 = scratchBus[1].data();
     std::fill (b0, b0 + n, 0.0f);
@@ -4394,7 +4518,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             if (c.state == ClipState::Recording && c.capturingFx)
             {
                 const auto recordedSample = std::max (pos, c.recStart) - c.recLatency - c.anchor;
-                captureTrackFx (c, recordedSample, liveFx ? trackFxState (t, s) : FxState {});
+                captureTrackFx (c, recordedSample, liveFx ? trackFxState (t) : FxState {});
             }
 
             const bool playing = ! stopping && (c.state == ClipState::Playing || c.state == ClipState::Overdubbing)
@@ -4416,6 +4540,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
 
             float* a0 = c.audio->channel (0);
             float* a1 = c.channels > 1 ? c.audio->channel (1) : nullptr;
+            // a one-channel clip takes the stereo chain output as its mono sum
+            const bool foldMono = board && a1 == nullptr;
             const bool haveUndo = c.undo != nullptr && c.undo->capacity >= c.length && c.undo->numChannels >= c.channels;
             float* u0 = haveUndo ? c.undo->channel (0) : nullptr;
             float* u1 = (haveUndo && c.channels > 1) ? c.undo->channel (1) : nullptr;
@@ -4465,7 +4591,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                     const auto w = p - c.recLatency - c.anchor;
                     if (w >= 0 && w < recLimit)
                     {
-                        a0[w] = x0[i];
+                        a0[w] = foldMono ? 0.5f * (x0[i] + x1[i]) : x0[i];
                         if (a1 != nullptr) a1[w] = x1[i];
                         wrote = true;
                     }
@@ -4497,7 +4623,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                         if (u1 != nullptr) u1[w] = a1[w];
                         ++c.layerWritten;
                     }
-                    a0[w] = a0[w] * fb[i] + x0[i];
+                    a0[w] = a0[w] * fb[i] + (foldMono ? 0.5f * (x0[i] + x1[i]) : x0[i]);
                     if (a1 != nullptr) a1[w] = a1[w] * fb[i] + x1[i];
                     wrote = true;
                     c.canUndo = u0 != nullptr;
@@ -4510,10 +4636,11 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         }
     }
 
-    // 3. Apply the independent playback rack before mixing in live monitoring.
+    // 3. An instrument track's loops play through its independent playback rack, before the
+    //    live monitoring is mixed in. An audio track's loops play as recorded.
     //    (Song items play on the SONG tracks: renderSongTrack.)
     const auto* playing = playingScene >= 0 ? slot (t, playingScene).audio : nullptr;
-    const bool appliesReplay = replayFx && playing != nullptr && ! playing->legacyPrintedFx;
+    const bool appliesReplay = replayFx && playing != nullptr && ! playing->printedFx;
     if (appliesReplay)
     {
         selectReplayScene (t, playingScene);
@@ -4549,16 +4676,13 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         instL.current = instR.current = 1.0f;
     const float* liveL = x0;
     const float* liveR = x1;
+    // the instrument's own FX on its monitor (an audio track is heard as it is recorded)
     auto* livePlugins = liveFx && ! monitorSilent ? activeInserts (trackInserts[index]) : nullptr;
-    if (auto* chain = liveFx && ! monitorSilent ? liveTrackChain (t) : nullptr; chain != nullptr || livePlugins != nullptr)
+    if (auto* chain = liveFx && ! monitorSilent ? trackChains[index].active : nullptr; chain != nullptr || livePlugins != nullptr)
     {
-        // A mono input feeds both channels, so stereo effects (chorus, room, reverb) keep
-        // their width on the monitor.
         float* live[] { scratchLive[0].data(), scratchLive[1].data() };
         std::copy_n (x0, n, live[0]);
-        std::copy_n (stereoIn ? x1 : x0, n, live[1]);
-        if (chain != nullptr && gateKey != nullptr)
-            chain->setGateKey (gateKey);
+        std::copy_n (x1, n, live[1]);
         runFx (chain, livePlugins, live, 2, n);
         liveL = live[0];
         liveR = live[1];
@@ -5575,16 +5699,6 @@ void Engine::renderMetronome (int off, int n) noexcept
     }
 }
 
-const float* Engine::trackInput (int track) const noexcept
-{
-    if (liveInstrument (track) != nullptr)
-        return nullptr;   // the tuner listens to audio inputs only
-    const auto& params = tracks[(size_t) track];
-    const auto channel = params.inputChannel.load (std::memory_order_relaxed);
-    if (const auto* left = inPtr (channel))
-        return left;
-    return params.stereoInput.load (std::memory_order_relaxed) ? inPtr (channel + 1) : nullptr;
-}
 
 const float* Engine::songTrackInput (int st) const noexcept
 {
@@ -5597,59 +5711,6 @@ const float* Engine::songTrackInput (int st) const noexcept
     return params.stereoInput.load (std::memory_order_relaxed) ? inPtr (channel + 1) : nullptr;
 }
 
-int Engine::monitoredTrack() const noexcept
-{
-    const auto monitorsInput = [this] (int track)
-    {
-        const auto& params = tracks[(size_t) track];
-        return params.monitor.load (std::memory_order_relaxed)
-            && trackInput (track) != nullptr;
-    };
-
-    // the board's live input track first (the selected track, unless that plays an instrument)
-    if (const auto live = liveInputTrack(); monitorsInput (live))
-        return live;
-    for (int track = 0; track < numTracks; ++track)
-        if (monitorsInput (track))
-            return track;
-    return selTrack;
-}
-
-int Engine::liveInputTrack() const noexcept
-{
-    const auto count = std::clamp (numTracks, 1, kMaxTracks);
-    const auto selected = std::clamp (selTrack, 0, count - 1);
-    // the block's one judgment (instrumentTracks), the one the board is shown (TransportStatus::liveInput)
-    const auto isAudio = [this] (int track) { return ! isInstrumentTrack (track); };
-    if (isAudio (selected))
-        return selected;
-    // an instrument track is selected: the board stays on the audio input being played
-    const auto monitors = [this] (int track) { return tracks[(size_t) track].monitor.load (std::memory_order_relaxed); };
-    const bool lastIsAudio = audioLiveTrack >= 0 && audioLiveTrack < count && isAudio (audioLiveTrack);
-    if (lastIsAudio && monitors (audioLiveTrack))
-        return audioLiveTrack;
-    for (int track = 0; track < count; ++track)
-        if (isAudio (track) && monitors (track))
-            return track;
-    if (lastIsAudio)
-        return audioLiveTrack;
-    for (int track = 0; track < count; ++track)
-        if (isAudio (track))
-            return track;
-    return selected;   // instrument tracks only
-}
-
-void Engine::judgeInstrumentTracks (bool afterCommands) noexcept
-{
-    // A track plays an instrument when this block's chain snapshot has one, or its slot's current one is set (given one
-    // after the snapshot: a Select posted after that, handled in this block's commands, must find it an instrument track).
-    // After the commands the judgment only gains tracks: a block never takes back what it already told its actions.
-    uint32_t judged = afterCommands ? instrumentTracks : 0u;
-    for (size_t t = 0; t < instrumentSlots.size(); ++t)
-        if (instrumentSlots[t].active != nullptr || instrumentSlots[t].current.load (std::memory_order_acquire) != nullptr)
-            judged |= 1u << t;
-    instrumentTracks = judged;
-}
 
 void Engine::render (int offset, int numSamples) noexcept
 {
@@ -5670,18 +5731,11 @@ void Engine::render (int offset, int numSamples) noexcept
     const bool tuning = (tunerRevision & 1u) != 0;
     const auto monitorTarget = tuning ? 0.0f : inputMonitorTarget.load (std::memory_order_relaxed);
     const auto liveMonitorLift = juce::Decibels::decibelsToGain (config.liveMonitorLiftDb, -100.0f);
-    // Song mode: the selected SONG track is the live one (the tuner and the volume pedal follow its input)
+    // Song mode: the selected SONG track is the live one (the tuner follows its input). Looper
+    // mode: the tuner listens to the board input, the one the pedal and the chain are on.
     const int songLive = appMode() == AppMode::Song && selectedSongTrack() < numSongTracksValue.load (std::memory_order_relaxed)
                            ? selectedSongTrack() : -1;
-    const auto* tunerInput = tuning ? (songLive >= 0 ? songTrackInput (songLive) : trackInput (monitoredTrack())) : nullptr;
-    {
-        // the volume pedal swells the live track: its input channel(s), or its instrument
-        const auto& live = songLive >= 0 ? songTracks[(size_t) songLive] : tracks[(size_t) selTrack];
-        const bool instrumentLive = songLive >= 0 ? songInstruments[(size_t) songLive].active != nullptr
-                                                  : liveInstrument (selTrack) != nullptr;
-        pedalChannel = instrumentLive ? -1 : live.inputChannel.load (std::memory_order_relaxed);
-        pedalChannel2 = ! instrumentLive && live.stereoInput.load (std::memory_order_relaxed) ? pedalChannel + 1 : -1;
-    }
+    const auto* tunerInput = tuning ? (songLive >= 0 ? songTrackInput (songLive) : boardInputPtr()) : nullptr;
 
     songPlayer.beginBlock();
     int done = 0;
@@ -5705,6 +5759,7 @@ void Engine::render (int offset, int numSamples) noexcept
         groupHasSignal.fill (false);
         prepareLoopMix (anySolo);
         computeMonitorOwners();
+        renderBoardInput (off, n);
         for (int t = 0; t < numTracks; ++t)
             renderTrack (t, off, n);
         {
@@ -5767,8 +5822,8 @@ void Engine::process (const float* const* inputs, int numInputs,
     snapshotChains (trackChains);
     snapshotChains (songMonitorChains);
     snapshotChains (songPlaybackChains);
-    for (auto& chains : sceneTrackChains)
-        snapshotChains (chains);
+    inputChain.active = inputChain.current.load (std::memory_order_acquire);
+    inputInserts.active = inputInserts.current.load (std::memory_order_acquire);
     snapshotChains (replayChains);
     snapshotChains (busChains);
     snapshotChains (outputChains);
@@ -5778,7 +5833,6 @@ void Engine::process (const float* const* inputs, int numInputs,
     snapshotChains (replayInserts);
     snapshotChains (busInserts);
     snapshotChains (outputInserts);
-    judgeInstrumentTracks (false);
     const auto hostTempo = [this] (auto& chains)
     {
         for (auto& chain : chains)
@@ -5788,8 +5842,10 @@ void Engine::process (const float* const* inputs, int numInputs,
     hostTempo (trackChains);
     hostTempo (songMonitorChains);
     hostTempo (songPlaybackChains);
-    for (auto& chains : sceneTrackChains)
-        hostTempo (chains);
+    if (inputChain.active != nullptr)
+        inputChain.active->setHostTempo (bpm);
+    if (inputInserts.active != nullptr)
+        inputInserts.active->setHostTempo (bpm);
     hostTempo (replayChains);
     hostTempo (busChains);
     hostTempo (outputChains);
@@ -5815,7 +5871,6 @@ void Engine::process (const float* const* inputs, int numInputs,
     Command cmd;
     while (commands.pop (cmd))
         handleCommand (cmd);
-    judgeInstrumentTracks (true);   // a Select of a track given an instrument after the snapshot
 
     RawMidi m;
     if (! wasRunning)
@@ -6010,20 +6065,11 @@ void Engine::publish() noexcept
     ts.masterLength.store (masterLength, rl);
     for (size_t t = 0; t < muteAt.size(); ++t)
         ts.mutePending[t].store (muteAt[t] < 0 ? 0 : muteTo[t] ? 1 : 2, rl);
-    // The audio track that was live last (liveInputTrack), judged like everything else in this block (instrumentTracks):
-    // a track just given an instrument (its slot's current set after the chain snapshot, its Select handled in this block)
-    // is already an instrument track there, so it never replaces the real one.
-    if (selTrack >= 0 && selTrack < numTracks && ! isInstrumentTrack (selTrack))
-        audioLiveTrack = selTrack;
     ts.selectedTrack.store (selTrack, rl);
-    // the counts before the live word (released): a reader of the word never pairs it with an older
-    // track count (BoardController::update would clamp a new track's index onto the one below it)
     ts.selectedScene.store (selScene, rl);
     ts.numTracks.store (numTracks, rl);
     ts.numScenes.store (numScenes, rl);
-    const auto live = liveInputTrack();
-    ts.liveTrack.store (live, rl);
-    ts.liveInput.store (TransportStatus::packLiveInput (live, std::clamp (selTrack, 0, std::max (0, numTracks - 1)), instrumentTracks), std::memory_order_release);
+    ts.boardLatency.store (boardLatencyNow(), rl);
     ts.metronomeOn.store (metronomeOn, rl);
     ts.metronomeLevel.store (metronomeLevelTarget.load (rl), rl);
     for (size_t i = 0; i < metronomeRoutes.size(); ++i)

@@ -142,7 +142,7 @@ bool Engine::renderFrozenReplay (int track, int scene, int playingCount, const F
 
     // 1. The key of what live replay plays right now.
     const bool automated = motion != nullptr && motion->count > 0;
-    const auto state = automated ? FxState {} : trackFxState (track, scene);
+    const auto state = automated ? FxState {} : trackFxState (track);
     if (! (state == z.state))
     {
         z.state = state;
@@ -189,7 +189,7 @@ bool Engine::renderFrozenReplay (int track, int scene, int playingCount, const F
     const bool canFreeze = (automated || anyEffectOn (state)) && replay != nullptr
                            && activeInserts (replayInserts[(size_t) track]) == nullptr
                            && playingCount == 1 && c.state == ClipState::Playing && c.regionFadeLeft == 0
-                           && c.audio != nullptr && ! c.audio->legacyPrintedFx;
+                           && c.audio != nullptr && ! c.audio->printedFx;
     const auto idle = (int64_t) (config.freezeIdleSeconds * sampleRate);
     // One request per key: the clip status the message thread checks it against is published
     // at the end of this block, so it only fails when the key has changed (and is re-posted).
@@ -291,6 +291,8 @@ Engine::FrozenLoop* Engine::renderFreezeChecked (MixerFxPlayback& rack, const Fr
     // as live replay: the rack starts from silence and follows the host tempo
     rack.setState ({});
     rack.setHostTempo (r.bpm);
+    if (job.inserts != nullptr)
+        job.inserts->setHostTempo (r.bpm);
     const auto preRoll = std::max<int64_t> (1, (int64_t) std::ceil (preRollSeconds * r.rate / (double) length));
     const auto* dryRight = job.channels > 1 && (int64_t) job.dryRight.size() >= length ? job.dryRight.data() : job.dryLeft.data();
     const auto* points = job.points.data();
@@ -310,10 +312,13 @@ Engine::FrozenLoop* Engine::renderFreezeChecked (MixerFxPlayback& rack, const Fr
                 rr[(size_t) i] = dryRight[start + i] * r.gain;
             }
 
-            const auto renderPart = [&rack, &l, &rr] (int from, int to)
+            const auto renderPart = [&rack, &l, &rr, inserts = job.inserts] (int from, int to)
             {
                 float* channels[] { l.data() + from, rr.data() + from };
-                rack.process (channels, 2, to - from);
+                if (inserts != nullptr)
+                    rack.processWithInserts (channels, 2, to - from, inserts);
+                else
+                    rack.process (channels, 2, to - from);
             };
             if (! r.automated)
             {
@@ -501,6 +506,37 @@ bool Engine::finishReplayPrint (const ReplayPrint& print, std::vector<float>& ou
     MixerFxPlayback rack;
     rack.prepare (print.job.request.rate, kChunk);
     std::unique_ptr<FrozenLoop> wet (renderFreeze (rack, print.job, print.preRollSeconds));
+    if (wet == nullptr)
+        return false;
+    outLeft = std::move (wet->left);
+    outRight = std::move (wet->right);
+    return true;
+}
+
+bool Engine::renderPrint (const PrintSource& source, std::vector<float>& outLeft, std::vector<float>& outRight)
+{
+    if (source.left == nullptr || source.length <= 0 || source.rate <= 0.0)
+        return false;
+    FreezeJob job;
+    auto& r = job.request;
+    r.length = source.length;
+    r.gain = source.gain;
+    r.bpm = source.bpm;
+    r.rate = source.rate;
+    r.state.count = std::min ((int) source.stack.size(), kMaxFxSlots);
+    for (int i = 0; i < r.state.count; ++i)
+        r.state.slots[(size_t) i] = source.stack[(size_t) i];
+    job.channels = source.right != nullptr ? 2 : 1;
+    job.dryLeft.assign (source.left, source.left + source.length);
+    if (source.right != nullptr)
+        job.dryRight.assign (source.right, source.right + source.length);
+    job.points = source.points;
+    r.automated = ! job.points.empty();
+    job.inserts = source.inserts;
+
+    MixerFxPlayback rack;
+    rack.prepare (source.rate, kChunk);
+    std::unique_ptr<FrozenLoop> wet (renderFreeze (rack, job, source.preRollSeconds));
     if (wet == nullptr)
         return false;
     outLeft = std::move (wet->left);

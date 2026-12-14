@@ -160,6 +160,8 @@ public:
     /** The Amp's 2x IIR oversampler adds a small group delay (reported, rounded). Every
         other built-in effect, the Cab included, adds none. */
     int latencySamples() const noexcept override { return latency; }
+    /** That delay only while the Amp is on: a slot that is off passes the signal undelayed. */
+    int signalLatencySamples() const noexcept override;
 
     bool updateSlot (int index, const FxSlotConfig& slot) noexcept;
     bool updateConfig (const FxStackConfig& config) noexcept;
