@@ -1968,7 +1968,7 @@ public:
             expectEquals (juce::JSON::toString (hub.toVar()), saved);
             expectEquals (hub.getPreset(), preset);
             expectEquals (hub.getMapCount(), maps);
-            expectEquals (hub.getConfigVersion(), version, "nothing to save");
+            expectEquals ((juce::int64) hub.getConfigVersion(), (juce::int64) version, "nothing to save");
             expectEquals (hub.finishMapLearn(), -1, "nothing left to save after Cancel");
             // the controls work again at once
             host.buttons.clear();
@@ -2133,7 +2133,7 @@ public:
             expect (hub.getMapStatusVersion() != version);
             version = hub.getMapStatusVersion();
             send (hub, host, 21, 64);
-            expectEquals (hub.getMapStatusVersion(), version, "unchanged: nothing to show again");
+            expectEquals ((juce::int64) hub.getMapStatusVersion(), (juce::int64) version, "unchanged: nothing to show again");
             send (hub, host, 99, 64);   // a fader of a preset no map knows
             expect (! hub.isMapRecognised());
             expectEquals (hub.mapStatus(), Maps::kDec5Stray);
@@ -2166,7 +2166,7 @@ public:
             hub.handle (host, Maps::kOxygen, on, 3, 1, 0);
             hub.handle (host, Maps::kOxygen, off, 3, 1, 0);
             expect (! hub.hasControlArrived(), "a note is not a control");
-            expectEquals (hub.getMapStatusVersion(), version);
+            expectEquals ((juce::int64) hub.getMapStatusVersion(), (juce::int64) version);
             const uint8_t play[3] { 0x90, 94, 127 };   // the Play button (a Mackie note on the DAW port) is one
             hub.handle (host, Maps::kOxygen, play, 3, 2, 0);
             expect (hub.hasControlArrived());
@@ -2232,7 +2232,7 @@ public:
             auto version = hub.getMapStatusVersion();
             send (hub, host, 34, 64);
             expectEquals (hub.mapStatus(), Maps::kShared);
-            expectEquals (hub.getMapStatusVersion(), version, "unchanged: nothing to show again");
+            expectEquals ((juce::int64) hub.getMapStatusVersion(), (juce::int64) version, "unchanged: nothing to show again");
             send (hub, host, 99, 64);    // a control no map knows: another preset altogether
             expectEquals (hub.mapStatus(), Maps::kUnknown);
             expect (hub.getMapStatusVersion() != version);
