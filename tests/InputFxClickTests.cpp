@@ -677,3 +677,133 @@ public:
 
 static LatencyChangesTest latencyChangesTest;
 
+//==============================================================================
+// A track's instrument is taken out or put in while the track is heard or recorded: the sound
+// that goes fades out, the one that comes fades in, in the monitor and in what is recorded.
+class InstrumentChangesTest : public juce::UnitTest
+{
+public:
+    InstrumentChangesTest() : juce::UnitTest ("InstrumentChanges", "LoopMind") {}
+
+    void runTest() override
+    {
+        for (const bool out : { true, false })
+            for (const int what : { 0, 1, 2 })
+                for (const int lat : { 0, 138 })
+                {
+                    static const char* const names[] { "monitored", "recording a take", "overdubbing" };
+                    beginTest (juce::String ("an instrument is ") + (out ? "taken out of" : "put into") + " a track that is "
+                               + names[what] + "; latency " + juce::String (lat));
+                    constexpr int64_t kTake = 35111;
+                    Rig r (48000.0, 20.0, 0, 2);
+                    r.source = [] (int64_t clock, int)
+                    {
+                        return kAmplitude * (float) std::sin (juce::MathConstants<double>::twoPi * 1.37 * kHz * (double) clock / 48000.0);
+                    };
+                    r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+                    r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                    r.engine->trackParams (0).monitor.store (true);
+                    r.engine->trackParams (1).monitor.store (false);
+                    r.engine->trackParams (0).volume.store (0.7f);
+                    std::vector<float> heard;
+                    r.onBlock = [&] (int n) { heard.insert (heard.end(), r.out[0].begin(), r.out[0].begin() + n); };
+                    const auto key = [&r]
+                    {
+                        const uint8_t on[3] { 0x90, 50, 100 };
+                        r.engine->pushKeyboardMidi (7, on, 3);
+                    };
+                    if (out)
+                    {
+                        r.engine->setTrackInstrument (0, makeHeldNote());
+                        r.run (64);
+                        key();
+                    }
+                    r.run (4800);
+                    if (what >= 1)
+                    {
+                        r.cycle (0, 0);
+                        r.run (1);
+                        r.run (what == 1 ? kTake / 2 : kTake - 1);
+                    }
+                    if (what == 2)
+                    {
+                        r.cycle (0, 0);
+                        r.run (5000);
+                        r.post (Command::Type::Overdub, 0, 0);
+                        r.run (kTake / 3);
+                    }
+                    const auto from = heard.size();
+                    r.engine->setTrackInstrument (0, out ? nullptr : makeHeldNote());
+                    r.run (64);
+                    if (! out)
+                        key();
+                    r.run (kTake / 4);
+                    if (what == 1)
+                        r.cycle (0, 0);
+                    else if (what == 2)
+                        r.post (Command::Type::Overdub, 0, 0);
+                    r.run (kTake * 2);
+                    float step = 0.0f;
+                    for (size_t i = std::max<size_t> (from, 1); i < heard.size(); ++i)
+                        step = std::max (step, std::abs (heard[i] - heard[i - 1]));
+                    expectLessThan (step, 0.02f, "heard");
+                    if (what >= 1)
+                    {
+                        expect (r.state (0, 0) == ClipState::Playing, "playing");
+                        expect (! r.slot (0, 0).capturing.load(), "settled");
+                        expectLessThan (clipMaxStep (r, 0, 0), 0.02f, "the loop has no jump where the instrument changed");
+                    }
+                    expectEquals (r.callbackAllocations, 0LL);
+                }
+
+        // Two changes of instrument inside the first one's fade-out (10 ms), each sounding: all
+        // of them fade to their end, none is cut by the next.
+        for (const bool recording : { false, true })
+            for (const int gap : { 40, 150, 400 })
+            {
+                beginTest ("a track's instrument is changed twice, " + juce::String (gap) + " samples apart, a note held on each"
+                           + (recording ? ", while it records a take" : ""));
+                constexpr int64_t kTake = 35111;
+                Rig r (48000.0, 20.0, 0, 2);
+                r.source = [] (int64_t, int) { return 0.0f; };
+                r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+                std::vector<float> heard;
+                r.onBlock = [&] (int n) { heard.insert (heard.end(), r.out[0].begin(), r.out[0].begin() + n); };
+                const auto change = [&r]
+                {
+                    r.engine->setTrackInstrument (0, makeHeldNote());
+                    r.block (1);                    // (the audio thread has it)
+                    const uint8_t on[3] { 0x90, 50, 100 };
+                    r.engine->pushKeyboardMidi (7, on, 3);
+                };
+                change();
+                r.run (4800);
+                if (recording)
+                {
+                    r.cycle (0, 0);
+                    r.run (kTake / 2);
+                }
+                const auto from = heard.size();
+                r.sizes = { 16 };
+                change();
+                r.run (gap - 1);
+                change();
+                r.run (kTake / 4);
+                if (recording)
+                    r.cycle (0, 0);
+                r.run (kTake * 2);
+                float step = 0.0f;
+                for (size_t i = std::max<size_t> (from, 1); i < heard.size(); ++i)
+                    step = std::max (step, std::abs (heard[i] - heard[i - 1]));
+                expectLessThan (step, 0.02f, "heard");
+                if (recording)
+                {
+                    expect (r.state (0, 0) == ClipState::Playing, "playing");
+                    expectLessThan (clipMaxStep (r, 0, 0), 0.02f, "the loop has no jump where the instruments changed");
+                }
+                expectEquals (r.callbackAllocations, 0LL);
+            }
+    }
+};
+
+static InstrumentChangesTest instrumentChangesTest;

@@ -1345,9 +1345,11 @@ private:
     float declickStep = 1.0f / 240.0f;
     int64_t wrapTailFade = 144;   // kTailFadeSeconds
     // instruments: a replaced one fades out, the On switch ramps, note-ons are timed
-    std::array<Instrument*, kMaxTracks> seenInstrument {}, fadingInstrument {};
-    std::array<std::atomic<const InputProcessor*>, kMaxTracks> fadingPublished {};   // not freed while set
-    std::array<int, kMaxTracks> instrumentFadeLeft {};
+    static constexpr int kInstrumentFades = 3;   // instruments replaced inside one fade-out, fading side by side
+    std::array<Instrument*, kMaxTracks> seenInstrument {};
+    std::array<std::array<Instrument*, kInstrumentFades>, kMaxTracks> fadingInstrument {};
+    std::array<std::array<std::atomic<const InputProcessor*>, kInstrumentFades>, kMaxTracks> fadingPublished {};   // not freed while set
+    std::array<std::array<int, kInstrumentFades>, kMaxTracks> instrumentFadeLeft {};
     int instrumentFadeTotal = 480;
     std::array<Ramp, kMaxTracks> instrumentOnGain = [] { std::array<Ramp, kMaxTracks> a {}; for (auto& r : a) r.current = 1.0f; return a; }();
     std::array<const Instrument*, kMaxTracks> noteOnsOf {};
@@ -1589,7 +1591,7 @@ private:
     std::array<int, kMaxDeviceChannels> inMap {};
     std::array<int, kMaxDeviceChannels> outMap {};
     using StereoBuffer = std::array<std::array<float, kChunk>, 2>;
-    StereoBuffer scratchIn {}, scratchLive {}, scratchBus {}, scratchInstrument {}, scratchFading {};
+    StereoBuffer scratchIn {}, scratchLive {}, scratchBus {}, scratchInstrument {}, scratchFading {}, scratchFaded {};
     StereoBuffer scratchBoard {};   // the input chain's output: what board tracks monitor and record
     std::array<int64_t, kChunk> scratchReplayPhase {};
     std::array<StereoBuffer, kMixerBusCount> groupBuffers {};

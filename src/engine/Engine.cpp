@@ -276,9 +276,11 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     loopFading.fill (false);
     for (int t = 0; t < kMaxTracks; ++t)
     {
-        seenInstrument[(size_t) t] = fadingInstrument[(size_t) t] = nullptr;
-        fadingPublished[(size_t) t].store (nullptr);
-        instrumentFadeLeft[(size_t) t] = 0;
+        seenInstrument[(size_t) t] = nullptr;
+        fadingInstrument[(size_t) t].fill (nullptr);
+        for (auto& published : fadingPublished[(size_t) t])
+            published.store (nullptr);
+        instrumentFadeLeft[(size_t) t].fill (0);
         instrumentOnGain[(size_t) t].current = tracks[(size_t) t].instrumentOn.load() ? 1.0f : 0.0f;
         noteOnsOf[(size_t) t] = nullptr;
         noteOnsSeen[(size_t) t] = 0;
@@ -967,9 +969,10 @@ void Engine::serviceRetired()
     // retired FX chains: free once the audio thread has started a block after the swap
     const auto fading = [this] (const InputProcessor* chain)
     {
-        for (const auto& f : fadingPublished)
-            if (f.load (std::memory_order_acquire) == chain)
-                return true;
+        for (const auto& track : fadingPublished)
+            for (const auto& f : track)
+                if (f.load (std::memory_order_acquire) == chain)
+                    return true;
         for (const auto& held : boardPublished)   // the input chain plays on until it has faded out
             if (held.load (std::memory_order_acquire) == chain)
                 return true;
@@ -2963,8 +2966,9 @@ void Engine::pushTail (int t, const Slot& c, int64_t index, float l, float r) no
 bool Engine::trackFading (int t) const noexcept
 {
     const auto index = (size_t) t;
-    if (fadingInstrument[index] != nullptr)
-        return true;
+    for (const auto* fading : fadingInstrument[index])
+        if (fading != nullptr)
+            return true;
     for (const auto& tail : loopTails[index])
         if (tail.left > 0)
             return true;
@@ -5005,29 +5009,29 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const auto targetL = mix.audible ? vol * std::min (1.0f, 1.0f - pan) : 0.0f;
     const auto targetR = mix.audible ? vol * std::min (1.0f, 1.0f + pan) : 0.0f;
 
-    auto* instrument = liveInstrument (t);
+    auto* const liveNow = liveInstrument (t);
     // What the track reads: its instrument, the input chain's output (its input is the board
     // input: the one the chain is on, or the one it is still fading out of) or a device input.
     // A change is taken at silence: the old input fades out, the new one fades in.
     auto& source = trackSource[index];
     auto& sourceGain = trackSourceGain[index];
     const TrackInput own { tp.inputChannel.load (std::memory_order_relaxed), tp.stereoInput.load (std::memory_order_relaxed) };
-    const auto wanted = instrument != nullptr ? InputSource { InputSource::Kind::Keys, -1, true }
+    const auto wanted = liveNow != nullptr ? InputSource { InputSource::Kind::Keys, -1, true }
                         : own == boardInput() || (boardPathValid && own == boardPath.input) ? InputSource { InputSource::Kind::Board, -1, false }
                         : InputSource { InputSource::Kind::Direct, own.channel, own.stereo };
     if (! (wanted == source))
     {
-        // (an instrument put in or taken out has its own fade: kInstrumentFadeSeconds)
-        const bool atOnce = source.kind == InputSource::Kind::None || source.kind == InputSource::Kind::Keys
-                            || wanted.kind == InputSource::Kind::Keys;
-        if (atOnce || sourceGain.current == 0.0f)
+        // An instrument taken out fades out on its own (kInstrumentFadeSeconds) while the input
+        // fades in; one put in waits until the input has faded out, then starts on its own attack.
+        const bool first = source.kind == InputSource::Kind::None;
+        if (first || source.kind == InputSource::Kind::Keys || sourceGain.current == 0.0f)
         {
             source = wanted;
-            if (atOnce)
-                sourceGain.current = 1.0f;
+            sourceGain.current = first || wanted.kind == InputSource::Kind::Keys ? 1.0f : 0.0f;
         }
     }
     const auto sourceTarget = wanted == source ? 1.0f : 0.0f;
+    auto* const instrument = source.kind == InputSource::Kind::Keys ? liveNow : nullptr;
     const auto inCh = source.kind == InputSource::Kind::Direct ? source.channel : -1;
     const auto stereoIn = instrument != nullptr || (source.kind == InputSource::Kind::Direct && source.stereo);
     const float* inL = inPtr (inCh);
@@ -5035,23 +5039,33 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     // A replaced or removed instrument fades out over kInstrumentFadeSeconds (never cut).
     const float* fadeL = nullptr;
     const float* fadeR = nullptr;
-    if (auto* fading = fadingInstrument[index]; fading != nullptr)
+    // (one replaced again inside that time fades on beside the one that replaced it)
+    for (size_t k = 0; k < fadingInstrument[index].size(); ++k)
     {
+        auto* fading = fadingInstrument[index][k];
+        if (fading == nullptr)
+            continue;
         float* out[] { scratchFading[0].data(), scratchFading[1].data() };
+        float* sum[] { scratchFaded[0].data(), scratchFaded[1].data() };
         fading->process (out, 2, n);
-        auto& left = instrumentFadeLeft[index];
-        for (int i = 0; i < n; ++i)
+        if (fadeL == nullptr)
         {
-            const auto g = left > 0 ? (float) left-- / (float) (instrumentFadeTotal + 1) : 0.0f;
-            out[0][i] *= g;
-            out[1][i] *= g;
+            std::fill (sum[0], sum[0] + n, 0.0f);
+            std::fill (sum[1], sum[1] + n, 0.0f);
         }
-        fadeL = out[0];
-        fadeR = out[1];
+        auto& left = instrumentFadeLeft[index][k];
+        for (int i = 0; i < n && left > 0; ++i)
+        {
+            const auto g = (float) left-- / (float) (instrumentFadeTotal + 1);
+            sum[0][i] += out[0][i] * g;
+            sum[1][i] += out[1][i] * g;
+        }
+        fadeL = sum[0];
+        fadeR = sum[1];
         if (left <= 0)
         {
-            fadingInstrument[index] = nullptr;
-            fadingPublished[index].store (nullptr, std::memory_order_release);
+            fadingInstrument[index][k] = nullptr;
+            fadingPublished[index][k].store (nullptr, std::memory_order_release);
         }
     }
     if (instrument != nullptr)
@@ -5127,6 +5141,21 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             x0[i] *= g;
             x1[i] *= g;
         }
+
+    // An instrument taken out while its track records: what is being recorded (a take, an
+    // overdub, the end of either) takes the instrument's fade-out, not a cut.
+    bool fadeRecorded = false;
+    if (fadeL != nullptr && instrument == nullptr)
+    {
+        for (int s = 0; s < kMaxScenes && ! fadeRecorded; ++s)
+            fadeRecorded = capturing (slot (t, s));
+        if (fadeRecorded)
+            for (int i = 0; i < n; ++i)
+            {
+                x0[i] += fadeL[i];
+                x1[i] += fadeR[i];
+            }
+    }
 
     // The device stopped and started again while this track recorded (prepare): what arrives now
     // does not continue what arrived last. The difference is let go over 5 ms, so whatever is
@@ -5604,8 +5633,9 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             // The instrument this track just lost fades out on the monitor it was heard on. It is
             // never part of what the track records now (its input, the input chain's output).
             // It keeps the level and the place it had: its track's fader and pan, in stereo.
-            b0[i] += fadeL[i] * ml * instL.current;
-            b1[i] += fadeR[i] * mr * instR.current;
+            // (where it is recorded it is in the input already, at the input's level)
+            b0[i] += fadeL[i] * ml * (instL.current - (fadeRecorded ? 1.0f : 0.0f));
+            b1[i] += fadeR[i] * mr * (instR.current - (fadeRecorded ? 1.0f : 0.0f));
         }
     }
 
@@ -6740,15 +6770,25 @@ void Engine::process (const float* const* inputs, int numInputs,
         if (! wasRunning)
         {
             boardPathValid = false;   // (a chain or plugin set from before the stop may be gone)
-            fadingInstrument[t] = nullptr;
-            instrumentFadeLeft[t] = 0;
-            fadingPublished[t].store (nullptr, std::memory_order_release);
+            fadingInstrument[t].fill (nullptr);
+            instrumentFadeLeft[t].fill (0);
+            for (auto& published : fadingPublished[t])
+                published.store (nullptr, std::memory_order_release);
         }
         else if (now != seenInstrument[t] && seenInstrument[t] != nullptr)
         {
-            fadingInstrument[t] = seenInstrument[t];
-            instrumentFadeLeft[t] = instrumentFadeTotal;
-            fadingPublished[t].store (seenInstrument[t], std::memory_order_release);
+            // a free place, else the one nearest its end (it is all but silent)
+            size_t k = 0;
+            for (size_t j = 0; j < fadingInstrument[t].size(); ++j)
+                if (fadingInstrument[t][j] == nullptr || instrumentFadeLeft[t][j] < instrumentFadeLeft[t][k])
+                {
+                    k = j;
+                    if (fadingInstrument[t][j] == nullptr)
+                        break;
+                }
+            fadingInstrument[t][k] = seenInstrument[t];
+            instrumentFadeLeft[t][k] = instrumentFadeTotal;
+            fadingPublished[t][k].store (seenInstrument[t], std::memory_order_release);
         }
         seenInstrument[t] = now;
     }
