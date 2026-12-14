@@ -877,13 +877,16 @@ public:
             // the take is written kLatency samples early ...
             const auto anchor = r.anchor (0, 0);
             int bad = 0;
-            for (int64_t w = 0; w < kLoop - kLatency; ++w)
+            // (past the 5 ms an instrument take fades in over: Engine::kLoopDeclickSeconds)
+            constexpr int kFadeIn = 240;
+
+            for (int64_t w = kFadeIn; w < kLoop - kLatency; ++w)
                 if (r.sample (0, 0, w) != played (anchor + kLatency + w))
                     ++bad;
             expectEquals (bad, 0);
             // ... so through the plugin each sample comes back exactly where it was played
             bad = 0;
-            for (int64_t k = kLatency + 64; k < kLoop - 64; ++k)
+            for (int64_t k = kLatency + kFadeIn + 64; k < kLoop - 64; ++k)
                 if (std::abs (heard[(size_t) (2 * kLoop + k)] - played (anchor + k)) > 0.01f)
                     ++bad;
             expectEquals (bad, 0);

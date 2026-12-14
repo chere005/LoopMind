@@ -25,6 +25,9 @@ struct SignalInstrument final : Instrument
     void prepare (double, int) override {}
     void process (float* const* channels, int numChannels, int numSamples) noexcept override
     {
+        // a signal that never ends is not a note ringing out: struck anew all the time, it is
+        // never recorded on past a loop's end (the instrument tail, Engine::armTail)
+        countNoteOn();
         for (int i = 0; i < numSamples; ++i)
         {
             const auto value = signal (rendered++);

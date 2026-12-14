@@ -1086,7 +1086,9 @@ public:
             r.block (1024);
             const auto clip = r.copyClip (0, 0);
             expectEquals ((int) clip.size(), 4800);
-            expect (std::all_of (clip.begin(), clip.end(), [] (float value) { return value == 0.25f; }));
+            // dry: the signal as it is, after the 5 ms an instrument take fades in over (kLoopDeclickSeconds)
+            expect (clip.front() < 0.25f);
+            expect (std::all_of (clip.begin() + 240, clip.end(), [] (float value) { return value == 0.25f; }));
             ClipSnapshot snapshot;
             expect (r.engine->readClip (0, 0, snapshot));
             expect (! snapshot.audio->printedFx);
@@ -1124,7 +1126,11 @@ public:
             r.block (1024);
             const auto clip = r.copyClip (0, 0);
             expectEquals ((int) clip.size(), 4800);
-            expect (std::all_of (clip.begin(), clip.end(), [] (float value) { return value == 0.25f; }));
+            // dry: the signal as it is. Its start also holds what an instrument take adds there: the 5 ms
+            // fade-in, and (closed late by the output latency) the sound still held past the loop end,
+            // which ends within kTailReleaseSeconds
+            expect (std::all_of (clip.begin() + 1200, clip.end(), [] (float value) { return value == 0.25f; }));
+            expect (std::all_of (clip.begin(), clip.begin() + 1200, [] (float value) { return value > 0.0f && value < 0.5f; }));
             ClipSnapshot recorded;
             const auto read = r.engine->readClip (0, 0, recorded);
             expect (read);
@@ -1141,6 +1147,34 @@ public:
             r.runTo (9600);
             r.block (1024);
             expectWithinAbsoluteError (r.out[0][1023], 0.25f * std::pow (10.0f, 0.3f), 0.001f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("an instrument taken off a track fades out on the monitor and is never recorded into the audio take that follows");
+        {
+            Rig r (48000.0, 5.0, 0, 1);
+            r.source = [] (int64_t, int) { return 0.0f; };   // a silent input: only the instrument sounds
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.5f));
+            r.run (4800);
+            r.block (64);
+            const auto before = r.out[0][63];
+            expect (before > 0.01f);
+            // back to an audio input, and a take started at once: it records the board input
+            r.engine->setTrackInstrument (0, nullptr);
+            r.cycle (0, 0);
+            r.block (64);
+            expect (r.engine->recordsBoardInput (0));
+            expect (r.out[0][0] > 0.5f * before && r.out[0][0] <= before, "the instrument is not cut: " + juce::String (r.out[0][0]) + " after " + juce::String (before));
+            expect (r.out[0][63] < r.out[0][0]);
+            r.run (2400);
+            r.block (64);
+            expectEquals (r.out[0][63], 0.0f);   // 10 ms later it is gone (Engine::kInstrumentFadeSeconds)
+            r.cycle (0, 0);
+            r.block (1024);
+            const auto clip = r.copyClip (0, 0);
+            expect (! clip.empty());
+            expect (std::all_of (clip.begin(), clip.end(), [] (float value) { return value == 0.0f; }), "the take holds its input only");
             expectEquals (r.callbackAllocations, 0LL);
         }
 

@@ -73,10 +73,12 @@ public:
             r.run (16000);
             r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
             r.cycle (0, 0);
-            r.block (64);
+            r.run (960);
             r.cycleNow (0, 0);
             expect (r.state (0, 0) == ClipState::Playing);
-            expectWithinAbsoluteError (r.sample (0, 0, 10), 0.5f, 2.0e-6f);
+            // dry, after the 5 ms an instrument take fades in over (Engine::kLoopDeclickSeconds)
+            expect (r.sample (0, 0, 10) < 0.5f);
+            expectWithinAbsoluteError (r.sample (0, 0, 300), 0.5f, 2.0e-6f);
             r.run (16000);
             expectWithinAbsoluteError (track.outputMeter.peakRight.load(), 0.25f, 2.0e-4f);
             expectEquals (r.callbackAllocations, 0LL);
