@@ -449,6 +449,7 @@ if(LOOPMIND_BUILD_TESTS)
         PianoLoopClicks
         AudioLoopClicks
         InputFxClicks
+        LatencyChanges
         PaneLayout
         AppModeFocus
         FooterBoard

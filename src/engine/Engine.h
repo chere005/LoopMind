@@ -1308,6 +1308,8 @@ private:
     static constexpr int kLoopTails = 4;
     std::array<std::array<LoopTail, kLoopTails>, kMaxTracks> loopTails {};
     std::array<Ramp, kMaxTracks> loopEnvelope {};          // the loop bus after the replay rack
+    struct InputBridge { float last0 = 0.0f, last1 = 0.0f, d0 = 0.0f, d1 = 0.0f; int left = 0; bool armed = false; };
+    std::array<InputBridge, kMaxTracks> inputBridges {};   // a device restart under a capture: the input's jump, let go over 5 ms
     std::array<bool, kMaxTracks> loopFading {};             // keeps the frozen replay out of a fade
     // The input chain never changes on a jump. What the board renders with (its socket, its
     // chain, its plugins) is replaced under a short dip: the output fades out with the old

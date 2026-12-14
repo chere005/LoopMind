@@ -240,6 +240,18 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
 
     // instrument tracks: click-free loop edges, instrument fades and tails (allocated here)
     declickSamples = std::max (1, (int) std::lround (kLoopDeclickSeconds * sampleRate));
+    // (a restart of the device under something that is being recorded: renderTrack)
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        auto& bridge = inputBridges[(size_t) t];
+        bridge.left = 0;
+        for (int s = 0; s < kMaxScenes; ++s)
+            if (const auto& c = slot (t, s); c.audio != nullptr && capturing (c))
+            {
+                bridge.left = declickSamples;
+                bridge.armed = true;
+            }
+    }
     declickStep = 1.0f / (float) declickSamples;
     wrapTailFade = std::max<int64_t> (1, (int64_t) std::llround (kTailFadeSeconds * sampleRate));
     instrumentFadeTotal = std::max (1, (int) std::lround (kInstrumentFadeSeconds * sampleRate));
@@ -4755,9 +4767,11 @@ bool Engine::boardWanted() const noexcept
 int Engine::boardLatencyNow() const noexcept
 {
     int samples = 0;
-    if (const auto* chain = boardPathValid ? boardPath.chain : inputChain.active)
+    // (The chain and plugins that are set, not the ones a change is still fading out of for
+    // 5 ms: a take that starts now is heard through these.)
+    if (const auto* chain = inputChain.active)
         samples += std::max (0, chain->signalLatencySamples());   // an Amp that is off delays nothing
-    if (const auto* plugins = boardPathValid ? boardPath.inserts : boardInserts())
+    if (const auto* plugins = boardInserts())
         samples += std::max (0, plugins->latencySamples());
     return samples;
 }
@@ -5113,6 +5127,27 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             x0[i] *= g;
             x1[i] *= g;
         }
+
+    // The device stopped and started again while this track recorded (prepare): what arrives now
+    // does not continue what arrived last. The difference is let go over 5 ms, so whatever is
+    // being recorded (a take, its end, an overdub, a tail) runs over the gap without a jump.
+    if (auto& bridge = inputBridges[index]; bridge.left > 0)
+    {
+        if (bridge.armed)
+        {
+            bridge.armed = false;
+            bridge.d0 = bridge.last0 - x0[0];
+            bridge.d1 = bridge.last1 - x1[0];
+        }
+        for (int i = 0; i < n && bridge.left > 0; ++i, --bridge.left)
+        {
+            const auto g = (float) bridge.left / (float) (declickSamples + 1);
+            x0[i] += bridge.d0 * g;
+            x1[i] += bridge.d1 * g;
+        }
+    }
+    inputBridges[index].last0 = x0[n - 1];
+    inputBridges[index].last1 = x1[n - 1];
 
     // 2. The looper captures that input and collects playback.
     float* b0 = scratchBus[0].data();

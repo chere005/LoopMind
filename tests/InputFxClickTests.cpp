@@ -10,7 +10,9 @@
 
 #include "TestRig.h"
 #include "engine/MixerFx.h"
+#include "instruments/Instrument.h"
 #include "midi/MidiMapping.h"
+#include "model/Project.h"
 #include "plugins/HostedPlugin.h"
 #include "plugins/PluginInsertSet.h"
 
@@ -420,3 +422,258 @@ public:
 };
 
 static InputFxClicksTest inputFxClicksTest;
+
+namespace
+{
+/** One sine while a key is down (5 ms attack, 30 ms release); a restart of the device cuts it. */
+class Drone final : public Instrument
+{
+public:
+    Drone() : Instrument (0) {}
+    void prepare (double rate, int) override { sr = rate; panic(); }
+    int activeVoices() const noexcept override { return held ? 1 : 0; }
+    void panic() noexcept override { held = false; env = 0.0f; }
+
+protected:
+    void noteOn (int, float) noexcept override { held = true; }
+    void noteOff (int) noexcept override { held = false; }
+    void sustainChanged (bool) noexcept override {}
+    void renderBlock (float* left, float* right, int n) noexcept override
+    {
+        for (int i = 0; i < n; ++i)
+        {
+            env = held ? std::min (1.0f, env + (float) (1.0 / (0.005 * sr))) : std::max (0.0f, env - (float) (1.0 / (0.03 * sr)));
+            left[i] = right[i] = kAmplitude * env * (float) std::sin (juce::MathConstants<double>::twoPi * phase);
+            phase += kHz / sr;
+            phase -= std::floor (phase);
+        }
+    }
+
+private:
+    bool held = false;
+    float env = 0.0f;
+    double phase = 0.0, sr = 48000.0;
+};
+
+std::unique_ptr<Instrument> makeHeldNote() { return std::make_unique<Drone>(); }
+} // namespace
+
+//==============================================================================
+// Latency that changes under a take: the chain's or a plugin's, the device's on a restart with
+// another buffer size, the sample rate. A take is placed by the latency it started with.
+class LatencyChangesTest : public juce::UnitTest
+{
+public:
+    LatencyChangesTest() : juce::UnitTest ("LatencyChanges", "Engine") {}
+
+    void runTest() override
+    {
+        constexpr int64_t kLoop = 9600;
+
+        for (const int wait : { 1, 64, 100, 300, 2000 })
+        {
+            beginTest ("a take started " + juce::String (wait) + " samples after a plugin with latency is added is placed by that latency");
+            Rig r (48000.0, 5.0, 0, 1);
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.engine->trackParams (0).monitor.store (false);
+            r.run (512);
+            auto a = plugin (1.0f, 100);
+            r.engine->setInputInserts (inserts ({ a }));
+            r.run (wait);
+            r.cycle (0, 0);
+            r.run (1);
+            const auto anchor = r.anchor (0, 0);
+            r.runTo (anchor + kLoop);
+            r.cycle (0, 0);
+            r.run (2000);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) kLoop);
+            // (the change itself is a dip of 5 ms out, the plugin's latency and 5 ms in: after it
+            // every sample sits where it was played)
+            int bad = 0;
+            for (int64_t w = 1000; w < kLoop; ++w)
+                bad += r.sample (0, 0, w) != r.rampAt (anchor + w) ? 1 : 0;
+            expectEquals (bad, 0);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a plugin's latency changes under a take: what follows is moved by the difference, the next take is exact");
+        {
+            Rig r (48000.0, 5.0, 0, 2);
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            for (int t = 0; t < 2; ++t)
+                r.engine->trackParams (t).monitor.store (false);
+            auto a = plugin (1.0f, 100);
+            auto b = plugin (1.0f, 30);
+            r.engine->setInputInserts (inserts ({ a }));
+            r.run (2048);
+            r.cycle (0, 0);
+            r.run (1);
+            const auto anchor = r.anchor (0, 0);
+            r.runTo (anchor + kLoop / 2);
+            r.engine->setInputInserts (inserts ({ b }));   // 70 samples less latency from here on
+            r.runTo (anchor + kLoop);
+            r.cycle (0, 0);
+            r.run (2000);
+            expectEquals (r.engine->boardLatencySamples(), 30);
+            int bad = 0;
+            for (int64_t w = r.declick(); w < kLoop / 2 - 200; ++w)
+                bad += r.sample (0, 0, w) != r.rampAt (anchor + w) ? 1 : 0;
+            expectEquals (bad, 0, "before the change: where it was played");
+            bad = 0;
+            for (int64_t w = kLoop / 2 + 1000; w < kLoop - 100; ++w)
+                bad += r.sample (0, 0, w) != r.rampAt (anchor + w + 70) ? 1 : 0;
+            expectEquals (bad, 0, "after it: 70 samples early (the take keeps the latency it started with)");
+
+            r.post (Command::Type::Select, 1, 0);
+            r.cycle (1, 0);
+            r.run (1);
+            const auto second = r.anchor (1, 0);
+            r.run (kLoop * 2);
+            bad = 0;
+            // (it joined the scene's loop in phase, 2000 samples in: nothing before the press)
+            for (int64_t w = 2000 + 2 * r.declick(); w < kLoop; ++w)
+                bad += r.sample (1, 0, w) != r.rampAt (second + w) ? 1 : 0;
+            expectEquals (bad, 0, "the next take: where it was played");
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        // The device stops and starts again (another buffer size): what arrives then does not
+        // continue what arrived last. Whatever was being recorded runs over the gap without a jump.
+        for (const int lat : { 0, 138 })
+            for (const int what : { 0, 1, 2, 3, 4 })
+            {
+                static const char* const names[] { "a take", "the end of a take, 100 samples after its close", "an overdub's first pass",
+                                                   "an overdub's second pass", "an instrument's take, a note held" };
+                beginTest (juce::String ("the device restarts with another buffer size under ") + names[what] + "; latency " + juce::String (lat));
+                constexpr int64_t kTake = 35111;
+                Rig r (48000.0, 20.0, 0, 2);
+                int64_t gap = 0;
+                r.source = [&gap] (int64_t clock, int)
+                {
+                    return kAmplitude * (float) std::sin (juce::MathConstants<double>::twoPi * kHz * (double) (clock + gap) / 48000.0);
+                };
+                r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+                r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                for (int t = 0; t < 2; ++t)
+                    r.engine->trackParams (t).monitor.store (false);
+                if (what == 4)
+                {
+                    r.engine->setTrackInstrument (0, makeHeldNote());
+                    r.run (64);
+                    const uint8_t on[3] { 0x90, 50, 100 };
+                    r.engine->pushKeyboardMidi (7, on, 3);
+                }
+                r.run (512);
+                r.cycle (0, 0);
+                r.run (1);
+                if (what == 0 || what == 4)
+                    r.run (kTake / 2);
+                else
+                {
+                    r.run (kTake - 1);
+                    r.cycle (0, 0);
+                    r.run (what == 1 ? 100 : 5000);
+                    if (what >= 2)
+                    {
+                        r.post (Command::Type::Overdub, 0, 0);
+                        r.run (what == 2 ? kTake / 3 : kTake + kTake / 3);
+                    }
+                }
+
+                // (as MainComponent::audioDeviceAboutToStart does)
+                r.engine->audioStopped();
+                r.engine->prepare (48000.0, 128, r.numIn, r.numOut);
+                r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2 + 32, 0.0, lat - lat / 2 + 32);
+                r.engine->process (nullptr, 0, nullptr, 0, 0, nullptr);
+                gap = 12345;   // the sine is somewhere else in its cycle
+                r.sizes = { 128 };
+
+                r.run (kTake / 4);
+                if (what == 0 || what == 4)
+                    r.cycle (0, 0);
+                else if (what >= 2)
+                    r.post (Command::Type::Overdub, 0, 0);
+                r.run (kTake * 2);
+                expect (r.state (0, 0) == ClipState::Playing, "playing");
+                expect (! r.slot (0, 0).capturing.load(), "settled");
+                const auto clip = r.copyClip (0, 0);
+                float step = clip.empty() ? 0.0f : std::abs (clip.front() - clip.back());
+                for (size_t i = 1; i < clip.size(); ++i)
+                    step = std::max (step, std::abs (clip[i] - clip[i - 1]));
+                expectLessThan (step, 0.02f, "the loop has no jump where the device restarted");
+                expectEquals (r.callbackAllocations, 0LL);
+            }
+
+        beginTest ("the device comes up at another sample rate: the loops are converted, new takes fade over 5 ms of the new rate");
+        {
+            Rig r (44100.0, 20.0, 0, 2);
+            bool steady = false;
+            r.source = [&steady] (int64_t clock, int)
+            {
+                return steady ? 0.5f : kAmplitude * (float) std::sin (juce::MathConstants<double>::twoPi * kHz * (double) clock / 44100.0);
+            };
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            for (int t = 0; t < 2; ++t)
+                r.engine->trackParams (t).monitor.store (false);
+            r.run (512);
+            r.cycle (0, 0);
+            r.run (44100);
+            r.cycle (0, 0);
+            r.run (5000);
+            const auto before = r.length (0, 0);
+            expectEquals ((juce::int64) before, (juce::int64) 44100);
+
+            r.engine->audioStopped();
+            r.engine->prepare (48000.0, 256, r.numIn, r.numOut);
+            r.post (Command::Type::StopAll);
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 64, 0.0, 64);
+            r.engine->process (nullptr, 0, nullptr, 0, 0, nullptr);
+            r.run (2048);
+            juce::String error;
+            expect (ProjectIO::resampleSession (*r.engine, 44100.0, error), error);
+            r.run (2048);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 48000);
+            const auto clip = r.copyClip (0, 0);
+            float step = std::abs (clip.front() - clip.back()), peak = 0.0f;
+            for (size_t i = 1; i < clip.size(); ++i)
+            {
+                step = std::max (step, std::abs (clip[i] - clip[i - 1]));
+                peak = std::max (peak, std::abs (clip[i]));
+            }
+            expectLessThan (step, 0.02f, "the converted loop has no jump");
+            expectWithinAbsoluteError (peak, kAmplitude, 0.005f);
+            // 110 Hz still: a cycle is 48000 / 110 samples long
+            int crossings = 0;
+            for (size_t i = 1; i < clip.size(); ++i)
+                crossings += clip[i - 1] < 0.0f && clip[i] >= 0.0f ? 1 : 0;
+            expectWithinAbsoluteError (crossings, 110, 1);
+
+            // a new take at the new rate: a 5 ms fade is 240 samples, placed by the new latency
+            steady = true;
+            r.run (4096);
+            r.post (Command::Type::Select, 1, 0);
+            r.cycle (1, 0);
+            r.run (1);
+            r.run (24000);
+            r.cycle (1, 0);       // (it runs on to the scene's length)
+            r.run (30000);
+            expect (r.state (1, 0) == ClipState::Playing);
+            expectEquals ((juce::int64) r.length (1, 0), (juce::int64) 48000);
+            const auto take = r.copyClip (1, 0);
+            const auto len = (int64_t) take.size();
+            int bad = 0;
+            for (int64_t w = 0; w < len; ++w)
+            {
+                // the fade-in, and at the start the fold of what arrived past the end
+                const auto in = w < 240 ? (float) (w + 1) / 241.0f : 1.0f;
+                const auto fold = w < 240 ? (float) (240 - w) / 241.0f : 0.0f;
+                bad += std::abs (take[(size_t) w] - 0.5f * (in + fold)) > 1.0e-6f ? 1 : 0;
+            }
+            expectEquals (bad, 0);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+    }
+};
+
+static LatencyChangesTest latencyChangesTest;
+
