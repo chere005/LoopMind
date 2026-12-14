@@ -774,6 +774,49 @@ public:
             }
         }
 
+        // An overdub ended inside its own fade-in, a note held: the tail that records on goes on
+        // rising from the gain the overdub had reached, it does not jump to full.
+        // The same while the take's own tail still records: that tail fades out to its end.
+        for (const int lat : { 0, 138 })
+            for (const bool ringing : { false, true })
+            for (const int length : { 10, 25, 100, 239 })
+            {
+                beginTest ("an instrument's overdub of " + juce::String (length) + " samples, a note held"
+                           + (ringing ? " since the take" : "") + ": no jump where it ends; latency " + juce::String (lat));
+                KeysRig k;
+                k.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                auto keys = std::make_unique<SineKeys>();
+                keys->steady = true;
+                k.r.engine->setTrackInstrument (0, std::move (keys));
+                k.step (64);
+                k.r.cycle (0, 0);
+                k.step();
+                k.run (kSecond / 2);
+                if (ringing)
+                    k.key (0x90, 45);
+                k.run (kSecond / 2 - 1);
+                k.r.cycle (0, 0);                     // a one second loop
+                k.step();
+                k.run (300);
+                if (! ringing)
+                    k.key (0x90, 45);
+                k.run (kSecond / 10);
+                const auto at = k.mark();
+                k.r.post (Command::Type::Overdub, 0, 0);
+                k.step();
+                k.run (length - 1);
+                k.r.post (Command::Type::Overdub, 0, 0);
+                k.step();
+                k.run (kSecond / 5);
+                k.key (0x80, 45);
+                k.run (kSecond * 2);
+                expectEquals (k.r.slot (0, 0).layerCount.load(), 2);
+                const auto clip = k.r.copyClip (0, 0);
+                expectLessThan (clipMaxStep (clip), kPop, "the layer rises without a jump");
+                expectGreaterThan (clipRms (clip, 0, clip.size()), 0.01f, "the note is in the loop");
+                expectLessThan (k.maxStep (at, k.mark()), kPop, "heard");
+            }
+
         beginTest ("an overdub started while the last overdub's tail is recorded: a layer of its own, and undo leaves no cut");
         {
             KeysRig k;

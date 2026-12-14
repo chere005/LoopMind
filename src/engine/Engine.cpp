@@ -2376,8 +2376,11 @@ void Engine::endOverdub (Slot& c) noexcept
     {
         c.dubEnd = pos + c.dubLatency;
         // what the instrument still sounds goes on into the loop, as part of this layer
+        // (not while the tail of what lies under it still fades out under its first samples:
+        // that fade runs to its end, and this layer ends on a fade of its own)
         const auto t = trackOfSlot (c);
-        if (t >= 0 && liveInstrument (t) != nullptr && ! c.wrapDeferred)
+        const bool under = c.tailOpen() && c.tailEnd > pos;
+        if (t >= 0 && liveInstrument (t) != nullptr && ! c.wrapDeferred && ! under)
             armTail (c, t, c.dubEnd, c.dubLatency, true);
         else
             fadeOutDub (c);   // an audio overdub: the layer ends on a fade, never on a cut
@@ -5460,6 +5463,9 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                     auto g = 1.0f;
                     if (c.tailFadeOut > 0 && c.tailEnd - p <= c.tailFadeOut)
                         g = (float) (c.tailEnd - p) / (float) (c.tailFadeOut + 1);
+                    // (the tail of an overdub ended inside its fade-in goes on rising from there)
+                    if (c.tailLayer && dubFades && p - c.dubFadeFrom < declickSamples)
+                        g *= (float) (std::max<int64_t> (0, p - c.dubFadeFrom) + 1) / (float) (declickSamples + 1);
                     for (int k = 0; k < writes; ++k)
                     {
                         const auto at = k == 0 ? w : c.length - 1;
