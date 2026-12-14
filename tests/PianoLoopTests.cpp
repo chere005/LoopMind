@@ -661,6 +661,41 @@ public:
             expectEquals (k.r.callbackAllocations, 0LL);
         }
 
+        // A take started inside the scene's loop and closed late by Stop Track, a note held: what
+        // it recorded past the loop end is added to the loop start and ends there on a fade.
+        for (const int lat : { 0, 138, 480 })
+        {
+            beginTest ("an instrument's take closed late by Stop Track on a held note: its overshoot ends on a fade; latency " + juce::String (lat));
+            KeysRig k;
+            k.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+            k.r.engine->setTrackInstrument (0, std::make_unique<SineKeys>());
+            k.step (64);
+            k.r.cycle (1, 0);                     // the scene's loop: 12000 samples (silent)
+            k.step();
+            k.run (11999);
+            k.r.cycle (1, 0);
+            k.step();
+            k.run (12000 + 4500);
+            k.key (0x90, 50);
+            k.r.cycle (0, 0);                     // the take starts 4500 samples into the loop
+            k.step();
+            k.run (12000 + 1000);                 // ... and is stopped 5500 samples into the next round
+            k.r.post (Command::Type::StopTrack, 0);
+            k.step();
+            k.run (kSecond / 2);
+            expect (k.r.state (0, 0) == ClipState::Stopped, "stopped");
+            expectEquals (k.r.length (0, 0), (int64_t) 12000);
+            const auto at = k.mark();
+            k.r.cycle (0, 0);
+            k.run (kSecond);
+            k.key (0x80, 50);
+            k.run (kSecond);
+            expect (! k.r.slot (0, 0).wrapPending.load(), "folded");
+            expectLessThan (clipMaxStep (k.r.copyClip (0, 0)), kPop, "the loop has no jump where the overshoot ends");
+            expectLessThan (k.maxStep (at, k.mark()), kPop, "heard");
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
         // The buffer runs full under a held note: the take closes itself, in whole lengths of the
         // scene (or bars) where there are any, and the note runs over its end without a jump.
         for (const int lat : { 0, 480 })

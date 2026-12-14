@@ -1115,7 +1115,7 @@ void Engine::serviceWrap()
         }
 
         // (with the gains playback reads the overshoot with until this is installed: pendingFold)
-        const auto fold = WrapFold::of (len, over, it->seam, declickSamples, wrapTailFade, it->additive);
+        const auto fold = WrapFold::of (len, over, it->seam, declickSamples, wrapTailFade, it->additive, it->ends);
         for (int c = 0; c < ch; ++c)
         {
             const auto* a = it->audio->channel (c);
@@ -2777,6 +2777,7 @@ void Engine::requestWrap (int t, int s) noexcept
     req.seam = c.wrapSeam;
     req.channels = c.channels;
     req.additive = c.wrapAdditive;
+    req.ends = c.wrapEnds;
     c.wrapPending = c.wrapLen > 0 && c.audio != nullptr && wrapRequests.push (req);
     if (! c.wrapPending)
         c.wrapLen = 0;   // queue full: the clip simply ends at its boundary
@@ -2788,7 +2789,7 @@ Engine::WrapFold Engine::pendingFold (const Slot& c) const noexcept
     if (! c.wrapPending || c.wrapDeferred || c.audio == nullptr || c.length <= 0 || c.wrapLen <= 0
          || c.length + c.wrapLen > c.audio->capacity)
         return {};
-    return WrapFold::of (c.length, c.wrapLen, c.wrapSeam, declickSamples, wrapTailFade, c.wrapAdditive);
+    return WrapFold::of (c.length, c.wrapLen, c.wrapSeam, declickSamples, wrapTailFade, c.wrapAdditive, c.wrapEnds);
 }
 
 void Engine::installWrap (const Command& cmd) noexcept
@@ -2916,15 +2917,16 @@ void Engine::decideTail (Slot& c, int t, int s, const Instrument* instrument) no
     // tailNotesFrom is not part of the take, so its sound must not be folded into the loop.
     const bool newNote = instrument == nullptr || instrument != c.tailInstrument
                          || lastNoteOnPos[(size_t) t] >= c.tailNotesFrom;
+    const bool keep = c.tailOpen() && ! c.tailDecided && ! newNote && running && ! stopping
+                      && (c.state == ClipState::Playing || c.state == ClipState::Overdubbing)
+                      && ! (c.state == ClipState::Overdubbing && c.dubStart <= c.tailFrom);
     if (c.wrapDeferred)
     {
         c.wrapDeferred = false;
         c.wrapAdditive = ! newNote;
+        c.wrapEnds = ! keep;   // (no tail goes on from it: the fold fades its end)
         requestWrap (t, s);
     }
-    const bool keep = c.tailOpen() && ! c.tailDecided && ! newNote && running && ! stopping
-                      && (c.state == ClipState::Playing || c.state == ClipState::Overdubbing)
-                      && ! (c.state == ClipState::Overdubbing && c.dubStart <= c.tailFrom);
     if (keep)
     {
         c.tailDecided = true;
@@ -2936,7 +2938,7 @@ void Engine::decideTail (Slot& c, int t, int s, const Instrument* instrument) no
     fadeEndWithoutTail (c);
     if (c.tailOpen())
         c.tailEnd = c.tailFrom;
-    endTail (c, c.tailFrom, c.wrapAdditive && c.wrapPending);
+    endTail (c, c.tailFrom, false);
 }
 
 void Engine::endTail (Slot& c, int64_t at, bool fade) noexcept

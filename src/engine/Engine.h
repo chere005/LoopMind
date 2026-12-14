@@ -844,6 +844,7 @@ private:
         int64_t wrapSeam = 0;         // first clip index the take recorded (its silent start ends here)
         bool wrapDeferred = false;    // an instrument take's overshoot: pushed once its tail is decided
         bool wrapAdditive = false;    // fold the overshoot by adding it (pure ring-out, no new note)
+        bool wrapEnds = false;        // ... and no tail goes on from it: its end fades
         int64_t pendingLen = 0;       // EndRecord: snapped length ...
         double pendingExact = 0.0;    // ... and exact loop period
 
@@ -947,7 +948,7 @@ private:
         ClipBuffer* undo = nullptr;
         int64_t length = 0, over = 0, seam = 0;
         int channels = 1;
-        bool additive = false;
+        bool additive = false, ends = false;
     };
 
     // command / action handling (audio thread)
@@ -1243,9 +1244,10 @@ private:
         gain (w). It fills the take's silent start [0, fill), fading out over its last `tail`
         samples where it ends there, or under the take's fade-in [start, start + fade) where it
         reaches the take (the complement of that fade-in); an additive overshoot (an instrument
-        ringing on) is added as it is. The message thread folds it into a new buffer with these
-        gains (serviceWrap); until that is installed the loop plays it from where it was
-        recorded with the same gains, so the loop sounds the same before and after. */
+        ringing on) is added as it is, its end faded where no tail goes on from it. The message
+        thread folds it into a new buffer with these gains (serviceWrap); until that is installed
+        the loop plays it from where it was recorded with the same gains, so the loop sounds the
+        same before and after. */
     struct WrapFold
     {
         int64_t from = 0;             // buffer index of the overshoot's first sample (the loop length)
@@ -1260,7 +1262,7 @@ private:
                 return 1.0f - (float) (w - start + 1) / (float) (fade + 1);   // 1 - the take's own fade-in
             return 0.0f;
         }
-        static WrapFold of (int64_t len, int64_t overLen, int64_t seam, int64_t seamFade, int64_t tailFade, bool additive) noexcept
+        static WrapFold of (int64_t len, int64_t overLen, int64_t seam, int64_t seamFade, int64_t tailFade, bool additive, bool ends) noexcept
         {
             WrapFold f;
             if (len <= 0 || overLen <= 0)
@@ -1269,6 +1271,7 @@ private:
             if (additive)
             {
                 f.fill = f.start = f.end = std::min (overLen, len);
+                f.tail = ends ? std::clamp<int64_t> (tailFade, 1, f.fill) : (int64_t) 0;
                 return f;
             }
             f.start = std::min (seam, len);
