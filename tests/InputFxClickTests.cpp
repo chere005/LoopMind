@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <utility>
 
 namespace
 {
@@ -1222,6 +1223,124 @@ public:
                 }
                 expectEquals (r.callbackAllocations, 0LL);
             }
+
+        // The slot set to None (or None and then another preset) lands while the audio thread is
+        // between reading the instrument and reading its FX (the test seam makes the message
+        // thread's stores there), or between two callbacks; or the instrument is seen gone a
+        // callback before its FX are. However the stores fall, the ringing note keeps the FX it
+        // was heard through until they have faded: it never steps to the dry sound.
+        for (const int when : { 0, 1, 2, 3 })
+            for (const int fxKind : { 0, 2 })
+                for (const int offset : { 0, 109 })
+                {
+                    static const char* const whens[] { "None lands between the audio thread's reads of the instrument and of its FX",
+                                                       "None and another preset land between those reads",
+                                                       "None and another preset land between two callbacks",
+                                                       "the instrument is seen gone a callback before its FX" };
+                    beginTest (juce::String (whens[when]) + " (" + Keys::fxName (fxKind) + "), its note ringing through Live FX; at "
+                               + juce::String (offset));
+                    Keys k (fxKind, 1.0f);
+                    k.r.sizes = { 16 };   // (the FX fade over several callbacks)
+                    k.key();
+                    k.r.run (4800 + offset);
+                    const auto from = k.heard.size();
+                    const auto organ = InstrumentPresets::indexOf ("organ-jazz");
+                    const auto choose = [&k, when, organ]
+                    {
+                        InstrumentTracks::chooseSlot (*k.r.engine, k.info, 0, InstrumentTracks::kNoInstrument);
+                        if (when == 1 || when == 2)
+                            InstrumentTracks::chooseSlot (*k.r.engine, k.info, 0, organ);
+                    };
+                    bool fired = false;
+                    if (when <= 1)
+                    {
+                        k.r.engine->betweenInstrumentAndFxSnapshots = [&fired, &choose]
+                        {
+                            if (std::exchange (fired, true))
+                                return;
+                            // (the message thread's work: its allocations are not the callback's)
+                            const auto guarded = allocguard::isEnabled();
+                            allocguard::setEnabled (false);
+                            choose();
+                            allocguard::setEnabled (guarded);
+                        };
+                        k.r.block (16);
+                        k.r.engine->betweenInstrumentAndFxSnapshots = nullptr;
+                        expect (fired, "the stores landed between the reads");
+                    }
+                    else if (when == 2)
+                        choose();
+                    else
+                    {
+                        // chooseSlot's stores one by one: the instrument, a callback, then its FX
+                        k.r.engine->setTrackInstrument (0, nullptr);
+                        k.r.block (16);
+                        k.info.trackFx[0] = trackChain();
+                        k.info.applyFxStack (*k.r.engine, MixerStripKind::Track, 0);
+                        k.r.engine->setTrackInserts (0, nullptr, nullptr);
+                    }
+                    if (when == 0 || when == 3)
+                        expect (k.r.engine->getTrackChain (0) == nullptr && k.r.engine->getTrackInserts (0) == nullptr,
+                                "its FX went with it");
+                    k.r.run (35111);
+                    expectLessThan (k.maxStep (from), 0.02f, "heard");
+                    expectEquals (k.r.callbackAllocations, 0LL);
+                }
+
+        // The slot's On switch is off (the instrument silent, its note still held) or ramping on
+        // again when the instrument is taken out (None, then another preset) or changed for
+        // another at once, while a take records the track: its fade-out starts at the level that
+        // was heard. Nothing bursts in what is heard or in what is recorded.
+        for (const int path : { 0, 1 })
+            for (const bool rampingOn : { false, true })
+                for (const int fxKind : { 3, 0 })
+                    for (const int offset : { 0, 109 })
+                    {
+                        beginTest (juce::String ("an instrument whose slot is ") + (rampingOn ? "being switched On" : "Off")
+                                   + ", its note held, is " + (path == 0 ? "taken out (None) and another preset put in" : "changed for another")
+                                   + " while a take records (" + Keys::fxName (fxKind) + "); at " + juce::String (offset));
+                        Keys k (fxKind, 1.0f);
+                        k.r.source = [] (int64_t, int) { return 0.0f; };
+                        k.key();
+                        k.r.run (4800);
+                        k.r.cycle (0, 0);
+                        k.r.run (1);
+                        k.r.run (4800);   // the take records the note
+                        InstrumentTracks::setSlotOn (*k.r.engine, 0, false);
+                        k.r.run (2400 + offset);
+                        const auto silentFrom = k.r.pos() - k.r.anchor (0, 0);
+                        const auto heardFrom = k.heard.size();
+                        if (rampingOn)
+                        {
+                            InstrumentTracks::setSlotOn (*k.r.engine, 0, true);
+                            k.r.run (100);   // (its ramp is 240 samples)
+                        }
+                        const auto from = k.heard.size();
+                        if (path == 0)
+                        {
+                            expect (InstrumentTracks::chooseSlot (*k.r.engine, k.info, 0, InstrumentTracks::kNoInstrument));
+                            k.r.run (64);
+                        }
+                        expect (InstrumentTracks::chooseSlot (*k.r.engine, k.info, 0, InstrumentPresets::indexOf ("organ-jazz")));
+                        k.r.run (4800);
+                        const auto to = k.heard.size();
+                        const auto silentTo = k.r.pos() - k.r.anchor (0, 0);
+                        k.r.cycle (0, 0);   // the take ends
+                        k.r.run (9600);
+                        expectLessThan (k.maxStep (heardFrom), 0.02f, "heard");
+                        expect (k.r.state (0, 0) == ClipState::Playing, "the take plays");
+                        expectLessThan (clipMaxStep (k.r, 0, 0, silentFrom, silentTo), 0.02f, "recorded");
+                        if (! rampingOn)
+                        {
+                            expectLessThan (k.peak (from, to), 1.0e-4f, "nothing bursts in what is heard");
+                            float recorded = 0.0f;
+                            const auto clip = k.r.copyClip (0, 0, 0);
+                            for (auto i = silentFrom; i < silentTo && i < (int64_t) clip.size(); ++i)
+                                recorded = std::max (recorded, std::abs (clip[(size_t) i]));
+                            expectLessThan (recorded, 1.0e-4f, "nothing bursts in what is recorded");
+                        }
+                        expectEquals (k.r.callbackAllocations, 0LL);
+                    }
     }
 };
 
