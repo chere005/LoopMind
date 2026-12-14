@@ -529,7 +529,8 @@ bool BoardController::handle (const Engine::UiRequest& request)
             status ("All " + juce::String (kMaxTracks) + " tracks are in use: no track added");
             return true;
         }
-        if (request.track >= 0 && request.track < kMaxTracks)
+        // a -Track applied after it (the grid's count was one refresh old) leaves no such track
+        if (request.track >= 0 && request.track < juce::jmin (kMaxTracks, engine.transport().numTracks.load()))
         {
             engine.setTrackMonitor (request.track, true);
             status (trackLabel (request.track) + (request.instance == 1 ? " added and live" : " added and live (nothing recording)"));
@@ -712,7 +713,11 @@ void BoardController::giveBoardSound (int instrumentTrack, int to, int scene)
     {
         const auto stack = *before;   // copy: applying edits the project
         const auto& known = sounds[(size_t) instrumentTrack];
-        name = known.name.isNotEmpty() && known.stack == stack ? known.name : juce::String();
+        // the preset's name only when nothing of it stayed behind: its plugins are not carried
+        const auto& hooks = FxPresets::pluginHooks();
+        const bool hadPlugins = hooks.count ? hooks.count (instrumentTrack) > 0
+                                            : (hooks.capture && hooks.capture (instrumentTrack).size() > 0);
+        name = known.name.isNotEmpty() && known.stack == stack && ! hadPlugins ? known.name : juce::String();
         FxPresets::applyToTrack (engine, project, to, scene, stack);
         if (name.isEmpty())
             name = soundName (to, scene);
@@ -793,15 +798,11 @@ void BoardController::lastTrackRemoved (int track, TrackInput newTrackInput)
     const bool hadMonitor = engine.trackParams (track).monitor.load();
     // the selection after the shrink (the engine clamps it when it applies SetGridSize)
     const auto selected = juce::jlimit (0, juce::jmax (0, track - 1), ts.selectedTrack.load());
-    // it held the input the selected track records: only then does that track take the monitor
-    // over (a keys track going, or a track on another input, never switches a MON on that the
-    // player had off: a microphone beside the speakers)
-    const auto& removedParams = engine.trackParams (track);
-    const auto& selectedParams = engine.trackParams (selected);
-    const bool heldInput = hadMonitor && selected != track
-                        && engine.getTrackInstrument (track) == nullptr && engine.getTrackInstrument (selected) == nullptr
-                        && removedParams.inputChannel.load() == selectedParams.inputChannel.load()
-                        && removedParams.stereoInput.load() == selectedParams.stereoInput.load();
+    // it monitored an input: a track that stays on that input takes the monitor over, the selected
+    // one when it records it, else the lowest (the input stays heard, and the board's fallback is
+    // that track). A keys track going, or tracks on other inputs, never get a MON switched on that
+    // the player had off (a microphone beside the speakers).
+    const int successor = hadMonitor ? engine.monitorSuccessor (track, track, selected) : -1;
     removedTrack = track;
     blocksAtRemoval = ts.blocksProcessed.load (std::memory_order_acquire);
 
@@ -840,8 +841,8 @@ void BoardController::lastTrackRemoved (int track, TrackInput newTrackInput)
 
     if (hadMonitor)
         engine.setTrackMonitor (track, false);
-    if (heldInput)
-        engine.setTrackMonitor (selected, true);
+    if (successor >= 0)
+        engine.setTrackMonitor (successor, true);
     // its record input: the one every track not in use is on (ProjectIO::setNewTrackInput), so the
     // next + Track records the input the player chose last, not the one this track was moved to
     if (newTrackInput.valid())

@@ -549,6 +549,8 @@ static juce::var audioFxStashToVar (const ProjectInfo::AudioFxStash& stash)
         }
     if (! sceneFx.isEmpty())
         o->setProperty ("sceneFx", sceneFx);
+    if (stash.monitor)
+        o->setProperty ("monitor", *stash.monitor);
     return juce::var (o);
 }
 
@@ -569,6 +571,8 @@ static std::optional<ProjectInfo::AudioFxStash> audioFxStashFromVar (const juce:
             if (scene >= 0 && scene < kMaxScenes && stack.isArray())
                 stash.scenes[(size_t) scene] = toTrackChain (fxStackFromVar (stack)).chain;
         }
+    if (const auto monitor = value.getProperty ("monitor", {}); monitor.isBool())
+        stash.monitor = (bool) monitor;
     return stash;
 }
 

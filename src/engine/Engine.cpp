@@ -3973,6 +3973,20 @@ void Engine::setTrackInput (int track, int channel, bool stereo) noexcept
     tracks[(size_t) track].monitor.store (! held, std::memory_order_relaxed);
 }
 
+int Engine::monitorSuccessor (int track, int count, int preferred) const noexcept
+{
+    if (track < 0 || track >= kMaxTracks)
+        return -1;
+    count = std::clamp (count, 0, kMaxTracks);
+    const auto takes = [&] (int t) { return t >= 0 && t < count && sharesMonitorInput (t, track); };
+    if (takes (preferred))
+        return preferred;
+    for (int t = 0; t < count; ++t)
+        if (takes (t))
+            return t;
+    return -1;
+}
+
 void Engine::setSongTrackInput (int songTrack, int channel, bool stereo) noexcept
 {
     if (songTrack < 0 || songTrack >= kMaxSongTracks)
@@ -6002,12 +6016,14 @@ void Engine::publish() noexcept
     if (selTrack >= 0 && selTrack < numTracks && ! isInstrumentTrack (selTrack))
         audioLiveTrack = selTrack;
     ts.selectedTrack.store (selTrack, rl);
-    const auto live = liveInputTrack();
-    ts.liveTrack.store (live, rl);
-    ts.liveInput.store (TransportStatus::packLiveInput (live, std::clamp (selTrack, 0, std::max (0, numTracks - 1)), instrumentTracks), std::memory_order_release);
+    // the counts before the live word (released): a reader of the word never pairs it with an older
+    // track count (BoardController::update would clamp a new track's index onto the one below it)
     ts.selectedScene.store (selScene, rl);
     ts.numTracks.store (numTracks, rl);
     ts.numScenes.store (numScenes, rl);
+    const auto live = liveInputTrack();
+    ts.liveTrack.store (live, rl);
+    ts.liveInput.store (TransportStatus::packLiveInput (live, std::clamp (selTrack, 0, std::max (0, numTracks - 1)), instrumentTracks), std::memory_order_release);
     ts.metronomeOn.store (metronomeOn, rl);
     ts.metronomeLevel.store (metronomeLevelTarget.load (rl), rl);
     for (size_t i = 0; i < metronomeRoutes.size(); ++i)

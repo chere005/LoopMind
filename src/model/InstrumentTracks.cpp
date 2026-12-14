@@ -124,8 +124,19 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
             return false;
         clearInstrument (engine, track);
         info.trackMidiInputs[(size_t) track].clear();
+        // back to the audio input it had (an input lost along the way: the first one)
+        if (params.inputChannel.load() < 0 || params.inputChannel.load() >= kMaxDeviceChannels)
+            params.inputChannel.store (0);
+        // its MON as an audio track: what it had (it takes the input back from the track that took
+        // it over), else, not known, on only when no other track monitors that input (the rule of
+        // a track moved onto an input); never a MON switched on that the player had off
+        const auto& stashed = info.audioFxBeforeInstrument[(size_t) track];
+        if (stashed && stashed->monitor)
+            engine.setTrackMonitor (track, *stashed->monitor);
+        else
+            engine.setTrackInput (track, params.inputChannel.load(), params.stereoInput.load());
         // the FX it had as an audio track (the guitar's amp / cab), when it became an
-        // instrument track in place this session
+        // instrument track in place
         if (auto& stash = info.audioFxBeforeInstrument[(size_t) track])
         {
             info.trackFx[(size_t) track] = std::move (stash->track);
@@ -135,14 +146,16 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
             for (int scene = 0; scene < kMaxScenes; ++scene)
                 info.applyFxStack (engine, MixerStripKind::Track, track, scene);
         }
-        // back to the audio input it had (an input lost along the way: the first one)
-        if (params.inputChannel.load() < 0 || params.inputChannel.load() >= kMaxDeviceChannels)
-            params.inputChannel.store (0);
         return true;
     }
     presetIndex = juce::jlimit (0, InstrumentPresets::count() - 1, presetIndex);
     const bool changed = current == nullptr || current->isPlugin() || current->getPresetIndex() != presetIndex
                          || ! params.instrumentOn.load();
+    // an audio track becoming an instrument track that monitored its input: a track that stays on
+    // that input takes the monitor over (the board moves there, and the player still hears it)
+    int successor = -1;
+    if (current == nullptr && params.monitor.load())
+        successor = engine.monitorSuccessor (track, engine.transport().numTracks.load(), engine.transport().liveTrack.load());
     if (current == nullptr)
     {
         // an audio track becoming an instrument track: keep its FX to go back to. What it plays
@@ -153,10 +166,13 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
         for (int scene = 0; scene < kMaxScenes; ++scene)
             if (info.sceneTrackFx[(size_t) track][(size_t) scene])
                 stash.scenes[(size_t) scene] = ProjectIO::liveTrackFx (engine, info, track, scene);
+        stash.monitor = params.monitor.load();
         info.audioFxBeforeInstrument[(size_t) track] = std::move (stash);
     }
     setInstrument (engine, info, track, presetIndex, nullptr, current == nullptr);
     params.instrumentOn.store (true);
+    if (successor >= 0)
+        engine.setTrackMonitor (successor, true);
     if (current == nullptr)
         params.monitor.store (true);   // a keys track has no input to share: it is heard (the rule may have turned its MON off as an audio track)
     return changed;

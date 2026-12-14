@@ -161,6 +161,10 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     addScene.onClick = [this] { setGridSize (numTracks, numScenes + 1); };
     removeTrack.onClick = [this]
     {
+        // the grid's count is one refresh old: a + Track the engine has applied since (the board,
+        // a pedal) would make this remove the wrong track, so wait for the refresh
+        if (engine.transport().numTracks.load() != numTracks)
+            return;
         if (numTracks > 1 && rowIsEmpty (numTracks - 1))
         {
             const auto removed = numTracks - 1;

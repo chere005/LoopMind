@@ -858,6 +858,87 @@ public:
             expectEquals (monitors (s.rig, 2), juce::String ("01"), "and takes it over from the track that held it");
             expect (s.project.trackFx[1] == factoryStack ("Crunch"));
         }
+
+        beginTest ("-Track with a keys track left selected: the guitar track below takes its input's MON back");
+        {
+            Stage s;
+            auto& engine = *s.rig.engine;
+            int created = -1;
+            juce::String error;
+            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            s.rig.block (64);
+            s.controller.update();
+            s.rig.block (64);
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (s.numTracks(), 3);
+            expectEquals (monitors (s.rig, 3), juce::String ("011"), "the new track took the guitar's input; keys monitor beside it");
+            s.removeLastTrack();
+            expectEquals (s.selected(), 1);
+            expectEquals (monitors (s.rig, 3), juce::String ("110"), "the input is heard again on the guitar track");
+            expectEquals (s.live(), 0);
+            expect (outputPeak (s.rig, 4096) > 0.001f, "the input is heard");
+        }
+
+        beginTest ("a monitored track given an instrument hands its input's MON on; back to audio takes it back");
+        {
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            expectEquals (monitors (s.rig, 2), juce::String ("10"));
+            s.makeInstrument (0);
+            expectEquals (monitors (s.rig, 2), juce::String ("11"), "track 2 records the same input: it is heard there");
+            expectEquals (s.live(), 1);
+            expect (outputPeak (s.rig, 4096) > 0.001f, "the input is heard");
+            expect (InstrumentTracks::chooseSlot (engine, s.project, 0, -1));
+            s.rig.block (64);
+            s.controller.update();
+            expectEquals (monitors (s.rig, 2), juce::String ("10"), "the guitar track monitors its input again");
+        }
+
+        beginTest ("back to an audio input: a MON the player had off stays off");
+        {
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            engine.setTrackInput (1, 1, false);   // track 2: a microphone on another input
+            select (s.rig, s.controller, 1);
+            engine.setTrackMonitor (1, false);
+            expectEquals (monitors (s.rig, 2), juce::String ("10"));
+            s.makeInstrument (1);
+            expectEquals (monitors (s.rig, 2), juce::String ("11"), "keys are heard");
+            expect (InstrumentTracks::chooseSlot (engine, s.project, 1, -1));
+            expectEquals (monitors (s.rig, 2), juce::String ("10"), "the microphone's MON is off again");
+
+            // not known (a stash from before MON was kept): on only when no other track monitors the input
+            s.makeInstrument (1);
+            s.project.audioFxBeforeInstrument[1]->monitor.reset();
+            expect (InstrumentTracks::chooseSlot (engine, s.project, 1, -1));
+            expectEquals (monitors (s.rig, 2), juce::String ("11"), "nobody monitors input 2");
+        }
+
+        beginTest ("the MON before the instrument is saved with the stash");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getNonexistentChildFile ("LoopMindAudioFxMonitor", "");
+            expect (folder.createDirectory().wasOk());
+            juce::String error;
+            {
+                Stage s (2);
+                s.rig.engine->setTrackInput (1, 1, false);
+                select (s.rig, s.controller, 1);
+                s.rig.engine->setTrackMonitor (1, false);
+                s.makeInstrument (1);
+                expect (ProjectIO::save (*s.rig.engine, s.project, folder, error), error);
+            }
+            const auto saved = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+            const auto stash = saved.getProperty ("tracks", {})[1].getProperty ("audioFxBeforeInstrument", {});
+            expect (stash.getProperty ("monitor", {}).isBool() && ! (bool) stash.getProperty ("monitor", {}));
+            {
+                Stage s;
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error), error);
+                const auto& loaded = s.project.audioFxBeforeInstrument[1];
+                expect (loaded.has_value() && loaded->monitor.has_value() && ! *loaded->monitor);
+            }
+            folder.deleteRecursively();
+        }
     }
 };
 

@@ -510,6 +510,11 @@ public:
         to an input no other track monitors starts monitoring it (as every track did before the rule);
         one that moves onto an input another track already monitors does not take it over. */
     void setTrackInput (int track, int channel, bool stereo) noexcept;
+    /** The audio track that takes the MON over when `track`, an audio track holding it, stops
+        recording its input (-Track, or it becomes an instrument track): `preferred` when it is an
+        audio track among the first `count` on the same input, else the lowest such; -1: none. Ask
+        before `track` changes (its input and instrument decide which tracks share it). */
+    int monitorSuccessor (int track, int count, int preferred = -1) const noexcept;
     void setSongTrackInput (int songTrack, int channel, bool stereo) noexcept;
     /** Bring the MON switches to the rule: one monitoring track per input, the selected track
         keeping it, else the lowest. `minTracks`: count at least that many tracks as in use (a

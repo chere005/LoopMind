@@ -73,6 +73,9 @@ struct ProjectInfo
     {
         FxStackConfig track;
         std::array<std::optional<FxStackConfig>, kMaxScenes> scenes;
+        /** Its MON then (none: not known, a project saved before it was kept): "Back to an audio
+            input" gives it back, and never switches on a MON the player had off. */
+        std::optional<bool> monitor;
     };
     std::array<std::optional<AudioFxStash>, kMaxTracks> audioFxBeforeInstrument;
     std::array<FxStackConfig, kMixerBusCount> busFx;
