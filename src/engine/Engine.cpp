@@ -4790,6 +4790,10 @@ bool Engine::boardWanted() const noexcept
             continue;
         if (! song)
             return true;
+        // (a monitor that was on as the mode changed fades out on the chain's sound, not on a
+        // cut of it: the chain runs on until that fade is over)
+        if (monitorMask[(size_t) t] != 0 || monLSm[(size_t) t].current > 0.0f || monRSm[(size_t) t].current > 0.0f)
+            return true;
         for (int s = 0; s < numScenes; ++s)
         {
             const auto& c = slots[(size_t) t][(size_t) s];

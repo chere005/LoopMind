@@ -214,6 +214,7 @@ struct Change
     std::function<void (FxRig&)> before;   // the sound the note is played into (settles before the take)
     std::function<void (FxRig&)> change;   // what happens while it rings
     float steeper = 0.0f;                  // what the change itself may add to the sound's steepest step
+    bool take = true;                      // a take records through the change (else the note is only monitored)
 };
 } // namespace
 
@@ -238,8 +239,11 @@ public:
             if (c.before)
                 c.before (f);
             f.run (second);                    // the chain's tails have built up
-            f.r.cycle (0, 0);                  // a take through all of it
-            f.run (1);
+            if (c.take)
+            {
+                f.r.cycle (0, 0);              // a take through all of it
+                f.run (1);
+            }
             f.run (second / 2 + offset);
             const auto steadyBefore = f.maxStep (f.mark() - (size_t) second / 2, f.mark());
             const auto at = f.mark();
@@ -249,18 +253,21 @@ public:
             const auto changed = f.mark();
             f.run (second / 2);
             const auto steadyAfter = f.maxStep (changed, f.mark());
-            f.r.cycle (0, 0);
-            f.run (1);
-            f.run (second / 4);
-            f.r.post (Command::Type::StopAll);
-            f.run (second / 4);
-            expect (f.r.state (0, 0) == ClipState::Stopped && ! f.r.slot (0, 0).capturing.load());
+            if (c.take)
+            {
+                f.r.cycle (0, 0);
+                f.run (1);
+                f.run (second / 4);
+                f.r.post (Command::Type::StopAll);
+                f.run (second / 4);
+                expect (f.r.state (0, 0) == ClipState::Stopped && ! f.r.slot (0, 0).capturing.load());
+            }
 
             // Two sounds crossfading are at most as steep as both together; the margin is a
             // 5 ms fade of the full level (0.15 / 240) several times over.
             const auto limit = steadyBefore + steadyAfter + 0.004f + c.steeper;
             const auto heard = f.maxStep (at, changed);
-            const auto taken = clipMaxStep (f.r, 0, 0);
+            const auto taken = c.take ? clipMaxStep (f.r, 0, 0) : -1.0f;
             if (heard - limit > worstHeard - bound || bound == 0.0f)
             {
                 worstHeard = heard;
@@ -436,6 +443,22 @@ public:
         check ({ "the chain moved to another socket with no chain", {}, [] (FxRig& f) { f.r.engine->moveBoardInput ({ 1, false }); } });
         check ({ "the chain moved to the stereo pair", ambientChain, [] (FxRig& f) { f.r.engine->moveBoardInput ({ 0, true }); } });
         check ({ "the tuner opened (the monitor mutes, the take goes on)", ambientChain, [] (FxRig& f) { f.r.engine->postAction (Action::ShowTuner); } });
+        // ---- the app's mode: Multitrack does not monitor the looper's input, Looper does. The
+        // monitored sound fades out and in on the switch (with a take running the chain runs on;
+        // with none, Multitrack lets it rest once its tails have rung out).
+        const auto toMode = [] (AppMode m) { return [m] (FxRig& f) { f.r.engine->setAppMode (m); }; };
+        const auto inSong = [ambientChain] (FxRig& f) { ambientChain (f); f.r.engine->setAppMode (AppMode::Song); };
+        for (const bool take : { true, false })
+        {
+            const juce::String how = take ? ", a take running" : ", no take";
+            check ({ "Looper switched to Multitrack" + how, ambientChain, toMode (AppMode::Song), 0.0f, take });
+            check ({ "Looper switched to Multitrack with no chain" + how, {}, toMode (AppMode::Song), 0.0f, take });
+            check ({ "Multitrack switched to Looper" + how, inSong, toMode (AppMode::Loop), 0.0f, take });
+            check ({ "Looper switched to Multitrack and back 40 ms later" + how, ambientChain,
+                     [] (FxRig& f) { f.r.engine->setAppMode (AppMode::Song); f.run (1920); f.r.engine->setAppMode (AppMode::Loop); }, 0.0f, take });
+            check ({ "Multitrack switched to Looper and back 40 ms later" + how, inSong,
+                     [] (FxRig& f) { f.r.engine->setAppMode (AppMode::Loop); f.run (1920); f.r.engine->setAppMode (AppMode::Song); }, 0.0f, take });
+        }
         check ({ "the tuner closed", [ambientChain] (FxRig& f) { ambientChain (f); f.r.engine->postAction (Action::ShowTuner); },
                  [] (FxRig& f) { f.r.engine->postAction (Action::DismissTuner); } });
     }
