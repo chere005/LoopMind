@@ -679,6 +679,57 @@ public:
             expectLessThan (a.maxStep (from, a.mark()), kPop, "heard");
         }
 
+        // A loop that is no whole number of samples long repeats its last sample now and then. An
+        // overdub that runs over the loop end writes that sample once, not twice.
+        for (const int lat : { 0, 138 })
+            for (const bool halved : { false, true })
+            {
+                beginTest (juce::String ("an overdub over the end of a loop that is no whole number of samples long: ")
+                           + (halved ? "a halved free loop" : "a bar at 101 bpm") + "; latency " + juce::String (lat));
+                AudioRig a (false);
+                a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                int64_t unit = 30001 / 2;
+                if (halved)
+                {
+                    a.step();
+                    a.r.cycle (0, 0);
+                    a.step();
+                    a.run (30000);
+                    a.r.cycle (0, 0);
+                    a.step();
+                    a.run (40000);
+                    a.r.post (Command::Type::Halve, 0, 0);   // 15000.5 samples
+                    a.step();
+                    a.run (40000);
+                }
+                else
+                {
+                    a.r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+                    a.r.post (Command::Type::SetTempo, 0, 0, 0, 101.0);   // a bar of 114059.41 samples
+                    a.r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Bar);
+                    a.r.post (Command::Type::TransportPlay);
+                    a.step();
+                    unit = (int64_t) (48000.0 * 60.0 / 101.0 * 4.0);
+                    a.r.cycle (0, 0);
+                    a.run (unit + unit / 2);
+                    a.r.cycle (0, 0);
+                    a.run (unit * 2);
+                }
+                expect (a.r.state (0, 0) == ClipState::Playing);
+                expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "the take");
+                const auto from = a.mark();
+                a.r.post (Command::Type::Overdub, 0, 0);
+                a.step();
+                a.run (unit * 5 + unit / 3);       // over the loop end five times
+                a.r.post (Command::Type::Overdub, 0, 0);
+                a.step();
+                a.run (unit * 3);
+                expect (a.r.state (0, 0) == ClipState::Playing);
+                expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "the layer has no jump at the loop end");
+                expectLessThan (a.maxStep (from, a.mark()), kPop, "heard");
+                expectEquals (a.r.callbackAllocations, 0LL);
+            }
+
         // A take ended by a take in another scene before its first bar (or scene length) is full:
         // the loop is one unit long, and what was recorded of it ends on a fade, not on a cut.
         for (const int lat : { 0, 138 })

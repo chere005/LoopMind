@@ -1824,6 +1824,15 @@ void Engine::initCursor (const Slot& c, int64_t p, LoopCursor& cur) noexcept
     cur.next = next;
 }
 
+int Engine::roundWrites (const Slot& c, const LoopCursor& cur, int64_t p) noexcept
+{
+    // (after cursorIndex (c, cur, p)) a round one sample longer than the clip plays the last
+    // sample twice: only the second of the two writes it, so that neither plays what this round
+    // adds. A round one sample shorter leaves the last sample out: its last write goes there as well.
+    if (p + 2 == cur.next && p - cur.start == c.length - 1)
+        return 0;
+    return c.length > 1 && p + 1 == cur.next && p - cur.start == c.length - 2 ? 2 : 1;
+}
 int64_t Engine::cursorIndex (const Slot& c, LoopCursor& cur, int64_t p) noexcept
 {
     while (p >= cur.next)
@@ -5433,19 +5442,26 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                     // overdub goes on recording the same sound, and its undo keeps this fade).
                     const auto w = fractional ? cursorIndex (c, tailCur, p - c.tailLatency)
                                               : wrapIndex (p - c.tailLatency - c.anchor, c.length);
-                    if (c.tailLayer && c.layerWritten < c.length)
-                    {
-                        if (u0 != nullptr) u0[w] = a0[w];   // part of the overdub's layer (undo)
-                        if (u1 != nullptr) u1[w] = a1[w];
-                        ++c.layerWritten;
-                    }
+                    // (a loop that is no whole number of samples long plays its last sample twice
+                    // in some rounds, or leaves it out: it is written once in each round all the same)
+                    const auto writes = fractional ? roundWrites (c, tailCur, p - c.tailLatency) : 1;
                     auto g = 1.0f;
                     if (c.tailFadeOut > 0 && c.tailEnd - p <= c.tailFadeOut)
                         g = (float) (c.tailEnd - p) / (float) (c.tailFadeOut + 1);
-                    a0[w] += x0[i] * g;
-                    if (a1 != nullptr) a1[w] += x1[i] * g;
-                    pushTail (t, c, w, x0[i] * g, x1[i] * g);
-                    wrote = true;
+                    for (int k = 0; k < writes; ++k)
+                    {
+                        const auto at = k == 0 ? w : c.length - 1;
+                        if (c.tailLayer && c.layerWritten < c.length)
+                        {
+                            if (u0 != nullptr) u0[at] = a0[at];   // part of the overdub's layer (undo)
+                            if (u1 != nullptr) u1[at] = a1[at];
+                            ++c.layerWritten;
+                        }
+                        a0[at] += x0[i] * g;
+                        if (a1 != nullptr) a1[at] += x1[i] * g;
+                        pushTail (t, c, at, x0[i] * g, x1[i] * g);
+                        wrote = true;
+                    }
                     const auto level = std::max (std::abs (x0[i]), std::abs (x1[i]));
                     c.tailQuiet = level < kTailSilence ? c.tailQuiet + 1 : 0;
                     if (c.tailFadeOut == 0 && (++c.tailWritten >= c.tailMax || c.tailQuiet >= tailQuietSamples))
@@ -5453,31 +5469,9 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                 }
                 if (dub && p >= c.dubStart && p < c.dubEnd)
                 {
-                    const auto w = fractional ? cursorIndex (c, dubCur, p - c.dubLatency)
-                                              : wrapIndex (p - c.dubLatency - c.anchor, c.length);
-                    auto& tentative = tentativeDubs[(size_t) t];
-                    if (tentative.slot == &c)
-                    {
-                        // a hold may still take this overdub back: keep what it overwrites
-                        if (tentative.count < tentative.saved.size())
-                            tentative.saved[tentative.count++] = { w, a0[w], a1 ? a1[w] : 0.0f,
-                                                                  u0 ? u0[w] : 0.0f, u1 ? u1[w] : 0.0f };
-                        else
-                            tentative.slot = nullptr;
-                    }
-                    if (c.layerWritten < c.length)
-                    {
-                        if (c.layerWritten == 0)
-                        {
-                            c.layerStartIdx = w;
-                            c.undoLayerCount = c.layerCount;
-                            c.layerCount += c.layerCount < std::numeric_limits<int>::max();
-                            averageLevel = c.averageLevel();
-                        }
-                        if (u0 != nullptr) u0[w] = a0[w];
-                        if (u1 != nullptr) u1[w] = a1[w];
-                        ++c.layerWritten;
-                    }
+                    const auto first = fractional ? cursorIndex (c, dubCur, p - c.dubLatency)
+                                                  : wrapIndex (p - c.dubLatency - c.anchor, c.length);
+                    const auto writes = fractional ? roundWrites (c, dubCur, p - c.dubLatency) : 1;
                     // an overdub fades in (unless it continues a tail) and out, and the feedback on
                     // the layers under it with it: the layer has no hard edge in the loop
                     auto g = 1.0f;
@@ -5486,11 +5480,38 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                     if (c.dubFadeOut > 0 && c.dubEnd - p <= c.dubFadeOut)
                         g *= (float) (c.dubEnd - p) / (float) (c.dubFadeOut + 1);
                     const auto keep = 1.0f + (fb[i] - 1.0f) * g;
-                    a0[w] = a0[w] * keep + (foldMono ? 0.5f * (x0[i] + x1[i]) : x0[i]) * g;
-                    if (a1 != nullptr) a1[w] = a1[w] * keep + x1[i] * g;
-                    wrote = true;
-                    c.canUndo = u0 != nullptr;
-                    c.canRedo = false;
+                    for (int k = 0; k < writes; ++k)
+                    {
+                        const auto w = k == 0 ? first : c.length - 1;
+                        auto& tentative = tentativeDubs[(size_t) t];
+                        if (tentative.slot == &c)
+                        {
+                            // a hold may still take this overdub back: keep what it overwrites
+                            if (tentative.count < tentative.saved.size())
+                                tentative.saved[tentative.count++] = { w, a0[w], a1 ? a1[w] : 0.0f,
+                                                                      u0 ? u0[w] : 0.0f, u1 ? u1[w] : 0.0f };
+                            else
+                                tentative.slot = nullptr;
+                        }
+                        if (c.layerWritten < c.length)
+                        {
+                            if (c.layerWritten == 0)
+                            {
+                                c.layerStartIdx = w;
+                                c.undoLayerCount = c.layerCount;
+                                c.layerCount += c.layerCount < std::numeric_limits<int>::max();
+                                averageLevel = c.averageLevel();
+                            }
+                            if (u0 != nullptr) u0[w] = a0[w];
+                            if (u1 != nullptr) u1[w] = a1[w];
+                            ++c.layerWritten;
+                        }
+                        a0[w] = a0[w] * keep + (foldMono ? 0.5f * (x0[i] + x1[i]) : x0[i]) * g;
+                        if (a1 != nullptr) a1[w] = a1[w] * keep + x1[i] * g;
+                        wrote = true;
+                        c.canUndo = u0 != nullptr;
+                        c.canRedo = false;
+                    }
                 }
             }
 

@@ -914,8 +914,10 @@ private:
         double k = 0.0;
         int64_t start = 0, next = 0;
     };
+    static int64_t roundStart (double at) noexcept;
     static void initCursor (const Slot& c, int64_t p, LoopCursor& cur) noexcept;
     static int64_t cursorIndex (const Slot& c, LoopCursor& cur, int64_t p) noexcept;
+    static int roundWrites (const Slot& c, const LoopCursor& cur, int64_t p) noexcept;
 
     struct Ramp
     {
