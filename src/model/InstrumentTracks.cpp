@@ -108,6 +108,15 @@ std::vector<int> pickerOrder()
     return order;
 }
 
+static void postMarkPrinted (Engine& engine, int track, bool now)
+{
+    Command c;
+    c.type = Command::Type::MarkPrinted;
+    c.track = track;
+    c.flag = now;
+    engine.post (c);
+}
+
 bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
 {
     if (track < 0 || track >= kMaxTracks)
@@ -120,6 +129,9 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
             return false;
         clearInstrument (engine, track);
         info.trackMidiInputs[(size_t) track].clear();
+        // the loops it left play as recorded from now on (docs/INPUT-FX.md), so they are final:
+        // a next instrument never plays them through its FX, as after a save and reopen
+        postMarkPrinted (engine, track, false);
         // back to the audio input it had (an input lost along the way: the first one)
         if (params.inputChannel.load() < 0 || params.inputChannel.load() >= kMaxDeviceChannels)
             params.inputChannel.store (0);
@@ -173,6 +185,10 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
         if (params.monitor.load() || ! heldElsewhere)
             info.audioMonitorBeforeInstrument[(size_t) track] = params.monitor.load();
     }
+    // an audio track's loops are final before an instrument can play them through its FX (the
+    // engine applies this before the block that can first see the instrument renders)
+    if (current == nullptr)
+        postMarkPrinted (engine, track, true);
     setInstrument (engine, info, track, presetIndex, nullptr, current == nullptr);
     params.instrumentOn.store (true);
     if (successor >= 0)

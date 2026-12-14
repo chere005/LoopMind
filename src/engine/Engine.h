@@ -1102,6 +1102,7 @@ private:
     int boardLatencyNow() const noexcept;
     void stepBoardBank (int step) noexcept;
     void cycleTrack (int t) noexcept;
+    void markTrackPrinted (int t) noexcept;   // every loop of track t (audio and undo) is final
     void onBoardInput (int first, int end) noexcept;   // tracks first..end-1 the board adds: on the board input
     void addTrack() noexcept;
     void pageSwitches (int step) noexcept;
@@ -1397,6 +1398,7 @@ private:
     // instruments: a replaced one fades out, the On switch ramps, note-ons are timed
     static constexpr int kInstrumentFades = 3;   // instruments replaced inside one fade-out, fading side by side
     std::array<Instrument*, kMaxTracks> seenInstrument {};
+    std::array<bool, kMaxTracks> printWhenDry {};   // MarkPrinted waiting for the track's replay rack to fade out
     std::array<std::array<Instrument*, kInstrumentFades>, kMaxTracks> fadingInstrument {};
     std::array<std::array<std::atomic<const InputProcessor*>, kInstrumentFades>, kMaxTracks> fadingPublished {};   // not freed while set
     std::array<std::array<int, kInstrumentFades>, kMaxTracks> instrumentFadeLeft {};

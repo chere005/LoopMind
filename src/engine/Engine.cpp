@@ -3307,6 +3307,17 @@ void Engine::resetAll() noexcept
     sceneMaster.fill (-1);
     activeScene = 0;
     discardRegion();
+    printWhenDry.fill (false);
+}
+
+void Engine::markTrackPrinted (int t) noexcept
+{
+    for (int s = 0; s < kMaxScenes; ++s)
+    {
+        auto& c = slot (t, s);
+        if (c.audio != nullptr) c.audio->printedFx = true;
+        if (c.undo != nullptr)  c.undo->printedFx = true;
+    }
 }
 
 void Engine::tapTempo() noexcept
@@ -4433,6 +4444,14 @@ void Engine::handleCommand (const Command& c) noexcept
             setTempo (bpm);
             break;
         case Command::Type::ResetAll:        resetAll(); break;
+        case Command::Type::MarkPrinted:
+            if (c.track >= 0 && c.track < kMaxTracks)
+            {
+                printWhenDry[(size_t) c.track] = ! c.flag;
+                if (c.flag)
+                    markTrackPrinted (c.track);
+            }
+            break;
         case Command::Type::SongRecordStart:
             if (c.gen == songRecEpoch)
                 startSongRecordNow ((uint32_t) c.i64);
@@ -5807,6 +5826,14 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     {
         selectReplayScene (t, -1);
         dropFreeze (t);
+    }
+    // An emptied instrument slot: the loops it left are final once its rack has faded out, as a
+    // reopened project has them (an audio track's loops load printed). A next instrument plays
+    // them as recorded, and a copy or move takes them as they sound.
+    if (printWhenDry[index] && instrument == nullptr && rackMix.current <= 0.0f)
+    {
+        markTrackPrinted (t);
+        printWhenDry[index] = false;
     }
 
     // The loop bus of an instrument track (after its rack) rises and falls with its loops, so a

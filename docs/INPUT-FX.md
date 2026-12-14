@@ -48,7 +48,10 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   instrument's dry output, and the track's own chain (EQ, delay, reverb...) and plugins run on
   the monitor and, through the replay rack (frozen when settled), on its loops. Captured FX
   moves stay there too. The FX belong to the instrument slot: emptying the slot ("None")
-  clears them; its loops then play as recorded. The replay rack only runs on a track with an
+  clears them; its loops then play as recorded, and are final from then on: once the rack has
+  faded out they are marked printed (`Command::MarkPrinted`), as a saved and reopened project
+  loads an audio track's loops. An instrument picked again later plays them as recorded, never
+  through its own FX, in the session as after a reopen. The replay rack only runs on a track with an
   instrument (`renderTrack`): when the instrument is taken out, its chain, rack and plugins
   run on only while they fade out (5 ms), so an audio track is never coloured by a leftover
   chain.

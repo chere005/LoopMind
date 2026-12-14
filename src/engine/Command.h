@@ -65,6 +65,8 @@ struct Command
         SongRecordStop,     // gen = device epoch
         FadeSwap,           // track, scene, a/b = new audio + empty undo of the same length, expected = old audio, gen:
                             // the clip keeps playing in place and crossfades into the new audio (a loop stack's remix)
+        MarkPrinted,        // track: its loops become final (printedFx), flag = now, else once its replay rack
+                            // has faded out (an instrument slot emptied: InstrumentTracks::chooseSlot)
         ClearMoved          // track, scene = a move's source, expected/gen = its audio and content version when it
                             // was copied, i64/layerCount = the copy's track/scene, installed = the copy's audio:
                             // cleared only if the copy is there and the source is as it was copied

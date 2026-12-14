@@ -1135,6 +1135,54 @@ public:
             }
         }
 
+        beginTest ("the loops an emptied instrument slot left play as recorded under the next instrument, in the session and after save and reopen");
+        {
+            const auto grand = InstrumentPresets::indexOf ("grand");
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getNonexistentChildFile ("LoopMindEmptiedSlot", "");
+            expect (folder.createDirectory().wasOk());
+            const auto printed = [] (Stage& s, int scene)
+            {
+                ClipSnapshot snap;
+                return s.rig.engine->readClip (0, scene, snap) && snap.audio->printedFx
+                       && ! s.rig.engine->replaysTrackFx (0, *snap.audio);
+            };
+            juce::String error;
+            {
+                Stage s;
+                s.makeInstrument (0);
+                std::vector<float> keys (4800, 0.25f);
+                const float* data[] { keys.data() };
+                for (int scene = 0; scene < 2; ++scene)
+                    expect (s.rig.engine->installClip (0, scene, data, 1, (int64_t) keys.size()));
+                s.settle();
+                {
+                    ClipSnapshot snap;
+                    expect (s.rig.engine->readClip (0, 0, snap) && s.rig.engine->replaysTrackFx (0, *snap.audio),
+                            "an instrument's loop plays through its replay rack");
+                }
+                // None: the track is an audio track, its loops play as recorded
+                InstrumentTracks::chooseSlot (*s.rig.engine, s.project, 0, InstrumentTracks::kNoInstrument);
+                s.settle (8);   // past the rack's fade-out
+                expect (ProjectIO::save (*s.rig.engine, s.project, folder, error), error);
+                // another instrument picked in the session
+                s.makeInstrument (0);
+                s.settle();
+                expect (s.rig.engine->getTrackInstrument (0) != nullptr);
+                expect (printed (s, 0) && printed (s, 1), "in the session: as recorded, not through the new instrument's FX");
+            }
+            {
+                // the same project saved with the slot empty, reopened, then the instrument picked
+                Stage s;
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error), error);
+                s.controller.projectChanged();
+                s.settle();
+                s.makeInstrument (0);
+                s.settle();
+                expect (printed (s, 0) && printed (s, 1), "reopened: as recorded, the same");
+            }
+            folder.deleteRecursively();
+        }
     }
 };
 
