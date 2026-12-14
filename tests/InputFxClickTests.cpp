@@ -291,6 +291,7 @@ public:
         std::vector<Change> changes;
         // ---- presets
         changes.push_back ({ "a preset recalled in place: ambient to crunch", setChain (ambient()), recall (crunch()) });
+        changes.push_back ({ "a preset recalled in place: crunch to ambient", setChain (crunch()), recall (ambient()) });
         changes.push_back ({ "a preset recalled in place: everything off", setChain (ambient()), recall (allOff()) });
         changes.push_back ({ "a preset recalled in place: everything on from dry", setChain (allOff()), recall (crunch()) });
         changes.push_back ({ "the chain replaced by another one: ambient to crunch", setChain (ambient()), setChain (crunch()) });
@@ -318,6 +319,9 @@ public:
         changes.push_back ({ "the Phaser switched on from the screen", setChain (ambient()), ui (FxType::Phaser, false) });
         changes.push_back ({ "the Tremolo switched on from the screen", setChain (ambient()), ui (FxType::Tremolo, false) });
         changes.push_back ({ "the Whammy switched on from the screen", setChain (ambient()), ui (FxType::Whammy, false) });
+        changes.push_back ({ "the Chorus switched on from the screen, after the amp", setChain (crunch()), ui (FxType::Chorus, false) });
+        changes.push_back ({ "the Whammy switched on from the screen, after the amp", setChain (crunch()), ui (FxType::Whammy, false) });
+        changes.push_back ({ "the Whammy switched on at the toe", setChain (ambient()), [] (FxRig& f) { f.stack()->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, 1.0f); f.stack()->setEffectBypassed (FxType::Whammy, false); } });
         changes.push_back ({ "the Room switched off from the screen", setChain (crunch()), ui (FxType::Room, true) });
         // The delay glides to its new time over 25 ms like a tape: from the default 330 ms to
         // 120 ms the repeats play up to 1 + 210 / 25 = 9.4 times faster while it does, and are
@@ -328,6 +332,7 @@ public:
 
         for (const auto& c : changes)
             check (c);
+        check ({ "a preset recalled in place: crunch to ambient", setChain (crunch()), recall (ambient()) }, 44100.0, 128);
         check ({ "the chain replaced by another one: ambient to crunch", setChain (ambient()), setChain (crunch()) }, 96000.0, 32);
         check ({ "the chain taken away", setChain (ambient()), [] (FxRig& f) { f.r.engine->setInputChain (nullptr); } }, 44100.0, 480);
 

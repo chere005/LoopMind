@@ -1140,9 +1140,11 @@ struct FxRenderBuffer
             for (int offset = 0; offset < numSamples;)
             {
                 const auto length = std::min (maxBlock, numSamples - offset);
-                if (slot->ambience)
+                if (slot->ambience || slot->type == FxType::Chorus || slot->type == FxType::Whammy)
                 {
-                    // the send fades the input out when the effect is switched off
+                    // the send fades the input out when the effect is switched off. (And in when
+                    // it is switched on: a chorus or whammy line that starts empty then starts on a fade,
+                    // not on the input's full level one delay later.)
                     auto* sends = sendGains.data();
                     for (int i = 0; i < length; ++i)
                         sends[i] = slot->send.getNextValue();
