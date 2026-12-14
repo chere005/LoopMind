@@ -238,7 +238,9 @@ void HostedPlugin::process (float* const* channels, int numChannels, int numSamp
         if (events != nullptr && ! wet)
             events->clear();
 
-        if (! wet)
+        // Switched off again before the crossfade got under way (or after it ran back down) while
+        // its input still fades out: it runs on unheard, the path carries the delayed dry signal.
+        if (! wet || (mix == 0.0f && target == 0.0f))
         {
             for (int c = 0; c < partChannels; ++c)
                 std::copy_n (dryBlock[(size_t) c].data(), n, part[c]);
