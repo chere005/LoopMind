@@ -1318,6 +1318,17 @@ private:
     // dry sound. Live FX on its monitor (they run on an instrument taken out until they have faded), the
     // replay rack on its loops. Switched, or the instrument put in or taken out: never a step.
     std::array<Ramp, kMaxTracks> liveFxMix {}, replayFxMix {};
+    // The instrument taken out takes its FX with it (InstrumentTracks::chooseSlot removes the track's
+    // chain and plugins at once): the audio thread keeps running the ones it was heard through
+    // (chain, live plugins, replay plugins) until both mixes have faded to 0, then lets them go.
+    // They stay alive while fxHeldPublished names them (serviceRetired).
+    static constexpr int kHeldFx = 3;
+    std::array<std::array<InputProcessor*, kHeldFx>, kMaxTracks> fxHeld {};
+    std::array<std::array<std::atomic<const InputProcessor*>, kHeldFx>, kMaxTracks> fxHeldPublished {};
+    bool holdsFx (size_t track) const noexcept { return fxHeld[track][0] != nullptr || fxHeld[track][1] != nullptr || fxHeld[track][2] != nullptr; }
+    void snapshotTrackFx (bool wasRunning) noexcept;
+    // the input trim the instrument was heard at, for its fade-out once the track reads its input
+    std::array<float, kMaxTracks> fadeTrim = [] { std::array<float, kMaxTracks> a {}; a.fill (1.0f); return a; }();
     struct InputBridge { float last0 = 0.0f, last1 = 0.0f, d0 = 0.0f, d1 = 0.0f; int left = 0; bool armed = false; };
     std::array<InputBridge, kMaxTracks> inputBridges {};   // a device restart under a capture: the input's jump, let go over 5 ms
     std::array<bool, kMaxTracks> loopFading {};             // keeps the frozen replay out of a fade
@@ -1611,6 +1622,7 @@ private:
     using StereoBuffer = std::array<std::array<float, kChunk>, 2>;
     StereoBuffer scratchIn {}, scratchLive {}, scratchBus {}, scratchInstrument {}, scratchFading {}, scratchFaded {};
     StereoBuffer scratchReplayDry {};   // a loop's dry sound while the replay rack fades in or out
+    std::array<float, kChunk> scratchFxMix {};   // liveFxMix / replayFxMix a sample, while they fade
     StereoBuffer scratchBoard {};   // the input chain's output: what board tracks monitor and record
     std::array<int64_t, kChunk> scratchReplayPhase {};
     std::array<StereoBuffer, kMixerBusCount> groupBuffers {};

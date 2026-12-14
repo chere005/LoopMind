@@ -12,6 +12,8 @@
 #include "engine/MixerFx.h"
 #include "instruments/Instrument.h"
 #include "midi/MidiMapping.h"
+#include "model/BoardController.h"
+#include "model/InstrumentTracks.h"
 #include "model/Project.h"
 #include "plugins/HostedPlugin.h"
 #include "plugins/PluginInsertSet.h"
@@ -870,59 +872,214 @@ public:
                     expectEquals (r.callbackAllocations, 0LL);
                 }
 
-        // An instrument heard through its track's own FX (Live FX) while its loop plays through
-        // the replay rack is taken out: neither the ringing note nor the loop steps to the dry
-        // sound. What the chain and the rack made of them fades out with the instrument.
-        for (const bool boost : { true, false })
-            for (const int what : { 0, 1, 2 })
-                for (const int offset : { 0, 109, 218 })   // around the note's 436-sample cycle
+        // An instrument track as the app makes one (InstrumentTracks::chooseSlot), its FX set in
+        // its panel, a plugin in its rack (live and replay instances, as PluginRack installs them)
+        // and a hosted instrument in its slot (PluginRack::choosePluginInstrument): a held note.
+        // The rack's hook takes the plugins away as the app's does.
+        struct Keys
+        {
+            Keys (int fxKind, float trim, int track = 0) : r (48000.0, 20.0, 0, 2), saved (ProjectIO::pluginHooks())
+            {
+                r.source = [] (int64_t clock, int)
                 {
-                    static const char* const names[] { "its note rings through Live FX", "its loop plays through the replay rack",
-                                                       "its note rings through Live FX and its loop through the replay rack" };
-                    beginTest (juce::String ("an instrument is taken out of a track (") + (boost ? "+6 dB" : "delay, chorus, reverb")
-                               + "): " + names[what] + "; at " + juce::String (offset));
-                    constexpr int64_t kTake = 35111;
-                    Rig r (48000.0, 20.0, 0, 2);
-                    r.source = [] (int64_t clock, int)
-                    {
-                        return kAmplitude * (float) std::sin (juce::MathConstants<double>::twoPi * 1.37 * kHz * (double) clock / 48000.0);
-                    };
-                    r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
-                    r.engine->trackParams (0).monitor.store (what != 1);
-                    r.engine->trackParams (1).monitor.store (false);
-                    r.engine->trackParams (0).volume.store (0.7f);
-                    auto gain = defaultFxSlot (FxType::Gain);
-                    gain.values[0] = 6.0f;
-                    r.engine->setTrackInstrument (0, makeHeldNote());
-                    r.engine->setTrackChain (0, std::make_unique<MixerFxStack> (boost ? FxStackConfig { gain } : ambient()));
-                    std::vector<float> heard;
-                    r.onBlock = [&] (int n) { heard.insert (heard.end(), r.out[0].begin(), r.out[0].begin() + n); };
-                    r.run (64);
-                    const uint8_t on[3] { 0x90, 50, 100 };
-                    r.engine->pushKeyboardMidi (7, on, 3);
-                    r.run (4800);
-                    if (what >= 1)
-                    {
-                        r.cycle (0, 0);
-                        r.run (1);
-                        r.run (kTake - 1);
-                        r.cycle (0, 0);
-                        r.run (9600);
-                        expect (r.state (0, 0) == ClipState::Playing, "playing");
-                        ClipSnapshot snapshot;
-                        expect (r.engine->readClip (0, 0, snapshot) && r.engine->replaysTrackFx (0, *snapshot.audio), "through the replay rack");
-                    }
-                    r.run (offset);
-                    const auto from = heard.size();
-                    r.engine->setTrackInstrument (0, nullptr);
-                    r.run (kTake);
-                    float step = 0.0f;
-                    for (size_t i = std::max<size_t> (from, 1); i < heard.size(); ++i)
-                        step = std::max (step, std::abs (heard[i] - heard[i - 1]));
-                    expectLessThan (step, 0.02f, "heard");
-                    if (what >= 1)
-                        expect (r.state (0, 0) == ClipState::Playing, "the loop plays on, as recorded");
-                    expectEquals (r.callbackAllocations, 0LL);
+                    return kAmplitude * (float) std::sin (juce::MathConstants<double>::twoPi * 1.37 * kHz * (double) clock / 48000.0);
+                };
+                r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+                r.post (Command::Type::Select, track, 0);
+                r.block (64);
+                ProjectIO::pluginHooks().load = [this] (MixerStripKind kind, int index, const juce::var& plugins)
+                {
+                    if (kind == MixerStripKind::Track && plugins.isVoid())
+                        r.engine->setTrackInserts (index, nullptr, nullptr);
+                };
+                InstrumentTracks::chooseSlot (*r.engine, info, track, InstrumentPresets::defaultIndex());
+                info.trackFx[(size_t) track] = fxKind == 1 ? ambient() : fxKind == 3 ? trackChain() : boosted();
+                info.applyFxStack (*r.engine, MixerStripKind::Track, track);
+                if (fxKind == 2)
+                    r.engine->setTrackInserts (track, inserts ({ plugin (2.0f) }), inserts ({ plugin (2.0f) }));
+                r.engine->setTrackInstrument (track, makeHeldNote());
+                auto& tp = r.engine->trackParams (track);
+                tp.volume.store (0.7f);
+                tp.inputTrim.store (trim);
+                for (int t = 0; t < 2; ++t)
+                    if (t != track)
+                        r.engine->trackParams (t).monitor.store (false);
+                r.onBlock = [this] (int n) { heard.insert (heard.end(), r.out[0].begin(), r.out[0].begin() + n); };
+                r.run (64);
+            }
+            ~Keys() { ProjectIO::pluginHooks() = saved; }
+
+            /** EQ 1's low shelf at +12 dB: the note (at its corner) comes out louder. */
+            static FxStackConfig boosted()
+            {
+                auto chain = trackChain();
+                chain[(size_t) TrackSlot::Eq1].bypassed = false;
+                chain[(size_t) TrackSlot::Eq1].values[EqParam::Low] = 12.0f;
+                return chain;
+            }
+            static const char* fxName (int fxKind)
+            {
+                static const char* const names[] { "EQ +12 dB low", "delay, chorus, reverb", "EQ +12 dB low and a +6 dB plugin", "every effect off" };
+                return names[fxKind];
+            }
+            void key()
+            {
+                const uint8_t on[3] { 0x90, 50, 100 };
+                r.engine->pushKeyboardMidi (7, on, 3);
+            }
+            /** A take of the held note on `track`, playing through the replay rack. */
+            bool loop (int track, int64_t length)
+            {
+                r.cycle (track, 0);
+                r.run (1);
+                r.run (length - 1);
+                r.cycle (track, 0);
+                r.run (9600);
+                ClipSnapshot snapshot;
+                return r.state (track, 0) == ClipState::Playing && r.engine->readClip (track, 0, snapshot)
+                       && r.engine->replaysTrackFx (track, *snapshot.audio);
+            }
+            float maxStep (size_t from) const
+            {
+                float step = 0.0f;
+                for (size_t i = std::max<size_t> (from, 1); i < heard.size(); ++i)
+                    step = std::max (step, std::abs (heard[i] - heard[i - 1]));
+                return step;
+            }
+            float peak (size_t from, size_t to) const
+            {
+                float p = 0.0f;
+                for (size_t i = from; i < std::min (to, heard.size()); ++i)
+                    p = std::max (p, std::abs (heard[i]));
+                return p;
+            }
+
+            Rig r;
+            ProjectInfo info;
+            ProjectIO::PluginHooks saved;
+            std::vector<float> heard;
+        };
+
+        // The instrument is taken out the way the app does it (None in the slot: chooseSlot, which
+        // takes its chain and plugins away in the same call; the track removed: -Track) or changed
+        // for another one, while its note rings through Live FX and / or its loop plays through
+        // the replay rack, at unity and at another input trim: nothing steps. What the chain, the
+        // plugins and the rack made of them fades out with the instrument.
+        for (const int path : { 0, 1, 2 })
+            for (const int fxKind : { 0, 1, 2, 3 })
+                for (const int what : { 0, 1, 2 })
+                    for (const float trim : { 1.0f, 0.5f })
+                        for (const int offset : { 0, 109 })   // around the note's 436-sample cycle
+                        {
+                            if (path == 1 && what != 0)
+                                continue;   // (a track with loops is not removed)
+                            static const char* const paths[] { "taken out (None)", "taken out with its track (-Track)", "changed for another" };
+                            static const char* const names[] { "its note rings through Live FX", "its loop plays through the replay rack",
+                                                               "its note rings through Live FX and its loop through the replay rack" };
+                            beginTest (juce::String ("an instrument is ") + paths[path] + " (" + Keys::fxName (fxKind) + ", trim "
+                                       + juce::String (trim, 1) + "): " + names[what] + "; at " + juce::String (offset));
+                            constexpr int64_t kTake = 35111;
+                            const int track = path == 1 ? 1 : 0;
+                            Keys k (fxKind, trim, track);
+                            std::unique_ptr<BoardController> board;
+                            if (path == 1)
+                                board = std::make_unique<BoardController> (*k.r.engine, k.info, juce::File());
+                            k.r.engine->trackParams (track).monitor.store (what != 1);
+                            k.key();
+                            k.r.run (4800);
+                            if (what >= 1)
+                                expect (k.loop (track, kTake), "its loop plays through the replay rack");
+                            k.r.run (offset);
+                            const auto from = k.heard.size();
+                            if (path == 0)
+                                expect (InstrumentTracks::chooseSlot (*k.r.engine, k.info, track, InstrumentTracks::kNoInstrument));
+                            else if (path == 1)
+                            {
+                                k.r.post (Command::Type::SetGridSize, track, k.r.engine->transport().numScenes.load());
+                                board->lastTrackRemoved (track);
+                            }
+                            else
+                                expect (InstrumentTracks::chooseSlot (*k.r.engine, k.info, track, InstrumentPresets::indexOf ("organ-jazz")));
+                            if (path != 2)
+                                expect (k.r.engine->getTrackChain (track) == nullptr && k.r.engine->getTrackInserts (track) == nullptr,
+                                        "its FX went with it");
+                            k.r.run (kTake);
+                            expectLessThan (k.maxStep (from), 0.02f, "heard");
+                            if (what >= 1)
+                                expect (k.r.state (track, 0) == ClipState::Playing, "the loop plays on");
+                            expectEquals (k.r.callbackAllocations, 0LL);
+                        }
+
+        // An instrument put into a track sounds through its FX from its first sample: here a plugin
+        // that mutes it comes with it (as a project or an undo puts a track back: the slot, then
+        // its plugins), and nothing dry is heard before it. With Live FX off it is heard dry.
+        for (const bool liveFx : { true, false })
+        {
+            beginTest (juce::String ("an instrument put into a track sounds through its FX from its first sample (Live FX ")
+                       + (liveFx ? "on" : "off") + ")");
+            Rig r (48000.0, 20.0, 0, 2);
+            ProjectInfo info;
+            r.source = [] (int64_t, int) { return 0.0f; };
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.post (Command::Type::Select, 0, 0);
+            r.engine->trackParams (1).monitor.store (false);
+            std::vector<float> heard;
+            r.onBlock = [&] (int n) { heard.insert (heard.end(), r.out[0].begin(), r.out[0].begin() + n); };
+            r.run (4800);
+            expect (r.engine->getTrackInstrument (0) == nullptr && r.engine->getTrackChain (0) == nullptr, "an audio track");
+            expect (InstrumentTracks::chooseSlot (*r.engine, info, 0, InstrumentPresets::indexOf ("organ-jazz")));
+            r.engine->setTrackInserts (0, inserts ({ plugin (0.0f) }), inserts ({ plugin (0.0f) }));
+            r.engine->trackParams (0).liveFx.store (liveFx);
+            const uint8_t on[3] { 0x90, 48, 100 };
+            r.engine->pushKeyboardMidi (7, on, 3);
+            const auto from = heard.size();
+            r.run (9600);
+            float peak = 0.0f;
+            for (auto i = from; i < heard.size(); ++i)
+                peak = std::max (peak, std::abs (heard[i]));
+            expect (r.engine->getTrackInstrument (0) != nullptr);
+            if (liveFx)
+                expectLessThan (peak, 1.0e-5f, "nothing dry before its FX");
+            else
+                expectGreaterThan (peak, 0.01f, "heard dry");
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        // Live FX and Replay FX switched off and on again while the note rings / the loop plays:
+        // what is heard crosses over between the FX and the dry sound, never on a step. The same
+        // for the track's MON (the note through Live FX goes silent and comes back): the FX
+        // come back without an echo or a chorus that resumes on a step.
+        for (const int what : { 0, 1, 2 })
+            for (const int fxKind : { 0, 1, 2 })
+                for (const int offset : { 0, 109 })
+                {
+                    static const char* const switches[] { "Live FX", "Replay FX", "MON" };
+                    const bool replay = what == 1;
+                    beginTest (juce::String (switches[what]) + " is switched off and on (" + Keys::fxName (fxKind)
+                               + ") while " + (replay ? "a loop plays through Replay FX" : "a note rings through Live FX")
+                               + "; at " + juce::String (offset));
+                    Keys k (fxKind, 1.0f);
+                    auto& tp = k.r.engine->trackParams (0);
+                    tp.monitor.store (! replay);
+                    k.key();
+                    k.r.run (4800);
+                    if (replay)
+                        expect (k.loop (0, 35111), "its loop plays through the replay rack");
+                    k.r.run (offset);
+                    auto& flag = what == 0 ? tp.liveFx : what == 1 ? tp.replayFx : tp.monitor;
+                    const auto from = k.heard.size();
+                    const auto wet = k.peak (from - 4800, from);
+                    flag.store (false);
+                    k.r.run (9600);
+                    const auto off = k.peak (from + 4800, from + 9600);
+                    flag.store (true);
+                    k.r.run (24000 + 109);
+                    expectLessThan (k.maxStep (from), 0.02f, "heard");
+                    if (what == 2)
+                        expectLessThan (off, 1.0e-4f, "silent");
+                    else if (fxKind != 1)
+                        expectGreaterThan (wet, off * 1.5f, "the switch changes the sound");
+                    expectEquals (k.r.callbackAllocations, 0LL);
                 }
 
         // Two changes of instrument inside the first one's fade-out (10 ms), each sounding: all
