@@ -67,6 +67,8 @@ namespace ProjectMigration
         what the user should know: a plugin that is not installed, a loop that could not be rendered
         (`done` unset: ProjectIO::load keeps it in the project to render it at the next open). */
     void render (std::vector<Bake>&, juce::StringArray& notes);
+    /** Tests only: a loop this returns true for is not rendered, as when memory runs out. */
+    std::function<bool (const Bake&)>& renderFault();
 
     /** The version 1 track whose sound the input chain starts from: track 1 when it records an
         audio input (the live track of a project just opened in LoopMind 4), else the lowest

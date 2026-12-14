@@ -16,6 +16,7 @@
 
 #include <cmath>
 #include <map>
+#include <tuple>
 
 namespace
 {
@@ -854,6 +855,123 @@ public:
             unread.deleteRecursively();
         }
 
+        beginTest ("a LoopMind 4 loop that cannot be rendered, or installed, at open is kept and rendered when the project is opened again");
+        {
+            const auto faults = tempFolder ("LoopMindMigrationFaults");
+            const auto guitar = plucks (24000, 0, 0.30f), rhythm = plucks (12000, 4, 0.20f);
+            juce::String why;
+            {
+                Rig r (kRate, 5.0, 0, 2);
+                ProjectInfo info;
+                const float* a[] { guitar.data() };
+                const float* b[] { rhythm.data() };
+                expect (r.engine->installClip (0, 0, a, 1, (int64_t) guitar.size()));
+                expect (r.engine->installClip (1, 0, b, 1, (int64_t) rhythm.size()));
+                r.block (64);
+                expect (ProjectIO::save (*r.engine, info, faults, why), why);
+            }
+            // both tracks played through effects: Crunch and Lead
+            makeVersion1 (faults, [&] (juce::Array<juce::var>& tracks)
+            {
+                setTrackFx (tracks, 0, crunch);
+                setTrackFx (tracks, 1, lead);
+            });
+            const auto file = faults.getChildFile (ProjectIO::kProjectFileName);
+            const auto entryOf = [] (const juce::var& root, int track)
+            {
+                const auto list = root.getProperty ("clips", {});
+                for (int i = 0; i < list.size(); ++i)
+                    if ((int) list[i].getProperty ("track", -1) == track)
+                        return list[i];
+                return juce::var();
+            };
+
+            // the same project opened with nothing in the way: what the loops have to become
+            Audio expected0, expected1;
+            {
+                const auto control = tempFolder ("LoopMindMigrationFaultsControl");
+                expect (faults.copyDirectoryTo (control));
+                Rig c (kRate, 5.0, 0, 2);
+                ProjectInfo info;
+                expect (ProjectIO::load (*c.engine, info, control, why), why);
+                c.run (256);
+                expected0 = clipOf (c, 0, 0);
+                expected1 = clipOf (c, 1, 0);
+                expect (expected0.size() == 2 && expected1.size() == 2);
+                control.deleteRecursively();
+            }
+
+            // (1) the render of track 1's loop fails (as when memory runs out)
+            {
+                ProjectMigration::renderFault() = [] (const ProjectMigration::Bake& bake) { return bake.track == 0; };
+                Rig r (kRate, 5.0, 0, 2);
+                ProjectInfo info;
+                juce::String problems;
+                ProjectIO::load (*r.engine, info, faults, problems);
+                ProjectMigration::renderFault() = nullptr;
+                r.run (256);
+                expect (r.state (0, 0) == ClipState::Empty, "the loop that was not rendered is not installed dry");
+                expect (r.state (1, 0) != ClipState::Empty && clipOf (r, 1, 0) == expected1, "the other loop is rendered");
+                expectEquals (info.unloadedClips.size(), 1);
+                expect (info.unloadedClips.size() == 1 && info.unloadedClips[0].getProperty ("convert", {}).isObject(),
+                        "it is kept with what its conversion needs");
+                const auto notes = info.fxNotes.joinIntoString ("\n");
+                expect (notes.contains ("Track 1, scene 1") && notes.contains ("could not be rendered") && notes.contains ("opened again"), notes);
+
+                expect (ProjectIO::save (*r.engine, info, faults, why), why);
+                const auto saved = juce::JSON::parse (file.loadFileAsString());
+                const auto kept = entryOf (saved, 0);
+                expect (kept.getProperty ("convert", {}).isObject() && ! (bool) kept.getProperty ("printedFx", false),
+                        "saved with its conversion still to do, never as a final dry loop");
+                expect (ProjectIO::fxStackFromJson (kept.getProperty ("convert", {}).getProperty ("fx", {})) == crunch);
+                expect ((bool) entryOf (saved, 1).getProperty ("printedFx", false));
+                expect (faults.getChildFile (kept.getProperty ("file", "").toString()).existsAsFile(), "its dry recording is kept");
+            }
+
+            // (2) opened with the engine's command queue full: no loop can be installed
+            {
+                Rig r (kRate, 5.0, 0, 2);
+                Command filler;
+                filler.type = Command::Type::SetMetronome;
+                int queued = 0;
+                while (queued < 1000000 && r.engine->post (filler))
+                    ++queued;
+                expect (queued < 1000000, "(the queue is full)");
+                ProjectInfo info;
+                juce::String problems;
+                expect (! ProjectIO::load (*r.engine, info, faults, problems), "the open reports it");
+                expect (problems.contains ("queue is full"), problems);
+                r.run (256);
+                expect (r.state (0, 0) == ClipState::Empty && r.state (1, 0) == ClipState::Empty);
+                expectEquals (info.unloadedClips.size(), 2);
+                for (const auto& entry : info.unloadedClips)
+                    expect ((int) entry.getProperty ("track", -1) == 1 || entry.getProperty ("convert", {}).isObject(),
+                            "the loop still to convert keeps its conversion");
+
+                expect (ProjectIO::save (*r.engine, info, faults, why), why);
+                const auto saved = juce::JSON::parse (file.loadFileAsString());
+                expect (entryOf (saved, 0).getProperty ("convert", {}).isObject(), "still to convert");
+                expect ((bool) entryOf (saved, 1).getProperty ("printedFx", false), "still carrying its sound");
+                for (const int t : { 0, 1 })
+                    expect (faults.getChildFile (entryOf (saved, t).getProperty ("file", "").toString()).existsAsFile(),
+                            "no recording is deleted");
+            }
+
+            // (3) opened again with nothing in the way: both loops as the project that opened whole has them
+            {
+                Rig r (kRate, 5.0, 0, 2);
+                ProjectInfo info;
+                expect (ProjectIO::load (*r.engine, info, faults, why), why);
+                r.run (256);
+                expectEquals (info.unloadedClips.size(), 0);
+                expect (r.state (0, 0) != ClipState::Empty && clipOf (r, 0, 0) == expected0, "rendered now, sample for sample");
+                expect (r.state (1, 0) != ClipState::Empty && clipOf (r, 1, 0) == expected1, "rendered once, kept as it was");
+                ClipSnapshot snap;
+                expect (r.engine->readClip (0, 0, snap) && snap.audio->printedFx);
+            }
+            faults.deleteRecursively();
+        }
+
         beginTest ("a loop stack that cannot be opened: a save never deletes its members' files");
         {
             const auto stacks = tempFolder ("LoopMindMigrationStackFiles");
@@ -977,6 +1095,119 @@ public:
             expectEquals (interrupted.getNumberOfChildFiles (juce::File::findFilesAndDirectories), 3, "the project file, its audio, one backup");
             interrupted.deleteRecursively();
         }
+
+        genuineVersion1();
+    }
+
+    /** tests/data/v4-project: written by LoopMind 4.0.2's own ProjectIO::save (v4.0.2 built
+        with a one-off test that saves this session). Guitar: Crunch, Ambient on its own for
+        scene 2, recorded effect changes in scene 3; Rhythm: Lead with Replay FX off; Keys: a
+        grand piano with its own FX; Printed: a loop an older LoopMind saved as printed. Every
+        loop is 9600 samples of a sine at 48 kHz. */
+    void genuineVersion1()
+    {
+        beginTest ("a project LoopMind 4.0.2 saved opens with every loop as it sounded there");
+        const auto source = juce::File (LOOPMIND_SOURCE_DIR).getChildFile ("tests/data/v4-project");
+        expect (source.getChildFile (ProjectIO::kProjectFileName).existsAsFile(), "the fixture is in the source tree");
+        const auto folder = tempFolder ("LoopMindGenuineV4");
+        expect (source.copyDirectoryTo (folder));
+        const auto file = folder.getChildFile (ProjectIO::kProjectFileName);
+        const auto original = file.loadFileAsString();
+        expectEquals ((int) juce::JSON::parse (original).getProperty ("version", 0), 1);
+
+        const auto sine = [] (double hz, float level)
+        {
+            std::vector<float> x (9600);
+            for (size_t i = 0; i < x.size(); ++i)
+                x[i] = level * (float) std::sin (juce::MathConstants<double>::twoPi * hz * (double) i / kRate);
+            return x;
+        };
+        const auto sameAs = [this] (const Audio& got, const std::vector<float>& dry, const juce::String& label)
+        {
+            expect (! got.empty(), label);
+            for (const auto& channel : got)
+                expectLessThan (worstDifference (channel, dry), 1.0e-6, label + ": as recorded");
+        };
+        const auto printed = [] (const Rig& r, int t, int s)
+        {
+            ClipSnapshot snap;
+            return r.engine->readClip (t, s, snap) && snap.audio != nullptr && snap.audio->printedFx;
+        };
+
+        Audio rendered00, rendered01, rendered02;
+        {
+            Rig r (kRate, 20.0, 0, 4);
+            ProjectInfo info;
+            juce::String error;
+            expect (ProjectIO::load (*r.engine, info, folder, error), error);
+            r.run (256);
+            expectEquals (info.unloadedClips.size(), 0);
+            const auto notes = info.fxNotes.joinIntoString ("\n");
+            expect (notes.contains ("3 loops were rendered"), notes);
+
+            // Guitar: each loop rendered through the chain it played through
+            rendered00 = clipOf (r, 0, 0);
+            rendered01 = clipOf (r, 0, 1);
+            rendered02 = clipOf (r, 0, 2);
+            for (const auto& [scene, audio, dry] : { std::tuple { 0, &rendered00, sine (110.0, 0.3f) },
+                                                     std::tuple { 1, &rendered01, sine (165.0, 0.3f) },
+                                                     std::tuple { 2, &rendered02, sine (147.0, 0.3f) } })
+            {
+                const auto label = "Guitar, scene " + juce::String (scene + 1);
+                expect (printed (r, 0, scene), label + ": carries its sound");
+                expect (audio->size() == 2, label);
+                if (audio->size() == 2)
+                    expectGreaterThan (worstDifference ((*audio)[0], dry), 0.01, label + ": the chain changed it");
+            }
+            expectEquals (r.slot (0, 0).layerCount.load(), 2, "the layer count is kept");
+            expect (rendered00 != rendered01, "scene 2 played through its own chain");
+            // scene 3: every effect off from the middle on: its second half is the dry signal
+            if (rendered02.size() == 2)
+            {
+                const auto dry = sine (147.0, 0.3f);
+                double late = 0.0, early = 0.0;
+                for (size_t i = 6000; i < 9000; ++i)
+                    late = std::max (late, (double) std::abs (rendered02[0][i] - dry[i]));
+                for (size_t i = 1000; i < 4000; ++i)
+                    early = std::max (early, (double) std::abs (rendered02[0][i] - dry[i]));
+                expectGreaterThan (early, 0.01, "the effects in the first half");
+                expectLessThan (late, early * 0.5, "off in the second half, where the changes were recorded");
+            }
+
+            // Rhythm: Replay FX off, heard as recorded: final as it is
+            expect (printed (r, 1, 0));
+            sameAs (clipOf (r, 1, 0), sine (220.0, 0.2f), "Rhythm");
+            // Keys: an instrument track keeps its FX and its dry loop
+            expect (r.engine->getTrackInstrument (2) != nullptr, "Keys still plays its instrument");
+            expect (! printed (r, 2, 0), "its loop still plays through the track's FX");
+            sameAs (clipOf (r, 2, 0), sine (261.6, 0.2f), "Keys");
+            // Printed: saved as printed by an older LoopMind: final as it is
+            expect (printed (r, 3, 0));
+            sameAs (clipOf (r, 3, 0), sine (330.0, 0.2f), "Printed");
+            expect (info.inputFxLoaded, "the input chain starts from a track's sound");
+
+            expect (file.loadFileAsString() == original, "opening changes nothing on disk");
+            expect (ProjectIO::save (*r.engine, info, folder, error), error);
+            const auto backup = folder.getChildFile (ProjectIO::kBackupFolderName);
+            expect (backup.getChildFile (ProjectIO::kProjectFileName).loadFileAsString() == original,
+                    "the first save keeps the 4.0.2 project file in the backup, byte for byte");
+            expectEquals ((int) juce::JSON::parse (file.loadFileAsString()).getProperty ("version", 0), ProjectIO::kFormatVersion);
+        }
+
+        // the saved project opens as it is: nothing rendered a second time
+        {
+            Rig r (kRate, 20.0, 0, 4);
+            ProjectInfo info;
+            juce::String error;
+            expect (ProjectIO::load (*r.engine, info, folder, error), error);
+            r.run (256);
+            expect (info.fxNotes.isEmpty(), info.fxNotes.joinIntoString ("\n"));
+            expect (clipOf (r, 0, 0) == rendered00 && clipOf (r, 0, 1) == rendered01 && clipOf (r, 0, 2) == rendered02,
+                    "the rendered loops, sample for sample");
+            expect (r.engine->getTrackInstrument (2) != nullptr && ! printed (r, 2, 0));
+            sameAs (clipOf (r, 2, 0), sine (261.6, 0.2f), "Keys after the save");
+        }
+        folder.deleteRecursively();
     }
 };
 

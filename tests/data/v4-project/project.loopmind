@@ -1,0 +1,1634 @@
+{
+  "format": "LoopMind",
+  "version": 1,
+  "sampleRate": 48000.0,
+  "bpm": 1200.0,
+  "numerator": 4,
+  "denominator": 4,
+  "quantize": 2,
+  "mode": "free",
+  "countInBars": 0,
+  "freeBars": 0,
+  "metronome": false,
+  "metronomeLevel": 0.5,
+  "metronomeAccentDb": 0.0,
+  "metronomeSubdivisionDb": -12.0,
+  "metronomeSubdivision": 0,
+  "metronomeSound": 0,
+  "metronomeTiming": 0,
+  "metronomePattern": [
+    0,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+  ],
+  "feedback": 1.0,
+  "masterLength": 9600,
+  "sceneLoops": [
+    {
+      "length": 9600,
+      "bpm": 1200.0,
+      "master": 0
+    },
+    {
+      "length": 9600,
+      "bpm": 0.0,
+      "master": 0
+    },
+    {
+      "length": 9600,
+      "bpm": 0.0,
+      "master": 0
+    },
+    {
+      "length": 0,
+      "bpm": 0.0,
+      "master": -1
+    },
+    {
+      "length": 0,
+      "bpm": 0.0,
+      "master": -1
+    },
+    {
+      "length": 0,
+      "bpm": 0.0,
+      "master": -1
+    },
+    {
+      "length": 0,
+      "bpm": 0.0,
+      "master": -1
+    },
+    {
+      "length": 0,
+      "bpm": 0.0,
+      "master": -1
+    }
+  ],
+  "numTracks": 4,
+  "numScenes": 8,
+  "tracks": [
+    {
+      "name": "Guitar",
+      "volume": 1.0,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "monitor": true,
+      "liveFx": true,
+      "replayFx": true,
+      "captureFxChanges": false,
+      "replayFxChanges": true,
+      "inputChannel": 0,
+      "stereoInput": false,
+      "outputChannel": 0,
+      "inputTrim": 1.0,
+      "outputBus": -1,
+      "sendBus": -1,
+      "sendLevel": 0.5,
+      "fx": [
+        {
+          "type": "whammy",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            0.0,
+            0.0,
+            30.0,
+            100.0
+          ]
+        },
+        {
+          "type": "wah",
+          "bypass": true,
+          "mix": 0.850000023841858,
+          "values": [
+            0.349999994039536,
+            1.799999952316284
+          ]
+        },
+        {
+          "type": "autoFunk",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            0.0,
+            20.0,
+            4.0,
+            150.0,
+            300.0,
+            2500.0,
+            4.0
+          ]
+        },
+        {
+          "type": "comp",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            -20.0,
+            4.0,
+            10.0,
+            150.0,
+            0.0
+          ]
+        },
+        {
+          "type": "drive",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            26.0,
+            3600.0,
+            -14.600000381469727
+          ]
+        },
+        {
+          "type": "drive",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            32.0,
+            3600.0,
+            -15.199999809265137
+          ]
+        },
+        {
+          "type": "amp",
+          "bypass": false,
+          "mix": 1.0,
+          "values": [
+            1.0,
+            7.5,
+            4.5,
+            7.0,
+            6.5,
+            2.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "type": "cab",
+          "bypass": false,
+          "mix": 1.0,
+          "values": [
+            12.0,
+            80.0,
+            10000.0,
+            0.0,
+            11.0,
+            0.5
+          ]
+        },
+        {
+          "type": "eq",
+          "bypass": false,
+          "mix": 0.5,
+          "values": [
+            0.0,
+            190.0,
+            -5.0,
+            1.0,
+            20.0,
+            20000.0
+          ]
+        },
+        {
+          "type": "eq",
+          "bypass": false,
+          "mix": 0.5,
+          "values": [
+            0.0,
+            1700.0,
+            6.0,
+            0.0,
+            20.0,
+            20000.0
+          ]
+        },
+        {
+          "type": "phaser",
+          "bypass": true,
+          "mix": 0.5,
+          "values": [
+            0.5,
+            0.699999988079071,
+            0.300000011920929,
+            0.0,
+            0.5
+          ]
+        },
+        {
+          "type": "chorus",
+          "bypass": true,
+          "mix": 0.349999994039536,
+          "values": [
+            0.800000011920929,
+            4.0,
+            0.150000005960464
+          ]
+        },
+        {
+          "type": "tremolo",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            5.0,
+            0.5,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "type": "delay",
+          "bypass": true,
+          "mix": 0.25,
+          "values": [
+            330.0,
+            0.349999994039536,
+            5000.0
+          ]
+        },
+        {
+          "type": "room",
+          "bypass": false,
+          "mix": 0.219999998807907,
+          "values": [
+            0.300000011920929,
+            0.899999976158142,
+            5500.0
+          ]
+        },
+        {
+          "type": "reverb",
+          "bypass": false,
+          "mix": 0.119999997317791,
+          "values": [
+            0.400000005960464,
+            0.5,
+            1.0
+          ]
+        }
+      ],
+      "sceneFx": [
+        {
+          "scene": 1,
+          "fx": [
+            {
+              "type": "whammy",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                0.0,
+                0.0,
+                30.0,
+                100.0
+              ]
+            },
+            {
+              "type": "wah",
+              "bypass": true,
+              "mix": 0.850000023841858,
+              "values": [
+                0.349999994039536,
+                1.799999952316284
+              ]
+            },
+            {
+              "type": "autoFunk",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                0.0,
+                20.0,
+                4.0,
+                150.0,
+                300.0,
+                2500.0,
+                4.0
+              ]
+            },
+            {
+              "type": "comp",
+              "bypass": false,
+              "mix": 1.0,
+              "values": [
+                -30.0,
+                4.0,
+                0.100000001490116,
+                200.0,
+                0.0
+              ]
+            },
+            {
+              "type": "drive",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                26.0,
+                3600.0,
+                -14.600000381469727
+              ]
+            },
+            {
+              "type": "drive",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                32.0,
+                3600.0,
+                -15.199999809265137
+              ]
+            },
+            {
+              "type": "amp",
+              "bypass": false,
+              "mix": 1.0,
+              "values": [
+                0.0,
+                4.0,
+                4.0,
+                5.5,
+                6.5,
+                3.799999952316284,
+                0.0,
+                0.0
+              ]
+            },
+            {
+              "type": "cab",
+              "bypass": false,
+              "mix": 1.0,
+              "values": [
+                0.0,
+                80.0,
+                11000.0,
+                0.0,
+                1.0,
+                0.5
+              ]
+            },
+            {
+              "type": "eq",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                0.0,
+                800.0,
+                0.0,
+                0.0,
+                20.0,
+                20000.0
+              ]
+            },
+            {
+              "type": "eq",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                0.0,
+                800.0,
+                0.0,
+                0.0,
+                20.0,
+                20000.0
+              ]
+            },
+            {
+              "type": "phaser",
+              "bypass": true,
+              "mix": 0.5,
+              "values": [
+                0.5,
+                0.699999988079071,
+                0.300000011920929,
+                0.0,
+                0.5
+              ]
+            },
+            {
+              "type": "chorus",
+              "bypass": false,
+              "mix": 0.349999994039536,
+              "values": [
+                0.349999994039536,
+                4.0,
+                0.100000001490116
+              ]
+            },
+            {
+              "type": "tremolo",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                5.0,
+                0.5,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            {
+              "type": "delay",
+              "bypass": false,
+              "mix": 0.300000011920929,
+              "values": [
+                520.0,
+                0.5,
+                3000.0
+              ]
+            },
+            {
+              "type": "room",
+              "bypass": false,
+              "mix": 0.280000001192093,
+              "values": [
+                0.600000023841858,
+                1.0,
+                5000.0
+              ]
+            },
+            {
+              "type": "reverb",
+              "bypass": false,
+              "mix": 0.400000005960464,
+              "values": [
+                0.850000023841858,
+                0.400000005960464,
+                1.0
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Rhythm",
+      "volume": 1.0,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "monitor": false,
+      "liveFx": true,
+      "replayFx": false,
+      "captureFxChanges": false,
+      "replayFxChanges": true,
+      "inputChannel": 0,
+      "stereoInput": false,
+      "outputChannel": 0,
+      "inputTrim": 1.0,
+      "outputBus": -1,
+      "sendBus": -1,
+      "sendLevel": 0.5,
+      "fx": [
+        {
+          "type": "whammy",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            0.0,
+            0.0,
+            30.0,
+            100.0
+          ]
+        },
+        {
+          "type": "wah",
+          "bypass": true,
+          "mix": 0.850000023841858,
+          "values": [
+            0.349999994039536,
+            1.799999952316284
+          ]
+        },
+        {
+          "type": "autoFunk",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            0.0,
+            20.0,
+            4.0,
+            150.0,
+            300.0,
+            2500.0,
+            4.0
+          ]
+        },
+        {
+          "type": "comp",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            -20.0,
+            4.0,
+            10.0,
+            150.0,
+            0.0
+          ]
+        },
+        {
+          "type": "drive",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            26.0,
+            3600.0,
+            -14.600000381469727
+          ]
+        },
+        {
+          "type": "drive",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            32.0,
+            3600.0,
+            -15.199999809265137
+          ]
+        },
+        {
+          "type": "amp",
+          "bypass": false,
+          "mix": 1.0,
+          "values": [
+            2.0,
+            8.5,
+            4.0,
+            6.5,
+            5.5,
+            1.100000023841858,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "type": "cab",
+          "bypass": false,
+          "mix": 1.0,
+          "values": [
+            13.0,
+            100.0,
+            9500.0,
+            0.0,
+            10.0,
+            0.5
+          ]
+        },
+        {
+          "type": "eq",
+          "bypass": false,
+          "mix": 0.5,
+          "values": [
+            2.0,
+            190.0,
+            0.0,
+            1.0,
+            20.0,
+            20000.0
+          ]
+        },
+        {
+          "type": "eq",
+          "bypass": false,
+          "mix": 0.5,
+          "values": [
+            0.0,
+            1700.0,
+            2.0,
+            0.0,
+            20.0,
+            20000.0
+          ]
+        },
+        {
+          "type": "phaser",
+          "bypass": true,
+          "mix": 0.5,
+          "values": [
+            0.5,
+            0.699999988079071,
+            0.300000011920929,
+            0.0,
+            0.5
+          ]
+        },
+        {
+          "type": "chorus",
+          "bypass": true,
+          "mix": 0.349999994039536,
+          "values": [
+            0.800000011920929,
+            4.0,
+            0.150000005960464
+          ]
+        },
+        {
+          "type": "tremolo",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            5.0,
+            0.5,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "type": "delay",
+          "bypass": false,
+          "mix": 0.219999998807907,
+          "values": [
+            380.0,
+            0.319999992847443,
+            3500.0
+          ]
+        },
+        {
+          "type": "room",
+          "bypass": false,
+          "mix": 0.219999998807907,
+          "values": [
+            0.349999994039536,
+            0.899999976158142,
+            5000.0
+          ]
+        },
+        {
+          "type": "reverb",
+          "bypass": false,
+          "mix": 0.180000007152557,
+          "values": [
+            0.550000011920929,
+            0.5,
+            1.0
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Keys",
+      "volume": 1.0,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "monitor": false,
+      "liveFx": true,
+      "replayFx": true,
+      "captureFxChanges": false,
+      "replayFxChanges": true,
+      "inputChannel": 0,
+      "stereoInput": false,
+      "outputChannel": 0,
+      "inputTrim": 1.0,
+      "outputBus": -1,
+      "sendBus": -1,
+      "sendLevel": 0.5,
+      "fx": [
+        {
+          "type": "whammy",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            0.0,
+            0.0,
+            30.0,
+            100.0
+          ]
+        },
+        {
+          "type": "wah",
+          "bypass": true,
+          "mix": 0.850000023841858,
+          "values": [
+            0.349999994039536,
+            1.799999952316284
+          ]
+        },
+        {
+          "type": "autoFunk",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            0.0,
+            20.0,
+            4.0,
+            150.0,
+            300.0,
+            2500.0,
+            4.0
+          ]
+        },
+        {
+          "type": "comp",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            -20.0,
+            4.0,
+            10.0,
+            150.0,
+            0.0
+          ]
+        },
+        {
+          "type": "drive",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            26.0,
+            3600.0,
+            -14.600000381469727
+          ]
+        },
+        {
+          "type": "drive",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            32.0,
+            3600.0,
+            -15.199999809265137
+          ]
+        },
+        {
+          "type": "amp",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            1.0,
+            5.0,
+            5.0,
+            5.0,
+            5.0,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "type": "cab",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            2.0,
+            60.0,
+            12000.0,
+            0.0,
+            7.0,
+            0.0
+          ]
+        },
+        {
+          "type": "eq",
+          "bypass": false,
+          "mix": 1.0,
+          "values": [
+            0.0,
+            800.0,
+            0.0,
+            0.0,
+            20.0,
+            20000.0
+          ]
+        },
+        {
+          "type": "eq",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            0.0,
+            800.0,
+            0.0,
+            0.0,
+            20.0,
+            20000.0
+          ]
+        },
+        {
+          "type": "phaser",
+          "bypass": true,
+          "mix": 0.5,
+          "values": [
+            0.5,
+            0.699999988079071,
+            0.300000011920929,
+            0.0,
+            0.5
+          ]
+        },
+        {
+          "type": "chorus",
+          "bypass": true,
+          "mix": 0.349999994039536,
+          "values": [
+            0.800000011920929,
+            4.0,
+            0.150000005960464
+          ]
+        },
+        {
+          "type": "tremolo",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            5.0,
+            0.5,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "type": "delay",
+          "bypass": true,
+          "mix": 0.25,
+          "values": [
+            330.0,
+            0.349999994039536,
+            5000.0
+          ]
+        },
+        {
+          "type": "room",
+          "bypass": true,
+          "mix": 0.25,
+          "values": [
+            0.400000005960464,
+            0.800000011920929,
+            5000.0
+          ]
+        },
+        {
+          "type": "reverb",
+          "bypass": true,
+          "mix": 0.200000002980232,
+          "values": [
+            0.449999988079071,
+            0.449999988079071,
+            1.0
+          ]
+        }
+      ],
+      "instrument": {
+        "slot": 1,
+        "on": true,
+        "preset": "grand",
+        "macros": [
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.25
+        ]
+      }
+    },
+    {
+      "name": "Printed",
+      "volume": 1.0,
+      "pan": 0.0,
+      "mute": false,
+      "solo": false,
+      "monitor": false,
+      "liveFx": true,
+      "replayFx": true,
+      "captureFxChanges": false,
+      "replayFxChanges": true,
+      "inputChannel": 0,
+      "stereoInput": false,
+      "outputChannel": 0,
+      "inputTrim": 1.0,
+      "outputBus": -1,
+      "sendBus": -1,
+      "sendLevel": 0.5,
+      "fx": [
+        {
+          "type": "whammy",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            0.0,
+            0.0,
+            30.0,
+            100.0
+          ]
+        },
+        {
+          "type": "wah",
+          "bypass": true,
+          "mix": 0.850000023841858,
+          "values": [
+            0.349999994039536,
+            1.799999952316284
+          ]
+        },
+        {
+          "type": "autoFunk",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            0.0,
+            20.0,
+            4.0,
+            150.0,
+            300.0,
+            2500.0,
+            4.0
+          ]
+        },
+        {
+          "type": "comp",
+          "bypass": false,
+          "mix": 1.0,
+          "values": [
+            -36.0,
+            8.0,
+            0.100000001490116,
+            150.0,
+            16.0
+          ]
+        },
+        {
+          "type": "drive",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            26.0,
+            3600.0,
+            -14.600000381469727
+          ]
+        },
+        {
+          "type": "drive",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            32.0,
+            3600.0,
+            -15.199999809265137
+          ]
+        },
+        {
+          "type": "amp",
+          "bypass": false,
+          "mix": 1.0,
+          "values": [
+            5.0,
+            6.0,
+            3.0,
+            6.0,
+            7.0,
+            -2.299999952316284,
+            1.1532841e7,
+            0.0
+          ]
+        },
+        {
+          "type": "cab",
+          "bypass": false,
+          "mix": 1.0,
+          "values": [
+            6.0,
+            90.0,
+            10000.0,
+            5.812975e6,
+            8.0,
+            0.5
+          ]
+        },
+        {
+          "type": "eq",
+          "bypass": false,
+          "mix": 0.5,
+          "values": [
+            0.0,
+            200.0,
+            -4.0,
+            1.0,
+            20.0,
+            20000.0
+          ]
+        },
+        {
+          "type": "eq",
+          "bypass": false,
+          "mix": 0.5,
+          "values": [
+            0.0,
+            2800.0,
+            4.5,
+            0.0,
+            20.0,
+            20000.0
+          ]
+        },
+        {
+          "type": "phaser",
+          "bypass": true,
+          "mix": 0.5,
+          "values": [
+            0.5,
+            0.699999988079071,
+            0.300000011920929,
+            0.0,
+            0.5
+          ]
+        },
+        {
+          "type": "chorus",
+          "bypass": true,
+          "mix": 0.349999994039536,
+          "values": [
+            0.800000011920929,
+            4.0,
+            0.150000005960464
+          ]
+        },
+        {
+          "type": "tremolo",
+          "bypass": true,
+          "mix": 1.0,
+          "values": [
+            5.0,
+            0.5,
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "type": "delay",
+          "bypass": true,
+          "mix": 0.25,
+          "values": [
+            330.0,
+            0.349999994039536,
+            5000.0
+          ]
+        },
+        {
+          "type": "room",
+          "bypass": false,
+          "mix": 0.25,
+          "values": [
+            0.349999994039536,
+            0.899999976158142,
+            6500.0
+          ]
+        },
+        {
+          "type": "reverb",
+          "bypass": false,
+          "mix": 0.180000007152557,
+          "values": [
+            0.5,
+            0.449999988079071,
+            1.0
+          ]
+        }
+      ]
+    }
+  ],
+  "scenes": [
+    "Scene 1",
+    "Scene 2",
+    "Scene 3",
+    "Scene 4",
+    "Scene 5",
+    "Scene 6",
+    "Scene 7",
+    "Scene 8"
+  ],
+  "clips": [
+    {
+      "track": 0,
+      "scene": 0,
+      "name": "Riff",
+      "file": "audio/t1_s1_1a275d585662dba.wav",
+      "length": 9600,
+      "layers": 2
+    },
+    {
+      "track": 0,
+      "scene": 1,
+      "name": "",
+      "file": "audio/t1_s2_1a275d585662dba.wav",
+      "length": 9600,
+      "layers": 1
+    },
+    {
+      "track": 0,
+      "scene": 2,
+      "name": "Riff with changes",
+      "file": "audio/t1_s3_1a275d585662dba.wav",
+      "length": 9600,
+      "layers": 1,
+      "fxChanges": [
+        {
+          "phase": 0.0,
+          "fx": [
+            {
+              "type": "whammy",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                0.0,
+                0.0,
+                30.0,
+                100.0
+              ]
+            },
+            {
+              "type": "wah",
+              "bypass": true,
+              "mix": 0.850000023841858,
+              "values": [
+                0.349999994039536,
+                1.799999952316284
+              ]
+            },
+            {
+              "type": "autoFunk",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                0.0,
+                20.0,
+                4.0,
+                150.0,
+                300.0,
+                2500.0,
+                4.0
+              ]
+            },
+            {
+              "type": "comp",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                -20.0,
+                4.0,
+                10.0,
+                150.0,
+                0.0
+              ]
+            },
+            {
+              "type": "drive",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                26.0,
+                3600.0,
+                -14.600000381469727
+              ]
+            },
+            {
+              "type": "drive",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                32.0,
+                3600.0,
+                -15.199999809265137
+              ]
+            },
+            {
+              "type": "amp",
+              "bypass": false,
+              "mix": 1.0,
+              "values": [
+                1.0,
+                7.5,
+                4.5,
+                7.0,
+                6.5,
+                2.0,
+                0.0,
+                0.0
+              ]
+            },
+            {
+              "type": "cab",
+              "bypass": false,
+              "mix": 1.0,
+              "values": [
+                12.0,
+                80.0,
+                10000.0,
+                0.0,
+                11.0,
+                0.5
+              ]
+            },
+            {
+              "type": "eq",
+              "bypass": false,
+              "mix": 0.5,
+              "values": [
+                0.0,
+                190.0,
+                -5.0,
+                1.0,
+                20.0,
+                20000.0
+              ]
+            },
+            {
+              "type": "eq",
+              "bypass": false,
+              "mix": 0.5,
+              "values": [
+                0.0,
+                1700.0,
+                6.0,
+                0.0,
+                20.0,
+                20000.0
+              ]
+            },
+            {
+              "type": "phaser",
+              "bypass": true,
+              "mix": 0.5,
+              "values": [
+                0.5,
+                0.699999988079071,
+                0.300000011920929,
+                0.0,
+                0.5
+              ]
+            },
+            {
+              "type": "chorus",
+              "bypass": true,
+              "mix": 0.349999994039536,
+              "values": [
+                0.800000011920929,
+                4.0,
+                0.150000005960464
+              ]
+            },
+            {
+              "type": "tremolo",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                5.0,
+                0.5,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            {
+              "type": "delay",
+              "bypass": true,
+              "mix": 0.25,
+              "values": [
+                330.0,
+                0.349999994039536,
+                5000.0
+              ]
+            },
+            {
+              "type": "room",
+              "bypass": false,
+              "mix": 0.219999998807907,
+              "values": [
+                0.300000011920929,
+                0.899999976158142,
+                5500.0
+              ]
+            },
+            {
+              "type": "reverb",
+              "bypass": false,
+              "mix": 0.119999997317791,
+              "values": [
+                0.400000005960464,
+                0.5,
+                1.0
+              ]
+            }
+          ]
+        },
+        {
+          "phase": 0.5,
+          "fx": [
+            {
+              "type": "whammy",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                0.0,
+                0.0,
+                30.0,
+                100.0
+              ]
+            },
+            {
+              "type": "wah",
+              "bypass": true,
+              "mix": 0.850000023841858,
+              "values": [
+                0.349999994039536,
+                1.799999952316284
+              ]
+            },
+            {
+              "type": "autoFunk",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                0.0,
+                20.0,
+                4.0,
+                150.0,
+                300.0,
+                2500.0,
+                4.0
+              ]
+            },
+            {
+              "type": "comp",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                -20.0,
+                4.0,
+                10.0,
+                150.0,
+                0.0
+              ]
+            },
+            {
+              "type": "drive",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                26.0,
+                3600.0,
+                -14.600000381469727
+              ]
+            },
+            {
+              "type": "drive",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                32.0,
+                3600.0,
+                -15.199999809265137
+              ]
+            },
+            {
+              "type": "amp",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                1.0,
+                7.5,
+                4.5,
+                7.0,
+                6.5,
+                2.0,
+                0.0,
+                0.0
+              ]
+            },
+            {
+              "type": "cab",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                12.0,
+                80.0,
+                10000.0,
+                0.0,
+                11.0,
+                0.5
+              ]
+            },
+            {
+              "type": "eq",
+              "bypass": true,
+              "mix": 0.5,
+              "values": [
+                0.0,
+                190.0,
+                -5.0,
+                1.0,
+                20.0,
+                20000.0
+              ]
+            },
+            {
+              "type": "eq",
+              "bypass": true,
+              "mix": 0.5,
+              "values": [
+                0.0,
+                1700.0,
+                6.0,
+                0.0,
+                20.0,
+                20000.0
+              ]
+            },
+            {
+              "type": "phaser",
+              "bypass": true,
+              "mix": 0.5,
+              "values": [
+                0.5,
+                0.699999988079071,
+                0.300000011920929,
+                0.0,
+                0.5
+              ]
+            },
+            {
+              "type": "chorus",
+              "bypass": true,
+              "mix": 0.349999994039536,
+              "values": [
+                0.800000011920929,
+                4.0,
+                0.150000005960464
+              ]
+            },
+            {
+              "type": "tremolo",
+              "bypass": true,
+              "mix": 1.0,
+              "values": [
+                5.0,
+                0.5,
+                0.0,
+                0.0,
+                0.0
+              ]
+            },
+            {
+              "type": "delay",
+              "bypass": true,
+              "mix": 0.25,
+              "values": [
+                330.0,
+                0.349999994039536,
+                5000.0
+              ]
+            },
+            {
+              "type": "room",
+              "bypass": true,
+              "mix": 0.219999998807907,
+              "values": [
+                0.300000011920929,
+                0.899999976158142,
+                5500.0
+              ]
+            },
+            {
+              "type": "reverb",
+              "bypass": true,
+              "mix": 0.119999997317791,
+              "values": [
+                0.400000005960464,
+                0.5,
+                1.0
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "track": 1,
+      "scene": 0,
+      "name": "",
+      "file": "audio/t2_s1_1a275d585662dba.wav",
+      "length": 9600,
+      "layers": 1
+    },
+    {
+      "track": 2,
+      "scene": 0,
+      "name": "",
+      "file": "audio/t3_s1_1a275d585662dba.wav",
+      "length": 9600,
+      "layers": 1
+    },
+    {
+      "track": 3,
+      "scene": 0,
+      "name": "",
+      "file": "audio/t4_s1_1a275d585662dba.wav",
+      "length": 9600,
+      "layers": 1,
+      "legacyPrintedFx": true
+    }
+  ],
+  "mixer": {
+    "masterVolume": 1.0,
+    "stream": {
+      "source": 0,
+      "destination": -1,
+      "includeClick": false,
+      "volume": 1.0,
+      "mute": false
+    },
+    "buses": [
+      {
+        "name": "Bus 1",
+        "volume": 1.0,
+        "mute": false,
+        "outputChannel": 0,
+        "outputBus": -1
+      },
+      {
+        "name": "Bus 2",
+        "volume": 1.0,
+        "mute": false,
+        "outputChannel": 0,
+        "outputBus": -1
+      },
+      {
+        "name": "Bus 3",
+        "volume": 1.0,
+        "mute": false,
+        "outputChannel": 0,
+        "outputBus": -1
+      },
+      {
+        "name": "Bus 4",
+        "volume": 1.0,
+        "mute": false,
+        "outputChannel": 0,
+        "outputBus": -1
+      },
+      {
+        "name": "Bus 5",
+        "volume": 1.0,
+        "mute": false,
+        "outputChannel": 0,
+        "outputBus": -1
+      },
+      {
+        "name": "Bus 6",
+        "volume": 1.0,
+        "mute": false,
+        "outputChannel": 0,
+        "outputBus": -1
+      },
+      {
+        "name": "Bus 7",
+        "volume": 1.0,
+        "mute": false,
+        "outputChannel": 0,
+        "outputBus": -1
+      },
+      {
+        "name": "Bus 8",
+        "volume": 1.0,
+        "mute": false,
+        "outputChannel": 0,
+        "outputBus": -1
+      }
+    ],
+    "outputs": []
+  }
+}

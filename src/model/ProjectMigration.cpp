@@ -78,6 +78,12 @@ bool renderOne (Bake& bake, FxInserts* inserts)
 }
 } // namespace
 
+std::function<bool (const Bake&)>& renderFault()
+{
+    static std::function<bool (const Bake&)> fault;
+    return fault;
+}
+
 /** The amp model and cabinet IR files `stack` plays that are not on this computer. Calling thread. */
 static juce::StringArray missingModels (const FxStackConfig& stack, double rate)
 {
@@ -179,6 +185,11 @@ void render (std::vector<Bake>& bakes, juce::StringArray& notes)
         for (auto& thread : threads)
             thread.join();
     }
+
+    if (const auto& fault = renderFault())
+        for (auto& bake : bakes)
+            if (fault (bake))
+                bake.done = false;
 
     for (const auto& bake : bakes)
         if (! bake.done)
