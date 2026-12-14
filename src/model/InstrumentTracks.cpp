@@ -127,12 +127,15 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
         // back to the audio input it had (an input lost along the way: the first one)
         if (params.inputChannel.load() < 0 || params.inputChannel.load() >= kMaxDeviceChannels)
             params.inputChannel.store (0);
-        // its MON as an audio track: what it had (it takes the input back from the track that took
-        // it over), else, not known, on only when no other track monitors that input (the rule of
-        // a track moved onto an input); never a MON switched on that the player had off
+        // its MON as an audio track: off when the player had it off. Else it takes the input back
+        // when it is the selected track (the board's live track: you hear what you play through
+        // it), otherwise only when no other track monitors that input (the rule of a track moved
+        // onto an input: the selected track keeps what the board edits)
         const auto& stashed = info.audioFxBeforeInstrument[(size_t) track];
-        if (stashed && stashed->monitor)
-            engine.setTrackMonitor (track, *stashed->monitor);
+        if (stashed && stashed->monitor && ! *stashed->monitor)
+            engine.setTrackMonitor (track, false);
+        else if (stashed && stashed->monitor && engine.transport().selectedTrack.load() == track)
+            engine.setTrackMonitor (track, true);
         else
             engine.setTrackInput (track, params.inputChannel.load(), params.stereoInput.load());
         // the FX it had as an audio track (the guitar's amp / cab), when it became an

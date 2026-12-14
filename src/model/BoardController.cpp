@@ -109,9 +109,10 @@ int BoardController::liveTrack() const noexcept
 {
     const auto& ts = engine.transport();
     // the engine's rule (Engine::liveInputTrack): the selected track unless that plays an
-    // instrument while an audio-input track exists
-    return juce::jlimit (0, juce::jmax (0, ts.numTracks.load() - 1),
-                         TransportStatus::liveTrackOf (ts.liveInput.load (std::memory_order_acquire)));
+    // instrument while an audio-input track exists. The word first: the count read after it is
+    // at least as new (Engine::publish stores the counts before the word)
+    const auto word = ts.liveInput.load (std::memory_order_acquire);
+    return juce::jlimit (0, juce::jmax (0, ts.numTracks.load() - 1), TransportStatus::liveTrackOf (word));
 }
 
 int BoardController::liveScene() const noexcept
@@ -529,8 +530,7 @@ bool BoardController::handle (const Engine::UiRequest& request)
             status ("All " + juce::String (kMaxTracks) + " tracks are in use: no track added");
             return true;
         }
-        // a -Track applied after it (the grid's count was one refresh old) leaves no such track
-        if (request.track >= 0 && request.track < juce::jmin (kMaxTracks, engine.transport().numTracks.load()))
+        if (request.track >= 0 && request.track < kMaxTracks)
         {
             engine.setTrackMonitor (request.track, true);
             status (trackLabel (request.track) + (request.instance == 1 ? " added and live" : " added and live (nothing recording)"));

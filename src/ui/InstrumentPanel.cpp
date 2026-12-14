@@ -140,8 +140,12 @@ void InstrumentPanel::choosePreset (int index)
     }
     if (auto* inst = engine.getTrackInstrument (track); inst != nullptr && ! inst->isPlugin() && inst->getPresetIndex() == index)
         return;
-    const bool wasAudio = engine.getTrackInstrument (track) == nullptr;
-    InstrumentTracks::setInstrument (engine, project, track, index, nullptr, wasAudio);
+    // an audio track becoming an instrument track goes through chooseSlot: its FX and MON are kept
+    // for "Back to an audio input", and its input's MON is handed on
+    if (engine.getTrackInstrument (track) == nullptr)
+        InstrumentTracks::chooseSlot (engine, project, track, index);
+    else
+        InstrumentTracks::setInstrument (engine, project, track, index, nullptr, false);
     if (InstrumentUi::presetChosen) InstrumentUi::presetChosen (index);
     shownPreset = -1;
     refresh();

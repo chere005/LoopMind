@@ -892,6 +892,17 @@ public:
             s.rig.block (64);
             s.controller.update();
             expectEquals (monitors (s.rig, 2), juce::String ("10"), "the guitar track monitors its input again");
+
+            // set back from its strip while the other track stays selected: the selected track keeps the input
+            s.makeInstrument (0);
+            select (s.rig, s.controller, 1);
+            expectEquals (monitors (s.rig, 2), juce::String ("11"));
+            expect (InstrumentTracks::chooseSlot (engine, s.project, 0, -1));
+            s.rig.block (64);
+            s.controller.update();
+            s.rig.block (64);
+            expectEquals (monitors (s.rig, 2), juce::String ("01"), "the selected track the board edits stays heard");
+            expectEquals (s.live(), 1);
         }
 
         beginTest ("back to an audio input: a MON the player had off stays off");
