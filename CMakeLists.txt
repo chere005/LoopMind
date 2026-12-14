@@ -451,6 +451,7 @@ if(LOOPMIND_BUILD_TESTS)
         InputFxClicks
         LatencyChanges
         InstrumentChanges
+        SongModeInputFx
         PaneLayout
         AppModeFocus
         FooterBoard

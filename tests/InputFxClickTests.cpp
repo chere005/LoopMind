@@ -678,6 +678,100 @@ public:
 static LatencyChangesTest latencyChangesTest;
 
 //==============================================================================
+// Multitrack (Song) mode: the looper's input is not heard, so the input chain runs only while a
+// looper track on the board input records. A take there starts and ends without a jump, the
+// chain's delay does not repeat its start as one, and nothing of the last take's delay or reverb
+// is left in the chain to sound in the next.
+class SongModeInputFxTest : public juce::UnitTest
+{
+public:
+    SongModeInputFxTest() : juce::UnitTest ("SongModeInputFx", "Engine") {}
+
+    void runTest() override
+    {
+        for (const int lat : { 0, 138 })
+            for (const int idle : { 2000, 48000 * 4 })   // (the chain still rings / has long stopped)
+            {
+                beginTest ("a take through delay and reverb on a sustained note, " + juce::String (idle) + " samples after the last one; latency "
+                           + juce::String (lat));
+                FxRig f;
+                f.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                f.r.engine->setAppMode (AppMode::Song);
+                f.r.engine->setInputChain (std::make_unique<MixerFxStack> (ambient()));
+                f.run (48000);
+                for (const int scene : { 0, 1 })
+                {
+                    f.r.cycle (0, scene);
+                    f.run (1);
+                    f.run (48000 + 5000 * scene);
+                    f.r.cycle (0, scene);
+                    f.run (1);
+                    f.run (24000);
+                    f.r.post (Command::Type::StopAll);
+                    f.run (idle);
+                }
+                f.run (48000);
+                for (const int scene : { 0, 1 })
+                {
+                    expect (f.r.state (0, scene) == ClipState::Stopped && ! f.r.slot (0, scene).capturing.load(), "at rest");
+                    // (what the sound through the chain steps by once it has settled)
+                    const auto length = f.r.length (0, scene);
+                    const auto settled = clipMaxStep (f.r, 0, scene, length / 2, length);
+                    expectGreaterThan (settled, 0.001f, "(the note is in the take)");
+                    expectLessThan (clipMaxStep (f.r, 0, scene), settled + 0.004f,
+                                    "take " + juce::String (scene + 1) + " has no jump, its start repeated by the delay included");
+                }
+                expectLessThan (f.maxStep (0, f.mark()), 0.02f, "heard");
+                expect (f.finite());
+                expectEquals (f.r.callbackAllocations, 0LL);
+            }
+
+        for (const int idle : { 2000, 24000, 48000 * 4 })
+        {
+            beginTest ("nothing of the last take's delay and reverb sounds in the next one, " + juce::String (idle) + " samples later");
+            FxRig f;
+            bool playing = true;
+            f.r.source = [&playing] (int64_t clock, int)
+            {
+                return playing ? kAmplitude * (float) std::sin (juce::MathConstants<double>::twoPi * kHz * (double) clock / 48000.0) : 0.0f;
+            };
+            f.r.engine->setAppMode (AppMode::Song);
+            f.r.engine->setInputChain (std::make_unique<MixerFxStack> (ambient()));
+            f.run (4800);
+            f.r.cycle (0, 0);
+            f.run (1);
+            f.run (48000);
+            f.r.cycle (0, 0);
+            f.run (1);
+            f.run (2400);
+            f.r.post (Command::Type::StopAll);
+            f.run (2400);
+            playing = false;               // the player stops: from here on the input is silent
+            f.run (idle);
+            // (in Looper mode the chain would have rung out by itself: at least 6 s of silence)
+            f.run (48000 * 6);
+            f.r.cycle (0, 1);
+            f.run (1);
+            f.run (48000);
+            f.r.cycle (0, 1);
+            f.run (1);
+            f.run (24000);
+            f.r.post (Command::Type::StopAll);
+            f.run (24000);
+            expect (f.r.state (0, 1) == ClipState::Stopped && ! f.r.slot (0, 1).capturing.load(), "at rest");
+            float peak = 0.0f;
+            for (int ch = 0; ch < f.r.slot (0, 1).channels.load(); ++ch)
+                for (const auto v : f.r.copyClip (0, 1, ch))
+                    peak = std::max (peak, std::abs (v));
+            expectLessThan (peak, 1.0e-3f, "the take of silence is silent");
+            expectEquals (f.r.callbackAllocations, 0LL);
+        }
+    }
+};
+
+static SongModeInputFxTest songModeInputFxTest;
+
+//==============================================================================
 // A track's instrument is taken out or put in while the track is heard or recorded: the sound
 // that goes fades out, the one that comes fades in, in the monitor and in what is recorded.
 class InstrumentChangesTest : public juce::UnitTest

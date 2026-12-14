@@ -253,6 +253,8 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
             }
     }
     declickStep = 1.0f / (float) declickSamples;
+    boardDrainSamples = (int64_t) std::llround (kBoardDrainSeconds * sampleRate);
+    boardQuietSamples = (int64_t) std::llround (kBoardQuietSeconds * sampleRate);
     wrapTailFade = std::max<int64_t> (1, (int64_t) std::llround (kTailFadeSeconds * sampleRate));
     instrumentFadeTotal = std::max (1, (int) std::lround (kInstrumentFadeSeconds * sampleRate));
     tailQuietSamples = std::max<int64_t> (1, std::llround (kTailQuietSeconds * sampleRate));
@@ -4832,18 +4834,38 @@ void Engine::renderBoardInput (int off, int n) noexcept
     const BoardPath next { boardInput(), inputChain.active, boardInserts() };
     if (! wanted)
     {
+        // Nothing is heard or recorded through it. The chain it last ran still runs on with its
+        // input closed until its delay and reverb have rung out, so that nothing of them is
+        // left in it to sound in the next take. Then it rests.
+        if (boardPathValid && next == boardPath && boardDrainLeft > 0)
+        {
+            boardFeedTarget = 0.0f;
+            renderBoardPiece (off, 0, n, 1.0f, trimTarget);
+            for (int i = 0; i < n; ++i)
+                boardQuiet = std::max (std::abs (scratchBoard[0][(size_t) i]), std::abs (scratchBoard[1][(size_t) i])) < kTailSilence
+                                 ? boardQuiet + 1 : 0;
+            boardDrainLeft = boardQuiet >= boardQuietSamples ? 0 : boardDrainLeft - n;
+            return;
+        }
         boardTrimSm.current = trimTarget;
-        takeBoardPath (next);   // nothing is heard or recorded through it
-        boardDuck.current = 1.0f;
+        takeBoardPath (next);
+        // (it comes back on a fade, at its input and at its output)
+        boardDuck.current = 0.0f;
+        boardFeed.current = 0.0f;
         boardDuckHold = 0;
+        boardDrainLeft = 0;
         return;
     }
     if (! boardPathValid)
     {
         takeBoardPath (next);
         boardDuck.current = 1.0f;
+        boardFeed.current = 1.0f;
         boardDuckHold = 0;
     }
+    boardFeedTarget = 1.0f;
+    boardDrainLeft = boardDrainSamples;
+    boardQuiet = 0;
 
     // In pieces: up to the sample where the old path has faded out, then on with the new one.
     for (int done = 0; done < n;)
@@ -4910,6 +4932,14 @@ void Engine::renderBoardPiece (int off, int at, int n, float duckTarget, float t
         {
             board[0][i] *= duck[i];
             board[1][i] *= duck[i];
+        }
+    // (its input alone: closed while it rings out unheard, opened again when it is wanted)
+    if (boardFeed.current != 1.0f || boardFeedTarget != 1.0f)
+        for (int i = 0; i < n; ++i)
+        {
+            const auto g = boardFeed.next (boardFeedTarget, declickStep);
+            board[0][i] *= g;
+            board[1][i] *= g;
         }
     auto* chain = boardPath.chain;
     auto* plugins = boardPath.inserts;

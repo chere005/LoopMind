@@ -1332,6 +1332,13 @@ private:
     bool boardPathValid = false;
     Ramp boardDuck { 1.0f };
     int boardDuckHold = 0;   // samples the dip stays at silence (the new path's latency)
+    /** The chain when nothing is heard or recorded through it any more (Multitrack mode between
+        takes): it runs on with its input closed until its output has been silent for
+        kBoardQuietSeconds (longer than a delay's longest repeat), kBoardDrainSeconds at most. */
+    static constexpr double kBoardDrainSeconds = 30.0, kBoardQuietSeconds = 2.5;
+    Ramp boardFeed { 1.0f };
+    float boardFeedTarget = 1.0f;
+    int64_t boardDrainSamples = 0, boardQuietSamples = 0, boardDrainLeft = 0, boardQuiet = 0;
     std::array<std::atomic<const InputProcessor*>, 2> boardPublished {};
     void takeBoardPath (const BoardPath& next) noexcept;
     void renderBoardPiece (int off, int at, int n, float duckTarget, float trimTarget) noexcept;
