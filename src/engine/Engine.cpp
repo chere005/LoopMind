@@ -1430,6 +1430,9 @@ bool Engine::doubleClipLength (int track, int scene)
         std::memcpy (dst, src, sizeof (float) * (size_t) std::min (len, newLen));
         if (second < newLen)
             std::memcpy (dst + second, src, sizeof (float) * (size_t) std::min (len, newLen - second));
+        // (a fractional length can round to a sample more than two passes hold: never a silent one)
+        for (auto i = std::max (len, second + len); i < newLen; ++i)
+            dst[i] = src[(i - second) % len];
     }
 
     Command cmd;
@@ -2990,15 +2993,62 @@ void Engine::clearSlot (int t, int s) noexcept
 
 void Engine::halve (Slot& c) noexcept
 {
-    if ((c.state != ClipState::Playing && c.state != ClipState::Stopped) || c.length < 2 || c.undoPending != 0
-         || c.wrapPending)
+    c.halveWanted = false;
+    if ((c.state != ClipState::Playing && c.state != ClipState::Stopped) || c.length < 2 || c.audio == nullptr)
         return;
+    if (c.undoPending != 0 || c.wrapPending || capturing (c))
+    {
+        // the take's or an overdub's end still arrives (or a fold, an undo is being installed):
+        // the loop is halved once it is whole (firePending)
+        c.halveWanted = true;
+        return;
+    }
     if (c.tailOpen())
         endTail (c, pos, true);
+    const auto old = c.length;
     c.exactLen = c.exactLen / 2.0;
     c.length = std::clamp<int64_t> ((int64_t) std::llround (c.exactLen), 1, c.length);
     if (std::abs (c.exactLen - (double) c.length) >= 1.0)
         c.exactLen = (double) c.length;
+
+    // The new end runs into the start without a jump: the loop's first samples fade over from
+    // what came after the new end, or (where the loop plays or fades out through its start
+    // right now) its last samples fade over to what came before the old start. Bounded: 5 ms.
+    const auto fold = std::min ({ (int64_t) declickSamples, c.length / 2, old - c.length });
+    const auto t = trackOfSlot (c);
+    if (fold > 0 && t >= 0)
+    {
+        const auto s = (int) (&c - &slots[(size_t) t][0]);
+        auto& trace = loopTraces[(size_t) t][(size_t) s];
+        bool atEnd = false;
+        if (trace.audio == c.audio && trace.length == old)
+        {
+            // (a loop that plays in the half that goes fades over to where it plays now: renderTrack)
+            atEnd = trace.next < fold || trace.next + declickSamples > old;
+            if (trace.next < c.length)
+                trace.length = c.length;
+        }
+        for (const auto& tail : loopTails[(size_t) t])
+            if (tail.left > 0 && tail.audio == c.audio)
+                atEnd = atEnd || tail.index < fold || tail.index + tail.left > tail.length;
+        for (int ch = 0; ch < c.audio->numChannels; ++ch)
+        {
+            auto* a = c.audio->channel (ch);
+            for (int64_t k = 0; k < fold; ++k)
+            {
+                const auto g = (float) (k + 1) / (float) (fold + 1);
+                if (atEnd)
+                {
+                    auto& v = a[c.length - fold + k];
+                    v += (a[old - fold + k] - v) * g;
+                }
+                else
+                {
+                    a[k] = a[c.length + k] + (a[k] - a[c.length + k]) * g;
+                }
+            }
+        }
+    }
     c.canUndo = c.canRedo = false;
     ++c.gen;
     ++c.contentVersion;
@@ -4277,6 +4327,8 @@ void Engine::firePending() noexcept
         for (int s = 0; s < numScenes; ++s)
         {
             auto& c = slot (t, s);
+            if (c.halveWanted)
+                halve (c);
             if (c.pending == Pending::None || c.fireAt > pos)
                 continue;
 
@@ -5099,7 +5151,9 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             }
             auto d = std::abs (first - trace.next) % c.length;
             d = std::min (d, c.length - d);
-            continues = d <= 1;   // a fractional loop may step two samples at its seam
+            // (a fractional loop may step two samples at its seam; a halved loop that played in
+            // the half that is gone jumps)
+            continues = d <= 1 && trace.length == c.length;
         }
         if (trace.audio != nullptr && ! continues)
         {

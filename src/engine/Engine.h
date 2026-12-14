@@ -865,6 +865,7 @@ private:
         // overdub fades in from dubFadeFrom and out over the last dubFadeOut samples of its window
         int seamFold = 0;
         int64_t seamAt = 0;   // where the take's audio ends: its loop end, or before it (a take cut short)
+        bool halveWanted = false;   // Halve asked for while the loop was not whole yet
         int dubFadeOut = 0;
         int64_t dubFadeFrom = 0;
 

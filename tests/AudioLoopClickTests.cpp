@@ -579,6 +579,106 @@ public:
                     expectEquals (a.r.callbackAllocations, 0LL);
                 }
 
+        // Halve and Double: the loop gets a new end. A sustained sound runs over it without a jump,
+        // wherever the loop plays when the length changes and however soon after the take.
+        for (const int lat : { 0, 138 })
+            for (const int64_t at : { (int64_t) 50, (int64_t) 5000, kTake / 2 - 100, kTake / 2 + 50, kTake / 2 + 5000, kTake - 100, (int64_t) -1 })
+            {
+                beginTest ("Halve with the loop " + (at < 0 ? juce::String ("stopped") : "playing at " + juce::String (at))
+                           + "; latency " + juce::String (lat));
+                AudioRig a (false);
+                a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                a.step();
+                a.r.cycle (0, 0);
+                a.step();
+                a.run (kTake - 1);
+                a.r.cycle (0, 0);
+                a.step();
+                a.run (kTake - 1 + (at < 0 ? 5000 : at));
+                const auto from = a.mark();
+                if (at < 0)
+                {
+                    a.r.post (Command::Type::StopTrack, 0);
+                    a.step();
+                    a.run (100);                   // (the loop still fades out)
+                }
+                a.r.post (Command::Type::Halve, 0, 0);
+                a.step();
+                a.run (2000);
+                if (at < 0)
+                    a.r.cycle (0, 0);
+                a.run (kTake * 2);
+                expectEquals (a.r.length (0, 0), (int64_t) ((kTake + 1) / 2));
+                expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "the halved loop runs from its end into its start");
+                expectLessThan (a.maxStep (from, a.mark()), kPop, "heard");
+                expectEquals (a.r.callbackAllocations, 0LL);
+            }
+        for (const int lat : { 0, 138 })
+            for (const int how : { 0, 1, 2 })
+                for (const int after : { 1, 100, 300 })
+                {
+                    static const char* const names[] { "Halve", "Double", "Halve, then Double," };
+                    beginTest (juce::String (names[how]) + " " + juce::String (after) + " samples after the take is closed; latency " + juce::String (lat));
+                    AudioRig a (false);
+                    a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                    a.step();
+                    const auto from = a.mark();
+                    a.r.cycle (0, 0);
+                    a.step();
+                    a.run (kTake - 1);
+                    a.r.cycle (0, 0);
+                    a.step();
+                    a.run (after - 1);
+                    if (how != 1)
+                        a.r.post (Command::Type::Halve, 0, 0);
+                    a.step();
+                    a.run (1000);
+                    if (how != 0)
+                    {
+                        const auto was = a.r.length (0, 0);
+                        for (int tries = 0; tries < 50 && a.r.length (0, 0) == was; ++tries)
+                        {
+                            a.r.engine->doubleClipLength (0, 0);   // (refused while the take's end still records)
+                            a.run (64);
+                        }
+                    }
+                    a.run (kTake * 3);
+                    expectEquals (a.r.length (0, 0), how == 0 ? (kTake + 1) / 2 : how == 1 ? kTake * 2 : kTake);
+                    expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "the loop runs from its end into its start");
+                    expectLessThan (a.maxStep (from, a.mark()), kPop, "heard");
+                    expect (! a.r.slot (0, 0).capturing.load(), "settled");
+                    expectEquals (a.r.callbackAllocations, 0LL);
+                }
+        for (const bool halveFirst : { false, true })
+        {
+            beginTest (juce::String ("Tempo mode, a bar that is no whole number of samples: ") + (halveFirst ? "Halve, then Double" : "Double"));
+            AudioRig a (false);
+            a.r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            a.r.post (Command::Type::SetTempo, 0, 0, 0, 101.0);   // a bar of 114059.41 samples
+            a.r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Bar);
+            a.r.post (Command::Type::TransportPlay);
+            a.step();
+            const auto bar = (int64_t) (48000.0 * 60.0 / 101.0 * 4.0);
+            a.r.cycle (0, 0);
+            a.run (bar + bar / 2);
+            a.r.cycle (0, 0);
+            a.run (bar * 2);
+            expect (a.r.state (0, 0) == ClipState::Playing);
+            const auto from = a.mark();
+            if (halveFirst)
+            {
+                a.r.post (Command::Type::Halve, 0, 0);
+                a.run (bar);
+            }
+            const auto before = a.r.length (0, 0);
+            expect (a.r.engine->doubleClipLength (0, 0));
+            a.run (bar * 4);
+            expectGreaterThan (a.r.length (0, 0), before + before / 2);
+            const auto clip = a.r.copyClip (0, 0);
+            expectLessThan (clipMaxStep (clip), kPop, "the loop has no jump");
+            expectLessThan (a.maxStep (from, a.mark()), kPop, "heard");
+        }
+
         // A take ended by a take in another scene before its first bar (or scene length) is full:
         // the loop is one unit long, and what was recorded of it ends on a fade, not on a cut.
         for (const int lat : { 0, 138 })
