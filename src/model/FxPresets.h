@@ -19,6 +19,8 @@ namespace FxPresets
     {
         std::function<juce::var (int track)> capture;
         std::function<void (int track, const juce::var&)> apply;
+        /** How many plugins the track has (cheap: no state is serialised); unset: capture is used. */
+        std::function<int (int track)> count;
     };
     PluginHooks& pluginHooks();
     /** applyToTrack, then the preset's plugins when it has any. */

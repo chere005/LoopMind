@@ -163,16 +163,18 @@ struct TransportStatus
     std::atomic<int> liveTrack { 0 };
     /** liveTrack and the tracks the engine judged instrument tracks in the same block, in one
         word so the message thread never mixes two blocks' judgments (BoardController): bits
-        0-15 one per track (set: it plays an instrument), bits 16-23 the live input track. */
+        0-15 one per track (set: it plays an instrument), bits 16-23 the live input track,
+        bits 24-31 the selected track (the live track follows a selection only when they match). */
     std::atomic<uint32_t> liveInput { 0 };
     static constexpr int liveTrackOf (uint32_t word) noexcept { return (int) ((word >> 16) & 0xffu); }
+    static constexpr int selectedTrackOf (uint32_t word) noexcept { return (int) ((word >> 24) & 0xffu); }
     static constexpr bool playsInstrument (uint32_t word, int track) noexcept
     {
         return track >= 0 && track < kMaxTracks && ((word >> track) & 1u) != 0;
     }
-    static constexpr uint32_t packLiveInput (int track, uint32_t instruments) noexcept
+    static constexpr uint32_t packLiveInput (int track, int selected, uint32_t instruments) noexcept
     {
-        return (((uint32_t) track & 0xffu) << 16) | (instruments & 0xffffu);
+        return (((uint32_t) selected & 0xffu) << 24) | (((uint32_t) track & 0xffu) << 16) | (instruments & 0xffffu);
     }
     static_assert (kMaxTracks <= 16, "liveInput holds one instrument bit per track in 16 bits");
     std::atomic<int> selectedScene { 0 };
@@ -1032,7 +1034,7 @@ private:
     bool sharesMonitorInput (int a, int b) const noexcept;
     bool songSharesMonitorInput (int a, int b) const noexcept;
     void serviceMonitorRule() noexcept;
-    int monitorSeenTrack = -1, monitorSeenSongTrack = -1;   // message thread
+    int monitorSeenTrack = -1, monitorSeenTracks = -1, monitorSeenSongTrack = -1;   // message thread
     bool metronomeFollowsRecording() const noexcept;
     void publishWaveforms() noexcept;
     int waveformCursor = 0;

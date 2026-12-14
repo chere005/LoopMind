@@ -161,7 +161,12 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     addScene.onClick = [this] { setGridSize (numTracks, numScenes + 1); };
     removeTrack.onClick = [this]
     {
-        if (numTracks > 1 && rowIsEmpty (numTracks - 1)) setGridSize (numTracks - 1, numScenes);
+        if (numTracks > 1 && rowIsEmpty (numTracks - 1))
+        {
+            const auto removed = numTracks - 1;
+            setGridSize (removed, numScenes);
+            if (onLastTrackRemoved) onLastTrackRemoved (removed);
+        }
         else if (onError) onError ("Clear the last track's clips before removing it.");
     };
     removeScene.onClick = [this]

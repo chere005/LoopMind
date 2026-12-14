@@ -4038,13 +4038,18 @@ void Engine::serviceMonitorRule() noexcept
 {
     const auto& ts = transport();
     // a track that becomes the selected one takes the monitor from the track that holds its input
-    // (you hear what you record through the selected track's live effects)
-    if (const auto sel = ts.selectedTrack.load(); sel != monitorSeenTrack)
+    // (you hear what you record through the selected track's live effects). The same when the grid
+    // shrank: the selection was clamped by that command, and the removed track may hold the input.
+    // The scan covers every track slot, not only the first numTracks: a removed track's flag is
+    // still set until something takes the input from it.
+    const auto count = ts.numTracks.load();
+    if (const auto sel = ts.selectedTrack.load(); sel != monitorSeenTrack || count != monitorSeenTracks)
     {
         monitorSeenTrack = sel;
-        if (sel >= 0 && sel < ts.numTracks.load() && ! tracks[(size_t) sel].monitor.load (std::memory_order_relaxed)
+        monitorSeenTracks = count;
+        if (sel >= 0 && sel < count && ! tracks[(size_t) sel].monitor.load (std::memory_order_relaxed)
              && getTrackInstrument (sel) == nullptr)
-            for (int t = 0; t < ts.numTracks.load(); ++t)
+            for (int t = 0; t < kMaxTracks; ++t)
                 if (tracks[(size_t) t].monitor.load (std::memory_order_relaxed) && sharesMonitorInput (t, sel))
                 {
                     setTrackMonitor (sel, true);
@@ -6004,7 +6009,7 @@ void Engine::publish() noexcept
     ts.selectedTrack.store (selTrack, rl);
     const auto live = liveInputTrack();
     ts.liveTrack.store (live, rl);
-    ts.liveInput.store (TransportStatus::packLiveInput (live, instrumentTracks), std::memory_order_release);
+    ts.liveInput.store (TransportStatus::packLiveInput (live, std::clamp (selTrack, 0, std::max (0, numTracks - 1)), instrumentTracks), std::memory_order_release);
     ts.selectedScene.store (selScene, rl);
     ts.numTracks.store (numTracks, rl);
     ts.numScenes.store (numScenes, rl);

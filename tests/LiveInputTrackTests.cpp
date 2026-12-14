@@ -92,7 +92,20 @@ struct Stage
         controller.onStatus = [this] (const juce::String& m) { messages.add (m); };
         controller.projectChanged();
         controller.loadStartupSound();
+        rig.block (64);   // the engine judges the project (BoardController waits for it after projectChanged)
+        rig.block (64);
         controller.update();
+    }
+
+    /** The grid's "-Track" on the last track (nothing recorded in it), as MainComponent wires it. */
+    void removeLastTrack()
+    {
+        const auto last = numTracks() - 1;
+        rig.post (Command::Type::SetGridSize, last, rig.engine->transport().numScenes.load());
+        controller.lastTrackRemoved (last);
+        rig.block (64);
+        controller.update();
+        rig.block (64);
     }
 
     int live() const       { return controller.liveTrack(); }
@@ -412,6 +425,140 @@ public:
                         "scene " + juce::String (scene + 1) + ": " + (scene == 0 ? "the scene's own chain" : "the track's chain"));
                 expect (s.messages[s.messages.size() - 1].contains ("starts with"), s.messages[s.messages.size() - 1]);
             }
+        }
+
+        beginTest ("the selected track is packed beside the live track in the one word");
+        {
+            const auto word = TransportStatus::packLiveInput (3, 5, 0x0081u);
+            expectEquals (TransportStatus::liveTrackOf (word), 3);
+            expectEquals (TransportStatus::selectedTrackOf (word), 5);
+            expect (TransportStatus::playsInstrument (word, 0) && TransportStatus::playsInstrument (word, 7));
+            expect (! TransportStatus::playsInstrument (word, 3) && ! TransportStatus::playsInstrument (word, 5));
+            expectEquals (TransportStatus::selectedTrackOf (TransportStatus::packLiveInput (0, 15, 0xffffu)), 15);
+            expectEquals (TransportStatus::liveTrackOf (TransportStatus::packLiveInput (0, 15, 0xffffu)), 0);
+
+            Stage s (3);
+            select (s.rig, s.controller, 2);
+            expectEquals (TransportStatus::selectedTrackOf (s.rig.engine->transport().liveInput.load()), 2);
+            select (s.rig, s.controller, 1);
+            expectEquals (TransportStatus::selectedTrackOf (s.rig.engine->transport().liveInput.load()), 1);
+        }
+
+        beginTest ("the live track falling back to an unselected dry audio track gets no sound written onto it");
+        {
+            // track 1 guitar (Crunch), track 2 dry audio on another input, track 3 keys
+            Stage s (3);
+            auto& engine = *s.rig.engine;
+            engine.setTrackInput (1, 1, false);
+            act (s.rig, s.controller, Action::RecallPreset2);
+            s.makeInstrument (2);
+            select (s.rig, s.controller, 0);
+            expectEquals (s.live(), 0);
+            engine.setTrackMonitor (0, false);                  // the guitar no longer monitors: track 2 is the audio input in use
+            select (s.rig, s.controller, 2);                    // the keys track
+            expectEquals (s.live(), 1, "the board fell back to the dry audio track");
+            expect (fxStackIsDry (s.project.trackFx[1]), "nothing of track 1's sound was written onto it");
+            expect (s.project.trackFx[0] == factoryStack ("Crunch"));
+            s.controller.update();
+            s.rig.block (64);
+            s.controller.update();
+            expect (fxStackIsDry (s.project.trackFx[1]));
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("giving the selected sounded track an instrument leaves the dry audio track alone");
+        {
+            Stage s (2);
+            s.rig.engine->setTrackInput (1, 1, false);
+            act (s.rig, s.controller, Action::RecallPreset2);   // Crunch on the selected track 1
+            s.makeInstrument (0);
+            expectEquals (s.live(), 1, "the board moved to the other audio track");
+            expect (fxStackIsDry (s.project.trackFx[1]), "the guitar's sound was not written onto it");
+            s.controller.update();
+            expect (fxStackIsDry (s.project.trackFx[1]));
+        }
+
+        beginTest ("removing the last track: the guitar track is heard again and the next + Track is a normal new track");
+        {
+            std::array<juce::var, kMaxTracks> rack;
+            const auto saved = FxPresets::pluginHooks();
+            FxPresets::pluginHooks().capture = [&rack] (int track) { return rack[(size_t) track]; };
+            FxPresets::pluginHooks().apply = [&rack] (int track, const juce::var& plugins) { rack[(size_t) track] = plugins; };
+            {
+                Stage s;
+                act (s.rig, s.controller, Action::RecallPreset2);
+                juce::Array<juce::var> amp;
+                amp.add (juce::var ("plugin amp"));
+                rack[0] = amp;
+                act (s.rig, s.controller, Action::AddTrack);
+                expectEquals (monitors (s.rig, 2), juce::String ("01"), "the new track took the input");
+                act (s.rig, s.controller, Action::RecallPreset3);   // the new track has its own preset (Lead-like), which must not return
+                rack[1] = amp;
+                s.removeLastTrack();
+                expectEquals (s.numTracks(), 1);
+                expectEquals (s.selected(), 0);
+                expect (s.rig.engine->trackParams (0).monitor.load(), "the remaining selected guitar track is heard");
+                expect (! s.rig.engine->trackParams (1).monitor.load());
+                expect (fxStackIsDry (s.project.trackFx[1]) && ! s.project.sceneTrackFx[1][0].has_value());
+                expect (rack[1].isVoid(), "its plugins are gone");
+                expect (s.controller.soundName (1, 0) != FxPresets::factory()[2].name, "its remembered preset is gone");
+                expect (outputPeak (s.rig, 4096) > 0.001f, "the input is heard");
+
+                act (s.rig, s.controller, Action::AddTrack);
+                expectEquals (s.numTracks(), 2);
+                expectEquals (s.live(), 1);
+                expect (s.rig.engine->getTrackInstrument (1) == nullptr);
+                expectEquals (monitors (s.rig, 2), juce::String ("01"));
+                expect (s.project.trackFx[1] == factoryStack ("Crunch") && s.project.trackFx[1] == s.project.trackFx[0],
+                        "the live sound, not what the removed track had");
+                expectEquals (s.controller.soundName (1, 0), juce::String ("Crunch"));
+                expect (rack[1] == rack[0] && rack[1].size() == 1);
+                expectEquals (s.rig.callbackAllocations, 0LL);
+            }
+            FxPresets::pluginHooks() = saved;
+        }
+
+        beginTest ("removing a keys track, then + Track: the new track is an audio track");
+        {
+            Stage s;
+            act (s.rig, s.controller, Action::AddTrack);
+            int created = -1;
+            juce::String error;
+            expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            s.rig.block (64);
+            s.controller.update();
+            s.rig.block (64);
+            expectEquals (created, 2);
+            expect (s.rig.engine->getTrackInstrument (2) != nullptr);
+            s.removeLastTrack();
+            expectEquals (s.numTracks(), 2);
+            expect (s.rig.engine->getTrackInstrument (2) == nullptr, "the instrument went with the track");
+            expect (fxStackIsDry (s.project.trackFx[2]));
+            expect (! s.project.audioFxBeforeInstrument[2].has_value());
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (s.numTracks(), 3);
+            expect (s.rig.engine->getTrackInstrument (2) == nullptr, "the new track is an audio track");
+            expect (s.rig.engine->trackParams (2).monitor.load());
+            expectEquals (s.live(), 2);
+        }
+
+        beginTest ("a new project's first blocks do not carry a sound over from the old project's live track");
+        {
+            Stage s (2);
+            s.rig.engine->setTrackInput (1, 1, false);          // two audio tracks, track 2 dry
+            act (s.rig, s.controller, Action::RecallPreset2);   // Crunch on track 1 (live)
+            s.controller.projectChanged();
+            s.controller.update();                              // no engine block since: nothing is judged yet
+            s.rig.post (Command::Type::Select, 1, 0);
+            s.rig.block (64);
+            s.controller.update();
+            s.rig.block (64);
+            s.controller.update();
+            expectEquals (s.live(), 1);
+            expect (fxStackIsDry (s.project.trackFx[1]), "the old live track is not this project's");
+            select (s.rig, s.controller, 0);                    // once the engine ran, a chosen track inherits again
+            select (s.rig, s.controller, 1);
+            expect (s.project.trackFx[1] == factoryStack ("Crunch"));
         }
 
         beginTest ("the engine and the board judge instrument tracks from one block: the live track and the judgment in one word");

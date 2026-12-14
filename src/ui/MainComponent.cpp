@@ -142,6 +142,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     grid.onProjectEdited = [this] { mixerEdited = true; };
+    grid.onLastTrackRemoved = [this] (int track) { boardController.lastTrackRemoved (track); mixerEdited = true; };
     grid.onLayoutChanged = [this] { layoutGrid(); };
     songView.onEditSongTrackFx = [this] (int songTrack) { showMixerSongTrack (songTrack); };
     songView.onProjectEdited = [this] { mixerEdited = true; };
@@ -1554,6 +1555,45 @@ void MainComponent::checkAddTrackRoutes()
     check ("empty track switch D", 2, 3);
     if (! (project.trackFx[0] == keysFx))
         problems.add ("empty track switch D: the instrument track's FX changed");
+
+    // 4. "-Track" through the grid's own remove path, then + Track again: the removed track leaves
+    //    nothing behind, the track that stays selected is heard, and the next one is a normal new track
+    if (auto& button = grid.addTrackButton(); button.isEnabled() && button.onClick != nullptr)
+    {
+        button.onClick();
+        run (4);
+        const auto removed = engine.transport().numTracks.load() - 1;
+        if (removed < 1 || engine.transport().selectedTrack.load() != removed)
+            problems.add ("-Track: the added track is not selected");
+        grid.refresh();   // the grid's own view of the track count (the app's timer does this)
+        grid.removeLastTrack();
+        run (4);
+        const auto& ts = engine.transport();
+        const auto kept = removed - 1;
+        if (ts.numTracks.load() != removed)
+            problems.add ("-Track: tracks " + juce::String (ts.numTracks.load()) + ", expected " + juce::String (removed));
+        if (ts.selectedTrack.load() != kept)
+            problems.add ("-Track: selected track " + juce::String (ts.selectedTrack.load() + 1));
+        if (! engine.trackParams (kept).monitor.load())
+            problems.add ("-Track: the remaining selected track's MON is off");
+        if (engine.trackParams (removed).monitor.load())
+            problems.add ("-Track: the removed track still holds MON");
+        if (engine.getTrackInstrument (removed) != nullptr || ! fxStackIsDry (project.trackFx[(size_t) removed])
+             || rack[(size_t) removed].size() > 0)
+            problems.add ("-Track: the removed track kept its instrument, FX or plugins");
+        if (auto& again = grid.addTrackButton(); again.onClick != nullptr)
+        {
+            again.onClick();
+            run (4);
+            check ("+ Track after -Track", kept, removed);
+            if (engine.getTrackInstrument (removed) != nullptr)
+                problems.add ("+ Track after -Track: the new track is an instrument track");
+        }
+    }
+    else
+    {
+        problems.add ("-Track: + Track button not clickable");
+    }
 
     FxPresets::pluginHooks() = savedHooks;
     snapshotIssue = problems.joinIntoString ("; ");
