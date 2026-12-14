@@ -322,6 +322,11 @@ public:
     /** The user moves `track` to another input (the header's or the mixer's input menu): when it
         is the only track on the board input, the board moves with it. Then setTrackInput. */
     void chooseTrackInput (int track, int channel, bool stereo) noexcept;
+    /** The Input FX panel's input picker. Message thread: the input chain moves to another
+        socket and the audio tracks that record it come along. No MON changes (a MON the player
+        has off stays off), except that a track arriving on an input another track is heard on
+        gives way. */
+    void moveBoardInput (TrackInput next) noexcept;
     /** The board input's trim: one gain before the input chain (how hard the guitar hits the
         amp), 0..4 like a track's. The mixer shows it on every track that records the board input. */
     void setBoardTrim (float gain) noexcept                  { boardTrimTarget.store (std::clamp (gain, 0.0f, 4.0f)); }

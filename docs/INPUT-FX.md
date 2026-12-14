@@ -24,7 +24,8 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   input is exactly the board input; a track on any other input records and monitors that input
   dry (a microphone beside the guitar). It is not derived from the selection, so selecting a
   track, + Track, FUNCTION 1 and an empty switch never move it. It changes in two ways only:
-  the Pedalboard view's input menu, and a track's input menu when that track was the last one
+  the input menu of the mixer's Input FX strip (`Engine::moveBoardInput`: the tracks that record
+  it come along, their MON unchanged), and a track's input menu when that track was the last one
   on the board input (the board follows its only track). The device opening does the same for
   a fresh project.
 - **Input trim** of the board input is one value (`Engine::setBoardTrim`), before the chain: it

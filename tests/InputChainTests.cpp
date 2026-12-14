@@ -785,6 +785,44 @@ public:
             }
         }
 
+        beginTest ("the Input FX input picker moves the chain and its tracks to another input: no MON changes");
+        {
+            {
+                // three guitar tracks, the player hears the input on track 2
+                Stage s (3);
+                auto& engine = *s.rig.engine;
+                engine.setTrackMonitor (1, true);
+                expectEquals (monitors (s.rig, 3), juce::String ("010"));
+                engine.moveBoardInput ({ 1, false });
+                expect (engine.boardInput() == TrackInput { 1, false });
+                for (int t = 0; t < 3; ++t)
+                    expect (engine.recordsBoardInput (t), "track " + juce::String (t + 1) + " came along");
+                expectEquals (monitors (s.rig, 3), juce::String ("010"), "MON stays on the track that had it");
+            }
+            {
+                // monitoring off on purpose (heard through an amplifier): it stays off
+                Stage s (2);
+                auto& engine = *s.rig.engine;
+                engine.setTrackMonitor (0, false);
+                engine.setTrackMonitor (1, false);
+                engine.moveBoardInput ({ 1, false });
+                expect (engine.recordsBoardInput (0) && engine.recordsBoardInput (1));
+                expectEquals (monitors (s.rig, 2), juce::String ("00"), "nothing starts to sound");
+            }
+            {
+                // a microphone track is heard on the input the chain moves to: that input is still heard once
+                Stage s (2);
+                auto& engine = *s.rig.engine;
+                engine.setTrackInput (1, 1, false);
+                engine.setTrackMonitor (0, true);
+                engine.setTrackMonitor (1, true);
+                expectEquals (monitors (s.rig, 2), juce::String ("11"));
+                engine.moveBoardInput ({ 1, false });
+                expect (engine.recordsBoardInput (0) && engine.recordsBoardInput (1));
+                expectEquals (monitors (s.rig, 2), juce::String ("01"), "one MON on an input");
+            }
+        }
+
         beginTest ("-Track: the removed track's record input goes back to the one new tracks start on");
         {
             // track 2 was moved to another input; the player's input (the remembered one) is the first

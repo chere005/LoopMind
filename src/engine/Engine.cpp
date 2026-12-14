@@ -527,6 +527,32 @@ void Engine::chooseTrackInput (int track, int channel, bool stereo) noexcept
     setTrackInput (track, channel, stereo);
 }
 
+void Engine::moveBoardInput (TrackInput next) noexcept
+{
+    if (! next.valid() || next == boardInput())
+        return;
+    const auto count = std::clamp (transport().numTracks.load(), 0, kMaxTracks);
+    std::array<bool, kMaxTracks> follows {};
+    for (int t = 0; t < count; ++t)
+        follows[(size_t) t] = recordsBoardInput (t);
+    setBoardInput (next);
+    for (int t = 0; t < count; ++t)
+    {
+        if (! follows[(size_t) t])
+            continue;
+        // the same tracks on another socket: every MON stays as the player has it ...
+        tracks[(size_t) t].inputChannel.store (next.channel);
+        tracks[(size_t) t].stereoInput.store (next.stereo);
+    }
+    // ... but an input is heard once: a track that was on that socket already and is heard keeps
+    // its MON, the one that arrives gives way
+    for (int t = 0; t < count; ++t)
+        if (follows[(size_t) t] && tracks[(size_t) t].monitor.load (std::memory_order_relaxed))
+            for (int o = 0; o < count; ++o)
+                if (! follows[(size_t) o] && sharesMonitorInput (o, t) && tracks[(size_t) o].monitor.load (std::memory_order_relaxed))
+                    tracks[(size_t) t].monitor.store (false, std::memory_order_relaxed);
+}
+
 void Engine::ensureReplayChain (int track)
 {
     auto& replay = replayChains[(size_t) track];

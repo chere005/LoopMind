@@ -1373,15 +1373,9 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
         const auto before = engine.boardInput();
         if (chosen == before || ! inputRouteAvailable (inputNames, activeInputs, chosen.channel, chosen.stereo))
             return;
-        // the pedalboard moves to another socket: the tracks that record it come along
-        std::array<bool, kMaxTracks> follows {};
-        const auto count = juce::jlimit (0, kMaxTracks, engine.transport().numTracks.load());
-        for (int t = 0; t < count; ++t)
-            follows[(size_t) t] = engine.recordsBoardInput (t);
-        engine.setBoardInput (chosen);
-        for (int t = 0; t < count; ++t)
-            if (follows[(size_t) t])
-                engine.setTrackInput (t, chosen.channel, chosen.stereo);
+        // the pedalboard moves to another socket: the tracks that record it come along, each
+        // with the MON it has
+        engine.moveBoardInput (chosen);
         if (onTrackInputChosen) onTrackInputChosen (chosen.channel, chosen.stereo);
         if (onEdited) onEdited();
     };
