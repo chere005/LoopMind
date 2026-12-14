@@ -2033,7 +2033,10 @@ void Engine::requestEndRecord (int t, int s, bool stopAfter) noexcept
             // the latency tail still lands in [length, length + over); folded in once it has
             c.wrapLen = over;
             c.wrapSeam = std::clamp<int64_t> (pressedAt - c.anchor, 0, c.length);
-            if (c.fromInstrument && liveInstrument (t) != nullptr && over < c.length)
+            // (Whether it is one is known once the overshoot has all arrived, the record latency
+            // from now. A loop that wraps before that plays its start at once: its overshoot is
+            // folded like an audio take's.)
+            if (c.fromInstrument && liveInstrument (t) != nullptr && over < c.length && c.length - over > c.recLatency)
             {
                 // An instrument rings on past the loop end: unless a new note was struck there,
                 // the overshoot is the start of the take's tail (decided once it has all arrived)

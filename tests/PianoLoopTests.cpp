@@ -540,7 +540,7 @@ public:
 
         // The same when the loop wraps before the engine can know whether a new note was struck in
         // the overshoot (its last samples arrive the record latency after the close).
-        for (const int before : { 480, 481 })
+        for (const int before : { 100, 479, 480, 481, 1 })
         {
             beginTest ("a late close on a held note " + juce::String (before) + " samples before the loop end, 480 samples of output latency");
             KeysRig k;
