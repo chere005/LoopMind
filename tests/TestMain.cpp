@@ -1,5 +1,7 @@
 // Console test runner. Usage: LoopMindTests [TestName ...]  (no args = all tests)
 
+#include "model/FxPresetData.h"
+
 #include <juce_core/juce_core.h>
 #include <iostream>
 
@@ -21,6 +23,9 @@ int main (int argc, char* argv[])
     // the plugin scanner's child process (tests/PluginTests.cpp, PluginScanner)
     if (argc >= 2 && juce::String (argv[1]) == "--plugin-scan")
         return lmtest::runFakePluginScanChild (argc, argv);
+
+    // tests leave nothing in the Recycle Bin / Trash: what they delete is deleted for good
+    lm::FxPresets::trash() = [] (const juce::File& file) { return file.deleteFile(); };
 
     juce::StringArray wanted;
     for (int i = 1; i < argc; ++i)

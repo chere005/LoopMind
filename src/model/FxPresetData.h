@@ -4,6 +4,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <functional>
 #include <optional>
 #include <vector>
 
@@ -47,7 +48,11 @@ namespace FxPresets
     bool saveUser (const juce::File& folder, const juce::String& name, const FxStackConfig& stack,
                    juce::String& error, juce::File* written = nullptr, const juce::var& plugins = {},
                    const juce::var& board = {});
+    /** Deletes a user preset: to the Recycle Bin / Trash in the app (see trash()). */
     bool removeUser (const FxPreset& preset, juce::String& error);
+    /** How removeUser deletes a file. The app: the Recycle Bin / Trash, else for good. The test
+        runner replaces it with a permanent delete, so tests leave nothing in the bin. */
+    std::function<bool (const juce::File&)>& trash();
     /** The file a user preset of this name is (or would be) saved in. */
     juce::File userFile (const juce::File& folder, const juce::String& name);
 

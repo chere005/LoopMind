@@ -261,6 +261,15 @@ bool removeDefault (const juce::File& userFolder, juce::String& error)
     return true;
 }
 
+std::function<bool (const juce::File&)>& trash()
+{
+    static std::function<bool (const juce::File&)> remove = [] (const juce::File& file)
+    {
+        return file.moveToTrash() || file.deleteFile();
+    };
+    return remove;
+}
+
 bool removeUser (const FxPreset& preset, juce::String& error)
 {
     if (preset.factory || ! preset.file.existsAsFile())
@@ -268,7 +277,7 @@ bool removeUser (const FxPreset& preset, juce::String& error)
         error = "Only saved user presets can be deleted.";
         return false;
     }
-    if (! preset.file.moveToTrash() && ! preset.file.deleteFile())
+    if (! trash() (preset.file))
     {
         error = "Could not delete " + preset.file.getFullPathName();
         return false;
