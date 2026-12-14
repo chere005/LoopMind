@@ -485,6 +485,100 @@ public:
             expectEquals (differing, 0, "a later install changes what is heard, by up to " + juce::String (worst, 8));
         }
 
+        // The end of what an instrument rings into the loop start fades out (endTail), back into
+        // the overshoot when the tail after it is short. Every overshoot sample is under that
+        // fade: the tail is decided when the last of them has arrived, not a chunk earlier.
+        struct ShortTail { int outLatency; int64_t after; bool stop; const char* what; };
+        for (const auto& v : { ShortTail { 138, 1000, false, "a new note 1000 samples after the close" },
+                               ShortTail { 138, 150, false, "a new note 150 samples after the close" },
+                               ShortTail { 138, 10, true, "the track stopped 10 samples after the close" },
+                               ShortTail { 75, 300, true, "the track stopped 300 samples after the close" } })
+        {
+            beginTest (juce::String ("a late close on a held note whose tail is cut short: ") + v.what);
+            KeysRig k;
+            k.r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, v.outLatency);
+            k.r.engine->setTrackInstrument (1, std::make_unique<SineKeys>());
+            k.step (64);
+            k.r.cycle (0, 0);
+            k.step();
+            k.run (kSecond - 1);
+            k.r.cycle (0, 0);
+            k.step();
+            k.r.post (Command::Type::Select, 1, 0);
+            k.step();
+            const auto boundary = k.r.anchor (0, 0) + 2 * kSecond;
+            while (k.r.pos() < boundary)
+                k.run (std::min<int64_t> (64, boundary - k.r.pos()));
+            k.r.cycle (1, 0);
+            k.step();
+            k.run (kSecond / 5);
+            k.key (0x90, 50);
+            k.run (kSecond * 4 / 5 + kSecond / 5 - 1);
+            k.r.cycle (1, 0);                     // closed 0.2 s late, the note held on
+            const auto closed = k.mark();
+            k.step();
+            k.run (v.after);
+            if (v.stop)
+                k.r.post (Command::Type::StopTrack, 1);
+            else
+                k.key (0x90, 57);                 // a new note: the tail ends here
+            k.run (kSecond / 2);
+            if (v.stop)
+            {
+                k.r.post (Command::Type::LaunchScene, 0, 0);
+                k.step();
+            }
+            k.run (kSecond * 2);
+            k.key (0x80, 50);
+            k.key (0x80, 57);
+            k.run (kSecond * 2);
+            expect (! k.r.slot (1, 0).wrapPending.load() && ! k.r.slot (1, 0).capturing.load(), "the fold was installed");
+            expectLessThan (clipMaxStep (k.r.copyClip (1, 0)), kPop, "the overshoot ends on its fade, all of it");
+            expectLessThan (k.maxStep (closed, k.mark()), kPop);
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
+        // The same when the loop wraps before the engine can know whether a new note was struck in
+        // the overshoot (its last samples arrive the record latency after the close).
+        for (const int before : { 480, 481 })
+        {
+            beginTest ("a late close on a held note " + juce::String (before) + " samples before the loop end, 480 samples of output latency");
+            KeysRig k;
+            k.r.autoService = false;
+            k.serviceEvery = 16;
+            k.r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, 480);
+            k.r.engine->setTrackInstrument (1, std::make_unique<SineKeys>());
+            k.step (64);
+            k.r.cycle (0, 0);
+            k.step();
+            k.run (kSecond - 1);
+            k.r.cycle (0, 0);
+            k.step();
+            k.r.post (Command::Type::Select, 1, 0);
+            k.step();
+            const auto boundary = k.r.anchor (0, 0) + 2 * kSecond;
+            while (k.r.pos() < boundary)
+                k.run (std::min<int64_t> (64, boundary - k.r.pos()));
+            k.run (kSecond * 8 / 10 - 1);
+            k.r.cycle (1, 0);                     // pressed 0.8 s into the loop
+            k.step();
+            k.run (kSecond / 20);
+            k.key (0x90, 50);
+            k.run (kSecond * 2 - kSecond * 8 / 10 - kSecond / 20 - before - 1);
+            k.r.cycle (1, 0);                     // closed just before the end of the next loop, the note held on
+            const auto closed = k.mark();
+            k.step();
+            expect (k.r.state (1, 0) == ClipState::Playing);
+            expectEquals (k.r.length (1, 0), kSecond);
+            k.run (kSecond * 2);
+            k.key (0x80, 50);
+            k.run (kSecond * 2);
+            expect (! k.r.slot (1, 0).wrapPending.load() && ! k.r.slot (1, 0).capturing.load(), "the fold was installed");
+            expectLessThan (clipMaxStep (k.r.copyClip (1, 0)), kPop);
+            expectLessThan (k.maxStep (closed, k.mark()), kPop, "no jump at the wrap, the decision or the install");
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
         beginTest ("a take or an overdub that ends with no tail (a stop, an overdub at once, a new note) still ends on a fade");
         {
             // Stop All while the take records a held note

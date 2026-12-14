@@ -4320,6 +4320,9 @@ int64_t Engine::earliestPending() const noexcept
                 best = std::min (best, c.fireAt);
             if (c.undoAfterDub)
                 best = std::min (best, c.dubEnd);
+            // a tail is decided on its first sample, when all of the take before it has arrived
+            if (c.wrapDeferred || (c.tailOpen() && ! c.tailDecided))
+                best = std::min (best, c.tailFrom);
         }
     if (stopping)
         best = std::min (best, stopAt);
@@ -5008,7 +5011,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
 
             // instrument tail: decided once every note-on before its first sample is known, then
             // ended by a new note (it sounds from this chunk's first sample) or a stop
-            if ((c.wrapDeferred || (c.tailOpen() && ! c.tailDecided)) && c.tailFrom <= pos + n)
+            // (process() ends a chunk there: earliestPending)
+            if ((c.wrapDeferred || (c.tailOpen() && ! c.tailDecided)) && c.tailFrom <= pos)
                 decideTail (c, t, s, instrument);
             if (c.tailOpen() && c.tailDecided && c.tailEnd > pos
                  && (! playing || instrument == nullptr || instrument != c.tailInstrument
