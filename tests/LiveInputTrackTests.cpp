@@ -918,7 +918,7 @@ public:
             expect (InstrumentTracks::chooseSlot (engine, s.project, 1, -1));
             expectEquals (monitors (s.rig, 2), juce::String ("10"), "the microphone's MON is off again");
 
-            // not known (a stash from before MON was kept): on only when no other track monitors the input
+            // not known (a stash from before MON was kept): the selected track takes its input back
             s.makeInstrument (1);
             s.project.audioFxBeforeInstrument[1]->monitor.reset();
             expect (InstrumentTracks::chooseSlot (engine, s.project, 1, -1));
