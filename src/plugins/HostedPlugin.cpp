@@ -92,6 +92,9 @@ void HostedPlugin::prepare (double sampleRate, int maxBlock)
 
     mixStep = (float) (1.0 / std::max (1.0, kFadeSeconds * sampleRate));
     mix = shared->isOn() && pluginChannels > 0 ? 1.0f : 0.0f;
+    send = mix;
+    running = false;
+    preroll = 0;
     ticksToSeconds = 1.0 / (double) juce::Time::getHighResolutionTicksPerSecond();
     pendingSeconds = 0.0;
     pendingSamples = 0;
@@ -156,10 +159,24 @@ void HostedPlugin::processPlugin (float* const* channels, int numChannels, int n
     }
 }
 
-void HostedPlugin::process (float* const* channels, int numChannels, int numSamples, juce::MidiBuffer* midi) noexcept
+void HostedPlugin::process (float* const* channels, int numChannels, int numSamples, juce::MidiBuffer* midi, int place) noexcept
 {
     if (numChannels <= 0 || numSamples <= 0 || ! isPrepared())
         return;
+    if (place != lastPlace)
+    {
+        // Moved to another place in its chain: the audio it still holds (its latency long, and
+        // the dry signal delayed beside it) belongs to the old place. It starts again as if
+        // switched on: silent dry line, the plugin run unheard for its latency, then faded in.
+        if (lastPlace >= 0)
+        {
+            for (auto& line : dryLine)
+                std::fill (line.begin(), line.end(), 0.0f);
+            mix = send = 0.0f;
+            running = false;
+        }
+        lastPlace = place;
+    }
 
     // an odd host block larger than prepared: in pieces (MIDI arrives at the block start)
     for (int done = 0; done < numSamples;)
@@ -190,18 +207,34 @@ void HostedPlugin::process (float* const* channels, int numChannels, int numSamp
 
         const bool usable = plugin != nullptr && pluginChannels > 0 && ! plugin->isSuspended();
         const float target = usable && shared->isOn() ? 1.0f : 0.0f;
-        bool wet = usable && (mix > 0.0f || target > 0.0f);
+        bool wet = usable && (mix > 0.0f || send > 0.0f || target > 0.0f);
         if (wet)
         {
+            // Switched on: what it still holds from before it was switched off (the audio inside
+            // its latency) plays out unheard before the crossfade starts.
+            if (! running && mix == 0.0f)
+                preroll = latency;
+            // Its input fades with the switch (the dry signal above is already kept), so what it
+            // holds never starts or ends on a jump that it would play back later.
+            if (! isInstrument && send != target)
+                for (int i = 0; i < n; ++i)
+                {
+                    send = target > send ? std::min (target, send + mixStep) : std::max (target, send - mixStep);
+                    part[0][i] *= send;
+                    if (partChannels > 1)
+                        part[1][i] *= send;
+                }
             processPlugin (part, partChannels, n, events);
             if (! outputIsSane (std::min (pluginOuts, pluginChannels), n))
             {
                 // the guard: this block plays dry and the slot switches itself off
                 shared->faulted.store (true, std::memory_order_relaxed);
                 mix = 0.0f;
+                send = 0.0f;
                 wet = false;
             }
         }
+        running = wet;
         if (events != nullptr && ! wet)
             events->clear();
 
@@ -226,7 +259,10 @@ void HostedPlugin::process (float* const* channels, int numChannels, int numSamp
                 const auto* dryR = dryBlock[1].data();
                 for (int i = 0; i < n; ++i)
                 {
-                    mix = target > mix ? std::min (target, mix + mixStep) : std::max (target, mix - mixStep);
+                    if (target > mix && preroll > 0)
+                        --preroll;
+                    else
+                        mix = target > mix ? std::min (target, mix + mixStep) : std::max (target, mix - mixStep);
                     part[0][i] = dryL[i] + mix * (wetL[i] - dryL[i]);
                     if (partChannels > 1)
                         part[1][i] = dryR[i] + mix * (wetR[i] - dryR[i]);

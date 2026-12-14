@@ -25,7 +25,7 @@ void PluginInsertSet::processPoint (int point, float* const* channels, int numCh
 {
     for (auto& entry : entries)
         if ((int) entry.point == point)
-            entry.plugin->process (channels, numChannels, numSamples, nullptr);
+            entry.plugin->process (channels, numChannels, numSamples, nullptr, point);
 }
 
 void PluginInsertSet::setHostTempo (double bpm) noexcept

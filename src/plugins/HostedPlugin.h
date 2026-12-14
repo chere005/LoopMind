@@ -51,7 +51,7 @@ public:
     bool isPrepared() const noexcept { return preparedRate > 0.0; }
 
     /** Audio thread. Processes `channels` in place. `midi` (instrument) is consumed. */
-    void process (float* const* channels, int numChannels, int numSamples, juce::MidiBuffer* midi) noexcept;
+    void process (float* const* channels, int numChannels, int numSamples, juce::MidiBuffer* midi, int place = 0) noexcept;
     void setHostTempo (double bpm) noexcept { tempo.store (bpm, std::memory_order_relaxed); }
 
     int latencySamples() const noexcept { return latency; }
@@ -101,6 +101,10 @@ private:
 
     float mix = 1.0f;          // 1 = plugin, 0 = dry (audio thread)
     float mixStep = 0.01f;
+    float send = 1.0f;         // the plugin's input: fades out and in with the bypass
+    bool running = false;      // processed in the last block
+    int preroll = 0;           // samples it runs unheard after it is switched on
+    int lastPlace = -1;        // the insert point it was last processed at
 
     std::atomic<double> tempo { 120.0 };
     PlayHead playHead { tempo };

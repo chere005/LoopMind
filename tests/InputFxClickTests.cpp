@@ -337,7 +337,7 @@ public:
         check ({ "the chain taken away", setChain (ambient()), [] (FxRig& f) { f.r.engine->setInputChain (nullptr); } }, 44100.0, 480);
 
         // ---- user plugins (kept alive here as the plugin rack keeps them)
-        for (const int latency : { 0 })
+        for (const int latency : { 0, 96 })
         {
             const auto with = latency > 0 ? " (a plugin with " + juce::String (latency) + " samples of latency)" : juce::String();
             auto a = plugin (0.5f, latency);
