@@ -360,8 +360,15 @@ public:
 
     int activeVoices() const noexcept override { return pool.countSounding(); }
 
+    void allSoundOff() noexcept override
+    {
+        pool.fadeAll();
+        held = 0;
+    }
+
     void panic() noexcept override
     {
+        clearKeys();
         pool.killAll();
         held = 0;
         lastPitch = -1.0f;

@@ -1,0 +1,414 @@
+// Looping a played instrument: no sounding note is ever cut on a jump (a click or pop), a note
+// held across the loop end keeps sounding into the loop start, and an earlier note-off never
+// ends a newer note of the same pitch. These render the instrument track through the engine.
+
+#include "TestRig.h"
+#include "instruments/Instrument.h"
+
+#include <juce_core/juce_core.h>
+#include <cmath>
+
+namespace
+{
+using namespace lmtest;
+const juce::String kCategory = "Instruments";
+
+/** A sine organ: every note is one sine with a 5 ms attack and a 30 ms release, so nothing it
+    plays has a sample-to-sample step above amplitude * 2 pi f / rate. Any larger step in the
+    engine's output is a cut. */
+class SineKeys final : public Instrument
+{
+public:
+    SineKeys() : Instrument (0) {}
+
+    void prepare (double rate, int) override
+    {
+        sr = rate;
+        panic();
+    }
+    int activeVoices() const noexcept override
+    {
+        int n = 0;
+        for (const auto& v : voices)
+            n += v.active && v.held ? 1 : 0;
+        return n;
+    }
+    void panic() noexcept override
+    {
+        for (auto& v : voices)
+            v = {};
+    }
+
+protected:
+    void noteOn (int note, float) noexcept override
+    {
+        Voice* free = &voices[0];
+        for (auto& v : voices)
+            if (! v.active)
+            {
+                free = &v;
+                break;
+            }
+        *free = {};
+        free->active = free->held = true;
+        free->note = note;
+        free->inc = 440.0 * std::exp2 ((note - 69) / 12.0) / sr;
+    }
+    void noteOff (int note) noexcept override
+    {
+        for (auto& v : voices)
+            if (v.active && v.note == note)
+                v.held = false;
+    }
+    void sustainChanged (bool) noexcept override {}
+    void renderBlock (float* left, float* right, int n) noexcept override
+    {
+        std::fill (left, left + n, 0.0f);
+        std::fill (right, right + n, 0.0f);
+        const auto attack = (float) (1.0 / (0.005 * sr));
+        const auto release = (float) (1.0 / (0.03 * sr));
+        for (auto& v : voices)
+        {
+            if (! v.active)
+                continue;
+            for (int i = 0; i < n; ++i)
+            {
+                v.env = v.held ? std::min (1.0f, v.env + attack) : std::max (0.0f, v.env - release);
+                const auto x = kAmplitude * v.env * (float) std::sin (juce::MathConstants<double>::twoPi * v.phase);
+                v.phase += v.inc;
+                v.phase -= std::floor (v.phase);
+                left[i] += x;
+                right[i] += x;
+            }
+            if (! v.held && v.env <= 0.0f)
+                v.active = false;
+        }
+    }
+
+public:
+    static constexpr float kAmplitude = 0.15f;
+
+private:
+    struct Voice
+    {
+        bool active = false, held = false;
+        int note = -1;
+        double phase = 0.0, inc = 0.0;
+        float env = 0.0f;
+    };
+    std::array<Voice, 8> voices {};
+    double sr = 48000.0;
+};
+
+/** Larger than anything the sines above can step by (a few voices at once), far below a cut. */
+constexpr float kPop = 0.03f;
+
+struct KeysRig
+{
+    KeysRig() : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f)
+    {
+        r.source = [] (int64_t, int) { return 0.0f; };
+        r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+        r.post (Command::Type::SetCountIn, 0, 0, 0);
+        r.post (Command::Type::SetMetronome, 0, 0, 0);
+        r.post (Command::Type::Select, 0, 0);
+        r.block (64);
+    }
+
+    void key (uint8_t status, int note, int velocity = 100)
+    {
+        const uint8_t m[3] { status, (uint8_t) note, (uint8_t) velocity };
+        r.engine->pushKeyboardMidi (7, m, 3);
+    }
+
+    /** Run `samples` in 64-sample blocks, keeping the left output. */
+    void run (int64_t samples)
+    {
+        for (int64_t done = 0; done < samples;)
+        {
+            const auto n = (int) std::min<int64_t> (64, samples - done);
+            r.block (n);
+            out.insert (out.end(), r.out[0].begin(), r.out[0].begin() + n);
+            done += n;
+        }
+    }
+    /** One block that applies posted commands: kept in the output like the rest. */
+    void step (int n = 1) { run (n); }
+
+    size_t mark() const { return out.size(); }
+
+    float maxStep (size_t from, size_t to) const
+    {
+        float step = 0.0f;
+        for (size_t i = std::max<size_t> (from, 1); i < std::min (to, out.size()); ++i)
+            step = std::max (step, std::abs (out[i] - out[i - 1]));
+        return step;
+    }
+
+    float rms (size_t from, size_t to) const
+    {
+        double sum = 0.0;
+        for (size_t i = from; i < to; ++i)
+            sum += (double) out[i] * out[i];
+        return to > from ? (float) std::sqrt (sum / (double) (to - from)) : 0.0f;
+    }
+
+    Rig r;
+    std::vector<float> out;
+};
+
+float clipRms (const std::vector<float>& clip, size_t from, size_t to)
+{
+    double sum = 0.0;
+    for (size_t i = from; i < to && i < clip.size(); ++i)
+        sum += (double) clip[i] * clip[i];
+    return to > from ? (float) std::sqrt (sum / (double) (to - from)) : 0.0f;
+}
+
+float clipMaxStep (const std::vector<float>& clip)
+{
+    float step = clip.empty() ? 0.0f : std::abs (clip.front() - clip.back());   // the loop seam
+    for (size_t i = 1; i < clip.size(); ++i)
+        step = std::max (step, std::abs (clip[i] - clip[i - 1]));
+    return step;
+}
+} // namespace
+
+//==============================================================================
+class PianoLoopClicksTest : public juce::UnitTest
+{
+public:
+    PianoLoopClicksTest() : juce::UnitTest ("PianoLoopClicks", kCategory) {}
+
+    void runTest() override
+    {
+        constexpr int64_t kSecond = 48000;
+
+        beginTest ("a note held across the loop end keeps sounding into the loop start, with no jump at the wrap");
+        {
+            KeysRig k;
+            k.r.engine->setTrackInstrument (0, std::make_unique<SineKeys>());
+            k.step (64);
+            k.r.cycle (0, 0);                     // record the first loop
+            k.step();
+            k.run (kSecond / 10);
+            k.key (0x90, 45);                     // A2 from 0.1 s into the take ...
+            k.run (kSecond - kSecond / 10 - 1);
+            k.r.cycle (0, 0);                     // ... still held when the loop closes
+            const auto closed = k.mark();
+            k.step();
+            const auto length = k.r.length (0, 0);
+            expect (std::abs (length - kSecond) <= 64, "a one second loop");
+            k.run (kSecond * 3 / 10);
+            k.key (0x80, 45);                     // released 0.3 s after the loop end
+            k.run (kSecond * 4);
+
+            // the note's last 0.3 s is in the loop start (where the take itself was silent)
+            const auto clip = k.r.copyClip (0, 0);
+            const auto held = clipRms (clip, 10000, 40000);
+            const auto start = clipRms (clip, 960, 4320);
+            expectGreaterThan (held, 0.05f);
+            expectGreaterThan (start, held * 0.5f, "the held note rings on over the wrap, it is not cut at the loop end");
+            expectLessThan (clipMaxStep (clip), kPop, "the loop runs from its end into its start without a jump");
+            expectLessThan (k.maxStep (closed, k.mark()), kPop, "no click at the wrap, the release or the tail's end");
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a late close on a ringing note adds the overshoot to the loop start instead of cutting it");
+        {
+            KeysRig k;
+            k.r.engine->setTrackInstrument (1, std::make_unique<SineKeys>());
+            k.r.cycle (0, 0);                     // track 1 of 4 (no instrument) sets a 1 s scene loop
+            k.step();
+            k.run (kSecond - 1);
+            k.r.cycle (0, 0);
+            k.step();
+            expect (std::abs (k.r.length (0, 0) - kSecond) <= 64);
+            k.r.post (Command::Type::Select, 1, 0);
+            k.step();
+            // phase-locked take on the instrument track, from the next loop boundary
+            const auto boundary = k.r.anchor (0, 0) + 2 * kSecond;
+            while (k.r.pos() < boundary)
+                k.run (std::min<int64_t> (64, boundary - k.r.pos()));
+            k.r.cycle (1, 0);
+            k.step();
+            k.run (kSecond / 5);
+            k.key (0x90, 45);                     // the take's own start stays silent
+            k.run (kSecond * 4 / 5 + kSecond / 5);
+            k.r.cycle (1, 0);                     // closed 0.2 s late: the note still rings, nothing new
+            const auto closed = k.mark();
+            k.step();
+            k.run (kSecond / 10);
+            k.key (0x80, 45);
+            k.run (kSecond * 3);
+            expectEquals (k.r.length (1, 0), kSecond);
+            const auto clip = k.r.copyClip (1, 0);
+            const auto held = clipRms (clip, 20000, 40000);
+            expectGreaterThan (held, 0.05f);
+            expectGreaterThan (clipRms (clip, 960, 8000), held * 0.5f, "the overshoot rings on in the loop start");
+            expectLessThan (clipMaxStep (clip), kPop);
+            expectLessThan (k.maxStep (closed, k.mark()), kPop);
+        }
+
+        beginTest ("pop detector: the wrap, stop, scene switches, undo and a changed instrument never jump");
+        {
+            KeysRig k;
+            k.r.engine->setTrackInstrument (0, std::make_unique<SineKeys>());
+            k.r.engine->setSceneSwitch (SceneSwitch::Immediate);
+            k.step (64);
+            k.key (0x90, 45);                     // a drone held before the take starts
+            k.run (kSecond / 20 + 7);
+            const auto checkFrom = [&k] { return k.mark(); };
+            const auto check = [this, &k] (size_t from, const char* what)
+            {
+                expectLessThan (k.maxStep (from, k.mark()), kPop, what);
+            };
+
+            auto at = checkFrom();
+            k.r.cycle (0, 0);                     // take 1 starts on a sounding note
+            k.step();
+            k.run (kSecond - 1);
+            k.r.cycle (0, 0);                     // and closes on it
+            k.step();
+            k.run (kSecond / 2 + 333);
+            check (at, "the take's start and end, the first wrap");
+
+            at = checkFrom();
+            k.r.cycle (0, 1);                     // recording scene 2 stops scene 1 mid-note
+            k.step();
+            k.run (kSecond * 7 / 10);
+            k.r.cycle (0, 1);
+            k.step();
+            k.run (kSecond + 111);
+            k.key (0x80, 45);
+            k.run (kSecond);
+            check (at, "a scene switch by a new take; the second scene's wraps");
+
+            at = checkFrom();
+            k.r.post (Command::Type::LaunchScene, 0, 0);   // immediate: scene 2 stops mid-loop
+            k.step();
+            k.run (kSecond * 6 / 10);
+            check (at, "an immediate scene switch");
+
+            at = checkFrom();
+            k.r.post (Command::Type::Overdub, 0, 0);
+            k.step();
+            k.key (0x90, 52);                     // E3 over the loop's start
+            k.run (kSecond * 8 / 10);
+            k.key (0x80, 52);
+            k.r.post (Command::Type::Overdub, 0, 0);
+            k.step();
+            k.run (kSecond / 3);
+            k.r.post (Command::Type::Undo, 0, 0); // the layer leaves under the playhead
+            k.step();
+            k.run (kSecond);
+            check (at, "an overdub, its end and undo");
+
+            at = checkFrom();
+            k.run (kSecond * 37 / 100);
+            k.r.post (Command::Type::StopAll);
+            k.step();
+            k.run (kSecond / 2);
+            check (at, "stop all, mid-note");
+
+            at = checkFrom();
+            k.key (0x90, 45);
+            k.run (kSecond / 4 + 5);
+            k.r.engine->setTrackInstrument (0, std::make_unique<SineKeys>());   // changed while sounding
+            k.run (kSecond / 4);
+            check (at, "a changed instrument");
+
+            at = checkFrom();
+            k.key (0x90, 50);
+            k.run (kSecond / 4 + 9);
+            k.r.engine->setTrackInstrument (0, nullptr);                         // removed while sounding
+            k.run (kSecond / 4);
+            check (at, "a removed instrument");
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("overlap: a same-pitch note struck again in an overdub is not cut by the earlier note-off");
+        {
+            KeysRig k;
+            auto organ = createInstrument (InstrumentPresets::indexOf ("organ-jazz"));
+            for (int m = 1; m < kInstrumentMacros; ++m)
+                organ->setMacro (m, 0.0f);        // no percussion, key click, drive or rotor
+            k.r.engine->setTrackInstrument (0, std::move (organ));
+            k.step (64);
+            k.r.cycle (0, 0);
+            k.step();
+            k.run (kSecond - 1);
+            k.r.cycle (0, 0);                     // a silent one second loop
+            k.step();
+            k.run (kSecond / 10);
+            k.r.post (Command::Type::Overdub, 0, 0);
+            k.step();
+            k.key (0x90, 57);                     // A3 on channel 1 ...
+            k.run (kSecond / 5);
+            k.key (0x91, 57);                     // ... struck again on channel 2 before its note-off
+            k.run (kSecond / 5);
+            const auto before = k.rms (k.mark() - (size_t) kSecond / 10, k.mark());
+            k.key (0x80, 57);                     // the first note-off
+            k.run (kSecond * 3 / 10);
+            const auto after = k.rms (k.mark() - (size_t) kSecond / 5, k.mark());
+            expectGreaterThan (before, 0.01f);
+            expectGreaterThan (after, before * 0.7f, "the newer note keeps sounding");
+            k.key (0x81, 57);                     // its own note-off ends it
+            k.run (kSecond / 5);
+            expectLessThan (k.rms (k.mark() - (size_t) kSecond / 10, k.mark()), before * 0.25f,
+                            "then it ends (the organ's reverb rings on)");
+            k.r.post (Command::Type::Overdub, 0, 0);
+            k.step();
+            k.run (kSecond * 2);
+            // the overdub recorded it the same way: the pass after shows the note past the first note-off
+            const auto clip = k.r.copyClip (0, 0);
+            const auto offAt = (size_t) (kSecond / 10 + kSecond * 2 / 5) % (size_t) kSecond;
+            expectGreaterThan (clipRms (clip, offAt + 2400, offAt + 12000), before * 0.5f);
+        }
+
+        beginTest ("all sound off (CC120) fades the voices out, it never cuts them");
+        {
+            auto organ = createInstrument (InstrumentPresets::indexOf ("organ-jazz"));
+            organ->prepare (48000.0, 512);
+            for (int m = 1; m < kInstrumentMacros; ++m)
+                organ->setMacro (m, 0.0f);
+            const auto midi = [&organ] (uint8_t a, uint8_t b, uint8_t c)
+            {
+                const uint8_t m[3] { a, b, c };
+                organ->handleMidi (m, 3);
+            };
+            std::vector<float> out;
+            const auto render = [&organ, &out] (int samples)
+            {
+                std::array<float, 256> l {}, r {};
+                for (int done = 0; done < samples; done += 256)
+                {
+                    float* ch[] { l.data(), r.data() };
+                    organ->process (ch, 2, 256);
+                    out.insert (out.end(), l.begin(), l.end());
+                }
+            };
+            for (const int note : { 45, 52, 57 })
+                midi (0x90, (uint8_t) note, 110);
+            render (9600);
+            const auto rmsOf = [&out] (size_t from, size_t to)
+            {
+                double sum = 0.0;
+                for (size_t i = from; i < to; ++i)
+                    sum += (double) out[i] * out[i];
+                return (float) std::sqrt (sum / (double) (to - from));
+            };
+            const auto steady = rmsOf (out.size() - 4800, out.size());
+            const auto from = out.size();
+            midi (0xb0, 120, 0);
+            render (2560);
+            expectGreaterThan (steady, 0.01f);
+            // a cut is silent from the first sample; a fade still carries most of the level
+            expectGreaterThan (rmsOf (from, from + 48), steady * 0.3f, "no cut at all sound off");
+            expectEquals (organ->activeVoices(), 0);
+            expectLessThan (rmsOf (out.size() - 512, out.size()), steady * 0.3f, "the voices are gone (the reverb rings on)");
+        }
+    }
+};
+
+static PianoLoopClicksTest pianoLoopClicksTest;

@@ -1540,9 +1540,12 @@ public:
             r.cycle (0, 0);
             r.run (1024);
             const auto clip = r.copyClip (0, 0);
-            const auto onset = std::find_if (clip.begin(), clip.end(), [] (float v) { return std::abs (v) > 1.0e-5f; });
-            const auto frame = std::distance (clip.begin(), onset);
             const auto expected = blockStart - 256 + offset - 100 - r.anchor (0, 0);
+            // the held key still rings at the close: it rings on into the loop start (its tail),
+            // so the strike is looked for past that, after 64 silent samples
+            const auto from = (int64_t) std::max<int64_t> (0, expected - 64);
+            const auto onset = std::find_if (clip.begin() + from, clip.end(), [] (float v) { return std::abs (v) > 1.0e-5f; });
+            const auto frame = std::distance (clip.begin(), onset);
             expect (frame >= expected && frame <= expected + 8,
                     "recorded key at " + juce::String (frame) + " expected " + juce::String (expected));
         }
@@ -1563,7 +1566,7 @@ public:
             r.engine->pushKeyboardMidi (3, on, 3);
             r.run (24000);
             r.engine->pushKeyboardMidi (3, off, 3);
-            r.run (4800);
+            r.run (96000);   // the release has died away: nothing rings on into the loop start
             r.cycle (0, 0);
             r.run (4800);
             expect (r.state (0, 0) == ClipState::Playing);

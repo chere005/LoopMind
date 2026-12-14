@@ -142,6 +142,14 @@ public:
             v.active = false;
     }
 
+    /** All sound off without a click: every voice fades out over kStealFade. */
+    void fadeAll() noexcept
+    {
+        for (auto& v : voices)
+            if (v.active && ! v.dying)
+                v.beginFade (kStealFade, sampleRate);
+    }
+
 private:
     Voice* pickVictim() noexcept
     {

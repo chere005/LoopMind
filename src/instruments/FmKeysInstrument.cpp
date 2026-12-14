@@ -198,8 +198,11 @@ public:
 
     int activeVoices() const noexcept override { return pool.countSounding(); }
 
+    void allSoundOff() noexcept override { pool.fadeAll(); }
+
     void panic() noexcept override
     {
+        clearKeys();
         pool.killAll();
         chorus.reset();
         reverb.reset();

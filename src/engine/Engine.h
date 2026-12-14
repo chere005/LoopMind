@@ -693,6 +693,24 @@ public:
     static constexpr double kTailFadeSeconds = 0.003;
     static constexpr double kWrapSeamFadeSeconds = 0.005;
     static constexpr double kWrapBoundaryFadeSeconds = 0.010;
+
+    /** Instrument tracks never end a sound on a jump. A loop that starts, stops or changes under
+        the playhead (play, stop, a scene switch, undo, clear, a removed track) crossfades over
+        kLoopDeclickSeconds, and so does the instrument slot's On switch; a take and an overdub fade
+        in over it; a replaced or removed instrument fades out over kInstrumentFadeSeconds. */
+    static constexpr double kLoopDeclickSeconds = 0.005;
+    static constexpr double kInstrumentFadeSeconds = 0.010;
+    /** What the instrument still sounds when a take or an overdub ends (a chord held across the
+        loop end, the ring of released notes) is recorded on into the loop start, as it sounds
+        live, until it falls silent (kTailSilence for kTailQuietSeconds), a new note is struck,
+        the loop stops or kTailMaxSeconds (at most the loop length) have passed. A tail that ends
+        on a sound fades out over its last kTailReleaseSeconds, like a damper. A late close
+        (overshoot) with no new note after the loop end is the start of that tail: it is added
+        to the loop start rather than crossfaded. */
+    static constexpr double kTailReleaseSeconds = 0.08;
+    static constexpr double kTailMaxSeconds = 8.0;
+    static constexpr double kTailQuietSeconds = 0.1;
+    static constexpr float kTailSilence = 1.0e-4f;
     /** A toe-switch CC this soon after a pedal CC already switched the mode is only a hint. */
     static constexpr double kToeHintSeconds = 0.3;
 
@@ -819,6 +837,8 @@ private:
         bool wrapPending = false;     // overshoot close: [length, length + wrapLen) is folded into
         int64_t wrapLen = 0;          // the clip start on the message thread (WrapInstall)
         int64_t wrapSeam = 0;         // first clip index the take recorded (its silent start ends here)
+        bool wrapDeferred = false;    // an instrument take's overshoot: pushed once its tail is decided
+        bool wrapAdditive = false;    // fold the overshoot by adding it (pure ring-out, no new note)
         int64_t pendingLen = 0;       // EndRecord: snapped length ...
         double pendingExact = 0.0;    // ... and exact loop period
 
@@ -857,6 +877,19 @@ private:
         int regionFadeChannels = 1;
         int regionFadeLeft = 0, regionFadeTotal = 1;
 
+        // instrument tail (kTailReleaseSeconds): input arriving in [tailFrom, tailEnd) is added at
+        // its loop index; tailEnd == tailFrom: none, kForever: open
+        bool fromInstrument = false;  // recorded from an instrument (its playback is declicked)
+        bool tailDecided = false;     // the new-note check at tailFrom has passed
+        bool tailLayer = false;       // the tail of an overdub: part of that layer's undo
+        bool dubSmooth = false;       // the overdub continues a tail: no fade-in
+        int64_t tailFrom = 0, tailEnd = 0, tailLatency = 0;
+        int64_t tailNotesFrom = 0;    // a note-on at or after this position is a new note
+        int64_t tailWritten = 0, tailMax = 0, tailQuiet = 0;
+        uint32_t tailNotes = 0;
+        const void* tailInstrument = nullptr;
+        bool tailOpen() const noexcept { return tailEnd > tailFrom; }
+
         bool fractional() const noexcept { return exactLen != (double) length || phase != (double) anchor; }
     };
 
@@ -879,7 +912,7 @@ private:
         }
     };
 
-    struct Retired { ClipBuffer* buffer = nullptr; uint32_t block = 0; };
+    struct Retired { ClipBuffer* buffer = nullptr; uint32_t block = 0; int64_t untilClock = 0; };
 
     struct UndoRequest
     {
@@ -897,6 +930,7 @@ private:
         ClipBuffer* undo = nullptr;
         int64_t length = 0, over = 0, seam = 0;
         int channels = 1;
+        bool additive = false;
     };
 
     // command / action handling (audio thread)
@@ -951,6 +985,16 @@ private:
     void requestWrap (int t, int s) noexcept;
     void installWrap (const Command& c) noexcept;
     void clearSlot (int t, int s) noexcept;
+    // instrument tails and click-free loop edges (kLoopDeclickSeconds, kTailReleaseSeconds)
+    bool capturing (const Slot& c) const noexcept
+    {
+        return running && (c.recEnd > pos || c.dubEnd > pos || (c.tailOpen() && c.tailEnd > pos));
+    }
+    void armTail (Slot& c, int t, int64_t from, int64_t tailLatency, bool layer) noexcept;
+    void decideTail (Slot& c, int t, int s, const Instrument* instrument) noexcept;
+    void endTail (Slot& c, int64_t at, bool fade) noexcept;
+    void pushTail (int t, const Slot& c, int64_t index, float l, float r) noexcept;
+    bool trackFading (int t) const noexcept;
     void halve (Slot& c) noexcept;
     void install (const Command& c) noexcept;
     void swapBuffers (const Command& c) noexcept;
@@ -1169,6 +1213,52 @@ private:
     std::array<Smoothed, kMixerBusCount> busGainSm {};
     std::array<Smoothed, kMixerOutputCount> outputGainSm {};
     std::array<Ramp, kMaxTracks> monLSm {}, monRSm {};   // monitor owner crossfade per bus side
+
+    // click-free loop edges on instrument tracks (kLoopDeclickSeconds)
+    struct LoopTrace   // what a slot played last block: where it would continue
+    {
+        const ClipBuffer* audio = nullptr;
+        int channels = 1;
+        int64_t length = 0, next = 0;
+        float gain = 0.0f, fadeIn = 1.0f;
+        bool declick = false;
+    };
+    std::array<std::array<LoopTrace, kMaxScenes>, kMaxTracks> loopTraces {};
+    struct LoopTail    // a loop that stopped or jumped, fading out where it would have continued
+    {
+        const ClipBuffer* audio = nullptr;
+        int channels = 1, scene = -1, left = 0;
+        int64_t length = 0, index = 0;
+        float gain = 0.0f;
+    };
+    static constexpr int kLoopTails = 4;
+    std::array<std::array<LoopTail, kLoopTails>, kMaxTracks> loopTails {};
+    std::array<Ramp, kMaxTracks> loopEnvelope {};          // the loop bus after the replay rack
+    std::array<bool, kMaxTracks> loopFading {};             // keeps the frozen replay out of a fade
+    int declickSamples = 240;
+    float declickStep = 1.0f / 240.0f;
+    // instruments: a replaced one fades out, the On switch ramps, note-ons are timed
+    std::array<Instrument*, kMaxTracks> seenInstrument {}, fadingInstrument {};
+    std::array<std::atomic<const InputProcessor*>, kMaxTracks> fadingPublished {};   // not freed while set
+    std::array<int, kMaxTracks> instrumentFadeLeft {};
+    int instrumentFadeTotal = 480;
+    std::array<Ramp, kMaxTracks> instrumentOnGain = [] { std::array<Ramp, kMaxTracks> a {}; for (auto& r : a) r.current = 1.0f; return a; }();
+    std::array<const Instrument*, kMaxTracks> noteOnsOf {};
+    std::array<uint32_t, kMaxTracks> noteOnsSeen {};
+    std::array<int64_t, kMaxTracks> lastNoteOnPos = [] { std::array<int64_t, kMaxTracks> a {}; a.fill (std::numeric_limits<int64_t>::min() / 4); return a; }();
+    // the last kTailReleaseSeconds a tail wrote (index, input), so its end can fade out afterwards
+    struct TailRing
+    {
+        std::vector<int64_t> index;
+        std::vector<float> left, right;
+        int head = 0, count = 0;
+        const Slot* owner = nullptr;
+        const ClipBuffer* audio = nullptr;
+    };
+    std::array<TailRing, kMaxTracks> tailRings;
+    int64_t tailQuietSamples = 4800;
+    int64_t tailMaxSamples = 384000;
+    std::atomic<int64_t> publishedClock { 0 };   // the engine clock at the end of the last block
     std::array<uint8_t, kMaxTracks> monitorMask {};      // bit 0 = left bus side, bit 1 = right
 
     int64_t lastTapClock = -1;
@@ -1392,7 +1482,7 @@ private:
     std::array<int, kMaxDeviceChannels> inMap {};
     std::array<int, kMaxDeviceChannels> outMap {};
     using StereoBuffer = std::array<std::array<float, kChunk>, 2>;
-    StereoBuffer scratchIn {}, scratchLive {}, scratchBus {}, scratchInstrument {};
+    StereoBuffer scratchIn {}, scratchLive {}, scratchBus {}, scratchInstrument {}, scratchFading {};
     StereoBuffer scratchBoard {};   // the input chain's output: what board tracks monitor and record
     std::array<int64_t, kChunk> scratchReplayPhase {};
     std::array<StereoBuffer, kMixerBusCount> groupBuffers {};

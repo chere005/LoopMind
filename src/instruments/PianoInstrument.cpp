@@ -302,8 +302,15 @@ public:
 
     int activeVoices() const noexcept override { return grand ? grand->count() : pool.countSounding(); }
 
+    void allSoundOff() noexcept override
+    {
+        if (grand) grand->fadeAll();
+        else pool.fadeAll();
+    }
+
     void panic() noexcept override
     {
+        clearKeys();
         pool.killAll();
         if (grand) grand->reset();
         for (auto& string : strings)
