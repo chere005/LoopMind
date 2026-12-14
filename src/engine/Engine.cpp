@@ -288,6 +288,7 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
         fadeTrim[(size_t) t] = 1.0f;
         instrumentFadeLeft[(size_t) t].fill (0);
         instrumentOnGain[(size_t) t].current = tracks[(size_t) t].instrumentOn.load() ? 1.0f : 0.0f;
+        instrumentOnTarget[(size_t) t] = instrumentOnGain[(size_t) t].current;
         noteOnsOf[(size_t) t] = nullptr;
         noteOnsSeen[(size_t) t] = 0;
         lastNoteOnPos[(size_t) t] = std::numeric_limits<int64_t>::min() / 4;
@@ -4810,18 +4811,29 @@ void Engine::snapshotTrackFx (bool wasRunning) noexcept
 {
     for (size_t t = 0; t < (size_t) kMaxTracks; ++t)
     {
-        // The instrument has left and something is still heard through its FX (a ringing note
-        // through Live FX, a loop through the replay rack): what went with it is held until
-        // both have faded out (renderTrack), so neither steps to the dry sound.
-        const bool leaving = wasRunning && liveInstrument ((int) t) == nullptr
-                             && (liveFxMix[t].current > 0.0f || replayFxMix[t].current > 0.0f);
-        const bool faded = liveFxMix[t].current == 0.0f && replayFxMix[t].current == 0.0f;
+        // The FX are read first, the instrument again after them. The message thread stores the
+        // instrument before its FX (InstrumentTracks::chooseSlot): FX seen changed here are seen
+        // with the instrument's change, however the stores fell around this callback's reads.
         ChainSlot* fxSlots[kHeldFx] { &trackChains[t], &trackInserts[t], &replayInserts[t] };
+        InputProcessor* latestFx[kHeldFx] {};
+        for (size_t k = 0; k < (size_t) kHeldFx; ++k)
+            latestFx[k] = fxSlots[k]->current.load (std::memory_order_acquire);
+        const auto* latest = instrumentSlots[t].current.load (std::memory_order_acquire);
+        // The instrument has left (taken out; changed for another, which this callback may not
+        // have read yet; or one still fading out, replaced inside its fade) and something is
+        // still heard through its FX (a ringing note through Live FX, a loop through the replay
+        // rack): what went with it is held until both have faded out (renderTrack), so neither
+        // steps to the dry sound or to the FX that came after it.
+        bool left = liveInstrument ((int) t) == nullptr || latest != liveInstrument ((int) t);
+        for (const auto* fading : fadingInstrument[t])
+            left = left || fading != nullptr;
+        const bool leaving = wasRunning && left && (liveFxMix[t].current > 0.0f || replayFxMix[t].current > 0.0f);
+        const bool faded = liveFxMix[t].current == 0.0f && replayFxMix[t].current == 0.0f;
         for (size_t k = 0; k < (size_t) kHeldFx; ++k)
         {
             auto& slot = *fxSlots[k];
             auto& held = fxHeld[t][k];
-            auto* now = slot.current.load (std::memory_order_acquire);
+            auto* now = latestFx[k];
             if (held != nullptr && (! wasRunning || faded))
             {
                 held = nullptr;   // (after a device stop it may be gone)
@@ -5204,9 +5216,11 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             std::fill (sum[1], sum[1] + n, 0.0f);
         }
         auto& left = instrumentFadeLeft[index][k];
+        auto& on = fadingOnGain[index][k];
+        const auto onTarget = fadingOnTarget[index][k];
         for (int i = 0; i < n && left > 0; ++i)
         {
-            const auto g = (float) left-- / (float) (instrumentFadeTotal + 1);
+            const auto g = (float) left-- / (float) (instrumentFadeTotal + 1) * on.next (onTarget, declickStep);
             sum[0][i] += out[0][i] * g;
             sum[1][i] += out[1][i] * g;
         }
@@ -5242,6 +5256,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         // the slot's On switch: silent, voices kept, ramped over kLoopDeclickSeconds
         auto& on = instrumentOnGain[index];
         const auto onTarget = tp.instrumentOn.load (std::memory_order_relaxed) ? 1.0f : 0.0f;
+        instrumentOnTarget[index] = onTarget;   // (a fade-out of it, if it leaves, follows this)
         if (on.current != 1.0f || onTarget != 1.0f)
             for (int i = 0; i < n; ++i)
             {
@@ -7053,10 +7068,17 @@ void Engine::process (const float* const* inputs, int numInputs,
             for (int s = 0; s < kMaxScenes && ! fadeIntoCapture[t]; ++s)
                 fadeIntoCapture[t] = capturing (slot ((int) t, s));
             instrumentFadeLeft[t][k] = instrumentFadeTotal;
+            // it fades from the level its On switch gave it (Off: silent), on the ramp it was on
+            fadingOnGain[t][k] = instrumentOnGain[t];
+            fadingOnTarget[t][k] = instrumentOnTarget[t];
             fadingPublished[t][k].store (seenInstrument[t], std::memory_order_release);
         }
         seenInstrument[t] = now;
     }
+#if LOOPMIND_TEST_SEAMS
+    if (betweenInstrumentAndFxSnapshots)
+        betweenInstrumentAndFxSnapshots();
+#endif
     snapshotTrackFx (wasRunning);   // trackChains, trackInserts, replayInserts
     snapshotChains (busInserts);
     snapshotChains (outputInserts);

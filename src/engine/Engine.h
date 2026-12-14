@@ -27,6 +27,7 @@
 #include <array>
 #include <cmath>
 #include <atomic>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -823,6 +824,13 @@ public:
                   int numSamples, const juce::MidiBuffer* timedMidi = nullptr,
                   int64_t callbackTicks = juce::Time::getHighResolutionTicks()) noexcept;
 
+#if LOOPMIND_TEST_SEAMS
+    /** Tests only (the test runner's build): called inside process() after the instruments are
+        read and before the tracks' FX are, so a test can make the message thread's stores land
+        between the two (InstrumentChanges). */
+    std::function<void()> betweenInstrumentAndFxSnapshots;
+#endif
+
 private:
     static constexpr int64_t kForever = std::numeric_limits<int64_t>::max() / 4;
     static constexpr int kChunk = 512;
@@ -1391,6 +1399,10 @@ private:
     std::array<bool, kMaxTracks> fadeIntoCapture {};   // the track recorded the instrument as it was taken out
     int instrumentFadeTotal = 480;
     std::array<Ramp, kMaxTracks> instrumentOnGain = [] { std::array<Ramp, kMaxTracks> a {}; for (auto& r : a) r.current = 1.0f; return a; }();
+    std::array<float, kMaxTracks> instrumentOnTarget = [] { std::array<float, kMaxTracks> a {}; a.fill (1.0f); return a; }();   // where that ramp heads
+    // the On switch a fading instrument was heard at as it left, and the ramp it was on
+    std::array<std::array<Ramp, kInstrumentFades>, kMaxTracks> fadingOnGain {};
+    std::array<std::array<float, kInstrumentFades>, kMaxTracks> fadingOnTarget {};
     std::array<const Instrument*, kMaxTracks> noteOnsOf {};
     std::array<uint32_t, kMaxTracks> noteOnsSeen {};
     std::array<int64_t, kMaxTracks> lastNoteOnPos = [] { std::array<int64_t, kMaxTracks> a {}; a.fill (std::numeric_limits<int64_t>::min() / 4); return a; }();
