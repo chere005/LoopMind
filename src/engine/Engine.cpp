@@ -2315,7 +2315,9 @@ void Engine::startOverdub (Slot& c) noexcept
 
     c.state = ClipState::Overdubbing;
 
-    if (c.dubEnd > pos && c.dubEnd != kForever)
+    // (an instrument's layer whose last sample arrives now, its tail not yet begun: the same)
+    const bool justEnded = c.dubEnd == pos && c.tailLayer && c.tailOpen() && ! c.tailDecided && c.tailFrom == pos;
+    if ((c.dubEnd > pos || justEnded) && c.dubEnd != kForever)
     {
         // previous layer's latency tail still open: continue that layer (its tail never starts)
         if (c.tailLayer)
