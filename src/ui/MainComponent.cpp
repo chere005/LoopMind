@@ -2089,9 +2089,9 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                 engine.process (nullptr, 0, nullptr, 0, 128);
             if (requested == "keys-oxygen-learn")
             {
-                // The map status as the keyboard is found (not recognised until fader 1 of a known
-                // preset moves), then "Learn this keyboard" one step in: the Dec 14 preset's F1 (CC 33)
-                // taken, fader 2 asked for. Each is checked (--snapshot exits with 1 otherwise).
+                // The map status as the keyboard is found (not recognised until a control only one known map
+                // has moves: fader 1 of the Dec 5 preset), then "Learn this keyboard" one step in: the Dec 14
+                // preset's F1 (CC 33) taken, fader 2 asked for. Each is checked (--snapshot exits with 1 otherwise).
                 auto& hub = engine.keyboardHub();
                 const auto profile = hub.profileOf (id);
                 juce::StringArray problems;
@@ -2105,7 +2105,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                 };
                 hub.setPreset (-1, profile);
                 keys.refreshNow();
-                if (! keys.statusText().contains ("preset not recognised - press < or > on the keyboard"))
+                if (! keys.statusText().contains ("preset not recognised - press the button under fader 1"))
                     problems.add ("unknown preset: the Keys view says \"" + keys.statusText() + "\"");
                 send (20, 50);   // fader 1 of the Dec 5 preset
                 if (! keys.statusText().startsWith ("Oxygen 49: full map (Dec 5 preset)"))

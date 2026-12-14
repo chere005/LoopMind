@@ -1145,14 +1145,18 @@ void KeysOverlay::showToolsMenu()
     menu.addSectionHeader ("Mapping");
     menu.addItem (5, "Default mapping (this keyboard layout's own assignments)");
     menu.addItem (6, "Learn this keyboard (its faders and buttons, one at a time)");
-    // the keyboard's maps (presets): found from what arrives, or picked here
-    const auto maps = hub.getMapCount (profile), factory = hub.getFactoryMapCount (profile), preset = hub.getPreset (profile);
+    // the keyboard's maps (presets): Auto (found from what the keyboard sends) or one picked for good;
+    // the choice is saved with the keyboard
+    const auto maps = hub.getMapCount (profile), factory = hub.getFactoryMapCount (profile);
     if (maps > 1)
     {
+        const auto choice = hub.getMapChoice (profile), preset = hub.getPreset (profile);
         juce::PopupMenu which, forget;
-        which.addItem (199, "Find it from what the keyboard sends", true, preset < 0);
+        which.addItem (199, "Auto: find it from what the keyboard sends"
+                                + (choice < 0 && preset >= 0 ? " (now: " + hub.getMapName (preset, profile) + ")" : juce::String()),
+                       true, choice < 0);
         for (int m = 0; m < maps; ++m)
-            which.addItem (200 + m, hub.getMapName (m, profile), true, m == preset);
+            which.addItem (200 + m, "Always " + hub.getMapName (m, profile), true, m == choice);
         menu.addSubMenu ("Keyboard preset", which);
         for (int m = factory; m < maps; ++m)
             forget.addItem (300 + m, hub.getMapName (m, profile));
@@ -1167,7 +1171,7 @@ void KeysOverlay::showToolsMenu()
         if (result == 6)
             safe->startMapLearn();
         else if (result >= 199 && result < 200 + KeyboardHub::kMaxKeyMaps)
-            h.setPreset (result - 200, profile);   // 199: -1, found again
+            h.setMapChoice (result - 200, profile);   // 199: -1, Auto (saved with the keyboard: onEdited)
         else if (result >= 300 && result < 300 + KeyboardHub::kMaxKeyMaps)
             h.removeLearnedMap (result - 300, profile);
         if (result > 5)

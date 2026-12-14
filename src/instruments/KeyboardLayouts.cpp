@@ -151,8 +151,9 @@ KeyboardLayout makeOxygen49()
     // changed (< > select presets and send nothing): F1 = CC 33, F2 = CC 34 (0-127), B1 = CC 49,
     // B2 = CC 50 (momentary: 127 on press, 0 on release), channel 1, main port. The rest of that
     // preset is unmeasured and M-Audio's user guide (v1.2) publishes no per-preset CC tables, so
-    // nothing else is bound in it: learn them in the Keys view. The faders and fader buttons tell the
-    // two maps apart; CC 33 / 34 (map 1's F1 / F2, map 0's K2 / K3) wait until the map is known.
+    // nothing else is bound in it: learn them in the Keys view. A message only one map binds tells the two
+    // maps apart (KeyboardHub: the Dec 14 B1 / B2; any Dec 5 fader, fader button or knob but K2 / K3); CC 33 / 34
+    // (map 1's F1 / F2, map 0's K2 / K3) never do, nor does what no map binds.
     l.hasAltMap = true;
     l.mapNames = { "full map (Dec 5 preset)", "Dec 14 preset (F1-F2, B1-B2 known)" };
     l.presetHint = "press < or > on the keyboard";
@@ -183,10 +184,13 @@ KeyboardLayout makeOxygen49()
     l.padsShareKeys = true;
     l.padsTopRowFirst = true;
     l.notes = "Preset mode (DAW light off). Press B1-B8 to cycle a track, hold for 600 ms to undo. "
-              "Two of the Oxygen's presets are known and told apart by the first fader or fader button "
-              "you touch: the measured map (faders CC 20-30, buttons CC 15 / 24) and a second preset of "
-              "which only F1 / F2 (CC 33 / 34) and B1 / B2 (CC 49 / 50) are measured. For any other preset, "
-              "use Learn this keyboard (Pads & mapping): it is told apart the same way. The transport (DAW port) is assumed the same in both. "
+              "Two of the Oxygen's presets are known: the measured map (Dec 5: faders CC 20-30, knobs, buttons "
+              "CC 15 / 24) and a second preset (Dec 14) of which only F1 / F2 (CC 33 / 34) and B1 / B2 (CC 49 / 50) "
+              "are measured. Its F1 / F2 send what the Dec 5 map's K2 / K3 send, so they cannot tell the two apart. "
+              "On Auto (Pads & mapping > Keyboard preset) the map changes only on a control one map alone has: "
+              "B1 or B2 for the Dec 14 preset; any fader, fader button or knob but K2 / K3 for the Dec 5 one. The map "
+              "found is remembered. Or pick the preset there: it stays, and is remembered. For any other preset, "
+              "use Learn this keyboard (Pads & mapping). The transport (DAW port) is assumed the same in both. "
               "The pads share channel 1 with the keys, so they play the keys' "
               "instrument until you turn pad mode on (pads menu): keys 36-51 then play the pads too.";
     return l;

@@ -651,7 +651,9 @@ Function = Sustain, Mode = Gate, Sustain Message CC = 102 in MIDI Control Center
 track (adds one empty track past the last), hold = undo; CC 64 stays sustain; from the manual,
 not measured on a unit) and **Generic**. The layout is chosen from the MIDI device name (pick another in the Keys view);
 each keyboard keeps its own learned map. Both can be connected at once. The Oxygen 49 MKV map
-is measured; the MiniLab's factory MIDI numbers are best guesses: learn any control that
+is measured on two presets (Dec 5: the full map; Dec 14: faders 1-2 and their buttons): **Pads &
+mapping > Keyboard preset** is Auto (the map is found from a control only one preset's map has, and
+remembered) or one preset for good. The MiniLab's factory MIDI numbers are best guesses: learn any control that
 does not respond.
 
 The FBV never plays notes and keyboards never trigger the board's switches. The ports of one

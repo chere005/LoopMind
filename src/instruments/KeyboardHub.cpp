@@ -109,7 +109,7 @@ void KeyboardHub::applyLayout (Profile& p, int layout) noexcept
     p.preset.store (factory > 1 ? -1 : 0);
     p.stray.store (false);
     p.sharedControl.store (false);
-    p.ruledOut.store (0);
+    p.mapChoice.store (-1);
     p.controlSeen.store (false);
     p.mapStatusVersion.fetch_add (1);
     p.takeoverReset.store (true);
@@ -736,83 +736,64 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
     if (! (type == KeyBinding::Note && port == KeyBinding::MainPort) && ! pr.controlSeen.exchange (true, std::memory_order_relaxed))
         pr.mapStatusVersion.fetch_add (1, std::memory_order_relaxed);   // the first control: show the map
 
-    // More than one map (presets): the map is the one this message belongs to when it is a fader or
-    // fader button of one map and nothing in any other. Until the map is known, a message that means
-    // different things in two maps (the Oxygen's CC 33: K2 or F1) does nothing; one that only one map
-    // binds does what it does there. A map that binds every control knows every control message its
-    // preset sends, so a main-port CC it does not bind rules it out (the keyboard left that preset); a
-    // control another map shares with only ruled-out maps then settles on that map (the Dec 5 map
-    // remembered, the keyboard on the Dec 14 preset: F3 rules the Dec 5 map out, F1 then settles it).
+    // More than one map (presets), found from what arrives (the map choice is Auto): a control message
+    // that only one map binds is evidence the keyboard is on that map's preset and settles it (the
+    // Dec 14 preset's B1 / B2 = CC 49 / 50; the Dec 5 preset's faders, knobs and fader buttons), from
+    // not known or from another map. Nothing else changes the map: a message no map binds (bank select,
+    // CC 7 / 10 / 91, a control no map has measured) only says the map in use does not have it, and a
+    // message two maps read differently (the Oxygen's CC 33: Dec 5 K2, Dec 14 F1) cannot tell them
+    // apart. Until a map is known such a message acts only where those maps agree. A fixed map choice
+    // (setMapChoice) uses its map and detects nothing.
     uint32_t agreeMask = 0;   // the maps that must all bind a control for it to act (more than one)
     int chosen = -1;
-    if (const auto count = pr.numMaps.load (std::memory_order_relaxed); count > 1)
+    if (const auto count = pr.numMaps.load (std::memory_order_relaxed);
+        count > 1 && pr.mapChoice.load (std::memory_order_relaxed) < 0)
     {
-        uint32_t inMask = 0, identifyMask = 0, partialMask = 0;
+        uint32_t inMask = 0, identifyMask = 0;
         for (int m = 0; m < count; ++m)
             for (int c = 0; c < layout.numControls; ++c)
-            {
-                const auto b = bindingOf (pr.maps[(size_t) m], c);
-                if (b.type == KeyBinding::None)
-                    partialMask |= 1u << m;           // a control it does not know: it cannot rule itself out
-                else if (matches (b))
+                if (matches (bindingOf (pr.maps[(size_t) m], c)))
                 {
                     inMask |= 1u << m;
                     if (identifiesMap (layout, c))
                         identifyMask |= 1u << m;
                 }
-            }
         auto preset = pr.preset.load (std::memory_order_relaxed);
-        auto ruledOut = pr.ruledOut.load (std::memory_order_relaxed);
-        const bool controlCC = type == KeyBinding::CC && port == KeyBinding::MainPort && ! isPerformance (0xb0, number);
-        if (controlCC)
-            ruledOut |= ~(inMask | partialMask) & ((1u << count) - 1);
-        if (preset >= 0 && (ruledOut & (1u << preset)) != 0)
+        const bool oneMap = inMask != 0 && (inMask & (inMask - 1)) == 0;
+        if (oneMap && (preset < 0 || inMask != 1u << preset))
         {
-            pr.awaitingRelease.fill (false);           // the keyboard is not on that preset now
-            pr.takeoverReset.store (true);
-            preset = -1;
-            configVersion.fetch_add (1);               // not remembered as that map any more
-        }
-        for (int m = 0; m < count; ++m)
-        {
-            const auto others = inMask & ~(1u << m);
-            const bool alone = others == 0                                                // no other map binds it
-                            || ((ruledOut & (1u << m)) == 0 && (others & ~ruledOut) == 0);  // only ruled-out ones do
-            if ((identifyMask & (1u << m)) != 0 && alone && preset != m)
+            if (preset >= 0)
             {
-                if (preset >= 0)
-                {
-                    pr.awaitingRelease.fill (false);   // the other map's half-pairs mean nothing now
-                    pr.takeoverReset.store (true);     // its faders' pickups too
-                }
-                preset = m;
-                configVersion.fetch_add (1);           // remembered with the profile
+                pr.awaitingRelease.fill (false);   // the other map's half-pairs mean nothing now
+                pr.takeoverReset.store (true);     // its faders' pickups too
             }
+            for (int m = 0; m < count; ++m)
+                if (inMask == 1u << m)
+                    preset = m;
+            configVersion.fetch_add (1);           // remembered with the profile
         }
-        // a control message no map knows: the keyboard is on a preset LoopMind does not know
+        // a control message no map knows: the map in use does not have it (the keyboard is on another
+        // preset, or this is a control of it nobody measured). Bank select is not a control.
         auto stray = pr.stray.load (std::memory_order_relaxed);
         auto shared = pr.sharedControl.load (std::memory_order_relaxed);
-        const bool unknownControl = inMask == 0 && controlCC;
+        const bool unknownControl = inMask == 0 && type == KeyBinding::CC && port == KeyBinding::MainPort
+                                 && ! isPerformance (0xb0, number) && number != 0 && number != 32;
         if (unknownControl)
             stray = true;
-        else if (preset >= 0 && (identifyMask & (1u << preset)) != 0)
-            stray = false;
+        else if (preset >= 0 && inMask == 1u << preset)
+            stray = false;                         // evidence for the map in use
         // a fader or fader button of one map that another map binds too: it cannot tell them apart
         if (preset >= 0 || unknownControl)
             shared = false;
         else if (identifyMask != 0)
             shared = true;
-        setMapState (pr, preset, stray, shared, preset >= 0 ? 0u : ruledOut);
+        setMapState (pr, preset, stray, shared);
         if (preset < 0 && inMask != 0)
         {
-            const auto live = inMask & ~ruledOut;     // a ruled-out map's controls are not what the keyboard is on
-            if (live == 0)
-                return false;
             for (int m = count; --m >= 0;)
-                if ((live & (1u << m)) != 0)
-                    chosen = m;                       // the first map that knows it
-            if ((live & (live - 1)) != 0)
-                agreeMask = live;                     // more than one knows it: act only where they agree
+                if ((inMask & (1u << m)) != 0)
+                    chosen = m;                    // the first map that knows it
+            agreeMask = inMask;                    // more than one knows it: act only where they agree
         }
     }
     const auto& map = chosen >= 0 ? pr.maps[(size_t) chosen] : pr.active();
@@ -946,7 +927,7 @@ void KeyboardHub::resetControls (int profile) noexcept
     if (auto* p = get (profile))
     {
         // the factory maps go back to the layout's; learned maps are what the hardware sends: kept
-        const auto preset = p->preset.load();
+        const auto preset = p->preset.load(), choice = p->mapChoice.load();
         const auto count = p->numMaps.load();
         std::array<std::array<uint64_t, kMaxKeyControls>, kMaxKeyMaps> learned {};
         for (int m = 0; m < count; ++m)
@@ -962,7 +943,10 @@ void KeyboardHub::resetControls (int profile) noexcept
         }
         p->numMaps.store (count);
         if (count > 1)
-            p->preset.store (preset);   // the keyboard is still on the map it was on
+        {
+            p->preset.store (preset);       // the keyboard is still on the map it was on
+            p->mapChoice.store (choice);    // and the player's choice stays
+        }
         configVersion.fetch_add (1);
     }
 }
@@ -980,9 +964,8 @@ bool KeyboardHub::identifiesMap (const KeyboardLayout& l, int c) noexcept
     return control.identifiesMap || control.kind == KeyControlKind::Fader || control.underFaders;
 }
 
-void KeyboardHub::setMapState (Profile& p, int preset, bool stray, bool sharedControl, uint32_t ruledOut) noexcept
+void KeyboardHub::setMapState (Profile& p, int preset, bool stray, bool sharedControl) noexcept
 {
-    p.ruledOut.store (ruledOut, std::memory_order_relaxed);
     const bool presetChanged = p.preset.exchange (preset, std::memory_order_relaxed) != preset;
     const bool strayChanged = p.stray.exchange (stray, std::memory_order_relaxed) != stray;
     const bool sharedChanged = p.sharedControl.exchange (sharedControl, std::memory_order_relaxed) != sharedControl;
@@ -993,7 +976,7 @@ void KeyboardHub::setMapState (Profile& p, int preset, bool stray, bool sharedCo
 int KeyboardHub::getPreset (int profile) const noexcept
 {
     const auto* p = get (profile);
-    return p != nullptr ? p->preset.load() : 0;
+    return p != nullptr ? p->presetIndex() : 0;
 }
 
 void KeyboardHub::setPreset (int preset, int profile) noexcept
@@ -1001,10 +984,51 @@ void KeyboardHub::setPreset (int preset, int profile) noexcept
     auto* p = get (profile);
     if (p == nullptr || p->numMaps.load() < 2)
         return;
-    setMapState (*p, std::clamp (preset, -1, p->numMaps.load() - 1), false);
+    preset = std::clamp (preset, -1, p->numMaps.load() - 1);
+    if (preset < 0)
+        p->mapChoice.store (-1);        // found again from what arrives
+    else if (p->mapChoice.load() >= 0)
+        p->mapChoice.store (preset);    // a fixed choice stays fixed, on this map
+    setMapState (*p, preset, false);
+    p->mapStatusVersion.fetch_add (1);
     p->awaitingRelease.fill (false);
     p->takeoverReset.store (true);
     configVersion.fetch_add (1);
+}
+
+int KeyboardHub::getMapChoice (int profile) const noexcept
+{
+    const auto* p = get (profile);
+    return p != nullptr ? p->mapChoice.load() : -1;
+}
+
+void KeyboardHub::setMapChoice (int map, int profile) noexcept
+{
+    auto* p = get (profile);
+    if (p == nullptr || p->numMaps.load() < 2)
+        return;
+    map = std::clamp (map, -1, p->numMaps.load() - 1);
+    p->mapChoice.store (map);
+    // Auto starts from the map in use (nothing changes until a message only another map binds arrives)
+    setMapState (*p, map >= 0 ? map : p->preset.load(), false);
+    p->mapStatusVersion.fetch_add (1);
+    p->awaitingRelease.fill (false);
+    p->takeoverReset.store (true);
+    configVersion.fetch_add (1);
+}
+
+juce::String KeyboardHub::mapId (int map, int factoryMaps)
+{
+    return map < factoryMaps ? juce::String (map == 1 ? "b" : "a") : "learned-" + juce::String (map - factoryMaps + 1);
+}
+
+int KeyboardHub::mapFromId (const juce::String& id, int factoryMaps, int numMaps)
+{
+    auto index = id == "a" ? 0 : (id == "b" && factoryMaps > 1 ? 1 : -1);
+    if (id.startsWith ("learned-"))
+        if (const auto n = id.fromFirstOccurrenceOf ("learned-", false, false).getIntValue(); n >= 1 && factoryMaps + n - 1 < numMaps)
+            index = factoryMaps + n - 1;
+    return index < numMaps ? index : -1;
 }
 
 int KeyboardHub::getMapCount (int profile) const noexcept { const auto* p = get (profile); return p != nullptr ? p->numMaps.load() : 1; }
@@ -1027,7 +1051,9 @@ bool KeyboardHub::removeLearnedMap (int map, int profile)
     if (p == nullptr || map < p->factoryMaps.load() || map >= p->numMaps.load())
         return false;
     const auto count = p->numMaps.load();
-    const auto preset = p->preset.load();
+    const auto preset = p->preset.load(), choice = p->mapChoice.load();
+    // a choice fixed on the map forgotten goes back to Auto (found again); one on a later map follows it
+    p->mapChoice.store (choice == map ? -1 : (choice > map ? choice - 1 : choice));
     p->numMaps.store (count - 1);   // shrink first: the audio thread never reads past it
     for (int m = map; m + 1 < count; ++m)
     {
@@ -1037,6 +1063,9 @@ bool KeyboardHub::removeLearnedMap (int map, int profile)
     }
     p->mapNames[(size_t) count - 1] = {};
     setMapState (*p, preset == map ? (count - 1 > 1 ? -1 : 0) : (preset > map ? preset - 1 : preset), false);
+    if (count - 1 < 2)
+        p->mapChoice.store (-1);    // one map left: nothing to choose
+    p->mapStatusVersion.fetch_add (1);
     p->awaitingRelease.fill (false);
     p->takeoverReset.store (true);
     configVersion.fetch_add (1);
@@ -1046,7 +1075,7 @@ bool KeyboardHub::removeLearnedMap (int map, int profile)
 bool KeyboardHub::isMapRecognised (int profile) const noexcept
 {
     const auto* p = get (profile);
-    return p == nullptr || p->numMaps.load() < 2 || (p->preset.load() >= 0 && ! p->stray.load());
+    return p == nullptr || p->numMaps.load() < 2 || p->mapChoice.load() >= 0 || (p->preset.load() >= 0 && ! p->stray.load());
 }
 
 uint32_t KeyboardHub::getMapStatusVersion (int profile) const noexcept
@@ -1067,21 +1096,61 @@ juce::String KeyboardHub::mapStatus (int profile) const
     if (p == nullptr || p->numMaps.load() < 2)
         return {};
     const auto& layout = layoutOf (profile);
-    const juce::String name (layout.name);
-    if (isMapRecognised (profile))
-        return name + ": " + getMapName (p->preset.load(), profile);
-    bool fader = false, faderButton = false;
-    for (int c = 0; c < layout.numControls; ++c)
+    const juce::String name (layout.name), pick ("pick the map in Keys > Pads & mapping");
+    const auto preset = p->presetIndex();
+    if (p->mapChoice.load() >= 0)
+        return name + ": " + getMapName (preset, profile) + ", picked in Keys > Pads & mapping";
+
+    // What settles the map from any known preset: a control that, in every map, sends a message only
+    // that map binds (faders first, then fader buttons, then the rest). The Oxygen: B1 (Dec 5 CC 15
+    // value 0, Dec 14 CC 49); never F1, whose Dec 14 CC 33 is the Dec 5 map's K2.
+    const auto count = p->numMaps.load();
+    const auto bindingOf = [p] (int m, int c) { return unpack (p->maps[(size_t) m][(size_t) c].load()).binding; };
+    const auto sendsSame = [] (const KeyBinding& a, const KeyBinding& b)
     {
-        fader = fader || layout.controls[(size_t) c].kind == KeyControlKind::Fader;
-        faderButton = faderButton || layout.controls[(size_t) c].underFaders;
+        return a.type != KeyBinding::None && a.type == b.type && a.number == b.number && a.port == b.port
+            && (a.channel == 0 || b.channel == 0 || a.channel == b.channel)
+            && (a.value == KeyBinding::kAnyValue || b.value == KeyBinding::kAnyValue || a.value == b.value);
+    };
+    const auto settles = [&] (int c)
+    {
+        for (int m = 0; m < count; ++m)
+        {
+            const auto b = bindingOf (m, c);
+            if (b.type == KeyBinding::None)
+                return false;
+            for (int o = 0; o < count; ++o)
+                for (int oc = 0; oc < layout.numControls && o != m; ++oc)
+                    if (sendsSame (b, bindingOf (o, oc)))
+                        return false;
+        }
+        return true;
+    };
+    int settle = -1;
+    for (int pass = 0; pass < 3 && settle < 0; ++pass)
+        for (int c = 0; c < layout.numControls && settle < 0; ++c)
+        {
+            const auto& control = layout.controls[(size_t) c];
+            const auto group = control.kind == KeyControlKind::Fader ? 0 : (control.underFaders ? 1 : 2);
+            if (group == pass && settles (c))
+                settle = c;
+        }
+    auto settleOr = pick;
+    if (settle >= 0)
+    {
+        auto phrase = learnPhrase (layout, settle).upToLastOccurrenceOf (" (", false, false);   // "Press the button under fader 1"
+        settleOr = phrase.substring (0, 1).toLowerCase() + phrase.substring (1) + " or " + pick;
     }
+    if (isMapRecognised (profile))
+        return name + ": " + getMapName (preset, profile) + ", found automatically - if that is wrong, " + settleOr;
+    if (preset >= 0)   // the last control message is on no map: the map in use does not have it
+        return name + ": " + getMapName (preset, profile) + " in use, but that control is not on it - if the keyboard is on "
+               "another preset, " + settleOr + "; if not, Learn this keyboard";
     // the control just moved is on more than one preset's map: moving it again never settles it
-    if (p->preset.load() < 0 && p->sharedControl.load())
-        return name + ": preset not recognised - this control is on more than one preset's map: "
-               + (faderButton ? "press a fader button" : "move another control") + ", or pick the map in Keys > Pads & mapping";
-    return name + ": preset not recognised - " + juce::String (layout.presetHint) + " and move "
-           + (fader ? "fader 1" : "a control") + " until this says recognised, or Learn this keyboard";
+    if (p->sharedControl.load())
+        return name + ": preset not recognised - that control is on more than one preset's map: " + settleOr;
+    return name + ": preset not recognised - " + settleOr + " (on another preset: " + juce::String (layout.presetHint)
+           + " first, or Learn this keyboard)";
 }
 
 juce::String KeyboardHub::learnPhrase (const KeyboardLayout& l, int control)
@@ -1381,6 +1450,8 @@ int KeyboardHub::finishMapLearn (const juce::String& name)
     p->mapNames[(size_t) target] = name.isNotEmpty() ? name : "learned " + juce::Time::getCurrentTime().formatted ("%b %d").replace (" 0", " ");
     if (target == p->numMaps.load())
         p->numMaps.store (target + 1);
+    if (p->mapChoice.load() >= 0)
+        p->mapChoice.store (target);   // a fixed choice: the preset just learned is the one the keyboard is on
     setMapState (*p, target, false);
     p->awaitingRelease.fill (false);
     p->takeoverReset.store (true);
@@ -1522,9 +1593,10 @@ juce::var KeyboardHub::toVar (int profile) const
         }
         root->setProperty ("learnedMaps", learned);
     }
-    if (const auto preset = p->preset.load(); count > 1 && preset >= 0)
-        root->setProperty ("preset", preset < factory ? juce::String (preset == 1 ? "b" : "a")
-                                                      : "learned-" + juce::String (preset - factory + 1));
+    if (const auto preset = p->presetIndex(); count > 1 && preset >= 0)
+        root->setProperty ("preset", mapId (preset, factory));
+    if (const auto choice = p->mapChoice.load(); count > 1 && choice >= 0)
+        root->setProperty ("mapChoice", mapId (choice, factory));
     auto* pads = new juce::DynamicObject();
     pads->setProperty ("channel", getPadChannel (profile));
     juce::Array<juce::var> notes;
@@ -1594,12 +1666,12 @@ void KeyboardHub::fromVar (const juce::var& v, int profile)
                 ++count;
             }
     p->numMaps.store (count);
-    const auto preset = v.getProperty ("preset", "").toString();
-    auto index = preset == "a" ? 0 : (preset == "b" && factory > 1 ? 1 : -1);
-    if (preset.startsWith ("learned-"))
-        if (const auto n = preset.fromFirstOccurrenceOf ("learned-", false, false).getIntValue(); n >= 1 && factory + n - 1 < count)
-            index = factory + n - 1;
-    setMapState (*p, count > 1 ? index : 0, false);   // none saved: found again from what arrives
+    // the map the keyboard was on, and the player's fixed choice (none: Auto). Nothing saved: found again
+    // from what arrives
+    const auto choice = count > 1 ? mapFromId (v.getProperty ("mapChoice", "").toString(), factory, count) : -1;
+    const auto index = count > 1 ? mapFromId (v.getProperty ("preset", "").toString(), factory, count) : 0;
+    p->mapChoice.store (choice);
+    setMapState (*p, choice >= 0 ? choice : index, false);
     const auto pads = v.getProperty ("pads", {});
     if (const auto* notes = pads.getProperty ("notes", {}).getArray(); notes != nullptr && ! stale)
     {

@@ -1331,6 +1331,22 @@ public:
 
     static int control (const char* name) { return KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find (name); }
 
+    static void sweep (KeyboardHub& hub, KeyboardHost& host, uint8_t cc)
+    {
+        for (int v = 0; v <= 127; v += 7)
+            send (hub, host, cc, (uint8_t) v);
+    }
+
+    /** What the status says. B1 settles either known preset: Dec 5 CC 15 value 0, Dec 14 CC 49. */
+    static constexpr const char* kSettle = "press the button under fader 1 or pick the map in Keys > Pads & mapping";
+    static inline const juce::String kDec5Found = juce::String ("Oxygen 49: full map (Dec 5 preset), found automatically - if that is wrong, ") + kSettle;
+    static inline const juce::String kDec14Found = juce::String ("Oxygen 49: Dec 14 preset (F1-F2, B1-B2 known), found automatically - if that is wrong, ") + kSettle;
+    static inline const juce::String kDec5Stray = juce::String ("Oxygen 49: full map (Dec 5 preset) in use, but that control is not on it - "
+                                                                "if the keyboard is on another preset, ") + kSettle + "; if not, Learn this keyboard";
+    static inline const juce::String kUnknown = juce::String ("Oxygen 49: preset not recognised - ") + kSettle
+                                              + " (on another preset: press < or > on the keyboard first, or Learn this keyboard)";
+    static inline const juce::String kShared = juce::String ("Oxygen 49: preset not recognised - that control is on more than one preset's map: ") + kSettle;
+
     void runTest() override
     {
         beginTest ("map 1 (2026-12-14 capture): faders wait for the map, B1 / B2 cycle tracks 1 / 2, the 1.5 s hold is one press");
@@ -1434,7 +1450,7 @@ public:
             expectEquals (other.getPreset(), -1);
             send (other, h2, 20, 64);
             expectEquals (other.getPreset(), 0);
-            // a control only one map binds works before the map is known (map 0's K7: input monitor)
+            // a knob only one map binds settles that map too, and acts (map 0's K7: input monitor)
             KeyboardHub third;
             LogHost h3;
             third.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
@@ -1442,13 +1458,11 @@ public:
             for (int v = 0; v <= 127; v += 7)
                 send (third, h3, 43, (uint8_t) v);
             expect (h3.writesTo (KeyTarget::InputMonitor, 0) > 0);
-            expectEquals (third.getPreset(), -1);
+            expectEquals (third.getPreset(), 0);
         }
 
-        beginTest ("the Dec 5 map remembered, the keyboard now on the Dec 14 preset: a control the full Dec 5 map lacks rules it out, fader 1 then settles the Dec 14 map");
+        beginTest ("the Dec 5 map remembered, the keyboard now on the Dec 14 preset: bank select, CC 7 / 10 / 91 and unmeasured faders keep the map; a Dec 14 fader button switches");
         {
-            const auto unknown = juce::String ("Oxygen 49: preset not recognised - press < or > on the keyboard and move fader 1 "
-                                               "until this says recognised, or Learn this keyboard");
             KeyboardHub first;
             LogHost h0;
             first.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
@@ -1456,11 +1470,6 @@ public:
             send (first, h0, 20, 64);
             const auto saved = first.toVar();
             expectEquals (saved.getProperty ("preset", "").toString(), juce::String ("a"));
-            const auto sweep = [] (KeyboardHub& h, LogHost& lh, uint8_t cc)
-            {
-                for (int v = 0; v <= 127; v += 7)
-                    send (h, lh, cc, (uint8_t) v);
-            };
 
             KeyboardHub hub;   // the next launch
             LogHost host;
@@ -1468,29 +1477,46 @@ public:
             hub.fromVar (saved);
             hub.process (host);
             expectEquals (hub.getPreset(), 0, "remembered");
-            const auto before = hub.getConfigVersion();
-            sweep (hub, host, 35);   // the Dec 14 preset's F3: a CC the Dec 5 map, which binds every control, does not have
-            expectEquals (hub.getPreset(), -1, "the keyboard is not on the Dec 5 preset");
-            expect (hub.getConfigVersion() != before, "saved again");
-            expectEquals (hub.toVar().getProperty ("preset", "none").toString(), juce::String ("none"), "no longer remembered as the Dec 5 map");
-            expectEquals (hub.mapStatus(), unknown);
-            sweep (hub, host, 42);   // the Dec 5 map's K6 (selected track pan): not what the keyboard is on now
-            expectEquals (host.writesTo (KeyTarget::SelectedTrackPan, 0), 0);
-            sweep (hub, host, 33);   // what the status asks for: fader 1
-            expectEquals (hub.getPreset(), 1);
-            expect (hub.isMapRecognised());
-            expectEquals (hub.mapStatus(), juce::String ("Oxygen 49: Dec 14 preset (F1-F2, B1-B2 known)"));
-            expect (host.writesTo (KeyTarget::TrackVolume, 0) > 0, "fader 1 is track 1's volume");
-            expectEquals ((int) hub.getControlHits (control ("K2")), 0, "never the Dec 5 map's K2");
-            expectEquals (hub.toVar().getProperty ("preset", "").toString(), juce::String ("b"));
-            sweep (hub, host, 34);
-            expect (host.writesTo (KeyTarget::TrackVolume, 1) > 0, "fader 2 is track 2's volume");
-            expectEquals ((int) hub.getControlHits (control ("K3")), 0);
+            expectEquals (hub.mapStatus(), kDec5Found);
+            for (int cc : { 0, 32 })   // bank select: not a control at all
+            {
+                sweep (hub, host, (uint8_t) cc);
+                expectEquals (hub.getPreset(), 0, "CC " + juce::String (cc));
+            }
+            expectEquals (hub.mapStatus(), kDec5Found, "bank select says nothing about the map");
+            // what the keyboard may send that no map binds: volume, pan, reverb, the Dec 14 preset's unmeasured faders
+            for (int cc : { 7, 10, 91, 35, 36, 99 })
+            {
+                sweep (hub, host, (uint8_t) cc);
+                expectEquals (hub.getPreset(), 0, "CC " + juce::String (cc) + " keeps the map");
+            }
+            expectEquals (hub.toVar().getProperty ("preset", "").toString(), juce::String ("a"), "still remembered");
+            expectEquals (hub.mapStatus(), kDec5Stray, "says what settles it");
+            // F1 on the Dec 14 preset sends what the Dec 5 map's K2 sends: nothing tells them apart, K2 it stays
+            sweep (hub, host, 33);
+            expectEquals (hub.getPreset(), 0);
+            expect (hub.getControlHits (control ("K2")) > 0);
+            expectEquals (host.writesTo (KeyTarget::TrackVolume, 0), 0);
+            expectEquals (hub.mapStatus(), kDec5Stray);
+            // what the status asks for: the button under fader 1 (here the Dec 14 preset's B1, CC 49)
             send (hub, host, 49, 127, 5000);
             send (hub, host, 49, 0, 5100);
-            expect (host.buttons == std::vector<int> { 1, -1 }, "B1");
+            expectEquals (hub.getPreset(), 1);
+            expect (host.buttons == std::vector<int> { 1, -1 }, "B1 switches and presses");
+            expect (hub.isMapRecognised());
+            expectEquals (hub.mapStatus(), kDec14Found);
+            expectEquals (hub.toVar().getProperty ("preset", "").toString(), juce::String ("b"));
+            sweep (hub, host, 33);
+            expect (host.writesTo (KeyTarget::TrackVolume, 0) > 0, "fader 1 is track 1's volume now");
+            sweep (hub, host, 34);
+            expect (host.writesTo (KeyTarget::TrackVolume, 1) > 0, "fader 2 is track 2's volume");
+            for (int cc : { 0, 32, 7, 10, 91, 35 })
+            {
+                sweep (hub, host, (uint8_t) cc);
+                expectEquals (hub.getPreset(), 1, "CC " + juce::String (cc) + " keeps the Dec 14 map");
+            }
 
-            // recognised earlier in the session, then the keyboard's preset changed: the same
+            // found earlier in the session, then the keyboard's preset changed: B2 (CC 50) switches as well
             KeyboardHub live;
             LogHost h1;
             live.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
@@ -1499,9 +1525,11 @@ public:
             send (live, h1, 15, 0, 100);
             expectEquals (live.getPreset(), 0);
             send (live, h1, 99, 64);
-            sweep (live, h1, 33);
+            expectEquals (live.getPreset(), 0, "an unknown control keeps it");
+            send (live, h1, 50, 127, 1000);
+            send (live, h1, 50, 0, 1100);
             expectEquals (live.getPreset(), 1);
-            expect (h1.writesTo (KeyTarget::TrackVolume, 0) > 0);
+            expect (h1.buttons == std::vector<int> { 1, -1, 2, -2 });
 
             // the Dec 5 map remembered and the keyboard still on that preset: its whole capture keeps it, and
             // K2 / K3 (the CCs the Dec 14 preset's faders use) stay knobs
@@ -1521,6 +1549,44 @@ public:
             }
             expect (same.isMapRecognised());
             expect (same.getControlHits (control ("K2")) > 0 && same.getControlHits (control ("K3")) > 0);
+        }
+
+        beginTest ("the Dec 14 map remembered, the keyboard back on the Dec 5 preset: any control only the Dec 5 map has switches back");
+        {
+            KeyboardHub first;
+            LogHost h0;
+            first.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            first.process (h0);
+            send (first, h0, 49, 127, 0);
+            send (first, h0, 49, 0, 100);
+            const auto saved = first.toVar();
+            expectEquals (saved.getProperty ("preset", "").toString(), juce::String ("b"));
+            struct Dec5 { int cc, value; const char* control; };
+            static constexpr Dec5 dec5[] { { 20, 64, "F1" }, { 21, 64, "F2" }, { 22, 64, "F3" }, { 23, 64, "F4" }, { 25, 64, "F5" },
+                                           { 26, 64, "F6" }, { 27, 64, "F7" }, { 28, 64, "F8" }, { 30, 64, "F9" },
+                                           { 31, 64, "K1" }, { 56, 64, "K4" }, { 41, 64, "K5" }, { 42, 64, "K6" }, { 43, 64, "K7" }, { 45, 64, "K8" },
+                                           { 15, 0, "B1" }, { 15, 14, "B2" }, { 15, 127, "B7" }, { 24, 0, "B8" }, { 24, 14, "B9" } };
+            for (const auto& m : dec5)
+            {
+                KeyboardHub hub;   // the next launch
+                LogHost host;
+                hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+                hub.fromVar (saved);
+                hub.process (host);
+                expectEquals (hub.getPreset(), 1, "remembered");
+                for (int cc : { 0, 32, 7, 10, 91, 33, 34 })   // unknown, or what both maps bind: no change
+                    send (hub, host, (uint8_t) cc, 64);
+                expectEquals (hub.getPreset(), 1, m.control);
+                const auto volumeWrites = host.writesTo (KeyTarget::TrackVolume, 0);
+                send (hub, host, (uint8_t) m.cc, (uint8_t) m.value, 1000);
+                expectEquals (hub.getPreset(), 0, juce::String (m.control) + " of the Dec 5 preset switches back");
+                expect (hub.isMapRecognised(), m.control);
+                expectEquals (hub.toVar().getProperty ("preset", "").toString(), juce::String ("a"), m.control);
+                if (juce::String (m.control) == "K7")
+                    expect (host.writesTo (KeyTarget::InputMonitor, 0) > 0, "and it acts: K7 is input monitor");
+                if (juce::String (m.control) == "F1")
+                    expect (host.writesTo (KeyTarget::TrackVolume, 0) > volumeWrites, "and it acts: F1 is track 1's volume");
+            }
         }
 
         beginTest ("the map found is saved with the keyboard; a map saved before (no preset) is read, and older versions read ours");
@@ -1558,6 +1624,97 @@ public:
             expectEquals ((int) fresh.getControl (control ("B2")).binding.number, 50);
             fresh.setPreset (0);
             expectEquals ((int) fresh.getControl (control ("B2")).binding.number, 15);
+        }
+
+        beginTest ("a map picked for good (Pads & mapping > Keyboard preset): nothing switches it, it is saved with the keyboard and the next launch uses it; Auto detects again");
+        {
+            KeyboardHub hub;
+            LogHost host;
+            hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.process (host);
+            expectEquals (hub.getMapChoice(), -1, "Auto unless picked");
+            const auto before = hub.getConfigVersion();
+            hub.setMapChoice (1);
+            expect (hub.getConfigVersion() != before, "saved");
+            expectEquals (hub.getMapChoice(), 1);
+            expectEquals (hub.getPreset(), 1);
+            expect (hub.isMapRecognised());
+            const auto picked14 = juce::String ("Oxygen 49: Dec 14 preset (F1-F2, B1-B2 known), picked in Keys > Pads & mapping");
+            expectEquals (hub.mapStatus(), picked14);
+            sweep (hub, host, 33);
+            expect (host.writesTo (KeyTarget::TrackVolume, 0) > 0, "F1 at once, no fader button first");
+            for (int cc : { 20, 31, 43, 0, 7, 99 })   // the Dec 5 map's own messages and unknown ones: no detection
+            {
+                sweep (hub, host, (uint8_t) cc);
+                expectEquals (hub.getPreset(), 1, "CC " + juce::String (cc));
+            }
+            send (hub, host, 15, 0, 1000);
+            send (hub, host, 15, 0, 1100);
+            expectEquals (hub.getPreset(), 1);
+            expect (host.buttons.empty(), "the Dec 5 preset's B1 is not on the picked map");
+            expect (hub.isMapRecognised());
+            expectEquals (hub.mapStatus(), picked14);
+            const auto json = juce::JSON::toString (hub.toVar());
+            const auto saved = juce::JSON::parse (json);
+            expectEquals (saved.getProperty ("mapChoice", "").toString(), juce::String ("b"));
+
+            KeyboardHub next;   // the next launch, from the saved settings
+            LogHost h2;
+            next.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            next.fromVar (saved);
+            next.process (h2);
+            expectEquals (next.getMapChoice(), 1);
+            expectEquals (next.getPreset(), 1);
+            expectEquals (next.mapStatus(), picked14);
+            sweep (next, h2, 33);
+            expect (h2.writesTo (KeyTarget::TrackVolume, 0) > 0, "fader 1 works straight away");
+            sweep (next, h2, 20);
+            expectEquals (next.getPreset(), 1);
+            expectEquals (juce::JSON::toString (next.toVar()), json, "saved again the same");
+            next.resetControls();   // Default mapping: the choice stays
+            expectEquals (next.getMapChoice(), 1);
+            expectEquals (next.getPreset(), 1);
+            // the Dec 5 map picked: the Dec 14 fader buttons do not switch it
+            next.setMapChoice (0);
+            expectEquals (next.getPreset(), 0);
+            h2.buttons.clear();
+            send (next, h2, 49, 127, 2000);
+            send (next, h2, 49, 0, 2100);
+            expectEquals (next.getPreset(), 0);
+            expect (h2.buttons.empty());
+            sweep (next, h2, 33);
+            expect (next.getControlHits (control ("K2")) > 0, "CC 33 is K2 on the picked Dec 5 map");
+            expectEquals (next.toVar().getProperty ("mapChoice", "").toString(), juce::String ("a"));
+            // back to Auto: it starts from the map in use and detects again
+            next.setMapChoice (-1);
+            expectEquals (next.getMapChoice(), -1);
+            expectEquals (next.getPreset(), 0);
+            expect (! next.toVar().hasProperty ("mapChoice"));
+            expectEquals (next.toVar().getProperty ("preset", "").toString(), juce::String ("a"));
+            expectEquals (next.mapStatus(), kDec5Found);
+            send (next, h2, 49, 127, 3000);
+            expectEquals (next.getPreset(), 1);
+            // setPreset keeps a fixed choice fixed (on the map given); -1 is Auto, found again
+            next.setMapChoice (0);
+            next.setPreset (1);
+            expectEquals (next.getMapChoice(), 1);
+            next.setPreset (-1);
+            expectEquals (next.getMapChoice(), -1);
+            expectEquals (next.getPreset(), -1);
+            // settings without a choice (older versions, or Auto) are Auto; another layout drops the choice
+            KeyboardHub old;
+            old.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            old.setMapChoice (1);
+            auto noChoice = saved.clone();
+            noChoice.getDynamicObject()->removeProperty ("mapChoice");
+            old.fromVar (noChoice);
+            expectEquals (old.getMapChoice(), -1);
+            expectEquals (old.getPreset(), 1, "the map it was on");
+            old.setMapChoice (1);
+            old.setLayout (0, KeyboardLayouts::kMiniLab37);
+            expectEquals (old.getMapChoice(), -1);
+            old.setMapChoice (0);
+            expectEquals (old.getMapChoice(), -1, "a single map: nothing to choose");
         }
 
         beginTest ("a preset's unmeasured controls are learned in the map the keyboard is on; the other map keeps its own");
@@ -1717,7 +1874,9 @@ public:
             expect (! hub.isMapLearning());
             expectEquals (hub.getMapCount(), 3);
             expectEquals (hub.getPreset(), 2, "the map just learned is the one the keyboard is on");
-            expectEquals (hub.mapStatus(), juce::String ("Oxygen 49: learned Dec 14"));
+            // no control settles every map here (the learned map sends the Dec 14 map's B1 / B2): the pick is offered
+            expectEquals (hub.mapStatus(), juce::String ("Oxygen 49: learned Dec 14, found automatically - if that is wrong, "
+                                                         "pick the map in Keys > Pads & mapping"));
             const auto b1 = hub.getControl (control ("B1")).binding;
             expect (b1.type == KeyBinding::CC && b1.number == 49 && b1.value == KeyBinding::kAnyValue, "a momentary button");
             expectEquals ((int) hub.getControl (control ("F9")).binding.number, 41);
@@ -1911,38 +2070,79 @@ public:
             expectEquals (third.getPreset(), -1);
         }
 
-        beginTest ("the map status: not recognised until a known preset's fader moves; an unknown control says so again");
+        beginTest ("a learned map picked for good: saved by its learned id, a new learn while fixed fixes the new map, forgetting it goes back to Auto");
         {
             KeyboardHub hub;
             LogHost host;
             attached (hub, host);
-            const auto unknown = juce::String ("Oxygen 49: preset not recognised - press < or > on the keyboard and move fader 1 "
-                                               "until this says recognised, or Learn this keyboard");
+            expect (hub.beginMapLearn());
+            learnFadersAndButtons (hub, host, kFader, kButton);
+            expectEquals (hub.finishMapLearn ("studio"), 2);
+            hub.setMapChoice (2);
+            expectEquals (hub.mapStatus(), juce::String ("Oxygen 49: studio, picked in Keys > Pads & mapping"));
+            send (hub, host, 20, 64);   // the Dec 5 map's F1: no detection
+            send (hub, host, 15, 0, 1000);
+            expectEquals (hub.getPreset(), 2);
+            const auto saved = juce::JSON::parse (juce::JSON::toString (hub.toVar()));
+            expectEquals (saved.getProperty ("mapChoice", "").toString(), juce::String ("learned-1"));
+            KeyboardHub restored;
+            LogHost h2;
+            attached (restored, h2);
+            restored.fromVar (saved);
+            expectEquals (restored.getMapChoice(), 2);
+            expectEquals (restored.getPreset(), 2);
+            for (int v = 0; v <= 127; v += 8)
+                send (restored, h2, 35, v);   // its F3
+            expect (h2.writesTo (KeyTarget::TrackVolume, 2) > 0);
+            // a new learn while a map is fixed: the preset just learned is the one the keyboard is on
+            static constexpr int faders2[9] { 80, 81, 82, 83, 84, 85, 86, 87, 88 };
+            static constexpr int buttons2[9] { 90, 91, 92, 93, 94, 95, 96, 97, 98 };
+            expect (hub.beginMapLearn());
+            learnFadersAndButtons (hub, host, faders2, buttons2);
+            expectEquals (hub.finishMapLearn ("live"), 3);
+            expectEquals (hub.getMapChoice(), 3);
+            // "studio" forgotten: "live" moves up and stays the choice
+            expect (hub.removeLearnedMap (2));
+            expectEquals (hub.getMapChoice(), 2);
+            expectEquals (hub.getMapName (hub.getMapChoice()), juce::String ("live"));
+            // the fixed map forgotten: Auto, found again from what arrives
+            expect (hub.removeLearnedMap (2));
+            expectEquals (hub.getMapChoice(), -1);
+            expectEquals (hub.getPreset(), -1);
+            send (hub, host, 49, 127, 5000);
+            expectEquals (hub.getPreset(), 1);
+        }
+
+        beginTest ("the map status: not recognised until a control only one known preset has moves; an unknown control says so again");
+        {
+            KeyboardHub hub;
+            LogHost host;
+            attached (hub, host);
             expect (! hub.isMapRecognised());
-            expectEquals (hub.mapStatus(), unknown);
+            expectEquals (hub.mapStatus(), Maps::kUnknown);
             expect (! hub.hasControlArrived());
             auto version = hub.getMapStatusVersion();
             send (hub, host, 33, 64);   // K2 or the Dec 14 preset's F1: still not known
             expect (hub.hasControlArrived());
             expect (hub.getMapStatusVersion() != version, "the first control shows the status");
-            expectEquals (hub.mapStatus(), juce::String ("Oxygen 49: preset not recognised - this control is on more than one preset's map: "
-                                                         "press a fader button, or pick the map in Keys > Pads & mapping"));
+            expectEquals (hub.mapStatus(), Maps::kShared);
             version = hub.getMapStatusVersion();
             send (hub, host, 20, 64);
             expect (hub.isMapRecognised());
-            expectEquals (hub.mapStatus(), juce::String ("Oxygen 49: full map (Dec 5 preset)"));
+            expectEquals (hub.mapStatus(), Maps::kDec5Found);
             expect (hub.getMapStatusVersion() != version);
             version = hub.getMapStatusVersion();
             send (hub, host, 21, 64);
             expectEquals (hub.getMapStatusVersion(), version, "unchanged: nothing to show again");
             send (hub, host, 99, 64);   // a fader of a preset no map knows
             expect (! hub.isMapRecognised());
-            expectEquals (hub.mapStatus(), unknown);
+            expectEquals (hub.mapStatus(), Maps::kDec5Stray);
+            expectEquals (hub.getPreset(), 0, "the map in use stays");
             expect (host.board > 0, "it still reaches learned board mappings");
             send (hub, host, 1, 64);    // the mod wheel is the instrument's: no change
             expect (! hub.isMapRecognised());
             send (hub, host, 49, 127);
-            expectEquals (hub.mapStatus(), juce::String ("Oxygen 49: Dec 14 preset (F1-F2, B1-B2 known)"));
+            expectEquals (hub.mapStatus(), Maps::kDec14Found);
             // a layout with one map has nothing to pick: no status
             KeyboardHub mini;
             mini.attachDevice (Maps::kOxygen, KeyboardLayouts::kMiniLab37);
@@ -2024,32 +2224,62 @@ public:
             KeyboardHub hub;
             LogHost host;
             attached (hub, host);
-            const auto unknown = juce::String ("Oxygen 49: preset not recognised - press < or > on the keyboard and move fader 1 "
-                                               "until this says recognised, or Learn this keyboard");
-            const auto shared = juce::String ("Oxygen 49: preset not recognised - this control is on more than one preset's map: "
-                                              "press a fader button, or pick the map in Keys > Pads & mapping");
-            expectEquals (hub.mapStatus(), unknown);
+            expectEquals (hub.mapStatus(), Maps::kUnknown);
             send (hub, host, 33, 64);    // the Dec 14 preset's F1, the Dec 5 preset's K2
             expectEquals (hub.getPreset(), -1);
             expect (! hub.isMapRecognised());
-            expectEquals (hub.mapStatus(), shared);
+            expectEquals (hub.mapStatus(), Maps::kShared);
             auto version = hub.getMapStatusVersion();
             send (hub, host, 34, 64);
-            expectEquals (hub.mapStatus(), shared);
+            expectEquals (hub.mapStatus(), Maps::kShared);
             expectEquals (hub.getMapStatusVersion(), version, "unchanged: nothing to show again");
             send (hub, host, 99, 64);    // a control no map knows: another preset altogether
-            expectEquals (hub.mapStatus(), unknown);
+            expectEquals (hub.mapStatus(), Maps::kUnknown);
             expect (hub.getMapStatusVersion() != version);
-            send (hub, host, 33, 64);    // what that says: fader 1. The full Dec 5 map never sends CC 99, so it is the Dec 14 map's F1
-            expect (hub.isMapRecognised());
-            expectEquals (hub.mapStatus(), juce::String ("Oxygen 49: Dec 14 preset (F1-F2, B1-B2 known)"));
-            hub.setPreset (-1);          // "Find it from what the keyboard sends": nothing moved yet, nothing ruled out
-            expectEquals (hub.mapStatus(), unknown);
+            send (hub, host, 33, 64);    // never settles it, whatever came before
+            expectEquals (hub.getPreset(), -1);
+            expectEquals (hub.mapStatus(), Maps::kShared);
+            hub.setPreset (-1);          // Auto, found again: nothing moved yet
+            expectEquals (hub.mapStatus(), Maps::kUnknown);
             send (hub, host, 33, 64);
-            expectEquals (hub.mapStatus(), shared);
-            send (hub, host, 49, 127);   // a fader button settles it
+            send (hub, host, 49, 127);   // what the status asks for settles it
             expect (hub.isMapRecognised());
-            expectEquals (hub.mapStatus(), juce::String ("Oxygen 49: Dec 14 preset (F1-F2, B1-B2 known)"));
+            expectEquals (hub.mapStatus(), Maps::kDec14Found);
+        }
+
+        beginTest ("a control relearned onto another's CC leaves that one unbound: the maps still switch both ways, and the status names what still settles them");
+        {
+            KeyboardHub hub;
+            LogHost host;
+            attached (hub, host);
+            send (hub, host, 20, 64);
+            expectEquals (hub.getPreset(), 0);
+            hub.beginControlLearn (control ("K8"));
+            send (hub, host, 31, 64);    // K1's CC: K8 takes it and K1 is left unbound (map 0 no longer binds every control)
+            expectEquals ((int) hub.getControl (control ("K8")).binding.number, 31);
+            expect (hub.getControl (control ("K1")).binding.type == KeyBinding::None);
+            // the keyboard on the Dec 14 preset: an unmeasured fader keeps the map, a fader button switches
+            send (hub, host, 35, 64);
+            expectEquals (hub.getPreset(), 0);
+            send (hub, host, 49, 127, 1000);
+            send (hub, host, 49, 0, 1100);
+            expectEquals (hub.getPreset(), 1);
+            // back on the Dec 5 preset: K8 (CC 31 now, the Dec 5 map's alone) switches back
+            send (hub, host, 31, 64);
+            expectEquals (hub.getPreset(), 0);
+            expectEquals (hub.mapStatus(), Maps::kDec5Found);
+            // K1 relearned onto CC 49 (the Dec 14 preset's B1): B1 no longer tells the maps apart, B2 still does
+            hub.beginControlLearn (control ("K1"));
+            send (hub, host, 49, 64);
+            expectEquals ((int) hub.getControl (control ("K1")).binding.number, 49);
+            expectEquals (hub.mapStatus(), juce::String ("Oxygen 49: full map (Dec 5 preset), found automatically - if that is wrong, "
+                                                         "press the button under fader 2 or pick the map in Keys > Pads & mapping"));
+            send (hub, host, 49, 127, 2000);
+            expectEquals (hub.getPreset(), 0, "CC 49 is on both maps now");
+            send (hub, host, 50, 127, 3000);
+            expectEquals (hub.getPreset(), 1, "B2 (CC 50) is still the Dec 14 map's alone");
+            send (hub, host, 15, 14, 4000);
+            expectEquals (hub.getPreset(), 0, "and the Dec 5 preset's B2 the Dec 5 map's");
         }
 
         beginTest ("a lone learned button that sends the same value on press and release still presses");
