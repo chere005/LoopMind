@@ -2016,6 +2016,7 @@ void Engine::startRecord (int t, int s) noexcept
     c.layerStartIdx = 0;
     c.canUndo = c.canRedo = false;
     c.undoPending = 0;
+    c.undoAfterDub = false;
     c.pending = Pending::EndRecord;
     c.pendingAuto = true;
     c.stopAfterEnd = false;
@@ -2258,7 +2259,7 @@ void Engine::startPlay (int t, int s) noexcept
 
 void Engine::startOverdub (Slot& c) noexcept
 {
-    if (c.length <= 0 || c.undoPending != 0)
+    if (c.length <= 0 || c.undoPending != 0 || c.undoAfterDub)
         return;   // an undo/redo is being installed: the buffers must stay as they are
 
     c.state = ClipState::Overdubbing;
@@ -2495,6 +2496,24 @@ void Engine::undoLayer (int t, int s, bool redo) noexcept
     if ((redo ? ! c.canRedo : ! c.canUndo) || c.undo == nullptr || c.length <= 0 || c.undoPending != 0
          || c.wrapPending)
         return;
+
+    if (! redo && c.dubEnd > pos)
+    {
+        // Its layer is still being written (the overdub itself, its latency tail, its fade-out):
+        // the layer ends on its fade like any other, then it goes (fireDeferredUndo). A redo then
+        // brings back a layer with an end, not one cut off at this press.
+        if (c.state == ClipState::Overdubbing)
+        {
+            c.state = ClipState::Playing;
+            c.dubEnd = pos + c.dubLatency;
+            fadeOutDub (c);
+        }
+        if (c.dubEnd > pos)
+        {
+            c.undoAfterDub = true;
+            return;
+        }
+    }
 
     if (c.tailOpen())
         endTail (c, pos, true);
@@ -4291,6 +4310,20 @@ void Engine::firePending() noexcept
     }
 }
 
+void Engine::fireDeferredUndo() noexcept
+{
+    for (int t = 0; t < numTracks; ++t)
+        for (int s = 0; s < numScenes; ++s)
+        {
+            auto& c = slot (t, s);
+            if (c.undoAfterDub && (! running || c.dubEnd <= pos))
+            {
+                c.undoAfterDub = false;   // the layer has its end now
+                undoLayer (t, s, false);
+            }
+        }
+}
+
 int64_t Engine::earliestPending() const noexcept
 {
     auto best = kForever;
@@ -4300,6 +4333,8 @@ int64_t Engine::earliestPending() const noexcept
             const auto& c = slots[(size_t) t][(size_t) s];
             if (c.pending != Pending::None)
                 best = std::min (best, c.fireAt);
+            if (c.undoAfterDub)
+                best = std::min (best, c.dubEnd);
         }
     if (stopping)
         best = std::min (best, stopAt);
@@ -6544,6 +6579,7 @@ void Engine::process (const float* const* inputs, int numInputs,
             ++it;
         }
 
+        fireDeferredUndo();
         if (running)
             firePending();
 
@@ -6691,7 +6727,7 @@ void Engine::publish() noexcept
                 ++c.contentVersion;
             st.capturing.store (capturingNow, rl);
             st.waitingForBuffers.store (c.state == ClipState::ArmedRecord && c.needsBuffers, rl);
-            st.undoPending.store (c.undoPending != 0, rl);
+            st.undoPending.store (c.undoPending != 0 || c.undoAfterDub, rl);
             st.wrapPending.store (c.wrapPending, rl);
             st.contentVersion.store (c.contentVersion, rl);
             st.gen.store (c.gen, std::memory_order_release);

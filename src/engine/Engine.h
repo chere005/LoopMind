@@ -882,6 +882,7 @@ private:
         float averageLevel() const noexcept { return 1.0f / (float) std::max (1, layerCount); }
         bool canUndo = false, canRedo = false;
         uint8_t undoPending = 0;      // 1 = undo, 2 = redo being built on the message thread
+        bool undoAfterDub = false;    // undo asked for while its layer was still being written (undoLayer)
 
         uint64_t gen = 0;
         uint32_t contentVersion = 0;
@@ -1112,6 +1113,7 @@ private:
     bool anyClips() const noexcept;
 
     void firePending() noexcept;
+    void fireDeferredUndo() noexcept;
     int64_t earliestPending() const noexcept;
     void render (int offset, int numSamples) noexcept;
     void prepareLoopMix (bool anySolo) noexcept;

@@ -20,7 +20,7 @@ constexpr float kPop = 0.02f;
 
 struct AudioRig
 {
-    explicit AudioRig (bool monitor) : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f, false)
+    explicit AudioRig (bool monitor, double rate = 48000.0, double maxClip = 20.0) : r (rate, maxClip, 0, 4, false, true, 0.0f, 0.0f, false)
     {
         r.source = [] (int64_t clock, int)
         {
@@ -201,6 +201,44 @@ public:
                 expectLessThan (clipMaxStep (a.r.copyClip (1, 0)), kPop, "the folded clip has no jump");
                 expectEquals (a.r.callbackAllocations, 0LL);
             }
+        }
+
+        for (const int into : { -1, 30, 100, 200 })
+        {
+            beginTest (into < 0 ? juce::String ("undo while overdubbing, then redo: the layer that comes back has an end, not a cut")
+                                : "undo " + juce::String (into) + " samples into an overdub's fade-out, then redo: the layer has its whole end");
+            AudioRig a (false);
+            a.r.cycle (0, 0);
+            a.step();
+            a.run (kTake);
+            a.r.cycle (0, 0);
+            a.step();
+            a.run (kTake + 3000);
+            const auto take = a.r.copyClip (0, 0);
+            a.r.post (Command::Type::Overdub, 0, 0);
+            a.step();
+            a.run (kTake / 3);
+            if (into >= 0)
+            {
+                a.r.post (Command::Type::Overdub, 0, 0);
+                a.step();
+                a.run (into);
+            }
+            const auto at = a.mark();
+            a.r.post (Command::Type::Undo, 0, 0);
+            a.step();
+            expect (a.r.state (0, 0) == ClipState::Playing, "the undo ends the overdub at once");
+            a.run (kTake);
+            expectEquals (a.r.slot (0, 0).layerCount.load(), 1);
+            expect (a.r.copyClip (0, 0) == take, "the take is back, sample for sample");
+            expect (a.r.slot (0, 0).canRedo.load());
+            a.r.post (Command::Type::Redo, 0, 0);
+            a.step();
+            a.run (kTake * 2);
+            expectEquals (a.r.slot (0, 0).layerCount.load(), 2);
+            expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "the layer that came back ends on its fade");
+            expectLessThan (a.maxStep (at, a.mark()), kPop, "nothing jumps at the undo, the redo or on the passes after it");
+            expectEquals (a.r.callbackAllocations, 0LL);
         }
     }
 };
