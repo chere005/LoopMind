@@ -280,6 +280,13 @@ if(LOOPMIND_BUILD_TESTS)
     juce_add_console_app(LoopMindTests PRODUCT_NAME "LoopMindTests")
     loopmind_track_windows_version(LoopMindTests)
     loopmind_bundle_grand(LoopMindTests)
+    if(MSVC)
+        # The same 8 MiB main-thread stack as the app (and as macOS gives every process). MSVC
+        # gives each block-scoped local its own slot, so a test's runTest() with one fixture
+        # (Rig + ProjectInfo + BoardController) per block has a frame that is the sum of them:
+        # LiveInputTrack's reached 995 KB at 4.0.1 and overflowed the default 1 MiB stack.
+        target_link_options(LoopMindTests PRIVATE /STACK:8388608)
+    endif()
     target_sources(LoopMindTests PRIVATE
         ${LOOPMIND_CORE_SOURCES}
         ${LOOPMIND_UPDATE_SOURCES}
