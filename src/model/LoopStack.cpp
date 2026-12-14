@@ -1,4 +1,5 @@
 #include "LoopStack.h"
+#include "ProjectMigration.h"
 
 #include "../engine/VolumeLaw.h"
 
@@ -421,6 +422,18 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
     c.name = info.clipNames[(size_t) track][(size_t) scene];
     if (const auto* st = find (info, track, scene); st != nullptr && st->tag == snap.audio->stackTag && st->tag != 0)
         c.stack = st->clone();
+    if (engine.replaysTrackFx (track, *snap.audio))
+    {
+        c.replaysSourceFx = true;
+        c.sourceFx = ProjectIO::liveTrackFx (engine, info, track);
+        if (engine.trackParams (track).replayFxChanges.load() && c.automation != nullptr)
+            c.sourcePoints.assign (c.automation->points.begin(),
+                                   c.automation->points.begin() + std::clamp (c.automation->count, 0, kMaxFxAutomationPoints));
+        if (const auto& hooks = ProjectIO::pluginHooks(); hooks.save)
+            if (const auto plugins = hooks.save (MixerStripKind::Track, track); plugins.isArray() && plugins.size() > 0)
+                c.sourcePlugins = plugins;
+        c.sourceBpm = engine.transport().bpm.load();
+    }
     out = std::move (c);
     return true;
 }
@@ -443,18 +456,47 @@ bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track
         error = "That slot is recording or overdubbing - not replaced.";
         return false;
     }
-    const auto tag = c.stack != nullptr ? newTag() : 0u;
-    const float* ptrs[2] = { c.audio[0].data(), c.audio[std::min<size_t> (1, c.audio.size() - 1)].data() };
-    const auto* motion = c.automation != nullptr && c.automation->count > 0 ? c.automation.get() : nullptr;
-    if (! engine.installClip (track, scene, ptrs, (int) c.audio.size(), c.length, c.exactLength, c.layers, motion,
-                              c.printedFx, tag))
+    // An instrument loop that played through its track's FX, pasted on an audio track: audio
+    // there is final, so print the source track's FX into it first (as 5.0's migration prints a
+    // 4.x loop) and it sounds as it did. Its stack members are dry, so it lands as a plain loop.
+    const bool print = c.replaysSourceFx && engine.getTrackInstrument (track) == nullptr;
+    std::vector<std::vector<float>> printed;
+    if (print)
+    {
+        printed = c.audio;
+        ProjectMigration::Bake bake;
+        bake.track = track;
+        bake.scene = scene;
+        bake.audio = &printed;
+        bake.layers = c.layers;
+        bake.stack = c.sourceFx;
+        bake.points = c.sourcePoints;
+        bake.plugins = c.sourcePlugins;
+        bake.bpm = c.sourceBpm;
+        bake.rate = engine.getSampleRate() > 0.0 ? engine.getSampleRate() : 48000.0;
+        std::vector<ProjectMigration::Bake> bakes { std::move (bake) };
+        juce::StringArray notes;
+        ProjectMigration::render (bakes, notes);
+        if (! bakes.front().done || printed.empty() || (int64_t) printed[0].size() < c.length)
+        {
+            error = "Could not print the instrument track's effects into the loop - not pasted."
+                    + (notes.isEmpty() ? juce::String() : " " + notes.joinIntoString (" "));
+            return false;
+        }
+    }
+    const auto& audio = print ? printed : c.audio;
+    const auto tag = c.stack != nullptr && ! print ? newTag() : 0u;
+    const float* ptrs[2] = { audio[0].data(), audio[std::min<size_t> (1, audio.size() - 1)].data() };
+    const auto* motion = ! print && c.automation != nullptr && c.automation->count > 0 ? c.automation.get() : nullptr;
+    if (! engine.installClip (track, scene, ptrs, (int) audio.size(), c.length, c.exactLength, c.layers, motion,
+                              c.printedFx || print, tag))
     {
         error = "Not enough memory (or the engine is busy) - not pasted.";
         return false;
     }
     info.clipNames[(size_t) track][(size_t) scene] = c.name;
     info.loopStacks[(size_t) track][(size_t) scene] = nullptr;
-    if (c.stack != nullptr)
+    if (c.stack != nullptr && ! print)
     {
         auto st = c.stack->clone();
         st->pendingTag = tag;

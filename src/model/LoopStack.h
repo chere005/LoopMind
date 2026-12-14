@@ -114,6 +114,13 @@ namespace LoopStacks
         bool printedFx = false;
         std::shared_ptr<LoopStack> stack;
         juce::String name;
+        /** Copied from an instrument track that plays it through its FX: pasted on an audio
+            track (where audio is final) it is printed through these first, so it keeps its sound. */
+        bool replaysSourceFx = false;
+        FxStackConfig sourceFx;
+        std::vector<FxAutomationPoint> sourcePoints;
+        juce::var sourcePlugins;
+        double sourceBpm = 120.0;
         bool empty() const noexcept { return length <= 0; }
     };
     /** Message thread: an independent copy of the loop on (track, scene). */

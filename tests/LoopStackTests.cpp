@@ -549,6 +549,34 @@ public:
             expectWithinAbsoluteError (s.heard (2).first, 0.1f * 0.5f * std::pow (10.0f, 0.3f), 2.0e-3f);
         }
 
+        beginTest ("an instrument loop pasted on an audio track is printed through its source track's FX");
+        {
+            StackRig s;
+            auto& e = s.e();
+            auto gain = defaultFxSlot (FxType::Gain);
+            gain.values[0] = 6.0f;
+            e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
+            s.info.trackFx[0] = { gain };   // the source instrument track's FX: +6 dB
+            ProjectIO::installTrackChains (e, s.info);
+            s.r.block (64);
+            std::vector<float> data (3000, 0.1f);
+            const float* ptrs[] { data.data() };
+            e.installClip (0, 0, ptrs, 1, 3000, 3000.0, 1);
+            s.r.block (16);
+            LoopStacks::Clipboard board;
+            juce::String error;
+            expect (LoopStacks::copyLoop (e, s.info, 0, 0, board, error), error);
+            expect (board.replaysSourceFx, "it played through its instrument track's FX");
+            expect (LoopStacks::pasteLoop (e, s.info, board, 3, 2, error), error);   // track 3: audio
+            s.settle();
+            ClipSnapshot snap;
+            expect (e.readClip (3, 2, snap) && snap.audio != nullptr && snap.audio->printedFx, "final on an audio track");
+            expectEquals (s.r.length (3, 2), (int64_t) 3000);
+            expectWithinAbsoluteError (s.clip (3, 2, 0)[1500], 0.1f * std::pow (10.0f, 0.3f), 5.0e-3f);
+            // the source keeps its dry audio, still played through its track's FX
+            expectWithinAbsoluteError (s.clip (0, 0, 0)[1500], 0.1f, 1.0e-7f);
+        }
+
         beginTest ("a stack copies as a stack with its own members' settings; paste replaces, a recording slot refuses");
         {
             StackRig s;
