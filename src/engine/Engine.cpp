@@ -26,48 +26,6 @@ namespace
         return r < 0 ? r + len : r;
     }
 
-    /** Folds the overshoot of a phase-locked take (`over`: what was recorded past the clip's
-        end, `overLen` samples) into the clip start of `dst` (`len` samples), phase-locked:
-        overshoot offset o goes to clip index o. `seam` is the first index the take itself
-        recorded, fading in over `seamFade` (kLoopDeclickSeconds); [0, seam) is its silent start.
-        The overshoot fills that, and where it reaches the take it fades out under the take's
-        fade-in, its complement: the two sum to one level and the take is left as it is (so is
-        an overdub made before the fold). Where it ends first it fades out over `tailFade`. The
-        rest is dropped (the take already holds that part of the loop).
-        `additive`: the overshoot is only the instrument ringing on (no new note after the loop
-        end): it is added to the clip start as it is, and the instrument tail recorded after it
-        continues it seamlessly (its end was faded on the audio thread). */
-    void foldOvershoot (float* dst, const float* over, int64_t len, int64_t overLen, int64_t seam,
-                        int64_t seamFade, int64_t tailFade, bool additive = false) noexcept
-    {
-        if (len <= 0 || overLen <= 0)
-            return;
-        if (additive)
-        {
-            for (int64_t w = 0; w < std::min (overLen, len); ++w)
-                dst[w] += over[w];
-            return;
-        }
-        const auto start = std::min (seam, len);
-        const auto fill = std::min (overLen, start);
-        const auto tail = overLen < start ? std::clamp<int64_t> (tailFade, 1, fill) : (int64_t) 0;
-        for (int64_t w = 0; w < fill; ++w)
-        {
-            // added, not replaced: an overdub made before the fold stays
-            const auto g = w >= fill - tail && tail > 0 ? (float) (fill - w) / (float) (tail + 1) : 1.0f;
-            dst[w] += over[w] * g;
-        }
-        if (overLen > start)
-        {
-            const auto fade = std::min ({ seamFade, overLen - start, len - start });
-            for (int64_t i = 0; i < fade; ++i)
-            {
-                const auto g = (float) (i + 1) / (float) (fade + 1);   // the take's own fade-in
-                dst[start + i] += over[start + i] * (1.0f - g);
-            }
-        }
-    }
-
     int busDestination (uint32_t routes, int bus) noexcept
     {
         return (int) ((routes >> (4u * (unsigned) bus)) & 0x0fu) - 1;
@@ -283,6 +241,7 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     // instrument tracks: click-free loop edges, instrument fades and tails (allocated here)
     declickSamples = std::max (1, (int) std::lround (kLoopDeclickSeconds * sampleRate));
     declickStep = 1.0f / (float) declickSamples;
+    wrapTailFade = std::max<int64_t> (1, (int64_t) std::llround (kTailFadeSeconds * sampleRate));
     instrumentFadeTotal = std::max (1, (int) std::lround (kInstrumentFadeSeconds * sampleRate));
     tailQuietSamples = std::max<int64_t> (1, std::llround (kTailQuietSeconds * sampleRate));
     tailMaxSamples = std::max<int64_t> (1, std::llround (kTailMaxSeconds * sampleRate));
@@ -1137,17 +1096,17 @@ void Engine::serviceWrap()
             nu->printedFx = u->printedFx;
         }
 
-        const auto seamFade = std::max<int64_t> (1, (int64_t) std::llround (kWrapSeamFadeSeconds * sampleRate));
-        const auto tailFade = std::max<int64_t> (1, (int64_t) std::llround (kTailFadeSeconds * sampleRate));
+        // (with the gains playback reads the overshoot with until this is installed: pendingFold)
+        const auto fold = WrapFold::of (len, over, it->seam, declickSamples, wrapTailFade, it->additive);
         for (int c = 0; c < ch; ++c)
         {
             const auto* a = it->audio->channel (c);
             std::memcpy (na->channel (c), a, sizeof (float) * (size_t) len);
-            foldOvershoot (na->channel (c), a + len, len, over, it->seam, seamFade, tailFade, it->additive);
+            foldOvershoot (na->channel (c), a + len, fold);
             if (u != nullptr && u->capacity >= len && c < u->numChannels)
             {
                 std::memcpy (nu->channel (c), u->channel (c), sizeof (float) * (size_t) len);
-                foldOvershoot (nu->channel (c), a + len, len, over, it->seam, seamFade, tailFade, it->additive);
+                foldOvershoot (nu->channel (c), a + len, fold);
             }
         }
 
@@ -2737,6 +2696,15 @@ void Engine::requestWrap (int t, int s) noexcept
         c.wrapLen = 0;   // queue full: the clip simply ends at its boundary
 }
 
+Engine::WrapFold Engine::pendingFold (const Slot& c) const noexcept
+{
+    // (an instrument's overshoot is not read before it is decided whether it is added as it is)
+    if (! c.wrapPending || c.wrapDeferred || c.audio == nullptr || c.length <= 0 || c.wrapLen <= 0
+         || c.length + c.wrapLen > c.audio->capacity)
+        return {};
+    return WrapFold::of (c.length, c.wrapLen, c.wrapSeam, declickSamples, wrapTailFade, c.wrapAdditive);
+}
+
 void Engine::installWrap (const Command& cmd) noexcept
 {
     auto& c = slot (cmd.track, cmd.scene);
@@ -2757,6 +2725,13 @@ void Engine::installWrap (const Command& cmd) noexcept
         return;
     }
 
+    // The loop played the overshoot from past its end with the fold's own gains (pendingFold):
+    // the new buffer holds the same samples, so what plays goes on in it, with no crossfade.
+    if (auto& trace = loopTraces[(size_t) cmd.track][(size_t) cmd.scene]; trace.audio == c.audio && trace.fold.end > 0)
+    {
+        trace.audio = cmd.a;
+        trace.fold = {};
+    }
     retire (c.audio);
     retire (c.undo);
     c.audio = cmd.a;
@@ -4995,7 +4970,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                     if (candidate.left < tail->left)
                         tail = &candidate;   // a free one, else the one nearest its end
                 *tail = { trace.audio, trace.channels, s, declickSamples, trace.length,
-                          trace.next % trace.length, trace.gain * trace.fadeIn };
+                          trace.next % trace.length, trace.gain * trace.fadeIn, trace.fold };
             }
             trace.audio = nullptr;
         }
@@ -5072,8 +5047,10 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             auto fadeIn = trace.fadeIn;
             int64_t lastIdx = -1;
             const bool dubFades = ! c.dubSmooth;
-            const bool addsOvershoot = c.wrapPending && c.wrapAdditive && ! c.wrapDeferred && c.length > 0
-                                       && c.length + c.wrapLen <= c.audio->capacity;
+            // a late close: the overshoot is folded into the loop start once it has all arrived
+            // (serviceWrap). Until that buffer is installed the loop start plays it from past the
+            // loop end, as the fold will have it: the first wrap never waits for the message thread.
+            const auto fold = pendingFold (c);
 
             for (int i = 0; i < n; ++i)
             {
@@ -5086,11 +5063,11 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                     const auto gain = c.playbackGain.next (averageLevel, smoothCoeff);
                     auto v0 = a0[idx];
                     auto v1 = a1 != nullptr ? a1[idx] : v0;
-                    if (addsOvershoot && idx < c.wrapLen)
+                    if (idx < fold.end)
                     {
-                        // the ring past the loop end, not folded in yet (the fold waits for the tail)
-                        v0 += a0[c.length + idx];
-                        v1 += a1 != nullptr ? a1[c.length + idx] : a0[c.length + idx];
+                        const auto g = fold.gain (idx);
+                        v0 += a0[fold.from + idx] * g;
+                        v1 += (a1 != nullptr ? a1[fold.from + idx] : a0[fold.from + idx]) * g;
                     }
                     if (c.regionFadeLeft > 0)
                     {
@@ -5224,6 +5201,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                 trace.next = lastIdx + 1 >= c.length ? 0 : lastIdx + 1;
                 trace.gain = c.playbackGain.current;
                 trace.fadeIn = fadeIn;
+                trace.fold = fold;
                 fadingIn = fadingIn || fadeIn < 1.0f;
             }
             if (wrote)
@@ -5254,8 +5232,16 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             const auto g = tail.gain * (float) (tail.left - 1) / (float) declickSamples;
             if (playingScene < 0)
                 scratchReplayPhase[(size_t) i] = tail.index;
-            b0[i] += a0[tail.index] * g;
-            b1[i] += a1[tail.index] * g;
+            auto v0 = a0[tail.index];
+            auto v1 = a1[tail.index];
+            if (tail.index < tail.fold.end)
+            {
+                const auto over = tail.fold.gain (tail.index);
+                v0 += a0[tail.fold.from + tail.index] * over;
+                v1 += a1[tail.fold.from + tail.index] * over;
+            }
+            b0[i] += v0 * g;
+            b1[i] += v1 * g;
             if (++tail.index >= tail.length)
                 tail.index = 0;
             --tail.left;

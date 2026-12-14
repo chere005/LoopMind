@@ -105,7 +105,7 @@ constexpr float kPop = 0.03f;
 
 struct KeysRig
 {
-    KeysRig()
+    explicit KeysRig (double rate = 48000.0) : r (rate)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
@@ -126,8 +126,11 @@ struct KeysRig
     {
         for (int64_t done = 0; done < samples;)
         {
-            const auto n = (int) std::min<int64_t> (64, samples - done);
+            const auto n = (int) std::min<int64_t> (blockSize, samples - done);
             r.block (n);
+            // (the app's message thread services the engine on a timer, not after every callback)
+            if (! r.autoService && ++blocksRun % serviceEvery == 0)
+                r.engine->service();
             out.insert (out.end(), r.out[0].begin(), r.out[0].begin() + n);
             done += n;
         }
@@ -155,6 +158,9 @@ struct KeysRig
 
     Rig r;
     std::vector<float> out;
+    int blockSize = 64;
+    int serviceEvery = 1;   // with r.autoService off: service() after every n-th block
+    int blocksRun = 0;
 };
 
 float clipRms (const std::vector<float>& clip, size_t from, size_t to)
@@ -409,35 +415,74 @@ public:
             expectLessThan (rmsOf (out.size() - 512, out.size()), steady * 0.3f, "the voices are gone (the reverb rings on)");
         }
 
-        beginTest ("a late close on a note held on past the first wrap: no jump at the seam while the fold waits for the tail");
+        // An instrument take closed late on a note that is held on: the overshoot (the note past
+        // the loop end) is added to the loop start by the message thread only once the tail has
+        // been recorded, which is after the loop's first wrap. Until then the loop start plays
+        // the overshoot from where it was recorded, past the loop end, and when the folded buffer
+        // is installed the loop plays on from it, the same samples. D3 is mid-cycle at this seam
+        // (A2 crosses zero there and hides a cut).
+        struct LateHeld { double rate; int64_t late; int outLatency; int block; int serviceEvery; };
+        for (const auto& v : { LateHeld { 48000.0, 9600, 0, 64, 1 },     LateHeld { 48000.0, 9600, 0, 64, 16 },
+                               LateHeld { 48000.0, 9600, 138, 64, 1 },   LateHeld { 48000.0, 9600, 138, 64, 16 },
+                               LateHeld { 48000.0, 700, 138, 64, 16 },   LateHeld { 48000.0, 9600, 480, 256, 4 },
+                               LateHeld { 48000.0, 20000, 64, 48, 23 },  LateHeld { 44100.0, 9000, 138, 64, 16 },
+                               LateHeld { 96000.0, 19200, 276, 128, 8 }, LateHeld { 48000.0, 9600, 0, 64, 40 } })
         {
-            KeysRig k;
-            k.r.engine->setTrackInstrument (1, std::make_unique<SineKeys>());
-            k.r.cycle (0, 0);                     // track 1 of 4 (no instrument) sets a 1 s scene loop
-            k.step();
-            k.run (kSecond - 1);
-            k.r.cycle (0, 0);
-            k.step();
-            k.r.post (Command::Type::Select, 1, 0);
-            k.step();
-            const auto boundary = k.r.anchor (0, 0) + 2 * kSecond;
-            while (k.r.pos() < boundary)
-                k.run (std::min<int64_t> (64, boundary - k.r.pos()));
-            k.r.cycle (1, 0);
-            k.step();
-            k.run (kSecond / 5);
-            k.key (0x90, 45);
-            k.run (kSecond * 4 / 5 + kSecond / 5);
-            k.r.cycle (1, 0);                     // closed 0.2 s late, and the note is held on
-            const auto closed = k.mark();
-            k.step();
-            k.run (kSecond * 2);                  // across two wraps: the tail is still being recorded at the first
-            expectLessThan (k.maxStep (closed, k.mark()), kPop, "the ring past the loop end is heard at the seam before its fold is installed");
-            k.key (0x80, 45);
-            k.run (kSecond * 2);
-            expectLessThan (clipMaxStep (k.r.copyClip (1, 0)), kPop);
-            expectLessThan (k.maxStep (closed, k.mark()), kPop);
-            expectEquals (k.r.callbackAllocations, 0LL);
+            beginTest ("a late close on a note held on past the first wrap: no jump at the seam while the fold waits for the tail; rate "
+                       + juce::String (v.rate) + ", " + juce::String (v.late) + " late, output latency " + juce::String (v.outLatency)
+                       + ", blocks of " + juce::String (v.block) + ", serviced every " + juce::String (v.serviceEvery));
+            const auto second = (int64_t) v.rate;
+            std::vector<float> heard[2];
+            for (const int pass : { 0, 1 })   // 0: serviced after every block (the fold is installed as soon as it can be)
+            {
+                KeysRig k (v.rate);
+                k.blockSize = v.block;
+                k.r.autoService = false;
+                k.serviceEvery = pass == 0 ? 1 : v.serviceEvery;
+                k.r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, v.outLatency);
+                k.r.engine->setTrackInstrument (1, std::make_unique<SineKeys>());
+                k.step (64);
+                k.r.cycle (0, 0);                     // track 1 of 4 (no instrument) sets a 1 s scene loop
+                k.step();
+                k.run (second - 1);
+                k.r.cycle (0, 0);
+                k.step();
+                k.r.post (Command::Type::Select, 1, 0);
+                k.step();
+                const auto boundary = k.r.anchor (0, 0) + 2 * second;
+                while (k.r.pos() < boundary)
+                    k.run (std::min<int64_t> (v.block, boundary - k.r.pos()));
+                k.r.cycle (1, 0);
+                k.step();
+                k.run (second / 5);
+                k.key (0x90, 50);
+                k.run (second * 4 / 5 + v.late - 1);
+                k.r.cycle (1, 0);                     // closed late, and the note is held on
+                const auto closed = k.mark();
+                k.step();
+                expect (k.r.state (1, 0) == ClipState::Playing);
+                expectEquals (k.r.length (1, 0), second);
+                k.run (second * 2);                   // across two wraps: the tail is still being recorded at the first
+                expectLessThan (k.maxStep (closed, k.mark()), kPop, "the ring past the loop end is heard at the seam before its fold is installed");
+                k.key (0x80, 50);
+                k.run (second * 2);
+                expect (! k.r.slot (1, 0).wrapPending.load() && ! k.r.slot (1, 0).capturing.load(), "the fold was installed");
+                expectLessThan (clipMaxStep (k.r.copyClip (1, 0)), kPop);
+                expectLessThan (k.maxStep (closed, k.mark()), kPop);
+                expectEquals (k.r.callbackAllocations, 0LL);
+                heard[pass].assign (k.out.begin() + (std::ptrdiff_t) closed, k.out.end());
+            }
+            // whenever the fold is installed, the loop sounds the same: sample for sample
+            expect (heard[0].size() == heard[1].size());
+            int differing = 0;
+            float worst = 0.0f;
+            for (size_t i = 0; i < std::min (heard[0].size(), heard[1].size()); ++i)
+                if (heard[0][i] != heard[1][i])
+                {
+                    ++differing;
+                    worst = std::max (worst, std::abs (heard[0][i] - heard[1][i]));
+                }
+            expectEquals (differing, 0, "a later install changes what is heard, by up to " + juce::String (worst, 8));
         }
 
         beginTest ("a take or an overdub that ends with no tail (a stop, an overdub at once, a new note) still ends on a fade");

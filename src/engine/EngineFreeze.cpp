@@ -189,7 +189,7 @@ bool Engine::renderFrozenReplay (int track, int scene, int playingCount, const F
     const bool canFreeze = (automated || anyEffectOn (state)) && replay != nullptr
                            && activeInserts (replayInserts[(size_t) track]) == nullptr
                            && playingCount == 1 && c.state == ClipState::Playing && c.regionFadeLeft == 0
-                           && ! loopFading[(size_t) track]
+                           && ! loopFading[(size_t) track] && ! c.wrapPending   // (its start is still read from past its end)
                            && c.audio != nullptr && ! c.audio->printedFx;
     const auto idle = (int64_t) (config.freezeIdleSeconds * sampleRate);
     // One request per key: the clip status the message thread checks it against is published

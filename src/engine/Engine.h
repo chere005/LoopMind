@@ -1231,6 +1231,58 @@ private:
     std::array<Smoothed, kMixerOutputCount> outputGainSm {};
     std::array<Ramp, kMaxTracks> monLSm {}, monRSm {};   // monitor owner crossfade per bus side
 
+    /** How the overshoot of a take closed late (what it recorded past its loop end, at buffer
+        index length + w) lies in the loop start: sample w of it is added to clip index w at
+        gain (w). It fills the take's silent start [0, fill), fading out over its last `tail`
+        samples where it ends there, or under the take's fade-in [start, start + fade) where it
+        reaches the take (the complement of that fade-in); an additive overshoot (an instrument
+        ringing on) is added as it is. The message thread folds it into a new buffer with these
+        gains (serviceWrap); until that is installed the loop plays it from where it was
+        recorded with the same gains, so the loop sounds the same before and after. */
+    struct WrapFold
+    {
+        int64_t from = 0;             // buffer index of the overshoot's first sample (the loop length)
+        int64_t fill = 0, tail = 0;
+        int64_t start = 0, fade = 0;
+        int64_t end = 0;              // clip indices from here on take nothing
+        float gain (int64_t w) const noexcept
+        {
+            if (w < fill)
+                return w >= fill - tail && tail > 0 ? (float) (fill - w) / (float) (tail + 1) : 1.0f;
+            if (w >= start && w < start + fade)
+                return 1.0f - (float) (w - start + 1) / (float) (fade + 1);   // 1 - the take's own fade-in
+            return 0.0f;
+        }
+        static WrapFold of (int64_t len, int64_t overLen, int64_t seam, int64_t seamFade, int64_t tailFade, bool additive) noexcept
+        {
+            WrapFold f;
+            if (len <= 0 || overLen <= 0)
+                return f;
+            f.from = len;
+            if (additive)
+            {
+                f.fill = f.start = f.end = std::min (overLen, len);
+                return f;
+            }
+            f.start = std::min (seam, len);
+            f.fill = std::min (overLen, f.start);
+            f.tail = overLen < f.start ? std::clamp<int64_t> (tailFade, 1, f.fill) : (int64_t) 0;
+            f.fade = overLen > f.start ? std::min ({ seamFade, overLen - f.start, len - f.start }) : (int64_t) 0;
+            f.end = std::max (f.fill, f.start + f.fade);
+            return f;
+        }
+    };
+    /** Folds the overshoot `over` into the clip start `dst`. Added, not replaced: an overdub made
+        before the fold stays. The rest of the overshoot is dropped (the take already holds that
+        part of the loop). */
+    static void foldOvershoot (float* dst, const float* over, const WrapFold& fold) noexcept
+    {
+        for (int64_t w = 0; w < fold.end; ++w)
+            dst[w] += over[w] * fold.gain (w);
+    }
+    /** The fold of a slot whose overshoot waits to be installed (none: end == 0). */
+    WrapFold pendingFold (const Slot& c) const noexcept;
+
     // click-free loop edges (kLoopDeclickSeconds)
     struct LoopTrace   // what a slot played last block: where it would continue
     {
@@ -1238,6 +1290,7 @@ private:
         int channels = 1;
         int64_t length = 0, next = 0;
         float gain = 0.0f, fadeIn = 1.0f;
+        WrapFold fold;   // the overshoot it played from past its end
     };
     std::array<std::array<LoopTrace, kMaxScenes>, kMaxTracks> loopTraces {};
     struct LoopTail    // a loop that stopped or jumped, fading out where it would have continued
@@ -1246,6 +1299,7 @@ private:
         int channels = 1, scene = -1, left = 0;
         int64_t length = 0, index = 0;
         float gain = 0.0f;
+        WrapFold fold;
     };
     static constexpr int kLoopTails = 4;
     std::array<std::array<LoopTail, kLoopTails>, kMaxTracks> loopTails {};
@@ -1253,6 +1307,7 @@ private:
     std::array<bool, kMaxTracks> loopFading {};             // keeps the frozen replay out of a fade
     int declickSamples = 240;
     float declickStep = 1.0f / 240.0f;
+    int64_t wrapTailFade = 144;   // kTailFadeSeconds
     // instruments: a replaced one fades out, the On switch ramps, note-ons are timed
     std::array<Instrument*, kMaxTracks> seenInstrument {}, fadingInstrument {};
     std::array<std::atomic<const InputProcessor*>, kMaxTracks> fadingPublished {};   // not freed while set

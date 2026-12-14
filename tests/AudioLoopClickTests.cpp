@@ -43,6 +43,9 @@ struct AudioRig
         {
             const auto n = (int) std::min<int64_t> (64, samples - done);
             r.block (n);
+            // (the app's message thread services the engine on a timer, not after every callback)
+            if (! r.autoService && ++blocksRun % serviceEvery == 0)
+                r.engine->service();
             out.insert (out.end(), r.out[0].begin(), r.out[0].begin() + n);
             done += n;
         }
@@ -60,6 +63,8 @@ struct AudioRig
 
     Rig r;
     std::vector<float> out;
+    int serviceEvery = 1;   // with r.autoService off: service() after every n-th block
+    int blocksRun = 0;
 };
 
 float clipMaxStep (const std::vector<float>& clip)
@@ -264,6 +269,82 @@ public:
             expectEquals (a.r.slot (0, 0).layerCount.load(), 2);
             expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "the layer that came back ends on its fade");
             expectLessThan (a.maxStep (at, a.mark()), kPop, "nothing jumps at the undo, the redo or on the passes after it");
+            expectEquals (a.r.callbackAllocations, 0LL);
+        }
+
+        // The overshoot of a late close is folded into the loop start by the message thread, some
+        // time after the close. A take closed just before the loop end wraps first: its start
+        // plays the overshoot from where it was recorded, as the fold will have it, and goes on
+        // in the folded buffer when that is installed (the same samples: no crossfade).
+        struct LateWrap { int64_t start, before; int latency; int serviceEvery; bool monitor; const char* what; };
+        for (const auto& v : { LateWrap { kTake * 6 / 10, 100, 0, 16, false, "started 0.6 loops in, closed 100 samples before the loop end" },
+                               LateWrap { kTake * 6 / 10, 100, 138, 16, false, "the same with 138 samples of latency" },
+                               LateWrap { kTake * 6 / 10, 100, 138, 16, true, "the same, monitored" },
+                               LateWrap { kTake * 9 / 10, 20, 276, 40, false, "started 0.9 loops in, closed 20 samples before the loop end, 276 samples of latency" },
+                               LateWrap { kTake * 7 / 10, 3000, 138, 100, false, "closed 3000 samples before the loop end, serviced every 133 ms" } })
+        {
+            beginTest (juce::String ("a take closed late whose loop wraps before its fold is installed: ") + v.what);
+            std::vector<float> heard[2];
+            for (const int pass : { 0, 1 })   // 0: serviced after every block
+            {
+                AudioRig a (v.monitor);
+                a.r.autoService = false;
+                a.serviceEvery = pass == 0 ? 1 : v.serviceEvery;
+                a.r.post (Command::Type::SetDeviceLatency, 0, 0, v.latency / 2, 0.0, v.latency - v.latency / 2);
+                a.step();
+                a.r.cycle (0, 0);
+                a.step();                              // the transport starts: position 0
+                a.run (kTake - 1);
+                a.r.cycle (0, 0);                      // track 1: the scene's loop, kTake long
+                a.step();
+                a.r.post (Command::Type::Select, 1, 0);
+                a.run (kTake * 2 - 1 + v.start);
+                const auto at = a.mark();
+                a.r.cycle (1, 0);                      // track 2 starts `start` into the loop ...
+                a.step();
+                a.run (kTake * 2 - v.before - v.start - 1);
+                a.r.cycle (1, 0);                      // ... and is closed `before` the end of the next loop
+                a.step();
+                expect (a.r.state (1, 0) == ClipState::Playing);
+                expectEquals (a.r.length (1, 0), (int64_t) kTake);
+                a.run (kTake * 3);
+                expect (! a.r.slot (1, 0).wrapPending.load() && ! a.r.slot (1, 0).capturing.load(), "the fold was installed");
+                expectLessThan (a.maxStep (at, a.mark()), kPop, "no jump at the wrap or when the fold is installed");
+                expectLessThan (clipMaxStep (a.r.copyClip (1, 0)), kPop, "the folded clip has no jump");
+                expectEquals (a.r.callbackAllocations, 0LL);
+                heard[pass].assign (a.out.begin() + (std::ptrdiff_t) at, a.out.end());
+            }
+            expect (Rig::same (heard[0], heard[1]), "whenever the fold is installed, the loop sounds the same");
+        }
+        for (const bool all : { false, true })
+        {
+            beginTest (juce::String ("a take closed late and stopped in its start before the fold is installed: ") + (all ? "Stop All" : "its track stopped"));
+            AudioRig a (false);
+            a.r.autoService = false;
+            a.serviceEvery = 1000000;                  // the message thread is busy all the while
+            a.r.post (Command::Type::SetDeviceLatency, 0, 0, 69, 0.0, 69);
+            a.step();
+            a.r.engine->service();
+            a.r.cycle (0, 0);
+            a.step();
+            a.run (kTake - 1);
+            a.r.cycle (0, 0);
+            a.step();
+            a.r.engine->service();
+            a.r.post (Command::Type::Select, 1, 0);
+            a.run (kTake * 2 - 1 + kTake * 6 / 10);
+            const auto at = a.mark();
+            a.r.cycle (1, 0);
+            a.step();
+            a.run (kTake * 2 - 100 - kTake * 6 / 10 - 1);
+            a.r.cycle (1, 0);                          // closed 100 samples before the loop end
+            a.step();
+            a.run (100 + 1000);                        // 1000 samples into the loop start: the overshoot plays
+            expect (a.r.slot (1, 0).wrapPending.load(), "(not folded yet)");
+            a.r.post (all ? Command::Type::StopAll : Command::Type::StopTrack, 1);
+            a.step();
+            a.run (2000);
+            expectLessThan (a.maxStep (at, a.mark()), kPop, "the loop fades out with the overshoot it played");
             expectEquals (a.r.callbackAllocations, 0LL);
         }
 
