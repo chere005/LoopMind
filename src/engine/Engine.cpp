@@ -5256,7 +5256,9 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         const float* a1 = tail.channels > 1 ? tail.audio->channel (1) : a0;
         for (int i = 0; i < n && tail.left > 0; ++i)
         {
-            const auto g = tail.gain * (float) tail.left / (float) (declickSamples + 1);
+            // the complement of the fade-in of what plays now (declickStep a sample): a buffer
+            // replaced by one with the same audio (compaction, an installed fold) keeps its level
+            const auto g = tail.gain * (float) (tail.left - 1) / (float) declickSamples;
             if (playingScene < 0)
                 scratchReplayPhase[(size_t) i] = tail.index;
             b0[i] += a0[tail.index] * g;

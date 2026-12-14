@@ -204,6 +204,31 @@ public:
             }
         }
 
+        {
+            // The take's buffer is shrunk to the loop soon after the close (compaction), and what
+            // plays is crossfaded from the old buffer to the new one. They hold the same audio: the
+            // two fades must be complements, or the loop swells and then drops back at the end.
+            beginTest ("a loop that plays on keeps its level while its buffer is replaced under it");
+            AudioRig a (false);
+            a.r.source = [] (int64_t, int) { return 0.25f; };
+            a.run (4800);
+            a.r.cycle (0, 0);
+            a.step();
+            a.run (kTake - 1);
+            a.r.cycle (0, 0);
+            a.step();
+            const auto* recorded = a.r.slot (0, 0).audio.load();
+            a.run (250);   // the loop has faded in
+            expect (a.r.slot (0, 0).audio.load() == recorded, "(not replaced yet)");
+            const auto at = a.mark();
+            a.run (kTake * 3);
+            expect (a.r.slot (0, 0).audio.load() != recorded, "the buffer was replaced meanwhile");
+            const auto [lowest, highest] = std::minmax_element (a.out.begin() + (std::ptrdiff_t) at, a.out.end());
+            expectWithinAbsoluteError (*lowest, 0.25f, 2.0e-6f, "never below the loop's level");
+            expectWithinAbsoluteError (*highest, 0.25f, 2.0e-6f, "never above it");
+            expectEquals (a.r.callbackAllocations, 0LL);
+        }
+
         for (const int into : { -1, 30, 100, 200 })
         {
             beginTest (into < 0 ? juce::String ("undo while overdubbing, then redo: the layer that comes back has an end, not a cut")
