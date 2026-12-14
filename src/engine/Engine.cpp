@@ -5589,7 +5589,10 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         const auto target = playingScene >= 0 ? 1.0f : 0.0f;
         const bool declick = instrumentTrack || tailsSounding || fadeL != nullptr
                              || (playingScene >= 0 && slot (t, playingScene).fromInstrument);
-        if (declick && (envelope.current != 1.0f || target != 1.0f))
+        // (a rise that has begun runs to its end: a loop started again inside the fade-out of
+        // the last one is not let go at once when that fade is over)
+        const bool rising = playingScene >= 0 && envelope.current > 0.0f && envelope.current < 1.0f;
+        if ((declick || rising) && (envelope.current != 1.0f || target != 1.0f))
         {
             for (int i = 0; i < n; ++i)
             {

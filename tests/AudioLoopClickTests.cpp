@@ -627,6 +627,44 @@ public:
                     expectEquals (a.r.callbackAllocations, 0LL);
                 }
 
+        // A loop stopped and started again while it still fades out (5 ms): it comes back on its
+        // fade-in alone, in every device buffer that follows.
+        for (const int gap : { 100, 200, 226, 239 })
+            for (const int block : { 64, 128, 512 })
+                for (const int phase : { 0, 109, 218, 327 })   // (where in its cycle the sine is then)
+            {
+                beginTest ("a playing loop stopped by another scene and launched again " + juce::String (gap)
+                           + " samples later; device buffer " + juce::String (block) + ", " + juce::String (phase));
+                AudioRig a (false);
+                a.r.engine->setSceneSwitch (SceneSwitch::Immediate);
+                a.r.engine->trackParams (0).volume.store (3.0f);   // (a loud loop: 0.45)
+                a.r.cycle (1, 1);                  // scene 2: a loop on another track
+                a.step();
+                a.run (9000);
+                a.r.cycle (1, 1);
+                a.step();
+                a.run (3000);
+                a.r.cycle (0, 0);                  // scene 1: the loop
+                a.step();
+                a.run (kTake - 1);
+                a.r.cycle (0, 0);
+                a.step();
+                a.run (kTake + 7000 + phase);
+                const auto from = a.mark();
+                a.r.cycle (1, 1);                  // scene 2 takes over: the loop stops, fading out
+                a.step();
+                expect (a.r.state (0, 0) == ClipState::Stopped, "stopped");
+                expect (a.r.state (1, 1) == ClipState::Playing, "the other scene plays");
+                a.run (gap - 1);
+                a.r.cycle (0, 0);                  // ... and comes back before that fade is over
+                a.r.block (block);
+                a.out.insert (a.out.end(), a.r.out[0].begin(), a.r.out[0].begin() + block);
+                a.run (kTake);
+                expect (a.r.state (0, 0) == ClipState::Playing, "playing");
+                expectLessThan (a.maxStep (from, a.mark()), 0.012f, "heard");   // (it steps by 0.0065 on its own)
+                expectEquals (a.r.callbackAllocations, 0LL);
+            }
+
         // Stop All while a take records, then a start before the take's end has all arrived: the
         // timeline starts again at 0. An overdub that ended earlier on another loop is over: its
         // place on the old timeline does not record again when the new one comes by it.
