@@ -788,6 +788,26 @@ void BoardController::lastTrackRemoved (int track)
     // the selection after the shrink (the engine clamps it when it applies SetGridSize)
     const auto selected = juce::jlimit (0, juce::jmax (0, track - 1), ts.selectedTrack.load());
 
+    // its mixer settings too (a solo would silence every other track once it is back); the input
+    // stays, the next + Track takes the remembered one (Engine::addTrack)
+    {
+        const TrackParams defaults;
+        auto& p = engine.trackParams (track);
+        p.volume.store (defaults.volume.load());
+        p.pan.store (defaults.pan.load());
+        p.mute.store (defaults.mute.load());
+        p.solo.store (defaults.solo.load());
+        p.liveFx.store (defaults.liveFx.load());
+        p.replayFx.store (defaults.replayFx.load());
+        p.captureFxChanges.store (defaults.captureFxChanges.load());
+        p.replayFxChanges.store (defaults.replayFxChanges.load());
+        p.outputChannel.store (defaults.outputChannel.load());
+        p.inputTrim.store (defaults.inputTrim.load());
+        p.outputBus.store (defaults.outputBus.load());
+        p.sendBus.store (defaults.sendBus.load());
+        p.sendLevel.store (defaults.sendLevel.load());
+    }
+    project.trackNames[t].clear();
     InstrumentTracks::clearInstrument (engine, track);
     project.trackMidiInputs[t].clear();
     project.audioFxBeforeInstrument[t].reset();

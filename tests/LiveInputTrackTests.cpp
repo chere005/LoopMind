@@ -494,7 +494,13 @@ public:
                 expectEquals (monitors (s.rig, 2), juce::String ("01"), "the new track took the input");
                 act (s.rig, s.controller, Action::RecallPreset3);   // the new track has its own preset (Lead-like), which must not return
                 rack[1] = amp;
+                s.rig.engine->trackParams (1).solo.store (true);
+                s.rig.engine->trackParams (1).mute.store (true);
+                s.project.trackNames[1] = "Lead";
                 s.removeLastTrack();
+                expect (! s.rig.engine->trackParams (1).solo.load() && ! s.rig.engine->trackParams (1).mute.load(),
+                        "its solo and mute are gone (a solo would silence every other track once it is back)");
+                expect (s.project.trackNames[1].isEmpty());
                 expectEquals (s.numTracks(), 1);
                 expectEquals (s.selected(), 0);
                 expect (s.rig.engine->trackParams (0).monitor.load(), "the remaining selected guitar track is heard");
