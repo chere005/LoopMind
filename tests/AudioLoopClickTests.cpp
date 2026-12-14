@@ -1,0 +1,208 @@
+// Looping an audio input: a loop of a sustained sound never jumps (a click or pop) at its seam,
+// when it starts, stops, changes scene, takes an overdub or loses one. The input is a steady
+// sine whose period does not divide the loop, so every hard edge shows as a step far above the
+// sine's own slope.
+
+#include "TestRig.h"
+
+#include <juce_core/juce_core.h>
+#include <cmath>
+
+namespace
+{
+using namespace lmtest;
+
+constexpr float kAmplitude = 0.15f;
+constexpr double kHz = 110.0;
+/** The sine steps by at most amplitude * 2 pi f / rate = 0.0022 a sample; two of them (the live
+    input and a loop, or a loop and its overdub) by twice that. A cut is up to 0.15 or 0.3. */
+constexpr float kPop = 0.02f;
+
+struct AudioRig
+{
+    explicit AudioRig (bool monitor) : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f, false)
+    {
+        r.source = [] (int64_t clock, int)
+        {
+            return kAmplitude * (float) std::sin (juce::MathConstants<double>::twoPi * kHz * (double) clock / 48000.0);
+        };
+        r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+        r.post (Command::Type::SetCountIn, 0, 0, 0);
+        r.post (Command::Type::SetMetronome, 0, 0, 0);
+        r.post (Command::Type::Select, 0, 0);
+        for (int t = 0; t < kMaxTracks; ++t)
+            r.engine->trackParams (t).monitor.store (monitor);
+        r.block (64);
+        run (4800);   // the monitor has settled
+    }
+
+    void run (int64_t samples)
+    {
+        for (int64_t done = 0; done < samples;)
+        {
+            const auto n = (int) std::min<int64_t> (64, samples - done);
+            r.block (n);
+            out.insert (out.end(), r.out[0].begin(), r.out[0].begin() + n);
+            done += n;
+        }
+    }
+    void step (int n = 1) { run (n); }
+    size_t mark() const { return out.size(); }
+
+    float maxStep (size_t from, size_t to) const
+    {
+        float step = 0.0f;
+        for (size_t i = std::max<size_t> (from, 1); i < std::min (to, out.size()); ++i)
+            step = std::max (step, std::abs (out[i] - out[i - 1]));
+        return step;
+    }
+
+    Rig r;
+    std::vector<float> out;
+};
+
+float clipMaxStep (const std::vector<float>& clip)
+{
+    float step = clip.empty() ? 0.0f : std::abs (clip.front() - clip.back());   // the loop seam
+    for (size_t i = 1; i < clip.size(); ++i)
+        step = std::max (step, std::abs (clip[i] - clip[i - 1]));
+    return step;
+}
+} // namespace
+
+//==============================================================================
+class AudioLoopClicksTest : public juce::UnitTest
+{
+public:
+    AudioLoopClicksTest() : juce::UnitTest ("AudioLoopClicks", "Engine") {}
+
+    void runTest() override
+    {
+        constexpr int64_t kSecond = 48000;
+        constexpr int64_t kTake = 35111;   // 0.73 s: the sine is mid-cycle at both ends
+
+        for (const bool monitor : { false, true })
+        {
+            const juce::String with = monitor ? " (monitor on)" : " (monitor off)";
+            const auto check = [this] (AudioRig& a, size_t from, const juce::String& what)
+            {
+                expectLessThan (a.maxStep (from, a.mark()), kPop, what);
+            };
+
+            beginTest ("a take of a sustained sound: its start, its end and every wrap" + with);
+            {
+                AudioRig a (monitor);
+                const auto at = a.mark();
+                a.r.cycle (0, 0);
+                a.step();
+                a.run (kTake);
+                a.r.cycle (0, 0);
+                a.step();
+                a.run (kTake * 3 + 1234);
+                expect (a.r.state (0, 0) == ClipState::Playing);
+                check (a, at, "no jump when the take starts, closes or wraps");
+                expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "the clip runs from its end into its start without a jump");
+                expectEquals (a.r.callbackAllocations, 0LL);
+            }
+
+            beginTest ("stop, play, scene switches and clear on a playing audio loop" + with);
+            {
+                AudioRig a (monitor);
+                a.r.engine->setSceneSwitch (SceneSwitch::Immediate);
+                a.r.cycle (0, 0);
+                a.step();
+                a.run (kTake);
+                a.r.cycle (0, 0);
+                a.step();
+                a.run (kTake + 4321);
+
+                auto at = a.mark();
+                a.r.post (Command::Type::StopAll);
+                a.step();
+                a.run (kSecond / 4);
+                check (a, at, "stop all, mid-loop");
+
+                at = a.mark();
+                a.r.post (Command::Type::LaunchScene, 0, 0);
+                a.step();
+                a.run (kTake / 2 + 77);
+                check (a, at, "the loop starts again");
+
+                at = a.mark();
+                a.r.cycle (0, 1);                 // a take in scene 2 stops scene 1 mid-loop
+                a.step();
+                a.run (kTake);
+                a.r.cycle (0, 1);
+                a.step();
+                a.run (kTake + 999);
+                check (a, at, "a scene switch by a new take");
+
+                at = a.mark();
+                a.r.post (Command::Type::LaunchScene, 0, 0);   // immediate: scene 2 stops mid-loop
+                a.step();
+                a.run (kTake + 555);
+                check (a, at, "an immediate scene switch");
+
+                at = a.mark();
+                a.r.post (Command::Type::Clear, 0, 0);
+                a.step();
+                a.run (kSecond / 4);
+                check (a, at, "a cleared loop, mid-loop");
+                expectEquals (a.r.callbackAllocations, 0LL);
+            }
+
+            beginTest ("an overdub of a sustained sound: punch-in, punch-out and undo" + with);
+            {
+                AudioRig a (monitor);
+                a.r.cycle (0, 0);
+                a.step();
+                a.run (kTake);
+                a.r.cycle (0, 0);
+                a.step();
+                a.run (kTake + 3000);
+
+                auto at = a.mark();
+                a.r.post (Command::Type::Overdub, 0, 0);
+                a.step();
+                a.run (kTake / 3);
+                a.r.post (Command::Type::Overdub, 0, 0);
+                a.step();
+                a.run (kTake * 2 + 100);
+                check (a, at, "the overdub's two ends, heard on the passes after it");
+                expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "the layer starts and ends in the clip without a jump");
+
+                at = a.mark();
+                a.r.post (Command::Type::Undo, 0, 0);          // the layer leaves under the playhead
+                a.step();
+                a.run (kTake + 100);
+                check (a, at, "undo");
+                expectEquals (a.r.callbackAllocations, 0LL);
+            }
+            beginTest ("a take closed late beside a playing loop: the overshoot wrapped into its start leaves no jump" + with);
+            {
+                AudioRig a (monitor);
+                a.r.cycle (0, 0);
+                a.step();
+                a.run (kTake);
+                a.r.cycle (0, 0);                 // track 1: the scene's loop
+                a.step();
+                a.run (kTake * 2 + kTake * 3 / 10);
+                a.r.post (Command::Type::Select, 1, 0);
+                const auto at = a.mark();
+                a.r.cycle (1, 0);                 // track 2 starts 0.3 loops in ...
+                a.step();
+                a.run (kTake * 9 / 10);
+                a.r.cycle (1, 0);                 // ... and is closed 0.2 loops past the loop end
+                a.step();
+                a.run (kTake * 3 + 777);
+                expect (a.r.state (1, 0) == ClipState::Playing);
+                expectEquals (a.r.length (1, 0), a.r.length (0, 0));
+                check (a, at, "no jump at the press, the late close, the fold or any wrap");
+                expectLessThan (clipMaxStep (a.r.copyClip (1, 0)), kPop, "the folded clip has no jump");
+                expectEquals (a.r.callbackAllocations, 0LL);
+            }
+        }
+    }
+};
+
+static AudioLoopClicksTest audioLoopClicksTest;

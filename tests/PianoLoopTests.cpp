@@ -105,7 +105,7 @@ constexpr float kPop = 0.03f;
 
 struct KeysRig
 {
-    KeysRig() : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f)
+    KeysRig() : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f, false)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
@@ -407,6 +407,184 @@ public:
             expectGreaterThan (rmsOf (from, from + 48), steady * 0.3f, "no cut at all sound off");
             expectEquals (organ->activeVoices(), 0);
             expectLessThan (rmsOf (out.size() - 512, out.size()), steady * 0.3f, "the voices are gone (the reverb rings on)");
+        }
+
+        beginTest ("a late close on a note held on past the first wrap: no jump at the seam while the fold waits for the tail");
+        {
+            KeysRig k;
+            k.r.engine->setTrackInstrument (1, std::make_unique<SineKeys>());
+            k.r.cycle (0, 0);                     // track 1 of 4 (no instrument) sets a 1 s scene loop
+            k.step();
+            k.run (kSecond - 1);
+            k.r.cycle (0, 0);
+            k.step();
+            k.r.post (Command::Type::Select, 1, 0);
+            k.step();
+            const auto boundary = k.r.anchor (0, 0) + 2 * kSecond;
+            while (k.r.pos() < boundary)
+                k.run (std::min<int64_t> (64, boundary - k.r.pos()));
+            k.r.cycle (1, 0);
+            k.step();
+            k.run (kSecond / 5);
+            k.key (0x90, 45);
+            k.run (kSecond * 4 / 5 + kSecond / 5);
+            k.r.cycle (1, 0);                     // closed 0.2 s late, and the note is held on
+            const auto closed = k.mark();
+            k.step();
+            k.run (kSecond * 2);                  // across two wraps: the tail is still being recorded at the first
+            expectLessThan (k.maxStep (closed, k.mark()), kPop, "the ring past the loop end is heard at the seam before its fold is installed");
+            k.key (0x80, 45);
+            k.run (kSecond * 2);
+            expectLessThan (clipMaxStep (k.r.copyClip (1, 0)), kPop);
+            expectLessThan (k.maxStep (closed, k.mark()), kPop);
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a take or an overdub that ends with no tail (a stop, an overdub at once, a new note) still ends on a fade");
+        {
+            // Stop All while the take records a held note
+            {
+                KeysRig k;
+                k.r.engine->setTrackInstrument (0, std::make_unique<SineKeys>());
+                k.step (64);
+                k.key (0x90, 45);
+                k.run (kSecond / 10);
+                k.r.cycle (0, 0);
+                k.step();
+                k.run (kSecond * 73 / 100);
+                k.r.post (Command::Type::StopAll);
+                k.step();
+                k.run (kSecond / 2);
+                expectLessThan (clipMaxStep (k.r.copyClip (0, 0)), kPop, "stopped while recording: the clip's end runs into its start");
+                const auto at = k.mark();
+                k.r.post (Command::Type::LaunchScene, 0, 0);
+                k.step();
+                k.run (kSecond * 2);
+                expectLessThan (k.maxStep (at, k.mark()), kPop, "and it loops without a jump");
+            }
+            // the press that closes the take starts an overdub (press mode OVERDUB), the note held on
+            {
+                KeysRig k;
+                k.r.engine->setTrackInstrument (0, std::make_unique<SineKeys>());
+                k.step (64);
+                k.key (0x90, 45);
+                k.run (kSecond / 10);
+                k.r.cycle (0, 0);
+                const auto at = k.mark();
+                k.step();
+                k.run (kSecond * 73 / 100);
+                k.r.cycle (0, 0);                 // Recording -> Playing
+                k.r.post (Command::Type::Overdub, 0, 0);   // -> Overdubbing in the same block
+                k.step();
+                expect (k.r.state (0, 0) == ClipState::Overdubbing);
+                k.run (kSecond / 3);
+                k.r.post (Command::Type::Overdub, 0, 0);
+                k.step();
+                k.run (kSecond * 3);
+                k.key (0x80, 45);
+                k.run (kSecond);
+                expectLessThan (k.maxStep (at, k.mark()), kPop, "take, overdub at once, its end: no jump on any pass");
+                expectLessThan (clipMaxStep (k.r.copyClip (0, 0)), kPop);
+            }
+            // a new note struck right at the loop end: no tail, the end fades over the seam
+            {
+                KeysRig k;
+                k.r.engine->setTrackInstrument (0, std::make_unique<SineKeys>());
+                k.step (64);
+                k.key (0x90, 45);
+                k.run (kSecond / 10);
+                k.r.cycle (0, 0);
+                k.step();
+                k.run (kSecond * 73 / 100);
+                k.r.cycle (0, 0);
+                k.key (0x90, 52);                 // struck with the close
+                const auto at = k.mark();
+                k.step();
+                k.run (kSecond * 2);
+                k.key (0x80, 45);
+                k.key (0x80, 52);
+                k.run (kSecond);
+                expectLessThan (clipMaxStep (k.r.copyClip (0, 0)), kPop, "a new note at the close: the clip still has no hard end");
+                expectLessThan (k.maxStep (at, k.mark()), kPop);
+            }
+        }
+
+        beginTest ("an overdub started while the last overdub's tail is recorded: a layer of its own, and undo leaves no cut");
+        {
+            KeysRig k;
+            k.r.post (Command::Type::SetDeviceLatency, 0, 0, 96, 64.0, 128);   // in 96, out 128, MIDI buffer 64
+            k.r.engine->setTrackInstrument (0, std::make_unique<SineKeys>());
+            k.step (64);
+            k.r.cycle (0, 0);
+            k.step();
+            k.run (kSecond - 1);
+            k.r.cycle (0, 0);                     // a silent one second loop
+            k.step();
+            k.run (kSecond / 10);
+            k.r.post (Command::Type::Overdub, 0, 0);
+            k.step();
+            k.key (0x90, 45);
+            k.run (kSecond / 5);
+            k.r.post (Command::Type::Overdub, 0, 0);   // overdub 1 ends on the held note: its tail records on
+            k.step();
+            k.run (kSecond / 10);
+            expectEquals (k.r.slot (0, 0).layerCount.load(), 2);
+            k.r.post (Command::Type::Overdub, 0, 0);   // overdub 2 starts during that tail
+            k.step();
+            k.run (kSecond / 5);
+            expectEquals (k.r.slot (0, 0).layerCount.load(), 3, "the second overdub is a layer of its own");
+            k.r.post (Command::Type::Overdub, 0, 0);
+            k.step();
+            k.key (0x80, 45);
+            k.run (kSecond * 2);
+            expectLessThan (clipMaxStep (k.r.copyClip (0, 0)), kPop, "tail into overdub: one unbroken note in the clip");
+            const auto at = k.mark();
+            k.r.post (Command::Type::Undo, 0, 0);
+            k.step();
+            k.run (kSecond * 2);
+            expectEquals (k.r.slot (0, 0).layerCount.load(), 2);
+            const auto clip = k.r.copyClip (0, 0);
+            expectLessThan (clipMaxStep (clip), kPop, "undo takes the second overdub out and leaves the first one's tail faded, not cut");
+            expectGreaterThan (clipRms (clip, 0, clip.size()), 0.01f, "the first overdub is still there");
+            expectLessThan (k.maxStep (at, k.mark()), kPop);
+        }
+
+        beginTest ("a tail that has ended does not keep the loop busy after the transport restarts");
+        {
+            KeysRig k;
+            k.r.engine->setTrackInstrument (0, std::make_unique<SineKeys>());
+            k.step (64);
+            k.run (kSecond * 3);                  // the transport is far along when the take ends
+            k.r.cycle (0, 0);
+            k.step();
+            k.key (0x90, 45);
+            k.run (kSecond - 1);
+            k.r.cycle (0, 0);                     // closed on the held note: the tail starts
+            k.step();
+            k.run (kSecond / 4);
+            const auto closedVersion = k.r.slot (0, 0).contentVersion.load();
+            k.key (0x80, 45);
+            k.run (kSecond);                      // the tail has ended (silence)
+            expect (! k.r.slot (0, 0).capturing.load());
+            expect (k.r.slot (0, 0).contentVersion.load() != closedVersion,
+                    "what the tail wrote after the close counts as changed content (a save made meanwhile is stale)");
+            k.r.post (Command::Type::StopAll);
+            k.step();
+            k.run (kSecond / 4);
+            k.r.post (Command::Type::LaunchScene, 0, 0);   // the timeline starts again at 0
+            k.step();
+            k.run (256);
+            expect (! k.r.slot (0, 0).capturing.load(), "the old timeline's tail window is closed");
+            k.r.post (Command::Type::Overdub, 0, 0);
+            k.step();
+            k.run (kSecond / 4);
+            k.r.post (Command::Type::Overdub, 0, 0);
+            k.step();
+            k.run (kSecond / 2);
+            k.r.post (Command::Type::Undo, 0, 0);
+            k.step();
+            k.run (kSecond / 4);
+            expectEquals (k.r.slot (0, 0).layerCount.load(), 1, "undo is not held up");
         }
     }
 };

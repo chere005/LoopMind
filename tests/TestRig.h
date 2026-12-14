@@ -55,7 +55,8 @@ protected:
 struct Rig
 {
     explicit Rig (double sampleRate = 48000.0, double maxClipSeconds = 20.0, int poolBuffers = 0, int tracks = 4,
-                  bool limiter = false, bool freeze = true, float headroomDb = 0.0f, float liveLiftDb = 0.0f)
+                  bool limiter = false, bool freeze = true, float headroomDb = 0.0f, float liveLiftDb = 0.0f,
+                  bool exactCaptures = true)
         : sr (sampleRate)
     {
         EngineConfig cfg;
@@ -67,6 +68,10 @@ struct Rig
         cfg.outputLimiter = limiter;   // sample counters pass through the outputs unchanged
         cfg.outputHeadroomDb = headroomDb;   // 0: levels exact (the app trims by EngineConfig's default)
         cfg.liveMonitorLiftDb = liveLiftDb;  // 0: the live monitor exact (the app lifts it slightly)
+        // Fixtures compare every captured sample with the counter that was fed in, so an audio take's
+        // edge fades are off here. The app has them on: AudioLoopClicks and PianoLoopClicks run with
+        // them (exactCaptures false) and assert that nothing ever jumps.
+        cfg.captureDeclick = ! exactCaptures;
         engine = std::make_unique<Engine> (cfg);
         engine->prepare (sr, 4096, numIn, numOut);
         // The fixtures written for 1.1.0 reach overdub with a press on a playing loop: they run

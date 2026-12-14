@@ -56,6 +56,12 @@ struct EngineConfig
         ready and while the rack's settings are moving (re-frozen after freezeIdleSeconds).
         Tracks with replay plugin inserts are never frozen (see serviceFreeze). */
     bool freezeReplay = true;
+    /** Fade an audio loop at its edges (kLoopDeclickSeconds): a take fades in and its end is
+        folded, fading out, into its start; an overdub fades in and out; playback starts, stops
+        and changes on a crossfade. A loop of any sustained sound then never starts, wraps or
+        changes on a jump. Tests that compare every sample with the counter they fed in turn it
+        off (instrument loops keep their fades). */
+    bool captureDeclick = true;
     /** Render freezes on a background thread (the app). Tests turn this off: service()
         renders them synchronously. */
     bool asyncFreeze = true;
@@ -860,6 +866,12 @@ private:
         int64_t dubStart = 0, dubEnd = 0, dubLatency = 0;
         int64_t fxPointSpacing = 1;
         bool capturingFx = false;
+        // click-free edges of what is captured (kLoopDeclickSeconds): a take fades in, and the
+        // seamFold samples that arrive past its loop end are added, fading out, at its start; an
+        // overdub fades in from dubFadeFrom and out over the last dubFadeOut samples of its window
+        int seamFold = 0;
+        int dubFadeOut = 0;
+        int64_t dubFadeFrom = 0;
 
         // overdub layer (copy-on-write undo)
         int64_t layerStartIdx = 0;
@@ -891,6 +903,7 @@ private:
         int64_t tailFrom = 0, tailEnd = 0, tailLatency = 0;
         int64_t tailNotesFrom = 0;    // a note-on at or after this position is a new note
         int64_t tailWritten = 0, tailMax = 0, tailQuiet = 0;
+        int tailFadeOut = 0;          // its last samples fade out (a new overdub takes over)
         uint32_t tailNotes = 0;
         const void* tailInstrument = nullptr;
         bool tailOpen() const noexcept { return tailEnd > tailFrom; }
@@ -995,6 +1008,9 @@ private:
     {
         return running && (c.recEnd > pos || c.dubEnd > pos || (c.tailOpen() && c.tailEnd > pos));
     }
+    void armSeamFold (Slot& c) noexcept;
+    void fadeOutDub (Slot& c) noexcept;
+    void fadeEndWithoutTail (Slot& c) noexcept;
     void armTail (Slot& c, int t, int64_t from, int64_t tailLatency, bool layer) noexcept;
     void decideTail (Slot& c, int t, int s, const Instrument* instrument) noexcept;
     void endTail (Slot& c, int64_t at, bool fade) noexcept;

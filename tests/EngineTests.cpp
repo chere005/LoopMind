@@ -1086,8 +1086,11 @@ public:
             r.block (1024);
             const auto clip = r.copyClip (0, 0);
             expectEquals ((int) clip.size(), 4800);
-            // dry: the signal as it is, after the 5 ms an instrument take fades in over (kLoopDeclickSeconds)
-            expect (clip.front() < 0.25f);
+            // dry: the signal as it is. The take fades in over 5 ms (kLoopDeclickSeconds) and the sound
+            // still held at its end fades out into those 5 ms (no tail here: this instrument counts a new
+            // note every block), so the held level runs through the loop seam instead of restarting from 0
+            expect (std::all_of (clip.begin(), clip.begin() + 240, [] (float value) { return std::abs (value - 0.25f) < 1.0e-5f; }),
+                    "the seam: " + juce::String (clip.front()));
             expect (std::all_of (clip.begin() + 240, clip.end(), [] (float value) { return value == 0.25f; }));
             ClipSnapshot snapshot;
             expect (r.engine->readClip (0, 0, snapshot));
