@@ -1270,7 +1270,7 @@ bool Engine::readClip (int t, int s, ClipSnapshot& out) const noexcept
 
 bool Engine::installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
                           double exactLength, int layerCount, const FxAutomation* automation, bool printedFx,
-                          uint32_t stackTag)
+                          uint32_t stackTag, const ClipBuffer** posted)
 {
     if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes || length <= 0 || numChannels <= 0)
         return false;
@@ -1319,10 +1319,12 @@ bool Engine::installClip (int track, int scene, const float* const* data, int nu
         delete u;
         return false;
     }
+    if (posted != nullptr)
+        *posted = a;
     return true;
 }
 
-bool Engine::copyClip (int st, int ss, int dt, int ds)
+bool Engine::copyClip (int st, int ss, int dt, int ds, const ClipBuffer** posted)
 {
     if (st == dt && ss == ds)
         return false;
@@ -1339,7 +1341,7 @@ bool Engine::copyClip (int st, int ss, int dt, int ds)
     auto* a = snap.audio;
     const float* ptrs[2] = { a->channel (0), a->channel (std::min (1, a->numChannels - 1)) };
     return installClip (dt, ds, ptrs, snap.channels, snap.length, snap.exactLength, snap.layerCount,
-                        &snap.audio->fxAutomation, snap.audio->printedFx, snap.audio->stackTag);
+                        &snap.audio->fxAutomation, snap.audio->printedFx, snap.audio->stackTag, posted);
 }
 
 bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
@@ -1393,13 +1395,31 @@ bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int n
 
 bool Engine::moveClip (int st, int ss, int dt, int ds)
 {
-    if (! copyClip (st, ss, dt, ds))
+    if (st < 0 || st >= kMaxTracks || ss < 0 || ss >= kMaxScenes)
         return false;
+    // read before the copy: a change after it (an overdub, an edit) keeps the source
+    const auto version = slotStatus (st, ss).contentVersion.load (std::memory_order_acquire);
+    ClipSnapshot snap;
+    const ClipBuffer* copy = nullptr;
+    if (! readClip (st, ss, snap) || ! copyClip (st, ss, dt, ds, &copy))
+        return false;
+    return clearMovedClip (st, ss, snap.audio, version, dt, ds, copy);
+}
 
+bool Engine::clearMovedClip (int track, int scene, ClipBuffer* audio, uint32_t contentVersion, int dstTrack,
+                             int dstScene, const ClipBuffer* copy)
+{
+    if (audio == nullptr || copy == nullptr)
+        return false;
     Command c;
-    c.type = Command::Type::Clear;
-    c.track = st;
-    c.scene = ss;
+    c.type = Command::Type::ClearMoved;
+    c.track = track;
+    c.scene = scene;
+    c.expected = audio;
+    c.gen = contentVersion;
+    c.i64 = dstTrack;
+    c.layerCount = dstScene;
+    c.installed = copy;
     return post (c);
 }
 
@@ -3189,6 +3209,22 @@ void Engine::swapBuffers (const Command& cmd) noexcept
     ++c.gen;
 }
 
+void Engine::clearMoved (const Command& cmd) noexcept
+{
+    const auto dt = cmd.i64;
+    const auto ds = cmd.layerCount;
+    if (dt < 0 || dt >= kMaxTracks || ds < 0 || ds >= kMaxScenes || (dt == cmd.track && ds == cmd.scene))
+        return;
+    const auto& to = slot ((int) dt, ds);
+    const auto& c = slot (cmd.track, cmd.scene);
+    const bool copied = cmd.installed != nullptr && to.audio == cmd.installed;
+    const bool asCopied = c.audio == cmd.expected && (uint64_t) c.contentVersion == cmd.gen
+                           && (c.state == ClipState::Playing || c.state == ClipState::Stopped)
+                           && ! capturing (c) && c.undoPending == 0 && ! c.wrapPending;
+    if (copied && asCopied)
+        clearSlot (cmd.track, cmd.scene);
+}
+
 void Engine::fadeSwap (const Command& cmd) noexcept
 {
     auto& c = slot (cmd.track, cmd.scene);
@@ -4241,6 +4277,7 @@ void Engine::handleCommand (const Command& c) noexcept
             if (validSlot) fadeSwap (c);
             else { retire (c.a); retire (c.b); }
             break;
+        case Command::Type::ClearMoved: if (validSlot) clearMoved (c); break;
         case Command::Type::UndoInstall:
             if (validSlot) installUndo (c);
             else retire (c.a);

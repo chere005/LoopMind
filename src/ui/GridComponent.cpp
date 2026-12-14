@@ -244,20 +244,13 @@ void GridComponent::dropClip (Cell from, Cell to, bool copy)
         return;
     }
 
-    const bool ok = copy ? engine.copyClip (from.track, from.scene, to.track, to.scene)
-                         : engine.moveClip (from.track, from.scene, to.track, to.scene);
-    if (! ok)
+    // an instrument loop dropped on an audio track is printed through its track's FX first
+    juce::String error;
+    if (! LoopStacks::dropLoop (engine, project, from.track, from.scene, to.track, to.scene, copy, error))
     {
-        if (onError) onError ("Only a playing or stopped clip can be moved or copied.");
+        if (onError) onError (error);
         return;
     }
-
-    auto& names = project.clipNames;
-    names[(size_t) to.track][(size_t) to.scene] = names[(size_t) from.track][(size_t) from.scene];
-    if (! copy)
-        names[(size_t) from.track][(size_t) from.scene] = {};
-    // a loop stack follows its clip (LoopStacks::service gives the copy its own); what was here goes
-    project.loopStacks[(size_t) to.track][(size_t) to.scene] = nullptr;
     post (Command::Type::Select, to.track, to.scene);
     if (onProjectEdited) onProjectEdited();
 }

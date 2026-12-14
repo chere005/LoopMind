@@ -577,6 +577,100 @@ public:
             expectWithinAbsoluteError (s.clip (0, 0, 0)[1500], 0.1f, 1.0e-7f);
         }
 
+        beginTest ("an instrument loop dragged (copied or moved) to an audio track is printed through its source track's FX");
+        {
+            StackRig s;
+            auto& e = s.e();
+            auto gain = defaultFxSlot (FxType::Gain);
+            gain.values[0] = 6.0f;
+            e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
+            s.info.trackFx[0] = { gain };   // the source instrument track's FX: +6 dB
+            ProjectIO::installTrackChains (e, s.info);
+            s.r.block (64);
+            std::vector<float> data (3000, 0.1f);
+            const float* ptrs[] { data.data() };
+            e.installClip (0, 0, ptrs, 1, 3000, 3000.0, 1);
+            e.installClip (0, 1, ptrs, 1, 3000, 3000.0, 1);
+            s.info.clipNames[0][1] = "Keys";
+            s.r.block (16);
+            const auto wet = 0.1f * std::pow (10.0f, 0.3f);
+            juce::String error;
+
+            // Alt-drag: a copy on audio track 3; the source keeps its dry audio, still through its FX
+            expect (LoopStacks::dropLoop (e, s.info, 0, 0, 3, 2, true, error), error);
+            s.settle();
+            ClipSnapshot snap;
+            expect (e.readClip (3, 2, snap) && snap.audio != nullptr && snap.audio->printedFx, "final on an audio track");
+            expectEquals (s.r.length (3, 2), (int64_t) 3000);
+            expectWithinAbsoluteError (s.clip (3, 2, 0)[1500], wet, 5.0e-3f);
+            expect (e.readClip (0, 0, snap) && snap.audio != nullptr && ! snap.audio->printedFx);
+            expectWithinAbsoluteError (s.clip (0, 0, 0)[1500], 0.1f, 1.0e-7f);
+
+            // a plain drag moves it: printed on the audio track, then the source is cleared
+            expect (LoopStacks::dropLoop (e, s.info, 0, 1, 2, 3, false, error), error);
+            s.settle();
+            expect (e.readClip (2, 3, snap) && snap.audio != nullptr && snap.audio->printedFx, "final on an audio track");
+            expectWithinAbsoluteError (s.clip (2, 3, 0)[1500], wet, 5.0e-3f);
+            expect (e.slotStatus (0, 1).getState() == ClipState::Empty, "the source is gone once the copy is in");
+            expectEquals (s.info.clipNames[2][3], juce::String ("Keys"));
+            expect (s.info.clipNames[0][1].isEmpty());
+
+            // dragged back to the instrument track it stays as it sounds (printed), not printed twice
+            expect (LoopStacks::dropLoop (e, s.info, 2, 3, 0, 3, false, error), error);
+            s.settle();
+            expect (e.readClip (0, 3, snap) && snap.audio != nullptr && snap.audio->printedFx);
+            expectWithinAbsoluteError (s.clip (0, 3, 0)[1500], wet, 5.0e-3f);
+
+            // between instrument tracks nothing is printed: it plays through the destination's FX
+            e.setTrackInstrument (1, std::make_unique<SignalInstrument> (0.0f));
+            s.r.block (16);
+            expect (LoopStacks::dropLoop (e, s.info, 0, 0, 1, 0, true, error), error);
+            s.settle();
+            expect (e.readClip (1, 0, snap) && snap.audio != nullptr && ! snap.audio->printedFx);
+            expectWithinAbsoluteError (s.clip (1, 0, 0)[1500], 0.1f, 1.0e-7f);
+        }
+
+        beginTest ("a move never clears its source when the copy was refused or the source changed meanwhile");
+        {
+            StackRig s;
+            auto& e = s.e();
+            putMono (s.r, 0, 0, 3000, [] (int64_t) { return 0.1f; });
+            s.launch (0);
+            expect (s.r.state (0, 0) == ClipState::Playing);
+
+            // the target records a take: the engine refuses the copy, so the source must stay
+            s.r.cycle (2, 0);
+            s.r.run (256);
+            expect (s.r.state (2, 0) == ClipState::Recording, "track 3 records a take");
+            e.moveClip (0, 0, 2, 0);
+            s.settle();
+            expect (s.r.state (0, 0) == ClipState::Playing, "the loop is still there: the take refused its copy");
+            const auto kept = s.clip (0, 0, 0);
+            expect (kept.size() == 3000 && std::abs (kept[1500] - 0.1f) < 1.0e-7f, "as it was");
+            juce::String error;
+            expect (! LoopStacks::dropLoop (e, s.info, 0, 0, 2, 0, false, error), "a drag onto a take is refused");
+            s.settle();
+            expect (s.r.state (0, 0) == ClipState::Playing, "and loses nothing");
+
+            // an overdub starts on the source before the move reaches the engine: it is not cleared
+            s.r.post (Command::Type::Overdub, 0, 0);
+            e.moveClip (0, 0, 1, 1);
+            s.settle (256);
+            expect (s.r.state (0, 0) == ClipState::Overdubbing, "the overdub goes on, nothing is cleared");
+            s.r.post (Command::Type::Overdub, 0, 0);
+            s.settle (9600);
+            expect (s.r.state (0, 0) == ClipState::Playing);
+
+            // unchanged, it moves
+            s.r.cycle (2, 0);   // the take closes
+            s.settle (9600);
+            expect (s.r.state (2, 0) == ClipState::Playing || s.r.state (2, 0) == ClipState::Stopped);
+            expect (LoopStacks::dropLoop (e, s.info, 0, 0, 3, 3, false, error), error);
+            s.settle();
+            expect (s.r.state (0, 0) == ClipState::Empty, "moved");
+            expect (s.r.state (3, 3) != ClipState::Empty);
+        }
+
         beginTest ("a stack copies as a stack with its own members' settings; paste replaces, a recording slot refuses");
         {
             StackRig s;

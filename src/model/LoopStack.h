@@ -127,6 +127,13 @@ namespace LoopStacks
     bool copyLoop (const Engine&, const ProjectInfo&, int track, int scene, Clipboard&, juce::String& error);
     /** Message thread: install the copy on (track, scene) (replacing what is there). */
     bool pasteLoop (Engine&, ProjectInfo&, const Clipboard&, int track, int scene, juce::String& error);
+    /** Message thread: the grid's drag of the loop on (fromTrack, fromScene) onto (toTrack, toScene),
+        a copy or a move. An instrument loop that plays through its track's FX, dropped on an audio
+        track, is printed through them first (as pasteLoop does), so it keeps its sound. A move clears
+        the source only after the copy is installed, and only if it is still what was copied
+        (Engine::clearMovedClip). The name goes with it; a stack follows its clip (service). */
+    bool dropLoop (Engine&, ProjectInfo&, int fromTrack, int fromScene, int toTrack, int toScene, bool copy,
+                   juce::String& error);
 
     // ---- project file
     /** The "stack" value of a saved clip; member WAVs are written next to the clips. */

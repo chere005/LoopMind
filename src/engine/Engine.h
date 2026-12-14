@@ -389,18 +389,27 @@ public:
 
     /** Copy `numChannels` x `length` samples into a new clip on (track, scene).
         `exactLength` is the loop period when it is not a whole number of samples (tempo
-        mode); 0 = length. The engine refuses to replace a slot that is capturing. */
+        mode); 0 = length. The engine refuses to replace a slot that is capturing. `posted`, when
+        given, gets the new clip's audio (for clearMovedClip). */
     bool installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
                       double exactLength = 0.0, int layerCount = 1, const FxAutomation* automation = nullptr,
-                      bool printedFx = false, uint32_t stackTag = 0);
+                      bool printedFx = false, uint32_t stackTag = 0, const ClipBuffer** posted = nullptr);
     /** Replace the audio of the playing or stopped clip on (track, scene) with `length` samples of the
         same length, in place: it keeps its state and phase and crossfades into the new audio over
         10 ms (the loop-region fade). False when the slot holds no such clip or the queue is full; the
         audio thread also refuses it (dropping the new audio) when the clip changed meanwhile. */
     bool fadeSwapClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
                        uint32_t stackTag);
-    bool copyClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
+    bool copyClip (int srcTrack, int srcScene, int dstTrack, int dstScene, const ClipBuffer** posted = nullptr);
+    /** A copy, then clearMovedClip: the source goes only once the copy is in, and only as it was copied. */
     bool moveClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
+    /** The second half of a move whose copy (audio `copy`) was posted to (dstTrack, dstScene): the
+        source (track, scene) is cleared only if, when the audio thread gets to it, the copy is
+        installed there and the source still holds `audio` at `contentVersion` (both read before the
+        copy was made), playing or stopped and not being written. Otherwise both stay: a move never
+        loses a loop (a copy refused by a take, an overdub started meanwhile). */
+    bool clearMovedClip (int track, int scene, ClipBuffer* audio, uint32_t contentVersion, int dstTrack, int dstScene,
+                         const ClipBuffer* copy);
     /** Copies the clip to the next empty scene on the same track. Returns the scene or -1. */
     int duplicateClip (int track, int scene);
     bool doubleClipLength (int track, int scene);
@@ -1022,6 +1031,7 @@ private:
     void install (const Command& c) noexcept;
     void swapBuffers (const Command& c) noexcept;
     void fadeSwap (const Command& c) noexcept;
+    void clearMoved (const Command& c) noexcept;
     void resetAll() noexcept;
     void tapTempo() noexcept;
     void setTempo (double requestedBpm) noexcept;

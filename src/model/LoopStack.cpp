@@ -438,7 +438,11 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
     return true;
 }
 
-bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, int scene, juce::String& error)
+namespace
+{
+/** pasteLoop; `posted` gets the installed clip's audio (a drag's move clears its source after it). */
+bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, int scene, juce::String& error,
+            const ClipBuffer** posted)
 {
     if (c.empty())
     {
@@ -489,7 +493,7 @@ bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track
     const float* ptrs[2] = { audio[0].data(), audio[std::min<size_t> (1, audio.size() - 1)].data() };
     const auto* motion = ! print && c.automation != nullptr && c.automation->count > 0 ? c.automation.get() : nullptr;
     if (! engine.installClip (track, scene, ptrs, (int) audio.size(), c.length, c.exactLength, c.layers, motion,
-                              c.printedFx || print, tag))
+                              c.printedFx || print, tag, posted))
     {
         error = "Not enough memory (or the engine is busy) - not pasted.";
         return false;
@@ -503,6 +507,67 @@ bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track
         st->pendingBlock = ts.blocksProcessed.load();
         st->pendingRevision = st->mixedRevision;
         info.loopStacks[(size_t) track][(size_t) scene] = std::move (st);
+    }
+    return true;
+}
+
+} // namespace
+
+bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, int scene, juce::String& error)
+{
+    return paste (engine, info, c, track, scene, error, nullptr);
+}
+
+bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int tsc, bool copy, juce::String& error)
+{
+    const auto& ts = engine.transport();
+    const auto cell = [&ts] (int t, int s)
+    { return t >= 0 && t < ts.numTracks.load() && s >= 0 && s < ts.numScenes.load(); };
+    if (! cell (ft, fs) || ! cell (tt, tsc) || (ft == tt && fs == tsc))
+    {
+        error = "No such cell.";
+        return false;
+    }
+    if (takeInProgress (engine.slotStatus (tt, tsc).getState()) || engine.slotStatus (tt, tsc).capturing.load())
+    {
+        error = "That slot is recording or overdubbing - not replaced.";
+        return false;
+    }
+    // read before the copy: a move clears its source only as it was copied (Engine::clearMovedClip)
+    const auto version = engine.slotStatus (ft, fs).contentVersion.load (std::memory_order_acquire);
+    ClipSnapshot snap;
+    if (! engine.readClip (ft, fs, snap) || (snap.state != ClipState::Playing && snap.state != ClipState::Stopped)
+         || engine.slotStatus (ft, fs).capturing.load())
+    {
+        error = "Only a playing or stopped clip can be moved or copied.";
+        return false;
+    }
+    const ClipBuffer* posted = nullptr;
+    if (engine.replaysTrackFx (ft, *snap.audio) && engine.getTrackInstrument (tt) == nullptr)
+    {
+        // an instrument loop dropped on an audio track, where audio is final: printed through its
+        // track's FX first, as Paste does, so it keeps its sound (paste names it, drops a stack)
+        Clipboard c;
+        if (! copyLoop (engine, info, ft, fs, c, error) || ! paste (engine, info, c, tt, tsc, error, &posted))
+            return false;
+    }
+    else
+    {
+        if (! engine.copyClip (ft, fs, tt, tsc, &posted))
+        {
+            error = "Only a playing or stopped clip can be moved or copied.";
+            return false;
+        }
+        info.clipNames[(size_t) tt][(size_t) tsc] = info.clipNames[(size_t) ft][(size_t) fs];
+        // a loop stack follows its clip (service gives the copy its own); what was here goes
+        info.loopStacks[(size_t) tt][(size_t) tsc] = nullptr;
+    }
+    if (! copy)
+    {
+        // the source goes after the copy is in (commands keep their order), and only if it is
+        // still what was copied: a move never loses a loop
+        engine.clearMovedClip (ft, fs, snap.audio, version, tt, tsc, posted);
+        info.clipNames[(size_t) ft][(size_t) fs] = {};
     }
     return true;
 }
