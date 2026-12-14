@@ -1034,7 +1034,7 @@ private:
     bool sharesMonitorInput (int a, int b) const noexcept;
     bool songSharesMonitorInput (int a, int b) const noexcept;
     void serviceMonitorRule() noexcept;
-    int monitorSeenTrack = -1, monitorSeenTracks = -1, monitorSeenSongTrack = -1;   // message thread
+    int monitorSeenTrack = -1, monitorSeenSongTrack = -1;   // message thread
     bool metronomeFollowsRecording() const noexcept;
     void publishWaveforms() noexcept;
     int waveformCursor = 0;

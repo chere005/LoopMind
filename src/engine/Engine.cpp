@@ -4038,18 +4038,13 @@ void Engine::serviceMonitorRule() noexcept
 {
     const auto& ts = transport();
     // a track that becomes the selected one takes the monitor from the track that holds its input
-    // (you hear what you record through the selected track's live effects). The same when the grid
-    // shrank: the selection was clamped by that command, and the removed track may hold the input.
-    // The scan covers every track slot, not only the first numTracks: a removed track's flag is
-    // still set until something takes the input from it.
-    const auto count = ts.numTracks.load();
-    if (const auto sel = ts.selectedTrack.load(); sel != monitorSeenTrack || count != monitorSeenTracks)
+    // (you hear what you record through the selected track's live effects)
+    if (const auto sel = ts.selectedTrack.load(); sel != monitorSeenTrack)
     {
         monitorSeenTrack = sel;
-        monitorSeenTracks = count;
-        if (sel >= 0 && sel < count && ! tracks[(size_t) sel].monitor.load (std::memory_order_relaxed)
+        if (sel >= 0 && sel < ts.numTracks.load() && ! tracks[(size_t) sel].monitor.load (std::memory_order_relaxed)
              && getTrackInstrument (sel) == nullptr)
-            for (int t = 0; t < kMaxTracks; ++t)
+            for (int t = 0; t < ts.numTracks.load(); ++t)
                 if (tracks[(size_t) t].monitor.load (std::memory_order_relaxed) && sharesMonitorInput (t, sel))
                 {
                     setTrackMonitor (sel, true);
