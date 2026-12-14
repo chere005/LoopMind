@@ -825,9 +825,9 @@ public:
             }
         }
 
-        beginTest ("-Track: the removed track's record input goes back to the one new tracks start on");
+        beginTest ("-Track: the removed track's record input goes back to the board input, where new tracks start");
         {
-            // track 2 was moved to another input; the player's input (the remembered one) is the first
+            // track 2 was moved to another input; the board input is the first
             Stage s (2);
             auto& engine = *s.rig.engine;
             act (s.rig, s.controller, Action::RecallPreset2);
@@ -835,7 +835,7 @@ public:
             select (s.rig, s.controller, 1);
             select (s.rig, s.controller, 0);
             s.rig.post (Command::Type::SetGridSize, 1, engine.transport().numScenes.load());
-            s.controller.lastTrackRemoved (1, TrackInput { 0, false });   // as the app calls it (MainComponent::newTrackInput)
+            s.controller.lastTrackRemoved (1);
             s.rig.block (64);
             s.controller.update();
             s.rig.block (64);
@@ -1066,6 +1066,75 @@ public:
             }
             folder.deleteRecursively();
         }
+
+        beginTest ("+ Track, an empty switch and a new keys track land on the board input, whatever input the unused tracks were left on");
+        {
+            const TrackInput in1 { 0, false }, in2 { 1, false };
+            const auto onBoard = [] (Stage& s, int track)
+            {
+                const auto& p = s.rig.engine->trackParams (track);
+                return TrackInput { p.inputChannel.load(), p.stereoInput.load() } == s.rig.engine->boardInput()
+                       && s.rig.engine->recordsBoardInput (track);
+            };
+            {
+                // the input last picked in a track selector was In 1 (every unused track waits on it);
+                // the player moved the board, and its track, to In 2 in the Input FX panel
+                Stage s;
+                ProjectIO::setNewTrackInput (*s.rig.engine, 1, in1);
+                s.rig.engine->moveBoardInput (in2);
+                expect (s.rig.engine->boardInput() == in2 && onBoard (s, 0));
+                act (s.rig, s.controller, Action::AddTrack);   // + Track, FUNCTION 1
+                expectEquals (s.numTracks(), 2);
+                expect (onBoard (s, 1), "+ Track records the input chain on In 2, not In 1 dry");
+                press (s.rig, 30);                              // C: an empty switch, recording at once
+                expectEquals (s.numTracks(), 3);
+                expect (s.rig.state (2, 0) == ClipState::Recording);
+                expect (onBoard (s, 2), "the empty switch's take is the input chain's");
+                // a keys track added beside them, then back to an audio input: the board input too
+                int created = -1;
+                juce::String error;
+                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+                s.settle();
+                InstrumentTracks::chooseSlot (*s.rig.engine, s.project, created, InstrumentTracks::kNoInstrument);
+                s.settle();
+                expect (onBoard (s, created), "back to an audio input records the input chain");
+                // -Track, then + Track again
+                s.removeLastTrack();
+                act (s.rig, s.controller, Action::AddTrack);
+                expect (onBoard (s, created));
+            }
+            {
+                // a guitar track given an instrument while the board moves to In 2: back to audio, it is on In 2
+                Stage s (2);
+                s.makeInstrument (1);
+                s.rig.engine->moveBoardInput (in2);
+                InstrumentTracks::chooseSlot (*s.rig.engine, s.project, 1, InstrumentTracks::kNoInstrument);
+                s.settle();
+                expect (onBoard (s, 0) && onBoard (s, 1), "the keys track came along with the board");
+            }
+            {
+                // a 5.0 project whose board is on In 2, opened while the remembered input is In 1
+                const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                        .getNonexistentChildFile ("LoopMindBoardInputOpen", "");
+                expect (folder.createDirectory().wasOk());
+                expect (folder.getChildFile (ProjectIO::kProjectFileName).replaceWithText (R"({
+                    "format": "LoopMind2", "version": 2, "sampleRate": 48000.0, "numTracks": 1, "numScenes": 4,
+                    "tracks": [ { "name": "Gtr", "inputChannel": 1 } ],
+                    "inputFx": { "input": { "channel": 1, "stereo": false } }, "clips": [] })"));
+                Stage s;
+                juce::String error;
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error, in1), error);
+                s.controller.projectChanged();
+                s.settle();
+                expect (s.rig.engine->boardInput() == in2 && onBoard (s, 0));
+                act (s.rig, s.controller, Action::AddTrack);
+                expect (onBoard (s, 1), "a track added to the opened project records its board input");
+                press (s.rig, 30);
+                expect (onBoard (s, 2));
+                folder.deleteRecursively();
+            }
+        }
+
     }
 };
 

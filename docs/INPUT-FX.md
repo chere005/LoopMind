@@ -26,8 +26,16 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   track, + Track, FUNCTION 1 and an empty switch never move it. It changes in two ways only:
   the input menu of the mixer's Input FX strip (`Engine::moveBoardInput`: the tracks that record
   it come along, their MON unchanged), and a track's input menu when that track was the last one
-  on the board input (the board follows its only track). The device opening does the same for
-  a fresh project.
+  on the board input (the board follows its only track). Either way the instrument tracks that
+  were on it come along too (`Engine::keysFollowBoard`), so "Back to an audio input" returns to
+  the chain. The device opening does the same for a fresh project.
+- **New tracks are on the board input.** + Track, FUNCTION 1, an empty track switch
+  (`Engine::addTrack`, `cycleTrack`: in the engine, before an empty switch's take starts) and
+  a new keys track put the track on the board input, whatever input it was left on while
+  unused, so a new track always records the input chain. A removed track and an opened
+  project's unused tracks go back to it too. The input last picked in a track's selector
+  (`AppSettings::lastTrackInput`) is the board input of a fresh project only (app open, New
+  project, the device opening late); a track on another input is chosen in its own menu.
 - **Input trim** of the board input is one value (`Engine::setBoardTrim`), before the chain: it
   sets how hard the guitar hits the amp. The mixer's trim knob of every track on the board
   input shows and edits it. Tracks on other inputs keep their own trim.

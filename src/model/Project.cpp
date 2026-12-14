@@ -1178,7 +1178,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
     info.folder = folder;
     info.loadPending = true;   // save waits until the engine has applied what is posted here
     info.loadBlock = engine.transport().blocksProcessed.load();   // (set again when all is posted)
-    resetMixer (engine, newTrackInput);   // tracks beyond the project's count start on the remembered input
+    resetMixer (engine, newTrackInput);   // the remembered input, until the project names its board input below
     loadMixer (engine, info, root.getProperty ("mixer", {}));
 
     std::array<bool, kMaxTracks> legacyPrintedTracks {};
@@ -1277,6 +1277,8 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
         if (pluginHooks().load && old.hasPlugins())
             pluginHooks().load (MixerStripKind::Input, 0, old.plugins);
     }
+    // the tracks beyond the project's count wait on its board input (+ Track puts them there too)
+    setNewTrackInput (engine, nt, engine.boardInput());
     if (version1)
     {
         const auto source = ProjectMigration::inputSource (oldTracks);

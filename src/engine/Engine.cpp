@@ -502,8 +502,29 @@ void Engine::chooseTrackInput (int track, int channel, bool stereo) noexcept
     // new input dry (a microphone beside the guitar).
     const TrackInput next { channel, stereo };
     if (next.valid() && recordsBoardInput (track) && countBoardTracks (transport().numTracks.load()) == 1)
+    {
+        keysFollowBoard (next);
         setBoardInput (next);
+    }
     setTrackInput (track, channel, stereo);
+}
+
+void Engine::keysFollowBoard (TrackInput next) noexcept
+{
+    // An instrument track that was on the board input (a guitar track given an instrument, or a
+    // keys track added beside it) moves with the board, so "Back to an audio input" brings it
+    // back to the input chain, not to the socket the chain has left.
+    const auto board = boardInput();
+    for (int t = 0, n = std::clamp (transport().numTracks.load(), 0, kMaxTracks); t < n; ++t)
+    {
+        auto& params = tracks[(size_t) t];
+        if (getTrackInstrument (t) != nullptr
+            && TrackInput { params.inputChannel.load(), params.stereoInput.load() } == board)
+        {
+            params.inputChannel.store (next.channel);
+            params.stereoInput.store (next.stereo);
+        }
+    }
 }
 
 void Engine::moveBoardInput (TrackInput next) noexcept
@@ -514,6 +535,7 @@ void Engine::moveBoardInput (TrackInput next) noexcept
     std::array<bool, kMaxTracks> follows {};
     for (int t = 0; t < count; ++t)
         follows[(size_t) t] = recordsBoardInput (t);
+    keysFollowBoard (next);
     setBoardInput (next);
     for (int t = 0; t < count; ++t)
     {
@@ -3326,11 +3348,26 @@ void Engine::stepBoardBank (int step) noexcept
     boardBank = ((boardBank + step) % banks + banks) % banks;
 }
 
+void Engine::onBoardInput (int first, int end) noexcept
+{
+    // A track the board adds records the input chain, whatever input it was left on while unused
+    // (the remembered input, an opened project's other socket): + Track never changes the sound.
+    const auto board = boardInput();
+    for (int t = std::max (0, first); t < std::min (end, kMaxTracks); ++t)
+    {
+        tracks[(size_t) t].inputChannel.store (board.channel, std::memory_order_relaxed);
+        tracks[(size_t) t].stereoInput.store (board.stereo, std::memory_order_relaxed);
+    }
+}
+
 void Engine::cycleTrack (int t) noexcept
 {
     const bool added = t >= numTracks && t < kMaxTracks;
     if (added)
+    {
+        onBoardInput (numTracks, t + 1);   // before its take starts below: it records the input chain
         numTracks = t + 1;   // B on a one-track project: the second track appears
+    }
     if (t >= 0 && t < numTracks)
     {
         selTrack = t;   // the highlight follows the feet
@@ -3356,17 +3393,17 @@ static_assert (KeyboardHub::kHoldMs == (uint32_t) (Engine::kHoldSeconds * 1000.0
 
 void Engine::addTrack() noexcept
 {
-    // a new empty track, selected: the input monitors through it (its input is the remembered
-    // one, set while it was unused) and the message thread turns its MON on. Nothing else
-    // changes: no sound is copied, the input chain plays on, nothing records and the transport
-    // is untouched. Every "+ Track" comes here: FUNCTION 1, a mapped control and the Loops
-    // pane's button.
+    // a new empty track, selected: it is on the board input, so it records the input chain, and
+    // the message thread turns its MON on. Nothing else changes: no sound is copied, the input
+    // chain plays on, nothing records and the transport is untouched. Every "+ Track" comes
+    // here: FUNCTION 1, a mapped control and the Loops pane's button.
     UiRequest request;
     request.action = Action::AddTrack;
     request.scene = selScene;
     request.bank = boardBank;
     if (numTracks < kMaxTracks)
     {
+        onBoardInput (numTracks, numTracks + 1);
         selTrack = numTracks++;
         request.done = true;
     }

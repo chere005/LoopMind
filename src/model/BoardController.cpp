@@ -649,7 +649,7 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
     followLivePreset();
 }
 
-void BoardController::lastTrackRemoved (int track, TrackInput newTrackInput)
+void BoardController::lastTrackRemoved (int track)
 {
     // The engine only cleared the removed track's clips (SetGridSize): everything else the
     // track held would come back with the next + Track. It returns to what a new project's
@@ -700,13 +700,11 @@ void BoardController::lastTrackRemoved (int track, TrackInput newTrackInput)
         engine.setTrackMonitor (track, false);
     if (successor >= 0)
         engine.setTrackMonitor (successor, true);
-    // its record input: the one every track not in use is on (ProjectIO::setNewTrackInput), so the
-    // next + Track records the input the player chose last, not the one this track was moved to
-    if (newTrackInput.valid())
-    {
-        engine.trackParams (track).inputChannel.store (newTrackInput.channel);
-        engine.trackParams (track).stereoInput.store (newTrackInput.stereo);
-    }
+    // its record input: the board input, where + Track puts it again (Engine::addTrack), not the
+    // input this track was moved to
+    const auto board = engine.boardInput();
+    engine.trackParams (track).inputChannel.store (board.channel);
+    engine.trackParams (track).stereoInput.store (board.stereo);
     if (onFxChanged) onFxChanged();
 }
 

@@ -162,11 +162,12 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
    A monitored **instrument** follows its track's fader and pan (up to +12 dB): the guitar
    keeps the IN slider as its level. Each built-in instrument carries a level trim so that
    a velocity-100 chord is about as loud as the monitored guitar at its default settings.
-3. Pick a mono input or stereo pair in the track header or Mixer. LoopMind remembers
-   the input you picked last (across restarts): new tracks (+Track, the board's B-D)
-   and the project LoopMind opens with start on it. A duplicate keeps its source's
-   input. If that input is missing or disabled on the current interface, new tracks
-   use the Input FX input, then the first enabled input; never a disabled one.
+3. Pick a mono input or stereo pair in the track header or Mixer. New tracks (+Track,
+   the board's B-D, a new keys track) start on the Input FX input, so they record the
+   Input FX. LoopMind remembers the input you picked last (across restarts): the project
+   LoopMind opens with, and a New project, start their Input FX on it. A duplicate keeps
+   its source's input. If that input is missing or disabled on the current interface,
+   the Input FX input is used, then the first enabled input; never a disabled one.
    When the interface opens after LoopMind (or changes), the opening project's unused
    tracks move to the remembered input. The Mixer shows the input device and opens Audio
    Settings from **Audio Inputs**.
@@ -264,7 +265,7 @@ named layouts stay in place when you switch. LoopMind remembers the board mode.
 | A, B, C, D in **TRACKS** (power-up) | Tracks 1–4 (or the page's four) of the scene: empty → record; recording → close loop and play; playing → mute; muted → unmute (in phase; press mode OVERDUB: playing → overdub, overdubbing → play); stopped → play, in sync on the launch quantisation. The pressed track becomes live. A switch past the last track adds it and records. | Undo that track's last layer; with one layer left, clear it |
 | STOMP / MODULATION / DELAY / REVERB | Launch scenes 1 / 2 / 3 / 4, or select an empty scene for recording, when you lift your foot. These stay on scenes 1–4 when you page tracks. | Recall presets 1 / 2 / 3 / 4 of the current page on the Input FX (no scene launches) |
 | BANK ▲ / BANK ▼ | Page the tracks on A–D by four | BANK ▼ switches MUTE / OVERDUB |
-| FUNCTION 1 | Add a track: a new empty track is selected and monitored on the remembered input. The sound does not change: it is the Input FX, whatever track is selected. Records nothing, the transport keeps going. At 16 tracks the status bar says so | Undo the last layer on the selected track |
+| FUNCTION 1 | Add a track: a new empty track is selected and monitored on the Input FX input. The sound does not change: it is the Input FX, whatever track is selected. Records nothing, the transport keeps going. At 16 tracks the status bar says so | Undo the last layer on the selected track |
 | FUNCTION 2 | Switch to PEDALBOARD (when you lift your foot) | Scene switch: **At loop end** ↔ **Immediately** (the same setting as the scene menu and Settings; kept across restarts). The status bar says which is on ("Scenes: at loop end") |
 | TAP | Stop all / play all. Acts when you lift your foot | Tuner (press TAP again to close it) |
 | Pedal | VOL mode (power-up): input volume. WAH mode: the Input FX wah. A Whammy that is on takes the pedal in either mode | |

@@ -242,6 +242,10 @@ bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int
 
     const auto& preset = InstrumentPresets::get (presetIndex);
     auto& tp = engine.trackParams (target);
+    // on the board input, as + Track: "Back to an audio input" then records the input chain
+    const auto board = engine.boardInput();
+    tp.inputChannel.store (board.channel);
+    tp.stereoInput.store (board.stereo);
     tp.monitor.store (true);
     tp.liveFx.store (true);
     tp.replayFx.store (true);

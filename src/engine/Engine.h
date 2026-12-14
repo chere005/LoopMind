@@ -328,6 +328,9 @@ public:
         has off stays off), except that a track arriving on an input another track is heard on
         gives way. */
     void moveBoardInput (TrackInput next) noexcept;
+    /** The board input moves to `next` (moveBoardInput, chooseTrackInput): the instrument tracks in
+        use that were on it come along, so going back to an audio input lands on the board input. */
+    void keysFollowBoard (TrackInput next) noexcept;
     /** The board input's trim: one gain before the input chain (how hard the guitar hits the
         amp), 0..4 like a track's. The mixer shows it on every track that records the board input. */
     void setBoardTrim (float gain) noexcept                  { boardTrimTarget.store (std::clamp (gain, 0.0f, 4.0f)); }
@@ -1099,6 +1102,7 @@ private:
     int boardLatencyNow() const noexcept;
     void stepBoardBank (int step) noexcept;
     void cycleTrack (int t) noexcept;
+    void onBoardInput (int first, int end) noexcept;   // tracks first..end-1 the board adds: on the board input
     void addTrack() noexcept;
     void pageSwitches (int step) noexcept;
     static uint32_t packSwitches (BoardSwitches v) noexcept

@@ -48,10 +48,9 @@ public:
     void projectChanged();
     /** The last track was removed (the grid posted SetGridSize): its instrument with its FX and
         plugins, its MIDI input, mixer settings and MON go back to what a new track has (its
-        record input: `newTrackInput`, the one tracks not in use are on, when valid), and the
-        selected track after the shrink takes over MON when the removed track held its input.
-        The input chain is not touched. */
-    void lastTrackRemoved (int track, TrackInput newTrackInput = { -1, false });
+        record input: the board input), and the selected track after the shrink takes over MON
+        when the removed track held its input. The input chain is not touched. */
+    void lastTrackRemoved (int track);
     /** The input chain gets the saved default sound (FxPresets::loadDefault) or, when there is
         none / it is unreadable, the factory "Clean" preset, when it plays nothing (every slot
         off) and has no plugins. `withBoard` (a new project or a reset): the default's switch

@@ -148,21 +148,26 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("new tracks start on the remembered input; a duplicate keeps its source's");
+        beginTest ("new tracks start on the board input, whatever input unused tracks were left on; a duplicate keeps its source's");
         {
             Rig r (48000, 0.1, 0, 1);
             const TrackInput remembered { 2, false };
+            r.engine->setBoardInput ({ 1, true });
             ProjectIO::setNewTrackInput (*r.engine, 1, remembered);
             expectEquals (r.engine->trackParams (0).inputChannel.load(), 0);   // in use: untouched
-            r.post (Command::Type::SetGridSize, 2, kDefaultSceneCount);       // +Track
+            expectEquals (r.engine->trackParams (1).inputChannel.load(), 2);
+            expect (r.engine->postAction (Action::AddTrack));                   // + Track
             r.block (32);
             expectEquals (r.engine->transport().numTracks.load(), 2);
-            expectEquals (r.engine->trackParams (1).inputChannel.load(), 2);
-            expect (! r.engine->trackParams (1).stereoInput.load());
-            expect (r.engine->postAction (Action::CycleTrack3));                // the board's C adds track 3
+            expectEquals (r.engine->trackParams (1).inputChannel.load(), 1);
+            expect (r.engine->trackParams (1).stereoInput.load());
+            expect (r.engine->postAction (Action::CycleTrack4));                // the board's D adds tracks 3 and 4
             r.block (32);
-            expectEquals (r.engine->transport().numTracks.load(), 3);
-            expectEquals (r.engine->trackParams (2).inputChannel.load(), 2);
+            expectEquals (r.engine->transport().numTracks.load(), 4);
+            for (const int t : { 2, 3 })
+                expect (r.engine->trackParams (t).inputChannel.load() == 1 && r.engine->trackParams (t).stereoInput.load());
+            r.post (Command::Type::SetGridSize, 2, kDefaultSceneCount);
+            r.block (32);
 
             r.engine->trackParams (0).inputChannel.store (5);
             ProjectInfo info;
@@ -181,7 +186,7 @@ public:
             expectEquals (r.engine->trackParams (0).inputChannel.load(), 0);
         }
 
-        beginTest ("an opened project keeps its inputs; tracks added to it use the remembered input");
+        beginTest ("an opened project keeps its inputs; the tracks beyond them wait on its board input, not the remembered one");
         {
             const auto folder = tempFolder ("LoopMindInputs_");
             folder.createDirectory();
@@ -194,7 +199,8 @@ public:
             expect (ProjectIO::load (*r.engine, info, folder, error, { 2, false }), error);
             r.run (64);
             expectEquals (r.engine->trackParams (0).inputChannel.load(), 1);
-            expectEquals (r.engine->trackParams (1).inputChannel.load(), 2);
+            expect (r.engine->boardInput() == TrackInput { 1, false });   // (migrated from track 1)
+            expectEquals (r.engine->trackParams (1).inputChannel.load(), 1);
             folder.deleteRecursively();
         }
 

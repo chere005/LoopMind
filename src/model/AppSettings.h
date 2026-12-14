@@ -38,8 +38,8 @@ struct AppSettings
     juce::var midiMappings;             // MidiMapping::toVar()
     juce::String lastProject;
     juce::String lastKeyboard;          // the keyboard last played: the Keys view shows it first
-    /** The input most recently chosen in any track's input selector. New tracks (+Track,
-        the board adding one) and the app-open project start on it. */
+    /** The input most recently chosen in any track's input selector. A fresh project (app open,
+        New project) starts its board input on it; new tracks start on the board input. */
     std::optional<TrackInput> lastTrackInput;
     /** Board A-D: SCENES (else TRACKS) and each mode's page of four (Engine::BoardSwitches).
         The pages are saved; the mode is not: A-D start on TRACKS at every launch. */

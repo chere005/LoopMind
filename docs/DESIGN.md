@@ -361,7 +361,7 @@ expression pedal in the board's jack).
     (the Tube Screamer model passes the lows clean, so the second stage adds level). The mixer labels them "Drive 1" / "Drive 2". The footer
     strip shows each switch's meaning in the current mode (stompboxes: name and ON / OFF).
   - FUNCTION 1 in LOOPER: add a track (`AddTrack`): a new empty track, selected, monitoring,
-    on the remembered input (the board input, so it records the input chain);
+    on the board input (`Engine::addTrack` puts it there, whatever input it waited on: it records the input chain);
     nothing records, the transport is untouched; at 16 tracks a status message. The Loops
     pane's **+ Track** button posts the same action, and an empty track switch (B / C / D or
     an FCB switch past the last track, `Engine::cycleTrack`) sends the same `AddTrack`
@@ -570,8 +570,9 @@ edited in the mixer and captured by FX automation like the others.
   A fallback device (the chosen one missing at startup) never replaces the choice.
 - Startup passes that XML to `AudioDeviceManager::initialise`, which reopens exactly
   that rate, buffer and input mask.
-- Remembered input: new tracks start on `lastTrackInput` whenever the device has it
-  enabled, else the board input, else the first enabled input (never a disabled one).
+- Remembered input: a fresh project's board input (app open, New project) is `lastTrackInput`
+  whenever the device has it enabled, else the board input, else the first enabled input
+  (never a disabled one). New tracks start on the board input (INPUT-FX.md).
   When the device opens or changes, unused tracks follow it, and so do the app-open
   project's tracks with no clips until an input is picked or a project is opened.
 
