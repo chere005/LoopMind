@@ -478,6 +478,48 @@ public:
             expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "capacity");
             expectEquals (a.r.callbackAllocations, 0LL);
         }
+        // A take ended by a take in another scene before its first bar (or scene length) is full:
+        // the loop is one unit long, and what was recorded of it ends on a fade, not on a cut.
+        for (const int lat : { 0, 138 })
+            for (const bool tempo : { false, true })
+                for (const int64_t before : { 20000, 100, 0 })   // samples short of the full unit
+                {
+                    beginTest ("a take ended by another scene " + juce::String (before) + " samples before its first "
+                               + (tempo ? "bar" : "scene length") + " is full; latency " + juce::String (lat));
+                    AudioRig a (false);
+                    a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                    a.step();
+                    int64_t unit = kTake;
+                    if (tempo)
+                    {
+                        a.r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+                        a.r.post (Command::Type::SetTempo, 0, 0, 0, 133.0);
+                        a.r.post (Command::Type::TransportPlay);
+                        a.step();
+                        unit = (int64_t) (48000.0 * 60.0 / 133.0 * 4.0);
+                    }
+                    else
+                    {
+                        a.r.cycle (0, 0);
+                        a.step();
+                        a.run (kTake - 1);
+                        a.r.cycle (0, 0);
+                        a.step();
+                        a.run (kTake + 1000);   // the take starts 1000 into the scene's loop
+                    }
+                    const auto at = a.mark();
+                    a.r.cycle (1, 0);
+                    a.step();
+                    a.run (unit - (tempo ? 0 : 1000) - before - 1);
+                    expect (a.r.state (1, 0) == ClipState::Recording, "recording");
+                    a.r.cycle (2, 1);
+                    a.step();
+                    a.run (20000);
+                    expect (a.r.state (1, 0) == ClipState::Stopped, "ended");
+                    expectLessThan (clipMaxStep (a.r.copyClip (1, 0)), kPop, "the take's end fades");
+                    expectLessThan (a.maxStep (at, a.mark()), kPop, "heard");
+                    expectEquals (a.r.callbackAllocations, 0LL);
+                }
         {
             beginTest ("an overdub started inside the fold of the take it lies on, then undone");
             AudioRig a (false);

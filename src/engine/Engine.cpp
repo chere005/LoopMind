@@ -2759,6 +2759,8 @@ void Engine::armSeamFold (Slot& c) noexcept
     if (c.audio == nullptr || fold <= 0 || c.recEnd == kForever)
         return;
     c.seamFold = fold;
+    // (A take ended before its first unit is full ends inside the loop: it fades out there.)
+    c.seamAt = std::clamp<int64_t> (c.recEnd - c.recLatency - c.anchor, 1, c.length);
     c.recEnd += fold;
     // a late close: the first of those samples are already in the buffer, past the loop end
     const auto arrived = std::min (pos - c.recLatency - c.anchor, c.audio->capacity) - c.length;
@@ -5207,16 +5209,25 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                             g = (float) (p - c.recStart + 1) / (float) (declickSamples + 1);
                         auto v0 = (foldMono ? 0.5f * (x0[i] + x1[i]) : x0[i]) * g;
                         auto v1 = x1[i] * g;
-                        if (const auto k = w - c.length; c.seamFold > 0 && c.length > 0 && k >= 0 && k < c.seamFold)
+                        if (const auto k = w - c.seamAt; c.seamFold > 0 && c.length > 0 && k >= 0 && k < c.seamFold)
                         {
                             // the take's end: what arrives just past the loop end fades out into
                             // the loop start (the complement of the fade-in there)
                             const auto out = (float) (c.seamFold - k) / (float) (c.seamFold + 1);
-                            a0[k] += v0 * out;
-                            if (a1 != nullptr) a1[k] += v1 * out;
-                            v0 *= 1.0f - out;
-                            v1 *= 1.0f - out;
-                            wrote = true;
+                            if (w < c.length)
+                            {
+                                // (a take that ends inside its loop: the fade is its end, in place)
+                                v0 *= out;
+                                v1 *= out;
+                            }
+                            else
+                            {
+                                a0[w - c.length] += v0 * out;
+                                if (a1 != nullptr) a1[w - c.length] += v1 * out;
+                                v0 *= 1.0f - out;
+                                v1 *= 1.0f - out;
+                                wrote = true;
+                            }
                         }
                         if (w < recLimit)
                         {
