@@ -549,6 +549,8 @@ static juce::var audioFxStashToVar (const ProjectInfo::AudioFxStash& stash)
         }
     if (! sceneFx.isEmpty())
         o->setProperty ("sceneFx", sceneFx);
+    if (stash.plugins.isArray() && stash.plugins.size() > 0)
+        o->setProperty ("plugins", stash.plugins);   // as a track's own "plugins"
     return juce::var (o);
 }
 
@@ -569,6 +571,8 @@ static std::optional<ProjectInfo::AudioFxStash> audioFxStashFromVar (const juce:
             if (scene >= 0 && scene < kMaxScenes && stack.isArray())
                 stash.scenes[(size_t) scene] = toTrackChain (fxStackFromVar (stack)).chain;
         }
+    if (const auto plugins = value.getProperty ("plugins", {}); plugins.isArray() && plugins.size() > 0)
+        stash.plugins = plugins;
     return stash;
 }
 

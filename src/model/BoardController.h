@@ -23,7 +23,9 @@ namespace lm
       - gives a track that becomes live with no FX stack of its own (and no finished loop)
         a copy of the previous live track's stack (and its user plugins): a second track keeps
         the same sound. With no earlier audio track (only instrument tracks) it gets the audio
-        FX the instrument track had before, else the default sound; never an instrument's FX,
+        FX (and user plugins) the instrument track had before, else the default sound; never an
+        instrument's FX. An instrument track that goes back to its audio input with no audio FX
+        of its own from before gets the same,
       - loads the saved default sound (else the factory "Clean" preset) on track 1 of a new,
         empty project,
       - saves the live sound + the board's switch table as a user preset or as that default;
@@ -181,6 +183,7 @@ private:
     /** Keep the project's copy of a track's stack in step with the engine's live bypass. */
     void keepLiveCopy (int track, int scene);
     void inherit (int from, int to, int scene);
+    bool hasPlugins (int track) const;
     /** The first audio-input track beside instrument tracks: see the definition. */
     void giveBoardSound (int instrumentTrack, int to, int scene);
     void remember (int track, const juce::String& name, int scene);
