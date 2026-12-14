@@ -41,7 +41,9 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   the monitor and, through the replay rack (frozen when settled), on its loops. Captured FX
   moves stay there too. The FX belong to the instrument slot: emptying the slot ("None")
   clears them; its loops then play as recorded. The replay rack only runs on a track with an
-  instrument (`renderTrack`), so an audio track can never be coloured by a leftover chain.
+  instrument (`renderTrack`): when the instrument is taken out, its chain, rack and plugins
+  run on only while they fade out (5 ms), so an audio track is never coloured by a leftover
+  chain.
 - **MON, arm, input, mixer** are unchanged: one monitoring track per input
   (`setTrackMonitor`, `enforceMonitorRule`, `monitorSuccessor`), faders, mute, solo, sends. The
   chain's output is heard through the strip of the track that holds the board input's MON.
