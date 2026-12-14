@@ -223,6 +223,10 @@ namespace ProjectIO
     FxStackConfig liveInputFx (const Engine&, const ProjectInfo&);
     /** An instrument track's stack with the live bypass moves. */
     FxStackConfig liveTrackFx (const Engine&, const ProjectInfo&, int track);
+    /** `stored` with every slot the live `chain` (a MixerFxStack) also has taken from it: the
+        bypass and the values the board, the pedal and TAP moved. The mixer takes them before
+        an edit writes the whole stack back, so an edit never reverts them. */
+    FxStackConfig withLiveSettings (const FxStackConfig& stored, const InputProcessor* chain);
 
     /** Message thread. Appends a track after the last one with a copy of `source`'s
         instrument and its FX, input, routing, levels and monitoring. Its clips are

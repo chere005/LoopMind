@@ -1722,7 +1722,7 @@ FxStackConfig fxStackFromJson (const juce::var& value)
     return fxStackFromVar (value);
 }
 
-static FxStackConfig withLiveSettings (const FxStackConfig& stored, const InputProcessor* chain)
+FxStackConfig withLiveSettings (const FxStackConfig& stored, const InputProcessor* chain)
 {
     auto stack = stored;
     if (const auto* live = dynamic_cast<const MixerFxStack*> (chain))

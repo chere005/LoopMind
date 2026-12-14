@@ -1916,25 +1916,21 @@ void MixerPanel::syncLiveFx (bool refreshWah)
         case MixerStripKind::Output: processor = engine.getOutputChain (selectedIndex); break;
         case MixerStripKind::Master: break;
     }
-    const auto* live = dynamic_cast<const MixerFxStack*> (processor);
-    if (live == nullptr)
+    if (dynamic_cast<const MixerFxStack*> (processor) == nullptr)
         return;
 
+    // The board, the pedal and TAP move bypass and values on the live chain: take them all, so
+    // an edit here (which writes the whole stack back) never reverts what the board set.
+    *stack = ProjectIO::withLiveSettings (*stack, processor);
     const auto count = std::min (stack->size(), fxRows.size());
     bool relayout = false;
     for (size_t i = 0; i < count; ++i)
-        if (const auto slot = live->readSlot ((int) i); slot && slot->type == (*stack)[i].type)
-        {
-            (*stack)[i].bypassed = slot->bypassed;
-            if (fxRows[i]->showBypass (slot->bypassed))
-                relayout = true;
-            if (slot->type == FxType::Wah)
-            {
-                (*stack)[i].values[0] = slot->values[0];
-                if (refreshWah)
-                    fxRows[i]->showWahPosition (slot->values[0]);
-            }
-        }
+    {
+        if (fxRows[i]->showBypass ((*stack)[i].bypassed))
+            relayout = true;
+        if ((*stack)[i].type == FxType::Wah && refreshWah)
+            fxRows[i]->showWahPosition ((*stack)[i].values[0]);
+    }
     if (relayout)   // a board switch folded or unfolded a track-chain row
         layoutFx();
 }
@@ -2014,6 +2010,16 @@ void MixerPanel::showPresetMenu()
         auto* stack = safe->selectedStack();
         if (stack == nullptr || index >= all.size())
             return;
+        if (safe->selectedKind == MixerStripKind::Input && safe->onRecallInputPreset)
+        {
+            safe->onRecallInputPreset (all[index]);   // sound, plugins and switch table, as a switch
+            if (safe != nullptr)
+            {
+                safe->setRouteMessage ("Preset: " + all[index].name);
+                safe->refreshFx();
+            }
+            return;
+        }
         const auto& chosen = all[index].stack;
         stack->assign (chosen.begin(), chosen.begin() + std::min<size_t> (chosen.size(), (size_t) kMaxFxSlots));
         safe->setRouteMessage ("Preset: " + all[index].name);
