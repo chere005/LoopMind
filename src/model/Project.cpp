@@ -119,6 +119,10 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
     const TrackParams defaults;
     for (int t = 0; t < kMaxTracks; ++t)
     {
+        // the instrument goes before its FX, as InstrumentTracks::chooseSlot does: the audio
+        // thread then holds the FX while the instrument fades out (Engine::snapshotTrackFx)
+        InstrumentTracks::clearInstrument (engine, t);
+        if (engine.getTrackChain (t) != nullptr) engine.setTrackChain (t, nullptr);
         auto& track = engine.trackParams (t);
         track.volume.store (defaults.volume.load());
         track.pan.store (defaults.pan.load());
@@ -136,8 +140,6 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
         track.outputBus.store (defaults.outputBus.load());
         track.sendBus.store (defaults.sendBus.load());
         track.sendLevel.store (defaults.sendLevel.load());
-        if (engine.getTrackChain (t) != nullptr) engine.setTrackChain (t, nullptr);
-        InstrumentTracks::clearInstrument (engine, t);
     }
     // the input chain: on the input new tracks record, at unity. Its stack is the project's
     // (installTrackChains); its plugins go with the previous project's, below.
