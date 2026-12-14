@@ -950,6 +950,7 @@ private:
         int64_t length = 0, over = 0, seam = 0;
         int channels = 1;
         bool additive = false;
+        bool faded = false;   // the take fades in at its start (foldOvershoot)
     };
 
     // command / action handling (audio thread)

@@ -36,9 +36,13 @@ namespace
         `boundaryFade`; the rest is dropped (the take already holds that part of the loop).
         `additive`: the overshoot is only the instrument ringing on (no new note after the loop
         end): it is added to the clip start as it is, and the instrument tail recorded after it
-        continues it seamlessly (its end was faded on the audio thread). */
+        continues it seamlessly (its end was faded on the audio thread).
+        `faded`: the take itself fades in from `seam` over `seamFade` (kLoopDeclickSeconds), so
+        any start is a silent one, and where the overshoot reaches the take it fades out under
+        that fade-in, its complement: the two sum to one level, and the take is left as it is. */
     void foldOvershoot (float* dst, const float* over, int64_t len, int64_t overLen, int64_t seam,
-                        int64_t seamFade, int64_t tailFade, int64_t boundaryFade, bool additive = false) noexcept
+                        int64_t seamFade, int64_t tailFade, int64_t boundaryFade, bool additive = false,
+                        bool faded = false) noexcept
     {
         if (len <= 0 || overLen <= 0)
             return;
@@ -48,7 +52,7 @@ namespace
                 dst[w] += over[w];
             return;
         }
-        const bool silentStart = seam >= std::max<int64_t> (1, seamFade);
+        const bool silentStart = faded || seam >= std::max<int64_t> (1, seamFade);
         const auto start = silentStart ? std::min (seam, len) : (int64_t) 0;
         const auto fill = std::min (overLen, start);
         const auto tail = overLen < start ? std::clamp<int64_t> (tailFade, 1, fill) : (int64_t) 0;
@@ -64,7 +68,7 @@ namespace
             for (int64_t i = 0; i < fade; ++i)
             {
                 const auto g = (float) (i + 1) / (float) (fade + 1);   // the clip's own audio fades in
-                dst[start + i] = dst[start + i] * g + over[start + i] * (1.0f - g);
+                dst[start + i] = dst[start + i] * (faded ? 1.0f : g) + over[start + i] * (1.0f - g);
             }
         }
     }
@@ -1145,11 +1149,11 @@ void Engine::serviceWrap()
         {
             const auto* a = it->audio->channel (c);
             std::memcpy (na->channel (c), a, sizeof (float) * (size_t) len);
-            foldOvershoot (na->channel (c), a + len, len, over, it->seam, seamFade, tailFade, boundaryFade, it->additive);
+            foldOvershoot (na->channel (c), a + len, len, over, it->seam, seamFade, tailFade, boundaryFade, it->additive, it->faded);
             if (u != nullptr && u->capacity >= len && c < u->numChannels)
             {
                 std::memcpy (nu->channel (c), u->channel (c), sizeof (float) * (size_t) len);
-                foldOvershoot (nu->channel (c), a + len, len, over, it->seam, seamFade, tailFade, boundaryFade, it->additive);
+                foldOvershoot (nu->channel (c), a + len, len, over, it->seam, seamFade, tailFade, boundaryFade, it->additive, it->faded);
             }
         }
 
@@ -2085,6 +2089,15 @@ void Engine::requestEndRecord (int t, int s, bool stopAfter) noexcept
             }
             else
             {
+                // An overshoot that reaches the take fades out under the take's fade-in there
+                // (foldOvershoot). One that ends inside that fade is recorded on until it is
+                // over, as a take closed on its end is (armSeamFold): the start never dips.
+                const auto need = std::min ({ c.wrapSeam + declickSamples, c.length, c.audio->capacity - c.length });
+                if (config.captureDeclick && over >= c.wrapSeam && over < need)
+                {
+                    c.recEnd += need - over;
+                    c.wrapLen = need;
+                }
                 requestWrap (t, s);
             }
         }
@@ -2722,6 +2735,7 @@ void Engine::requestWrap (int t, int s) noexcept
     req.seam = c.wrapSeam;
     req.channels = c.channels;
     req.additive = c.wrapAdditive;
+    req.faded = config.captureDeclick || c.fromInstrument;
     c.wrapPending = c.wrapLen > 0 && c.audio != nullptr && wrapRequests.push (req);
     if (! c.wrapPending)
         c.wrapLen = 0;   // queue full: the clip simply ends at its boundary

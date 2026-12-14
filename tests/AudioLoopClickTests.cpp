@@ -6,6 +6,7 @@
 #include "TestRig.h"
 
 #include <juce_core/juce_core.h>
+#include <algorithm>
 #include <cmath>
 
 namespace
@@ -238,6 +239,44 @@ public:
             expectEquals (a.r.slot (0, 0).layerCount.load(), 2);
             expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "the layer that came back ends on its fade");
             expectLessThan (a.maxStep (at, a.mark()), kPop, "nothing jumps at the undo, the redo or on the passes after it");
+            expectEquals (a.r.callbackAllocations, 0LL);
+        }
+
+        // A steady level shows what a sine's zero crossings can hide: the start of a take closed
+        // late holds the wrapped overshoot and the take's own fade-in, and the two must sum to the
+        // level that was played, with no dip between them.
+        struct LateTake { int64_t start, late; const char* what; };
+        for (const auto& take : { LateTake { kTake * 3 / 10, kTake / 2, "started 0.3 loops in, closed 0.5 loops late" },
+                                  LateTake { 10, kTake / 5, "started 10 samples in, closed 0.2 loops late" },
+                                  LateTake { 0, kTake / 5, "started on the loop start, closed 0.2 loops late" },
+                                  LateTake { 0, 100, "started on the loop start, closed 100 samples late" },
+                                  LateTake { 5000, 5000, "closed where its overshoot reaches its start" },
+                                  LateTake { 5000, 5100, "closed 100 samples after its overshoot reaches its start" } })
+        {
+            beginTest (juce::String ("a take closed late keeps one level through its start: ") + take.what);
+            AudioRig a (false);
+            a.r.source = [] (int64_t, int) { return 0.25f; };
+            a.run (4800);
+            a.r.cycle (0, 0);
+            a.step();                              // the transport starts: position 0
+            a.run (kTake - 1);
+            a.r.cycle (0, 0);                      // track 1: the scene's loop, kTake long
+            a.step();
+            a.r.post (Command::Type::Select, 1, 0);
+            a.run (kTake * 2 - 1 + take.start);
+            a.r.cycle (1, 0);                      // track 2 starts `start` into the loop ...
+            a.step();
+            a.run (kTake + take.late - take.start - 1);
+            a.r.cycle (1, 0);                      // ... and is closed `late` past the loop end
+            a.step();
+            expect (a.r.state (1, 0) == ClipState::Playing);
+            a.run (kTake * 2);
+            expect (! a.r.slot (1, 0).wrapPending.load() && ! a.r.slot (1, 0).capturing.load());
+            expectEquals (a.r.length (1, 0), (int64_t) kTake);
+            const auto clip = a.r.copyClip (1, 0);
+            const auto [lowest, highest] = std::minmax_element (clip.begin(), clip.end());
+            expectWithinAbsoluteError (*lowest, 0.25f, 1.0e-6f, "no dip anywhere in the loop");
+            expectWithinAbsoluteError (*highest, 0.25f, 1.0e-6f, "nothing stacked anywhere in the loop");
             expectEquals (a.r.callbackAllocations, 0LL);
         }
     }
