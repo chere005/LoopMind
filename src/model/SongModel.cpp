@@ -29,6 +29,84 @@ bool sameEdit (const SongItem& a, const SongItem& b) noexcept
            && a.reverse == b.reverse && a.muted == b.muted && std::abs (a.pan - b.pan) < 1e-7f
            && a.stack == b.stack && a.printed == b.printed;
 }
+
+// ---- takes kept unread at open (ProjectInfo::unloadedSongTakes): {"take", "items"}, as saved
+/** The sample positions of a saved item (scaled with the rate). */
+constexpr const char* kItemPositions[] { "start", "length", "offset", "fadeIn", "fadeOut" };
+
+/** A kept take's items (never null for an entry SongIO::load made). */
+juce::Array<juce::var>* keptItems (const juce::var& kept)
+{
+    return kept.getProperty ("items", {}).getArray();
+}
+
+/** A deep copy (an undo snapshot must not share objects with the live list). */
+juce::Array<juce::var> cloneKept (const juce::Array<juce::var>& kept)
+{
+    juce::Array<juce::var> out;
+    for (const auto& k : kept)
+        out.add (k.clone());
+    return out;
+}
+
+int keptItemCount (const juce::Array<juce::var>& kept, int track = -1)
+{
+    int n = 0;
+    for (const auto& k : kept)
+        if (const auto* list = keptItems (k))
+            for (const auto& o : *list)
+                n += track < 0 || (int) o.getProperty ("track", 0) == track ? 1 : 0;
+    return n;
+}
+
+/** Song track `track` is deleted: its kept items go, later ones move up a track. A kept take
+    left without items stays in the list (save() no longer writes it, and its file is never
+    deleted: an undo brings its items back). */
+void removeKeptTrack (juce::Array<juce::var>& kept, int track)
+{
+    for (auto& k : kept)
+    {
+        auto* list = keptItems (k);
+        if (list == nullptr)
+            continue;
+        for (int i = list->size(); --i >= 0;)
+        {
+            const auto t = (int) list->getReference (i).getProperty ("track", 0);
+            if (t == track)
+                list->remove (i);
+            else if (t > track)
+                if (auto* o = list->getReference (i).getDynamicObject())
+                    o->setProperty ("track", t - 1);
+        }
+    }
+}
+
+/** `sample` as m:ss.t at `rate` (the SONG view's clock). */
+juce::String songClock (int64_t sample, double rate)
+{
+    const auto t = std::max (0.0, (double) sample / std::max (1.0, rate));
+    const auto tenths = (int) std::floor (t * 10.0);
+    return juce::String (tenths / 600) + ":" + juce::String ((tenths / 10) % 60).paddedLeft ('0', 2) + "." + juce::String (tenths % 10);
+}
+
+/** The device rate changed by `ratio`: the kept items' positions (and the take's length) follow,
+    so a save stamped with the new rate puts them back where they were. */
+void rescaleKept (juce::Array<juce::var>& kept, double ratio)
+{
+    const auto scale = [ratio] (const juce::var& v) { return (juce::int64) std::llround ((double) (juce::int64) v * ratio); };
+    for (auto& k : kept)
+    {
+        const auto& take = k.getProperty ("take", {});
+        if (auto* t = take.getDynamicObject(); t != nullptr && take.hasProperty ("length"))
+            t->setProperty ("length", scale (take.getProperty ("length", 0)));
+        if (auto* list = keptItems (k))
+            for (auto& o : *list)
+                if (auto* item = o.getDynamicObject())
+                    for (const auto* key : kItemPositions)
+                        if (o.hasProperty (key))
+                            item->setProperty (key, scale (o.getProperty (key, 0)));
+    }
+}
 } // namespace
 
 SongModel::SongModel (Engine& e, ProjectInfo& i) : engine (e), info (i) {}
@@ -438,17 +516,28 @@ bool SongModel::replaceTake (int id, std::shared_ptr<const SongTake> take, bool 
 
 void SongModel::clear()
 {
-    if (info.songItems.empty())
+    if (info.songItems.empty() && keptItemCount (info.unloadedSongTakes) == 0)
         return;
     remember();
     info.songItems.clear();
+    for (auto& kept : info.unloadedSongTakes)   // takes kept unread at open lose their items, keep their files
+        if (auto* list = keptItems (kept))
+            list->clear();
     changed();
+}
+
+int SongModel::itemCount (int track) const
+{
+    int n = keptItemCount (info.unloadedSongTakes, track);
+    for (const auto& item : info.songItems)
+        n += item.track == track ? 1 : 0;
+    return n;
 }
 
 SongModel::Snapshot SongModel::snapshot (int deletedTrack)
 {
     captureTracks();
-    return { info.songItems, info.songTracks, armedMask(), deletedTrack };
+    return { info.songItems, info.songTracks, armedMask(), deletedTrack, cloneKept (info.unloadedSongTakes) };
 }
 
 void SongModel::beginGesture()
@@ -466,7 +555,8 @@ void SongModel::endGesture()
 {
     if (gestureDepth > 0 && --gestureDepth == 0 && ! undoStack.empty()
         && undoStack.back().items.size() == info.songItems.size()
-        && undoStack.back().tracks.size() == info.songTracks.size())
+        && undoStack.back().tracks.size() == info.songTracks.size()
+        && keptItemCount (undoStack.back().kept) == keptItemCount (info.unloadedSongTakes))   // edits only remove kept items
     {
         // nothing changed during the gesture: no undo step
         bool same = true;
@@ -509,6 +599,7 @@ bool SongModel::changesTracks (const Snapshot& s) const
 void SongModel::restore (Snapshot&& s)
 {
     info.songItems = std::move (s.items);
+    info.unloadedSongTakes = std::move (s.kept);
     if (changesTracks (s))
     {
         // A source or name change leaves the strip in place. Keep subsequent
@@ -650,6 +741,7 @@ bool SongModel::removeTrack (int track)
     for (auto& item : info.songItems)
         if (item.track > track)
             --item.track;
+    removeKeptTrack (info.unloadedSongTakes, track);   // takes kept unread at open: the same
     info.songTracks.erase (info.songTracks.begin() + track);
     if (selected > track || (selected == track && selected >= numTracks()))
         --selected;
@@ -965,8 +1057,9 @@ void SongModel::projectLoaded()
 
 void SongModel::rescale (double ratio)
 {
-    if (! (ratio > 0.0) || std::abs (ratio - 1.0) < 1e-9 || info.songItems.empty())
+    if (! (ratio > 0.0) || std::abs (ratio - 1.0) < 1e-9 || (info.songItems.empty() && info.unloadedSongTakes.isEmpty()))
         return;
+    rescaleKept (info.unloadedSongTakes, ratio);
     std::map<const SongTake*, std::shared_ptr<const SongTake>> done;
     const auto scale = [ratio] (int64_t v) { return (int64_t) std::llround ((double) v * ratio); };
     for (auto& item : info.songItems)
@@ -1075,6 +1168,12 @@ juce::String item (const ProjectInfo& info, const SongItem& i)
 //==============================================================================
 namespace SongIO
 {
+bool keptInUse (const juce::var& kept)
+{
+    const auto* list = keptItems (kept);
+    return list != nullptr && ! list->isEmpty();
+}
+
 juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce::String& stamp, double sampleRate,
                 juce::Array<juce::File>& written, juce::StringArray& referenced, juce::String& error)
 {
@@ -1131,6 +1230,28 @@ juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce:
             o->setProperty ("name", item.name);
         items.add (juce::var (o));
     }
+    // takes that could not be read at open: back in as they were, under fresh take ids
+    for (const auto& kept : info.unloadedSongTakes)
+    {
+        if (! keptInUse (kept))
+            continue;   // no item plays it any more: not written (ProjectIO::save still keeps its file)
+        const auto id = takes.size() + 1;
+        auto take = kept.getProperty ("take", {}).clone();
+        if (auto* t = take.getDynamicObject())
+            t->setProperty ("id", id);
+        const auto rel = take.getProperty ("file", "").toString();
+        if (rel.isNotEmpty())
+            referenced.add (rel);
+        takes.add (take);
+        if (const auto* list = kept.getProperty ("items", {}).getArray())
+            for (const auto& o : *list)
+            {
+                auto item = o.clone();
+                if (auto* i = item.getDynamicObject())
+                    i->setProperty ("take", id);
+                items.add (item);
+            }
+    }
     root->setProperty ("takes", takes);
     root->setProperty ("items", items);
     root->setProperty ("nextId", info.songNextId);
@@ -1141,6 +1262,7 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
            juce::StringArray& problems)
 {
     info.songItems.clear();
+    info.unloadedSongTakes.clear();
     info.songNextId = 1;
     if (! song.isObject())
         return;
@@ -1148,6 +1270,21 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
     const auto ratio = songRate > 0.0 && rate > 0.0 ? rate / songRate : 1.0;
     const auto scale = [ratio] (const juce::var& v) { return (int64_t) std::llround ((double) (juce::int64) v * ratio); };
     std::map<int, std::shared_ptr<const SongTake>> takes;
+    // a take that cannot be read stays in the project, its items with it (a save writes them back)
+    std::map<int, int> unreadable;   // take id -> index in info.unloadedSongTakes
+    std::vector<std::pair<int, juce::String>> reports;   // index in info.unloadedSongTakes -> what failed
+    const auto keep = [&] (const juce::var& t, const juce::String& why)
+    {
+        reports.emplace_back (info.unloadedSongTakes.size(), why);
+        auto take = t.clone();
+        if (auto* o = take.getDynamicObject(); o != nullptr && t.hasProperty ("length"))
+            o->setProperty ("length", (juce::int64) scale (t.getProperty ("length", 0)));
+        auto* kept = new juce::DynamicObject();
+        kept->setProperty ("take", take);
+        kept->setProperty ("items", juce::Array<juce::var>());
+        unreadable[(int) t.getProperty ("id", 0)] = info.unloadedSongTakes.size();
+        info.unloadedSongTakes.add (juce::var (kept));
+    };
     if (const auto* list = song.getProperty ("takes", {}).getArray())
         for (const auto& t : *list)
         {
@@ -1155,14 +1292,14 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
             const auto file = ProjectIO::projectAudioFile (folder, rel);
             if (file == juce::File())
             {
-                problems.add ("Multitrack audio " + rel.quoted() + " is not a file in the project's audio folder");
+                keep (t, "Multitrack audio " + rel.quoted() + " is not a file in the project's audio folder");
                 continue;
             }
             std::vector<std::vector<float>> data;
             juce::String err;
             if (! ProjectIO::readAudio (file, rate, data, err) || data.empty() || data[0].empty())
             {
-                problems.add ("Multitrack audio " + file.getFileName() + ": " + err);
+                keep (t, "Multitrack audio " + file.getFileName() + ": " + err);
                 continue;
             }
             auto take = std::make_shared<SongTake>();
@@ -1175,7 +1312,20 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
         {
             const auto take = takes.find ((int) o.getProperty ("take", 0));
             if (take == takes.end())
+            {
+                if (const auto kept = unreadable.find ((int) o.getProperty ("take", 0)); kept != unreadable.end())
+                {
+                    auto item = o.clone();
+                    if (auto* i = item.getDynamicObject())
+                        for (const auto* key : kItemPositions)
+                            if (o.hasProperty (key))
+                                i->setProperty (key, (juce::int64) scale (o.getProperty (key, 0)));
+                    if (auto* keptList = keptItems (info.unloadedSongTakes.getReference (kept->second)))
+                        keptList->add (item);
+                    maxId = std::max (maxId, (int) o.getProperty ("id", 0));   // new items never take its id
+                }
                 continue;
+            }
             SongItem item;
             item.id = (int) o.getProperty ("id", 0);
             item.take = take->second;
@@ -1203,6 +1353,33 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
         if (item.id <= 0 || seen[item.id]++ > 0)
             item.id = ++maxId;
     info.songNextId = std::max ((int) song.getProperty ("nextId", 1), maxId + 1);
+
+    // the takes that could not be read: their items are not drawn, so the report says where they are
+    const auto* savedTracks = song.getProperty ("tracks", {}).getArray();
+    for (const auto& [index, why] : reports)
+    {
+        std::map<int, std::vector<int64_t>> starts;   // SONG track -> item starts
+        if (const auto* list = keptItems (info.unloadedSongTakes.getReference (index)))
+            for (const auto& o : *list)
+                starts[(int) o.getProperty ("track", 0)].push_back ((juce::int64) o.getProperty ("start", 0));
+        juce::StringArray where;
+        for (auto& [track, at] : starts)
+        {
+            auto label = "SONG track " + juce::String (track + 1);
+            if (savedTracks != nullptr && track >= 0 && track < savedTracks->size())
+                if (const auto name = (*savedTracks)[track].getProperty ("name", "").toString();
+                    name.isNotEmpty() && name != "Track " + juce::String (track + 1))
+                    label << " " << name.quoted();
+            std::sort (at.begin(), at.end());
+            juce::StringArray times;
+            for (const auto s : at)
+                times.add (songClock (s, rate > 0.0 ? rate : songRate));
+            where.add (label + " at " + times.joinIntoString (", "));
+        }
+        problems.add (why + " (the take stays in the project, not shown"
+                      + (where.isEmpty() ? juce::String() : " on " + where.joinIntoString ("; "))
+                      + ", and loads when the file can be read)");
+    }
 }
 
 void referencedFiles (const juce::var& song, juce::StringArray& out)

@@ -842,17 +842,13 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
         }
     }
 
-    // 2. clips that failed to load stay in the project (and their files stay on disk)
+    // 2. clips and multitrack takes that failed to load stay in the project (and their files
+    //    stay on disk; Save As copies them into the new folder)
     juce::StringArray preserved;
     preserved.addArray (info.keptFiles);   // the members of a loop stack that could not be loaded
-    for (const auto& u : info.unloadedClips)
+    const auto keepFile = [&] (const juce::String& rel)
     {
-        LoopStacks::referencedFiles (u.getProperty ("stack", {}), preserved);   // its stack's members too
-        const auto rel = u.getProperty ("file", "").toString();
-        if (rel.isEmpty())
-            continue;
         preserved.add (rel);
-
         if (info.folder != juce::File() && info.folder != folder)
         {
             const auto src = projectAudioFile (info.folder, rel);   // never a path out of either folder
@@ -864,6 +860,14 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
                     written.add (dst);
             }
         }
+    };
+    for (const auto& u : info.unloadedClips)
+    {
+        LoopStacks::referencedFiles (u.getProperty ("stack", {}), preserved);   // its stack's members too
+        const auto rel = u.getProperty ("file", "").toString();
+        if (rel.isEmpty())
+            continue;
+        keepFile (rel);
 
         const auto t = (int) u.getProperty ("track", -1);
         const auto s = (int) u.getProperty ("scene", -1);
@@ -873,13 +877,18 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             referenced.add (rel);
         }
     }
+    // SongIO::save writes back the multitrack takes an item still plays. The file of every one,
+    // in use or not, is kept: one whose items the user deleted comes back with an undo.
+    for (const auto& u : info.unloadedSongTakes)
+        if (const auto rel = u.getProperty ("take", {}).getProperty ("file", "").toString(); rel.isNotEmpty())
+            keepFile (rel);
 
     root->setProperty ("inputFx", inputFxToVar (engine, info));
     root->setProperty ("tracks", trackList);
     root->setProperty ("scenes", sceneList);
     root->setProperty ("clips", clipList);
     root->setProperty ("mixer", mixerToVar (engine, info));
-    if (! info.songItems.empty() || ! info.songTracks.empty())
+    if (! info.songItems.empty() || ! info.songTracks.empty() || ! info.unloadedSongTakes.isEmpty())
     {
         auto song = SongIO::save (info, audioDir, stamp, engine.getSampleRate(), written, referenced, error);
         if (song.isVoid())
@@ -1051,7 +1060,8 @@ SongTrackInfo makeSongTrack (int index, const juce::String& name)
 }
 
 /** The SONG tracks of the saved `song`; a project saved before SONG tracks gets one per item track
-    index used, named after the LOOPER track the items sat on, with default settings. */
+    index used (the items of takes that could not be read included), named after the LOOPER track
+    the items sat on, with default settings. */
 static void loadSongTracks (ProjectInfo& info, const juce::var& song)
 {
     info.songTracks.clear();
@@ -1090,6 +1100,10 @@ static void loadSongTracks (ProjectInfo& info, const juce::var& song)
     int used = 0;
     for (const auto& item : info.songItems)
         used = std::max (used, item.track + 1);
+    for (const auto& kept : info.unloadedSongTakes)   // their items come back on these lanes
+        if (const auto* list = kept.getProperty ("items", {}).getArray())
+            for (const auto& o : *list)
+                used = std::max (used, (int) o.getProperty ("track", 0) + 1);
     for (int i = 0; i < used && i < kMaxSongTracks; ++i)
     {
         const auto& named = info.trackNames[(size_t) i];

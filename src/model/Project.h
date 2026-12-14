@@ -101,6 +101,18 @@ struct ProjectInfo
     int songNextId = 1;
     /** The SONG tracks (at most kMaxSongTracks); SongItem::track indexes this list. */
     std::vector<SongTrackInfo> songTracks;
+    /** Set by load (SongIO::load): the multitrack takes whose audio could not be read (missing,
+        locked or cloud-only file, not audio...), each {"take": its saved entry, "items": the saved
+        items that play it}, the take's length and the items' positions at the device's rate
+        (SongModel::rescale follows a rate change). Their items are not drawn and cannot be
+        selected; the open report says on which SONG track and where they are.
+        SongModel::removeTrack drops the kept items on the deleted track and moves later ones up,
+        SongModel::clear drops them all (undo brings them back); an entry left without items
+        stays here but is not saved. A save writes back every entry an item still plays (under a
+        fresh take id, positions as they are) and never deletes the WAV of any entry, played or
+        not (Save As copies it), like unloadedClips; the take loads at the next open once its
+        file can be read. */
+    juce::Array<juce::var> unloadedSongTakes;
 
     /** Clip entries of the loaded project whose audio could not be imported (locked or
         cloud-only file, unreadable...). Saving keeps them (and never deletes their WAVs) so
