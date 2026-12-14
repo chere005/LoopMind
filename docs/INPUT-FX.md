@@ -106,10 +106,10 @@ The monitor is delayed by the chain's latency and nothing can compensate that; i
 ## Real time
 
 The chain runs once per chunk in `Engine::renderBoardInput`, before the tracks, into a fixed
-scratch buffer the tracks read. It runs while a track on the board input exists (in
-Multitrack mode only while such a track captures, or while its monitor still fades out after
-the switch to Multitrack, so the monitored sound fades instead of being cut), so the amp's leveller and the tails are
-already settled when a take starts. Swaps use the existing chain slots (prepared on the
+scratch buffer the tracks read. It runs while a track on the board input exists, so the
+amp's leveller and the tails are already settled when a take starts. In Multitrack mode it
+runs only while such a track captures, or while its monitor still fades out after the switch
+to Multitrack, so the monitored sound fades instead of being cut. Swaps use the existing chain slots (prepared on the
 message thread, exchanged atomically, retired after two blocks). No allocation, no lock.
 
 ## Project format 2 and migration

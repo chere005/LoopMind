@@ -4781,7 +4781,8 @@ bool Engine::boardWanted() const noexcept
 {
     // Looper mode: while a track is on the board input, so the amp's leveller and every tail
     // are already settled when a take starts. Multitrack mode: the looper's input is not
-    // heard, so only while such a track captures (or waits to).
+    // heard, so only while such a track captures (or waits to), or while its monitor still
+    // fades out after the switch to Multitrack (the fade plays the chain's own sound).
     const bool song = appMode() == AppMode::Song;
     for (int t = 0; t < numTracks; ++t)
     {
