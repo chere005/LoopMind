@@ -1533,27 +1533,29 @@ void Engine::closeCaptureWindows() noexcept
     lastNoteOnPos.fill (std::numeric_limits<int64_t>::min() / 4);
     for (int t = 0; t < kMaxTracks; ++t)
         for (int s = 0; s < kMaxScenes; ++s)
-        {
-            auto& c = slot (t, s);
-            c.recStart = c.recEnd = 0;
-            c.dubStart = c.dubEnd = 0;
-            c.seamFold = 0;
-            c.dubFadeOut = 0;
-            // an instrument tail or an undecided overshoot of the old timeline: its positions
-            // mean nothing in the new one (the slot would read as capturing until they pass)
-            if (c.wrapDeferred)
-            {
-                c.wrapDeferred = false;
-                c.wrapAdditive = false;
-                requestWrap (t, s);
-            }
-            if (c.tailOpen())
-                endTail (c, c.tailFrom, false);
-            c.tailFrom = c.tailEnd = 0;
-            c.tailDecided = false;
-            if (tailRings[(size_t) t].owner == &c)
-                tailRings[(size_t) t].owner = nullptr;
-        }
+            closeCaptureWindow (t, s);
+}
+void Engine::closeCaptureWindow (int t, int s) noexcept
+{
+    auto& c = slot (t, s);
+    c.recStart = c.recEnd = 0;
+    c.dubStart = c.dubEnd = 0;
+    c.seamFold = 0;
+    c.dubFadeOut = 0;
+    // an instrument tail or an undecided overshoot of the old timeline: its positions
+    // mean nothing in the new one (the slot would read as capturing until they pass)
+    if (c.wrapDeferred)
+    {
+        c.wrapDeferred = false;
+        c.wrapAdditive = false;
+        requestWrap (t, s);
+    }
+    if (c.tailOpen())
+        endTail (c, c.tailFrom, false);
+    c.tailFrom = c.tailEnd = 0;
+    c.tailDecided = false;
+    if (tailRings[(size_t) t].owner == &c)
+        tailRings[(size_t) t].owner = nullptr;
 }
 
 void Engine::keepCaptureWindows (int64_t shift) noexcept
@@ -1569,7 +1571,10 @@ void Engine::keepCaptureWindows (int64_t shift) noexcept
         {
             auto& c = slot (t, s);
             if (c.recEnd <= shift && c.dubEnd <= shift && ! (c.tailOpen() && c.tailEnd > shift))
+            {
+                closeCaptureWindow (t, s);   // over: it does not open again on the new timeline
                 continue;
+            }
             for (auto* p : { &c.recStart, &c.recEnd, &c.dubStart, &c.dubEnd, &c.dubFadeFrom, &c.tailFrom, &c.tailEnd,
                              &c.tailNotesFrom, &c.anchor })
                 if (*p != kForever)
@@ -1803,21 +1808,28 @@ void Engine::setMasterFromClip (const Slot& c) noexcept
 }
 
 //==============================================================================
+int64_t Engine::roundStart (double at) noexcept
+{
+    // (half a sample rounds up on both sides of zero: a timeline that starts again while a loop
+    // still records its end moves the loop's phase below zero, and its rounds must begin on the
+    // same samples as before)
+    return (int64_t) std::floor (at + 0.5);
+}
 void Engine::initCursor (const Slot& c, int64_t p, LoopCursor& cur) noexcept
 {
     auto k = std::floor (((double) p - c.phase) / c.exactLen);
-    auto start = (int64_t) std::llround (c.phase + k * c.exactLen);
+    auto start = roundStart (c.phase + k * c.exactLen);
     if (start > p)
     {
         k -= 1.0;
-        start = (int64_t) std::llround (c.phase + k * c.exactLen);
+        start = roundStart (c.phase + k * c.exactLen);
     }
-    auto next = (int64_t) std::llround (c.phase + (k + 1.0) * c.exactLen);
+    auto next = roundStart (c.phase + (k + 1.0) * c.exactLen);
     if (next <= p)
     {
         k += 1.0;
         start = next;
-        next = (int64_t) std::llround (c.phase + (k + 1.0) * c.exactLen);
+        next = roundStart (c.phase + (k + 1.0) * c.exactLen);
     }
     cur.k = k;
     cur.start = start;
@@ -1839,7 +1851,7 @@ int64_t Engine::cursorIndex (const Slot& c, LoopCursor& cur, int64_t p) noexcept
     {
         cur.k += 1.0;
         cur.start = cur.next;
-        cur.next = (int64_t) std::llround (c.phase + (cur.k + 1.0) * c.exactLen);
+        cur.next = roundStart (c.phase + (cur.k + 1.0) * c.exactLen);
     }
     // a period of length+1 repeats the last sample once; nothing accumulates
     return std::clamp<int64_t> (p - cur.start, 0, c.length - 1);

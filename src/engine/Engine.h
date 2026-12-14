@@ -986,6 +986,7 @@ private:
     void stopAll() noexcept;
     void finishStop (bool keepWindows = false) noexcept;
     void closeCaptureWindows() noexcept;
+    void closeCaptureWindow (int t, int s) noexcept;
     void launchScene (int s, int onlyTrack = -1) noexcept;
     void undoLayer (int t, int s, bool redo) noexcept;
     void undoOrClear (int t, int s) noexcept;

@@ -579,6 +579,91 @@ public:
                     expectEquals (a.r.callbackAllocations, 0LL);
                 }
 
+        // The same on a loop that is no whole number of samples long (halved: 15000.5): the end of
+        // its overdub goes on where it was on the new timeline, to the sample.
+        for (const int lat : { 0, 138 })
+            for (const int rounds : { 2, 3, 4, 5 })
+                for (const int after : { 60, 200 })
+                {
+                    beginTest ("Stop All while a halved loop is overdubbed in round " + juce::String (rounds) + ", another loop played "
+                               + juce::String (after) + " samples later; latency " + juce::String (lat));
+                    AudioRig a (false);
+                    a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                    a.step();
+                    a.r.cycle (0, 0);
+                    a.step();
+                    a.run (30000);
+                    a.r.cycle (0, 0);
+                    a.step();
+                    a.run (5000);
+                    a.r.cycle (1, 0);
+                    a.step();
+                    a.run (30000);
+                    a.r.cycle (1, 0);
+                    a.step();
+                    a.run (40000);
+                    a.r.post (Command::Type::Halve, 0, 0);
+                    a.step();
+                    a.run (40000);
+                    expectEquals (a.r.length (0, 0), (int64_t) 15001);
+                    // (the loop plays from the timeline's start: its rounds begin at k * 15000.5)
+                    a.r.post (Command::Type::StopAll);
+                    a.step();
+                    a.run (2000);
+                    a.r.cycle (0, 0);
+                    a.step();
+                    a.run (15000 * rounds + 3000);
+                    a.r.post (Command::Type::Overdub, 0, 0);
+                    a.step();
+                    a.run (4000);
+                    a.r.post (Command::Type::StopAll);
+                    a.step();
+                    a.run (after - 1);
+                    a.r.cycle (1, 0);
+                    a.step();
+                    a.run (kTake);
+                    expect (! a.r.slot (0, 0).capturing.load(), "settled");
+                    expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "the layer's end has no sample written twice or left out");
+                    expectEquals (a.r.callbackAllocations, 0LL);
+                }
+
+        // Stop All while a take records, then a start before the take's end has all arrived: the
+        // timeline starts again at 0. An overdub that ended earlier on another loop is over: its
+        // place on the old timeline does not record again when the new one comes by it.
+        for (const int lat : { 0, 138 })
+        {
+            beginTest ("an overdub that has ended stays ended after Stop All and a start at once; latency " + juce::String (lat));
+            AudioRig a (false);
+            a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+            a.step();
+            a.r.cycle (1, 0);
+            a.step();
+            a.run (kTake - 1);
+            a.r.cycle (1, 0);
+            a.step();
+            a.run (5000);
+            a.r.post (Command::Type::Overdub, 1, 0);
+            a.step();
+            a.run (4000);
+            a.r.post (Command::Type::Overdub, 1, 0);
+            a.step();
+            a.run (kTake);
+            expect (! a.r.slot (1, 0).capturing.load(), "the overdub is over");
+            const auto before = a.r.copyClip (1, 0);
+            a.r.cycle (0, 0);
+            a.step();
+            a.run (3000);
+            a.r.post (Command::Type::StopAll);
+            a.step();
+            a.run (59);
+            a.r.cycle (1, 0);
+            a.step();
+            a.run (kTake * 3);       // (past where the overdub was on the old timeline)
+            expect (a.r.state (1, 0) == ClipState::Playing, "playing");
+            expect (a.r.copyClip (1, 0) == before, "nothing more is recorded into the loop");
+            expectEquals (a.r.callbackAllocations, 0LL);
+        }
+
         // Halve and Double: the loop gets a new end. A sustained sound runs over it without a jump,
         // wherever the loop plays when the length changes and however soon after the take.
         for (const int lat : { 0, 138 })
