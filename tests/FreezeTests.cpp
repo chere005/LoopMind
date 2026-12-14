@@ -20,7 +20,9 @@ const FxStackConfig& leadStack()
     return FxPresets::factory().front().stack;
 }
 
-/** A rig playing a 1.25 s DI loop on track 0 through `stack`, monitoring off, input silent. */
+/** A rig playing a 1.25 s DI loop on track 0 through `stack`, monitoring off, input silent.
+    Track 0 is an instrument track (a silent one): only those replay their loops through a rack
+    (an audio track's loop carries its sound and never freezes, docs/INPUT-FX.md). */
 struct LoopRig
 {
     explicit LoopRig (bool freeze) : r (48000.0, 20.0, 0, 4, false, freeze)
@@ -30,6 +32,7 @@ struct LoopRig
             r.engine->trackParams (t).monitor.store (false);
         r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
         r.run (64);
+        r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
         auto chain = std::make_unique<MixerFxStack> (leadStack());
         stack = chain.get();
         r.engine->setTrackChain (0, std::move (chain));

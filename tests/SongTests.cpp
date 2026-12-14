@@ -652,7 +652,7 @@ public:
             expectEquals ((int) song.stackMembers (stack).size(), 2);
         }
 
-        beginTest ("duplicate scene copies every loop, its scene effects and its name into the next empty scene");
+        beginTest ("duplicate scene copies every loop and its name into the next empty scene");
         {
             Rig r;
             putClip (r, 0, 0, 3000, 0.25f);
@@ -662,7 +662,6 @@ public:
             ProjectIO::installTrackChains (*r.engine, info);
             info.sceneNames[0] = "Verse";
             info.clipNames[1][0] = "Bass";
-            info.sceneTrackFx[0][0] = FxPresets::factory()[2].stack;
             int copied = 0;
             const auto target = ProjectIO::duplicateScene (*r.engine, info, 0, copied);
             r.block (64);
@@ -673,8 +672,6 @@ public:
             expect (r.engine->slotStatus (1, 2).getState() != ClipState::Empty);
             expectEquals (info.sceneNames[2], juce::String ("Verse 2"));
             expectEquals (info.clipNames[1][2], juce::String ("Bass"));
-            expect (info.sceneTrackFx[0][2].has_value() && *info.sceneTrackFx[0][2] == *info.sceneTrackFx[0][0]);
-            expect (! info.sceneTrackFx[1][2].has_value());
 
             // no empty scene after it: one is added at the end
             const auto scenes = r.engine->transport().numScenes.load();

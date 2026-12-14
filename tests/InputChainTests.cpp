@@ -1,0 +1,1033 @@
+// The looper's input chain and the tracks around it (docs/INPUT-FX.md): the board's presets,
+// switches, pedal and plugins always act on the one input chain, whatever track is selected;
+// adding, removing or converting a track never changes a sound; loops are recorded through the
+// chain and keep what they recorded; MON follows the input, never the sound.
+
+#include "TestRig.h"
+#include "instruments/Instrument.h"
+#include "midi/BoardKeys.h"
+#include "midi/BoardStomps.h"
+#include "model/BoardController.h"
+#include "model/FxPresets.h"
+#include "model/InstrumentTracks.h"
+#include "model/Project.h"
+
+#include <juce_core/juce_core.h>
+
+#include <array>
+#include <cmath>
+
+namespace
+{
+using namespace lmtest;
+
+void ccAt (Rig& rig, int cc, int value)
+{
+    juce::MidiBuffer messages;
+    messages.addEvent (juce::MidiMessage::controllerEvent (1, cc, value), 0);
+    rig.block (1, &messages);
+}
+
+void press (Rig& rig, int cc)
+{
+    ccAt (rig, cc, 127);
+    ccAt (rig, cc, 0);
+}
+
+/** A board action as a mapped switch (or the Loops pane's + Track button) sends it, carried out. */
+void act (Rig& rig, BoardController& controller, Action action)
+{
+    rig.engine->postAction (action);
+    rig.block (64);
+    controller.update();
+    rig.block (64);
+}
+
+void select (Rig& rig, BoardController& controller, int track)
+{
+    rig.post (Command::Type::Select, track, 0);
+    rig.block (64);
+    controller.update();
+    rig.block (64);
+}
+
+juce::String monitors (const Rig& rig, int count)
+{
+    juce::String s;
+    for (int t = 0; t < count; ++t)
+        s << (rig.engine->trackParams (t).monitor.load() ? "1" : "0");
+    return s;
+}
+
+float outputPeak (Rig& rig, int samples)
+{
+    float peak = 0.0f;
+    for (int done = 0; done < samples; done += 256)
+    {
+        rig.block (256);
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < 256; ++i)
+                peak = std::max (peak, std::abs (rig.out[(size_t) c][(size_t) i]));
+    }
+    return peak;
+}
+
+const FxStackConfig& factoryStack (const char* name)
+{
+    const auto& factory = FxPresets::factory();
+    const auto found = std::find_if (factory.begin(), factory.end(), [name] (const FxPreset& p) { return p.name == name; });
+    jassert (found != factory.end());
+    return found->stack;
+}
+
+/** A one-track project as the app opens it: track 1 monitors the board input, and the input
+    chain plays the startup sound. */
+struct Stage
+{
+    explicit Stage (int tracks = 1) : rig (48000.0, 20.0, 0, tracks), controller (*rig.engine, project, juce::File())
+    {
+        // a guitar-level input instead of the rig's sample counter, so the monitor can be heard
+        rig.source = [] (int64_t clock, int) { return 0.25f * (float) std::sin (0.05 * (double) clock); };
+        rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+        rig.block (64);
+        controller.onStatus = [this] (const juce::String& m) { messages.add (m); };
+        controller.projectChanged();
+        controller.loadStartupSound();
+        rig.block (64);
+        rig.block (64);
+        controller.update();
+    }
+
+    /** The grid's "-Track" on the last track (nothing recorded in it), as MainComponent wires it. */
+    void removeLastTrack()
+    {
+        const auto last = numTracks() - 1;
+        rig.post (Command::Type::SetGridSize, last, rig.engine->transport().numScenes.load());
+        controller.lastTrackRemoved (last);
+        rig.block (64);
+        controller.update();
+        rig.block (64);
+    }
+
+    int selected() const   { return rig.engine->transport().selectedTrack.load(); }
+    int numTracks() const  { return rig.engine->transport().numTracks.load(); }
+    /** The input chain as it plays now. */
+    FxStackConfig input() const { return ProjectIO::liveInputFx (*rig.engine, project); }
+    /** An instrument track's own chain as it plays now. */
+    FxStackConfig fx (int track) const { return ProjectIO::liveTrackFx (*rig.engine, project, track); }
+    void makeInstrument (int track)
+    {
+        InstrumentTracks::chooseSlot (*rig.engine, project, track, InstrumentPresets::indexOf ("grand"));
+        rig.block (64);
+        controller.update();
+        rig.block (64);
+    }
+    void settle (int rounds = 3)
+    {
+        for (int i = 0; i < rounds; ++i)
+        {
+            rig.block (64);
+            controller.update();
+        }
+    }
+    /** Every track's own stack is what it was: `keys` for the instrument tracks, off for the rest. */
+    bool audioTracksHaveNoFx() const
+    {
+        for (int t = 0; t < kMaxTracks; ++t)
+            if (rig.engine->getTrackInstrument (t) == nullptr
+                 && (! fxStackIsDry (project.trackFx[(size_t) t]) || rig.engine->getTrackChain (t) != nullptr))
+                return false;
+        return true;
+    }
+
+    Rig rig;
+    ProjectInfo project;
+    BoardController controller;
+    juce::StringArray messages;
+};
+
+/** The input chain's plugins as the plugin rack would hold them (FxPresets::pluginHooks), and
+    each track's (ProjectIO::pluginHooks): what a preset recall, + Track or -Track does to them. */
+struct FakeRacks
+{
+    FakeRacks() : savedPreset (FxPresets::pluginHooks()), savedProject (ProjectIO::pluginHooks())
+    {
+        FxPresets::pluginHooks().capture = [this] { return input; };
+        FxPresets::pluginHooks().apply = [this] (const juce::var& plugins) { input = plugins; ++inputWrites; };
+        FxPresets::pluginHooks().count = [this] { return input.isArray() ? input.size() : 0; };
+        ProjectIO::pluginHooks().save = [this] (MixerStripKind kind, int index)
+        {
+            return kind == MixerStripKind::Input ? input : kind == MixerStripKind::Track ? tracks[(size_t) index] : juce::var();
+        };
+        ProjectIO::pluginHooks().load = [this] (MixerStripKind kind, int index, const juce::var& plugins)
+        {
+            if (kind == MixerStripKind::Input)
+            {
+                input = plugins;
+                ++inputWrites;
+            }
+            else if (kind == MixerStripKind::Track)
+                tracks[(size_t) index] = plugins;
+        };
+        ProjectIO::pluginHooks().copyTrack = [this] (int source, int target) { tracks[(size_t) target] = tracks[(size_t) source]; };
+        ProjectIO::pluginHooks().offline = nullptr;
+    }
+    ~FakeRacks()
+    {
+        FxPresets::pluginHooks() = savedPreset;
+        ProjectIO::pluginHooks() = savedProject;
+    }
+    static juce::var one (const char* name)
+    {
+        juce::Array<juce::var> list;
+        list.add (juce::var (name));
+        return list;
+    }
+    static bool is (const juce::var& plugins, const char* name)
+    {
+        return plugins.isArray() && plugins.size() == 1 && plugins[0].toString() == name;
+    }
+
+    juce::var input;
+    std::array<juce::var, kMaxTracks> tracks;
+    int inputWrites = 0;
+    FxPresets::PluginHooks savedPreset;
+    ProjectIO::PluginHooks savedProject;
+};
+
+class InputChainTest : public juce::UnitTest
+{
+public:
+    InputChainTest() : juce::UnitTest ("InputChain", "MIDI") {}
+
+    void runTest() override
+    {
+        beginTest ("+ Track after an instrument track: the new audio track is monitored and records the input chain; no sound changes");
+        {
+            Stage s;
+            auto& engine = *s.rig.engine;
+            act (s.rig, s.controller, Action::RecallPreset2);   // Crunch on the input chain
+            expect (s.project.inputFx == factoryStack ("Crunch"));
+            s.makeInstrument (0);                               // track 1 = Concert Grand, played from the keyboard
+            expect (engine.getTrackInstrument (0) != nullptr);
+            expect (s.input() == factoryStack ("Crunch"), "the input chain is not the track's: it stays");
+            const auto pianoFx = s.fx (0);
+            expect (! (pianoFx == factoryStack ("Crunch")), "the instrument has its own FX");
+            expect (! engine.trackParams (1).monitor.load(), "the unused track's MON is off (it shared track 1's input)");
+
+            outputPeak (s.rig, 48000 * 4);   // the guitar's tails ring out
+            expectWithinAbsoluteError (outputPeak (s.rig, 4096), 0.0f, 1.0e-4f, "nothing monitors the input yet");
+
+            act (s.rig, s.controller, Action::AddTrack);        // + Track
+            expectEquals (s.numTracks(), 2);
+            expectEquals (s.selected(), 1);
+            expect (engine.getTrackInstrument (1) == nullptr);
+            expect (engine.recordsBoardInput (1), "the new audio track records the input chain");
+            expect (engine.trackParams (1).monitor.load(), "it starts monitored");
+            expect (engine.trackParams (0).monitor.load(), "the keys stay heard");
+            expectEquals (engine.trackParams (1).inputChannel.load(), 0, "on the audio input");
+            expect (s.input() == factoryStack ("Crunch"), "the sound is the input chain's, as before");
+            expectEquals (s.controller.soundName(), juce::String ("Crunch"));
+            expect (s.audioTracksHaveNoFx(), "an audio track has no chain of its own");
+            expect (s.fx (0) == pianoFx, "the instrument keeps its FX");
+            expect (outputPeak (s.rig, 4096) > 0.001f, "the input is heard through the new track at once");
+            expect (s.rig.state (1, 0) == ClipState::Empty, "nothing records");
+
+            beginTest ("with the instrument track selected, presets and effects still land on the input chain");
+            select (s.rig, s.controller, 0);
+            expectEquals (s.selected(), 0);
+
+            act (s.rig, s.controller, Action::RecallPreset3);   // a bank preset (user mapping)
+            const auto third = FxPresets::factory()[2];
+            expect (s.project.inputFx == third.stack, third.name);
+            expect (s.fx (0) == pianoFx);
+            expectEquals (s.controller.soundName(), third.name);
+
+            act (s.rig, s.controller, Action::PagePreset1);     // hold STOMP: preset 1 of the page
+            expect (s.project.inputFx == FxPresets::factory()[0].stack);
+            expect (s.fx (0) == pianoFx);
+
+            act (s.rig, s.controller, Action::NextPreset);      // hold BANK UP
+            expect (s.project.inputFx == FxPresets::factory()[1].stack);
+            expect (s.fx (0) == pianoFx);
+
+            s.controller.recallPresetAt (0);                    // the screen's preset chip
+            expect (s.project.inputFx == FxPresets::factory()[0].stack);
+            expect (s.fx (0) == pianoFx);
+
+            // an effect switch flips the input chain's slot on the audio thread, never the piano's delay
+            const auto delayBefore = s.controller.liveEffectState (FxType::Delay);
+            expect (delayBefore >= 0);
+            act (s.rig, s.controller, Action::ToggleDelay);
+            expectEquals (s.controller.liveEffectState (FxType::Delay), 1 - delayBefore);
+            expect (s.fx (0) == pianoFx, "the instrument track's delay did not move");
+
+            // the screen's pedals: a stomp and a knob
+            const auto driveBefore = s.controller.stompState (TrackSlot::Drive1);
+            s.controller.toggleStomp (TrackSlot::Drive1);
+            s.rig.block (64);
+            expectEquals (s.controller.stompState (TrackSlot::Drive1), 1 - driveBefore);
+            s.controller.setStompParameter (TrackSlot::Delay, DelayParam::Time, 321.0f);
+            s.rig.block (64);
+            expectWithinAbsoluteError (s.input()[(size_t) TrackSlot::Delay].values[(size_t) DelayParam::Time], 321.0f, 0.5f);
+            expect (s.fx (0) == pianoFx);
+
+            // the pedal's wah engages on the input chain
+            ccAt (s.rig, 34, 100);   // rock into WAH
+            s.controller.update();
+            s.rig.block (64);
+            expectEquals (s.controller.liveEffectState (FxType::Wah), 1);
+            expect (s.fx (0) == pianoFx);
+            ccAt (s.rig, 35, 127);   // back to VOL at full
+            s.controller.update();
+
+            beginTest ("a third + Track: the input chain, its preset and the other tracks are exactly as they were");
+            const auto guitar = s.input();
+            const auto guitarName = s.controller.soundName();
+            const auto position = s.controller.presetPosition();
+            expect (! fxStackIsDry (guitar));
+            act (s.rig, s.controller, Action::AddTrack);        // the instrument track is still the selected one
+            expectEquals (s.numTracks(), 3);
+            expectEquals (s.selected(), 2);
+            expect (engine.recordsBoardInput (2));
+            expect (s.input() == guitar, "nothing cleared, nothing copied: the same chain and settings");
+            expectEquals (s.controller.soundName(), guitarName);
+            expectEquals (s.controller.presetPosition(), position);
+            expectEquals (monitors (s.rig, 3), juce::String ("101"), "the input moves to the new track; the keys stay on");
+            expect (s.fx (0) == pianoFx);
+            expect (s.audioTracksHaveNoFx());
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the first audio track beside an instrument track records the input chain as it is; a new instrument track takes its own FX");
+        {
+            Stage s;
+            auto& engine = *s.rig.engine;
+            const auto startup = s.input();
+            expect (startup == factoryStack ("Clean"), "the startup sound");
+            int created = -1;
+            juce::String error;
+            InstrumentTracks::chooseSlot (engine, s.project, 0, InstrumentPresets::indexOf ("grand"));
+            s.settle();
+            expect (s.input() == startup, "the instrument took its own FX, not the input chain's place");
+            act (s.rig, s.controller, Action::AddTrack);
+            expect (engine.recordsBoardInput (1));
+            expect (s.input() == startup);
+            expectEquals (s.controller.soundName(), juce::String ("Clean"));
+            expect (engine.trackParams (1).monitor.load());
+            expect (s.audioTracksHaveNoFx());
+
+            // a new instrument track never takes or changes the guitar's FX
+            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            s.settle();
+            expectEquals (created, 2);
+            expectEquals (s.selected(), 2);
+            expect (! engine.recordsBoardInput (2), "an instrument track records its instrument");
+            expect (s.project.trackFx[2] == InstrumentTracks::defaultFx (InstrumentPresets::get (InstrumentPresets::indexOf ("grand")).engine));
+            expect (s.input() == startup);
+            expect (engine.trackParams (1).monitor.load() && engine.trackParams (2).monitor.load());
+        }
+
+        beginTest ("the FBV's empty track switch adds a monitored audio track; the sound stays the input chain's");
+        {
+            // B on [piano]: track 2 appears recording, through the input chain
+            Stage s;
+            auto& engine = *s.rig.engine;
+            act (s.rig, s.controller, Action::RecallPreset2);
+            s.makeInstrument (0);
+            const auto pianoFx = s.fx (0);
+            const auto sound = s.input();
+            press (s.rig, 29);   // B
+            expectEquals (s.numTracks(), 2);
+            expect (s.rig.state (1, 0) == ClipState::Recording);
+            s.controller.update();
+            s.rig.block (64);
+            expect (engine.recordsBoardInput (1));
+            expect (engine.trackParams (1).monitor.load(), "it monitors although no track held its input");
+            expect (s.input() == sound && sound == factoryStack ("Crunch"));
+            expect (s.fx (0) == pianoFx);
+            expect (s.messages.joinIntoString ("\n").contains ("Track 2 added"), s.messages.joinIntoString ("|"));
+
+            // C on [piano, guitar] with the piano selected: track 3 takes the input's MON, no sound moves
+            select (s.rig, s.controller, 0);
+            press (s.rig, 30);   // C
+            expectEquals (s.numTracks(), 3);
+            s.controller.update();
+            s.rig.block (64);
+            expect (engine.recordsBoardInput (2));
+            expect (s.input() == sound);
+            expectEquals (monitors (s.rig, 3), juce::String ("101"));
+            expect (s.fx (0) == pianoFx);
+            expect (s.audioTracksHaveNoFx());
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the input chain's user plugins stay where they are: no track route copies, moves or reloads them");
+        {
+            FakeRacks racks;
+            Stage s;
+            racks.input = FakeRacks::one ("plugin amp");
+            racks.inputWrites = 0;
+            act (s.rig, s.controller, Action::AddTrack);
+            expect (FakeRacks::is (racks.input, "plugin amp") && racks.inputWrites == 0);
+            expect (racks.tracks[1].isVoid(), "an audio track gets no plugins");
+            s.makeInstrument (0);                           // the first track becomes a keys track
+            select (s.rig, s.controller, 0);
+            act (s.rig, s.controller, Action::AddTrack);
+            press (s.rig, 31);                              // D: the next empty track switch
+            s.settle();
+            expectEquals (s.numTracks(), 4);
+            s.removeLastTrack();
+            expect (FakeRacks::is (racks.input, "plugin amp"));
+            expectEquals (racks.inputWrites, 0, "never reloaded: a plugin amp would glitch and lose its state");
+            for (int t = 1; t < 4; ++t)
+                expect (racks.tracks[(size_t) t].isVoid());
+        }
+
+        beginTest ("the board drives the input chain whatever track is selected, monitored or armed");
+        {
+            // track 1: the guitar; track 2: an audio track on another input; track 3: empty; track 4: keys
+            Stage s (4);
+            auto& engine = *s.rig.engine;
+            engine.setTrackInput (1, 1, false);
+            s.makeInstrument (3);
+            const auto pianoFx = s.fx (3);
+            expect (engine.recordsBoardInput (0) && ! engine.recordsBoardInput (1) && engine.recordsBoardInput (2)
+                    && ! engine.recordsBoardInput (3));
+            const Action recalls[] { Action::RecallPreset2, Action::RecallPreset3 };
+            int step = 0;
+            for (const int track : { 1, 3, 2, 0, 3, 1 })
+            {
+                select (s.rig, s.controller, track);
+                expectEquals (s.selected(), track);
+                if (step == 3)
+                    for (int t = 0; t < 4; ++t)
+                        engine.setTrackMonitor (t, false);   // nothing monitors: the chain is still the board's
+                const auto& preset = FxPresets::factory()[(size_t) (1 + step % 2)];
+                act (s.rig, s.controller, recalls[step % 2]);
+                const auto label = "track " + juce::String (track + 1) + " selected";
+                expect (s.project.inputFx == preset.stack, label);
+                expectEquals (s.controller.soundName(), preset.name, label);
+                s.controller.stepPreset (1);
+                s.rig.block (64);
+                expect (s.project.inputFx == FxPresets::factory()[(size_t) (2 + step % 2)].stack, label);
+                const auto delay = s.controller.liveEffectState (FxType::Delay);
+                act (s.rig, s.controller, Action::ToggleDelay);
+                expectEquals (s.controller.liveEffectState (FxType::Delay), 1 - delay, label);
+                expect (s.fx (3) == pianoFx, label + ": the keys keep their FX");
+                expect (s.audioTracksHaveNoFx(), label + ": no audio track got a chain");
+                ++step;
+            }
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("FUNCTION 1 as the on-screen board sends it: selected, MON on, nothing recording, no sound changed");
+        {
+            // (the Loops pane's button and the board's switches pressed in the app itself:
+            // the WindowsAddTrackRoutes ctest, MainComponent's add-track-routes check)
+            FakeRacks racks;
+            Stage s;
+            auto& engine = *s.rig.engine;
+            act (s.rig, s.controller, Action::RecallPreset2);   // Crunch on the input chain
+            racks.input = FakeRacks::one ("plugin amp");
+            racks.inputWrites = 0;
+            const auto position = s.controller.presetPosition();
+            BoardKeys::Switches switches;
+            const auto send = [&] (BoardSlot slot, bool down)
+            {
+                uint8_t data[3] {};
+                if (const auto size = switches.message (slot, BoardKeys::bindingFor (engine.mapping(), slot), down, data); size > 0)
+                    engine.pushMidi (data, size);
+                for (int i = 0; i < 2; ++i)
+                {
+                    s.rig.block (64);
+                    s.controller.update();
+                }
+            };
+            send (BoardSlot::Function1, true);
+            send (BoardSlot::Function1, false);
+            s.rig.block (64);
+            expectEquals (s.numTracks(), 2);
+            expectEquals (s.selected(), 1, "the new track is selected");
+            expect (engine.recordsBoardInput (1), "and records the input chain");
+            expect (engine.trackParams (1).monitor.load(), "MON on");
+            expect (s.input() == factoryStack ("Crunch"), "the chain is untouched");
+            expectEquals (s.controller.soundName(), juce::String ("Crunch"));
+            expectEquals (s.controller.presetPosition(), position);
+            expect (FakeRacks::is (racks.input, "plugin amp") && racks.inputWrites == 0, "its plugins too");
+            expect (s.audioTracksHaveNoFx() && racks.tracks[1].isVoid());
+            expect (s.rig.state (1, 0) == ClipState::Empty, "nothing records");
+            expect (s.messages[s.messages.size() - 1].contains ("added (nothing recording)"), s.messages[s.messages.size() - 1]);
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("loops keep the sound they were recorded with: presets, switches, + Track and the empty switch never change them");
+        {
+            constexpr int64_t kLoop = 19200;
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            engine.setTrackInput (1, 1, false);                 // track 2 records another input: dry
+            act (s.rig, s.controller, Action::RecallPreset2);   // Crunch
+            s.rig.run (4800);
+            const auto start = s.rig.pos();
+            s.rig.cycle (0, 0);
+            s.rig.cycle (1, 0);
+            s.rig.run (1);
+            s.rig.runTo (start + kLoop);
+            s.rig.cycle (0, 0);
+            s.rig.cycle (1, 0);
+            s.rig.run (64);
+            expect (s.rig.state (0, 0) == ClipState::Playing && s.rig.state (1, 0) == ClipState::Playing);
+            const auto length = s.rig.length (0, 0);
+            expectGreaterThan ((juce::int64) length, (juce::int64) 0);
+            const auto wetL = s.rig.copyClip (0, 0, 0);
+            const auto wetR = s.rig.copyClip (0, 0, 1);
+            const auto dry = s.rig.copyClip (1, 0, 0);
+            const auto peakOf = [] (const std::vector<float>& samples)
+            {
+                float peak = 0.0f;
+                for (auto v : samples)
+                    peak = std::max (peak, std::abs (v));
+                return peak;
+            };
+            expectEquals (s.rig.slot (1, 0).channels.load(), 1);
+            expectWithinAbsoluteError (peakOf (dry), 0.25f, 0.001f, "the other input is recorded as it came in");
+            expectEquals (s.rig.slot (0, 0).channels.load(), 2, "the board input is recorded through the chain, in stereo");
+            expectGreaterThan (std::abs (peakOf (wetL) - 0.25f), 0.01f, "with the preset's sound");
+
+            // what the wet loop plays, one cycle, with nothing monitored
+            engine.setTrackMonitor (0, false);
+            engine.setTrackMonitor (1, false);
+            engine.trackParams (1).mute.store (true);
+            std::vector<float> heard;
+            const auto cycle = [&]
+            {
+                s.rig.runTo (((s.rig.pos() + 4096) / length + 1) * length);
+                heard.assign ((size_t) length, 0.0f);
+                const auto from = s.rig.pos();
+                s.rig.onBlock = [&] (int n)
+                {
+                    const auto at = s.rig.pos() - n - from;
+                    for (int i = 0; i < n; ++i)
+                        if (at + i >= 0 && at + i < length)
+                            heard[(size_t) (at + i)] = s.rig.out[0][(size_t) i];
+                };
+                s.rig.runTo (from + length);
+                s.rig.onBlock = nullptr;
+                return heard;
+            };
+            const auto before = cycle();
+            float loud = 0.0f;
+            for (auto v : before)
+                loud = std::max (loud, std::abs (v));
+            expectGreaterThan (loud, 0.01f);
+
+            act (s.rig, s.controller, Action::RecallPreset3);   // another preset
+            act (s.rig, s.controller, Action::ToggleDelay);     // a switch
+            s.controller.toggleStomp (TrackSlot::Drive1);       // a pedal on the screen
+            s.controller.setStompParameter (TrackSlot::Delay, DelayParam::Time, 123.0f);
+            act (s.rig, s.controller, Action::AddTrack);        // + Track
+            press (s.rig, 31);                                  // the empty switch D: track 4, recording
+            s.settle();
+            expectEquals (s.numTracks(), 4);
+            s.rig.post (Command::Type::Clear, 3, 0);
+            engine.setTrackMonitor (2, false);
+            engine.setTrackMonitor (3, false);
+            s.settle();
+            expect (! (s.input() == factoryStack ("Crunch")), "the chain plays another sound now");
+            s.rig.run (48000);                                  // the new sound's tails are not the loops'
+
+            expect (s.rig.copyClip (0, 0, 0) == wetL && s.rig.copyClip (0, 0, 1) == wetR, "the recorded audio is untouched");
+            expect (s.rig.copyClip (1, 0, 0) == dry);
+            const auto after = cycle();
+            float moved = 0.0f;
+            for (size_t i = 0; i < before.size(); ++i)
+                moved = std::max (moved, std::abs (after[i] - before[i]));
+            expectWithinAbsoluteError (moved, 0.0f, 1.0e-6f, "the loops sound exactly as before");
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("giving the selected guitar track an instrument leaves the input chain and the other audio tracks alone");
+        {
+            Stage s (2);
+            s.rig.engine->setTrackInput (1, 1, false);
+            act (s.rig, s.controller, Action::RecallPreset2);   // Crunch
+            s.makeInstrument (0);
+            expect (s.input() == factoryStack ("Crunch"), "the chain stays on the input");
+            expect (! (s.project.trackFx[0] == factoryStack ("Crunch")), "the keys have their own FX, not the guitar's");
+            expect (s.audioTracksHaveNoFx(), "nothing was written onto the other audio track");
+            s.controller.update();
+            expect (s.audioTracksHaveNoFx() && s.input() == factoryStack ("Crunch"));
+            expectEquals (s.controller.soundName(), juce::String ("Crunch"));
+        }
+
+        beginTest ("removing the last track: the input is heard on the track that stays, the input chain keeps its sound and plugins");
+        {
+            FakeRacks racks;
+            Stage s;
+            act (s.rig, s.controller, Action::RecallPreset2);
+            racks.input = FakeRacks::one ("plugin amp");
+            racks.inputWrites = 0;
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (monitors (s.rig, 2), juce::String ("01"), "the new track took the input");
+            act (s.rig, s.controller, Action::RecallPreset3);   // recalled while track 2 was selected: it is the input chain's
+            const auto third = FxPresets::factory()[2];
+            s.rig.engine->trackParams (1).solo.store (true);
+            s.rig.engine->trackParams (1).mute.store (true);
+            s.project.trackNames[1] = "Lead";
+            s.removeLastTrack();
+            expect (! s.rig.engine->trackParams (1).solo.load() && ! s.rig.engine->trackParams (1).mute.load(),
+                    "its solo and mute are gone (a solo would silence every other track once it is back)");
+            expect (s.project.trackNames[1].isEmpty());
+            expectEquals (s.numTracks(), 1);
+            expectEquals (s.selected(), 0);
+            expect (s.rig.engine->trackParams (0).monitor.load(), "the remaining selected guitar track is heard");
+            expect (! s.rig.engine->trackParams (1).monitor.load());
+            expect (s.input() == third.stack, "the sound was never the removed track's: it stays");
+            expectEquals (s.controller.soundName(), third.name);
+            expect (FakeRacks::is (racks.input, "plugin amp") && racks.inputWrites == 0, "and so do the chain's plugins");
+            expect (s.audioTracksHaveNoFx());
+            expect (outputPeak (s.rig, 4096) > 0.001f, "the input is heard");
+
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (s.numTracks(), 2);
+            expect (s.rig.engine->getTrackInstrument (1) == nullptr);
+            expect (s.rig.engine->recordsBoardInput (1));
+            expectEquals (monitors (s.rig, 2), juce::String ("01"));
+            expect (s.input() == third.stack);
+            expect (racks.inputWrites == 0 && racks.tracks[1].isVoid());
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("removing a keys track, then + Track: the new track is an audio track with no FX; the keys' FX and plugins went with them");
+        {
+            FakeRacks racks;
+            Stage s;
+            act (s.rig, s.controller, Action::AddTrack);
+            const auto sound = s.input();
+            int created = -1;
+            juce::String error;
+            expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            s.settle (2);
+            expectEquals (created, 2);
+            expect (s.rig.engine->getTrackInstrument (2) != nullptr);
+            expect (! fxStackIsDry (s.project.trackFx[2]));
+            racks.tracks[2] = FakeRacks::one ("keys chorus");
+            s.removeLastTrack();
+            expectEquals (s.numTracks(), 2);
+            expect (s.rig.engine->getTrackInstrument (2) == nullptr, "the instrument went with the track");
+            expect (fxStackIsDry (s.project.trackFx[2]) && s.rig.engine->getTrackChain (2) == nullptr);
+            expect (racks.tracks[2].isVoid(), "its plugins too");
+            expect (! s.project.audioMonitorBeforeInstrument[2].has_value());
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (s.numTracks(), 3);
+            expect (s.rig.engine->getTrackInstrument (2) == nullptr, "the new track is an audio track");
+            expect (s.rig.engine->trackParams (2).monitor.load());
+            expect (s.rig.engine->recordsBoardInput (2));
+            expect (s.input() == sound && s.audioTracksHaveNoFx());
+        }
+
+        beginTest ("a new project: the chain starts from the startup sound, never from what the last project played");
+        {
+            Stage s (2);
+            act (s.rig, s.controller, Action::RecallPreset2);   // Crunch
+            expectEquals (s.controller.soundName(), juce::String ("Crunch"));
+            // File > New, as the app does it: the mixer reset, a fresh project, the startup sound
+            ProjectIO::resetMixer (*s.rig.engine);
+            s.project = ProjectInfo();
+            ProjectIO::installTrackChains (*s.rig.engine, s.project);   // the whole chain, all off
+            s.controller.projectChanged();
+            expect (fxStackIsDry (s.input()));
+            expectEquals (s.controller.soundName(), juce::String ("Dry"));
+            expect (s.controller.loadStartupSound (true));
+            s.settle();
+            expect (s.input() == factoryStack ("Clean"));
+            expectEquals (s.controller.soundName(), juce::String ("Clean"));
+            expect (! s.controller.loadStartupSound(), "a chain that plays something is never replaced");
+            select (s.rig, s.controller, 1);
+            select (s.rig, s.controller, 0);
+            expect (s.input() == factoryStack ("Clean") && s.audioTracksHaveNoFx(), "selecting tracks carries nothing");
+        }
+
+        beginTest ("a track becomes an audio track in the block that takes its instrument away: it records the input chain, with no FX left");
+        {
+            FakeRacks racks;
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            engine.setTrackInput (1, 1, false);                     // tracks 1 and 2 both monitor
+            act (s.rig, s.controller, Action::RecallPreset2);
+            select (s.rig, s.controller, 1);
+            const auto guitar = s.input();
+
+            int created = -1;
+            juce::String error;
+            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            expectEquals (created, 2);
+            const auto keysFx = s.project.trackFx[2];
+            expect (! fxStackIsDry (keysFx));
+            racks.tracks[2] = FakeRacks::one ("keys chorus");
+            s.controller.update();   // before any block saw the new track
+            s.rig.block (64);
+            expectEquals (s.selected(), 2);
+            expect (! engine.recordsBoardInput (2));
+            s.settle (2);
+            expect (s.project.trackFx[2] == keysFx, "the keys keep their own FX");
+            expect (s.input() == guitar);
+
+            // back to an audio input: the instrument's FX and plugins go with it; nothing is put in their place
+            InstrumentTracks::chooseSlot (engine, s.project, 2, InstrumentTracks::kNoInstrument);
+            s.rig.block (64);
+            expect (engine.getTrackInstrument (2) == nullptr);
+            expect (engine.recordsBoardInput (2));
+            expect (fxStackIsDry (s.project.trackFx[2]) && engine.getTrackChain (2) == nullptr, "an audio track has no FX");
+            expect (racks.tracks[2].isVoid(), "nor plugins");
+            expect (s.input() == guitar && racks.inputWrites == 0, "the input chain is untouched");
+            expectEquals (s.controller.soundName(), juce::String ("Crunch"));
+            s.settle();
+            expect (s.audioTracksHaveNoFx() && s.input() == guitar);
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a switch or TAP on the audio thread is the input chain's own: converting or adding a track does not lose it");
+        {
+            Stage s;
+            auto& engine = *s.rig.engine;
+            act (s.rig, s.controller, Action::RecallPreset2);   // Crunch
+            // the board on the audio thread: TAP sets the delay time, a switch turns the delay on.
+            // Neither writes the project's copy of the chain
+            auto* chain = dynamic_cast<MixerFxStack*> (engine.getInputChain());
+            expect (chain != nullptr);
+            if (chain == nullptr)
+                return;
+            expect (chain->setEffectParameter (FxType::Delay, DelayParam::Time, 432.0f));
+            expect (chain->setEffectBypassed (FxType::Delay, false));
+            const auto played = s.input();
+            expect (! (played == factoryStack ("Crunch")));
+
+            s.makeInstrument (0);
+            expect (s.input() == played, "the chain plays on as it was");
+            act (s.rig, s.controller, Action::AddTrack);
+            expect (s.input() == played);
+            InstrumentTracks::chooseSlot (engine, s.project, 0, InstrumentTracks::kNoInstrument);
+            s.settle();
+            expect (s.input() == played);
+            expect (engine.getInputChain() == chain, "the same chain object: never rebuilt, so no tail is cut");
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("-Track before the engine's next block: nothing lands on the removed track, the input chain is untouched");
+        {
+            FakeRacks racks;
+            Stage s;
+            act (s.rig, s.controller, Action::RecallPreset2);
+            racks.input = FakeRacks::one ("plugin amp");
+            racks.inputWrites = 0;
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (s.selected(), 1);
+            // the grid's -Track, then the app's timer before the audio callback
+            s.rig.post (Command::Type::SetGridSize, 1, s.rig.engine->transport().numScenes.load());
+            s.controller.lastTrackRemoved (1);
+            s.controller.update();
+            expect (s.audioTracksHaveNoFx() && racks.tracks[1].isVoid());
+            s.settle();
+            expectEquals (s.numTracks(), 1);
+            expectEquals (monitors (s.rig, 2), juce::String ("10"));
+
+            act (s.rig, s.controller, Action::AddTrack);        // the next + Track is a normal new track
+            expectEquals (monitors (s.rig, 2), juce::String ("01"));
+
+            // -Track and + Track before the engine ran at all
+            s.rig.post (Command::Type::SetGridSize, 1, s.rig.engine->transport().numScenes.load());
+            s.controller.lastTrackRemoved (1);
+            s.controller.update();
+            s.rig.engine->postAction (Action::AddTrack);
+            s.controller.update();
+            s.settle (4);
+            expectEquals (s.numTracks(), 2);
+            expectEquals (s.selected(), 1);
+            expect (s.rig.engine->trackParams (1).monitor.load());
+            expect (s.rig.engine->recordsBoardInput (1));
+            expect (s.input() == factoryStack ("Crunch"));
+            expect (FakeRacks::is (racks.input, "plugin amp") && racks.inputWrites == 0);
+            expect (s.audioTracksHaveNoFx() && racks.tracks[1].isVoid());
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("-Track switches a MON on only for the input the removed track held");
+        {
+            {
+                // track 1: a microphone, MON off on purpose; track 2: the guitar on another input
+                Stage s (2);
+                auto& engine = *s.rig.engine;
+                engine.setTrackInput (1, 1, false);
+                select (s.rig, s.controller, 1);
+                engine.setTrackMonitor (0, false);
+                expectEquals (monitors (s.rig, 2), juce::String ("01"));
+                s.removeLastTrack();
+                expectEquals (s.selected(), 0);
+                expectEquals (monitors (s.rig, 2), juce::String ("00"), "the microphone's MON stays off");
+            }
+            {
+                // a keys track goes: the guitar's MON stays as the player left it
+                Stage s;
+                auto& engine = *s.rig.engine;
+                engine.setTrackMonitor (0, false);
+                int created = -1;
+                juce::String error;
+                expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+                s.settle (2);
+                expectEquals (s.selected(), 1);
+                expect (engine.trackParams (1).monitor.load());
+                s.removeLastTrack();
+                expectEquals (s.selected(), 0);
+                expect (! engine.trackParams (0).monitor.load(), "the guitar's MON stays off");
+                expect (! engine.trackParams (1).monitor.load());
+            }
+        }
+
+        beginTest ("-Track: the removed track's record input goes back to the one new tracks start on");
+        {
+            // track 2 was moved to another input; the player's input (the remembered one) is the first
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            act (s.rig, s.controller, Action::RecallPreset2);
+            engine.setTrackInput (1, 1, true);
+            select (s.rig, s.controller, 1);
+            select (s.rig, s.controller, 0);
+            s.rig.post (Command::Type::SetGridSize, 1, engine.transport().numScenes.load());
+            s.controller.lastTrackRemoved (1, TrackInput { 0, false });   // as the app calls it (MainComponent::newTrackInput)
+            s.rig.block (64);
+            s.controller.update();
+            s.rig.block (64);
+            expectEquals (monitors (s.rig, 2), juce::String ("10"));
+
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (engine.trackParams (1).inputChannel.load(), 0, "the new track records the player's input");
+            expect (! engine.trackParams (1).stereoInput.load());
+            expect (engine.recordsBoardInput (1), "the board input: through the input chain");
+            expectEquals (monitors (s.rig, 2), juce::String ("01"), "and takes it over from the track that held it");
+            expect (s.input() == factoryStack ("Crunch"));
+        }
+
+        beginTest ("-Track with a keys track left selected: the guitar track below takes its input's MON back");
+        {
+            Stage s;
+            auto& engine = *s.rig.engine;
+            int created = -1;
+            juce::String error;
+            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            s.settle (2);
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (s.numTracks(), 3);
+            expectEquals (monitors (s.rig, 3), juce::String ("011"), "the new track took the guitar's input; keys monitor beside it");
+            s.removeLastTrack();
+            expectEquals (s.selected(), 1);
+            expectEquals (monitors (s.rig, 3), juce::String ("110"), "the input is heard again on the guitar track");
+            expect (outputPeak (s.rig, 4096) > 0.001f, "the input is heard");
+        }
+
+        beginTest ("a monitored track given an instrument hands its input's MON on; back to audio takes it back");
+        {
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            expectEquals (monitors (s.rig, 2), juce::String ("10"));
+            s.makeInstrument (0);
+            expectEquals (monitors (s.rig, 2), juce::String ("11"), "track 2 records the same input: it is heard there");
+            expect (outputPeak (s.rig, 4096) > 0.001f, "the input is heard");
+            expect (InstrumentTracks::chooseSlot (engine, s.project, 0, -1));
+            s.rig.block (64);
+            s.controller.update();
+            expectEquals (monitors (s.rig, 2), juce::String ("10"), "the guitar track monitors its input again");
+
+            // set back from its strip while the other track stays selected: the selected track keeps the input
+            s.makeInstrument (0);
+            select (s.rig, s.controller, 1);
+            expectEquals (monitors (s.rig, 2), juce::String ("11"));
+            expect (InstrumentTracks::chooseSlot (engine, s.project, 0, -1));
+            s.rig.block (64);
+            s.controller.update();
+            s.rig.block (64);
+            expectEquals (monitors (s.rig, 2), juce::String ("01"), "the selected track stays the one heard");
+        }
+
+        beginTest ("back to an audio input: a MON the player had off stays off");
+        {
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            engine.setTrackInput (1, 1, false);   // track 2: a microphone on another input
+            select (s.rig, s.controller, 1);
+            engine.setTrackMonitor (1, false);
+            expectEquals (monitors (s.rig, 2), juce::String ("10"));
+            s.makeInstrument (1);
+            expectEquals (monitors (s.rig, 2), juce::String ("11"), "keys are heard");
+            expect (s.project.audioMonitorBeforeInstrument[1].has_value() && ! *s.project.audioMonitorBeforeInstrument[1]);
+            expect (InstrumentTracks::chooseSlot (engine, s.project, 1, -1));
+            expectEquals (monitors (s.rig, 2), juce::String ("10"), "the microphone's MON is off again");
+            expect (! s.project.audioMonitorBeforeInstrument[1].has_value(), "used once");
+
+            // not known (a project from before MON was kept): the selected track takes its input back
+            s.makeInstrument (1);
+            s.project.audioMonitorBeforeInstrument[1].reset();
+            expect (InstrumentTracks::chooseSlot (engine, s.project, 1, -1));
+            expectEquals (monitors (s.rig, 2), juce::String ("11"), "nobody monitors input 2");
+        }
+
+        beginTest ("a MON the rule turned off is not kept as the player's: the track selected going back is heard");
+        {
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            select (s.rig, s.controller, 1);
+            expectEquals (monitors (s.rig, 2), juce::String ("01"), "track 2 took the shared input");
+            InstrumentTracks::chooseSlot (engine, s.project, 0, InstrumentPresets::indexOf ("grand"));
+            expect (! s.project.audioMonitorBeforeInstrument[0].has_value(), "off by the rule, not the player");
+            select (s.rig, s.controller, 0);
+            expect (InstrumentTracks::chooseSlot (engine, s.project, 0, InstrumentTracks::kNoInstrument));
+            s.rig.block (64);
+            s.controller.update();
+            expectEquals (monitors (s.rig, 2), juce::String ("10"), "the selected track is heard");
+        }
+
+        beginTest ("the MON before the instrument is saved with the project, and read from a 4.0 project");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getNonexistentChildFile ("LoopMindAudioMonitor", "");
+            expect (folder.createDirectory().wasOk());
+            const auto file = folder.getChildFile (ProjectIO::kProjectFileName);
+            juce::String error;
+            {
+                Stage s (2);
+                s.rig.engine->setTrackInput (1, 1, false);
+                select (s.rig, s.controller, 1);
+                s.rig.engine->setTrackMonitor (1, false);
+                s.makeInstrument (1);
+                expect (ProjectIO::save (*s.rig.engine, s.project, folder, error), error);
+            }
+            auto saved = juce::JSON::parse (file.loadFileAsString());
+            const auto savedTracks = saved.getProperty ("tracks", {});
+            expect (savedTracks[1].getProperty ("audioMonitor", {}).isBool() && ! (bool) savedTracks[1].getProperty ("audioMonitor", {}));
+            expect (! savedTracks[0].hasProperty ("audioMonitor"), "an audio track saves none");
+            expect (! savedTracks[1].hasProperty ("audioFxBeforeInstrument"), "4.0's stash of the guitar's FX is gone");
+            {
+                Stage s;
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error), error);
+                const auto& loaded = s.project.audioMonitorBeforeInstrument[1];
+                expect (loaded.has_value() && ! *loaded);
+                expect (! s.project.audioMonitorBeforeInstrument[0].has_value());
+            }
+            // 4.0.1 kept it inside the track's "audioFxBeforeInstrument"
+            {
+                auto* track = saved.getProperty ("tracks", {}).getArray()->getReference (1).getDynamicObject();
+                track->removeProperty ("audioMonitor");
+                auto stash = std::make_unique<juce::DynamicObject>();
+                stash->setProperty ("monitor", false);
+                track->setProperty ("audioFxBeforeInstrument", juce::var (stash.release()));
+                expect (file.replaceWithText (juce::JSON::toString (saved)));
+                Stage s;
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error), error);
+                const auto& loaded = s.project.audioMonitorBeforeInstrument[1];
+                expect (loaded.has_value() && ! *loaded);
+            }
+            folder.deleteRecursively();
+        }
+
+        beginTest ("back to an audio input: no FX of its own, whatever the track was before; other tracks and the input chain are untouched");
+        {
+            const auto grand = InstrumentPresets::indexOf ("grand");
+            const auto back = [] (Stage& s, int track)
+            {
+                InstrumentTracks::chooseSlot (*s.rig.engine, s.project, track, InstrumentTracks::kNoInstrument);
+                s.settle (2);
+            };
+            {
+                // created as an instrument track beside the guitar
+                Stage s;
+                act (s.rig, s.controller, Action::RecallPreset2);   // Crunch
+                int created = -1;
+                juce::String error;
+                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, grand, created, error), error);
+                s.settle (2);
+                expectEquals (created, 1);
+                back (s, 1);
+                expect (s.rig.engine->getTrackInstrument (1) == nullptr);
+                expect (s.audioTracksHaveNoFx(), "not the instrument's EQ, delay and reverb");
+                expect (s.rig.engine->recordsBoardInput (1));
+                expect (s.input() == factoryStack ("Crunch"));
+                expectEquals (s.controller.soundName(), juce::String ("Crunch"));
+                expectEquals (monitors (s.rig, 2), juce::String ("01"), "the selected track is the one heard");
+                const TrackParams defaults;
+                const auto& params = s.rig.engine->trackParams (1);
+                expect (params.liveFx.load() == defaults.liveFx.load() && params.replayFx.load() == defaults.replayFx.load()
+                        && params.captureFxChanges.load() == defaults.captureFxChanges.load()
+                        && params.replayFxChanges.load() == defaults.replayFxChanges.load(), "the instrument's FX switches are reset");
+            }
+            {
+                // the only track, converted in place and back
+                Stage s;
+                act (s.rig, s.controller, Action::RecallPreset2);
+                s.makeInstrument (0);
+                back (s, 0);
+                expect (s.audioTracksHaveNoFx());
+                expect (s.input() == factoryStack ("Crunch"), "the guitar's sound was on the input all along");
+                expect (s.rig.engine->trackParams (0).monitor.load());
+                expect (outputPeak (s.rig, 4096) > 0.001f, "and is heard again");
+            }
+            {
+                // a second instrument track beside a first: the first keeps its instrument and FX
+                Stage s;
+                s.makeInstrument (0);
+                const auto first = s.fx (0);
+                int created = -1;
+                juce::String error;
+                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, grand, created, error), error);
+                s.settle (2);
+                back (s, 1);
+                expect (s.rig.engine->getTrackInstrument (0) != nullptr && s.fx (0) == first);
+                expect (s.audioTracksHaveNoFx());
+            }
+        }
+
+        beginTest ("an instrument track's plugins are its own: saved with it, never the input chain's, and gone when it goes back to audio");
+        {
+            FakeRacks racks;
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getNonexistentChildFile ("LoopMindInstrumentPlugins", "");
+            expect (folder.createDirectory().wasOk());
+            juce::String error;
+            {
+                Stage s;
+                act (s.rig, s.controller, Action::RecallPreset2);   // Crunch and a plugin amp on the input chain
+                racks.input = FakeRacks::one ("plugin amp");
+                s.makeInstrument (0);
+                racks.tracks[0] = FakeRacks::one ("keys chorus");   // the keys get a plugin of their own
+                act (s.rig, s.controller, Action::AddTrack);
+                expect (racks.tracks[1].isVoid(), "the audio track beside them gets none");
+                expect (ProjectIO::save (*s.rig.engine, s.project, folder, error), error);
+            }
+            const auto saved = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+            expect (FakeRacks::is (saved.getProperty ("inputFx", {}).getProperty ("plugins", {}), "plugin amp"));
+            expect (FakeRacks::is (saved.getProperty ("tracks", {})[0].getProperty ("plugins", {}), "keys chorus"));
+            expect (! saved.getProperty ("tracks", {})[1].hasProperty ("plugins") && ! saved.getProperty ("tracks", {})[1].hasProperty ("fx"));
+            racks.input = juce::var();
+            racks.tracks = {};
+            {
+                Stage s;
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error), error);
+                s.controller.projectChanged();
+                s.settle();
+                expect (s.project.inputFxLoaded);
+                expect (FakeRacks::is (racks.input, "plugin amp") && FakeRacks::is (racks.tracks[0], "keys chorus"));
+                expect (s.input() == factoryStack ("Crunch"));
+                racks.inputWrites = 0;
+                InstrumentTracks::chooseSlot (*s.rig.engine, s.project, 0, InstrumentTracks::kNoInstrument);
+                s.settle();
+                expect (racks.tracks[0].isVoid(), "the keys' plugin went with the instrument");
+                expect (FakeRacks::is (racks.input, "plugin amp") && racks.inputWrites == 0);
+                expect (s.audioTracksHaveNoFx());
+            }
+            folder.deleteRecursively();
+        }
+    }
+};
+
+InputChainTest inputChainTest;
+} // namespace

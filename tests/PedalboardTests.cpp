@@ -35,11 +35,11 @@ void post (Rig& rig, Action action)
     rig.block (1);
 }
 
-/** The live track's stack as the board sees it (live bypass and parameter moves included). */
+/** The input chain's stack as the board sees it (live bypass and parameter moves included). */
 std::optional<FxSlotConfig> liveSlot (const Engine& engine, const ProjectInfo& project, FxType type, int instance = 0)
 {
     int seen = 0;
-    for (const auto& slot : ProjectIO::liveTrackFx (engine, project, 0, 0))
+    for (const auto& slot : ProjectIO::liveInputFx (engine, project))
         if (slot.type == type && seen++ == instance)
             return slot;
     return std::nullopt;
@@ -394,7 +394,7 @@ public:
             post (rig, Action::RecallPreset1);                 // switch 1: Drive 1 on (audio thread, no rebuild)
             controller.update();
             rig.block (1);
-            const auto& stack = project.trackFx[0];
+            const auto& stack = project.inputFx;
             expect (isTrackChain (stack), "still the full chain in order");
             expect (! stack[TrackSlot::Drive1].bypassed);
             expect (stack[TrackSlot::Compressor].type == FxType::Compressor && TrackSlot::Compressor < TrackSlot::Drive1);
@@ -404,11 +404,11 @@ public:
             post (rig, Action::RecallPreset1);                 // again: off, settings kept
             controller.update();
             expectEquals (controller.effectState (1, 0), 0);
-            expect (project.trackFx[0][TrackSlot::Drive1].bypassed);
+            expect (project.inputFx[TrackSlot::Drive1].bypassed);
             post (rig, Action::RecallPreset1);
             controller.update();
             expectEquals (controller.effectState (1, 0), 1);
-            expect (isTrackChain (project.trackFx[0]));
+            expect (isTrackChain (project.inputFx));
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
@@ -424,7 +424,7 @@ public:
             post (rig, Action::RecallPreset2);                 // switch 2: Drive 2
             controller.update();
             rig.block (1);
-            const auto& stack = project.trackFx[0];
+            const auto& stack = project.inputFx;
             expect (isTrackChain (stack));
             expect (stack[TrackSlot::Drive1].bypassed && ! stack[TrackSlot::Drive2].bypassed);
             expect (stack[TrackSlot::Drive1] == [] { auto d = driveInstance (0); d.bypassed = true; return d; }());
@@ -468,7 +468,7 @@ public:
             expect (delay.has_value() && ! delay->bypassed);
             if (delay)
                 expectWithinAbsoluteError (delay->values[DelayParam::Time], 250.0f, 1.0f);
-            expect (isTrackChain (ProjectIO::liveTrackFx (engine, project, 0, 0)));
+            expect (isTrackChain (ProjectIO::liveInputFx (engine, project)));
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
@@ -487,7 +487,7 @@ public:
             post (rig, Action::RecallPreset1);                 // switch 1: Whammy, first in the chain
             controller.update();
             rig.block (1);
-            expectEquals (indexOf (project.trackFx[0], FxType::Whammy), 0);
+            expectEquals (indexOf (project.inputFx, FxType::Whammy), 0);
             expectEquals (controller.effectState (3, 0), 1);
 
             ccAt (rig, 35, 32);              // the pedal now bends the Whammy, not the input volume

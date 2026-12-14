@@ -563,9 +563,9 @@ public:
             PluginRack rack (*r.engine, fx.formats, fx.catalog);
             rack.installHooks();
             juce::String error;
+            // an instrument track's plugins: a live and a replay instance, no board switch
             expect (rack.addPlugin (MixerStripKind::Track, 0, fx.plugin ("Crunch"), InsertPoint::PostCab, error), error);
             rack.editorPlugin (MixerStripKind::Track, 0, 0)->instance()->getParameters()[0]->setValue (0.8f);
-            rack.setBoardSwitch (0, 0, PluginInsertSet::switchCode (Engine::kFirstEffectsBank + 1, 1));
             rack.setBypassed (MixerStripKind::Track, 0, 0, true);
 
             const auto json = juce::JSON::toString (rack.toVar (MixerStripKind::Track, 0));
@@ -574,27 +574,51 @@ public:
             const auto view = rack.slot (MixerStripKind::Track, 1, 0);
             expectEquals (view.name, juce::String ("Crunch"));
             expect (view.point == InsertPoint::PostCab && view.bypassed && ! view.missing);
-            expectEquals (view.boardSwitch, 5);
+            expectEquals (view.boardSwitch, -1);
             const auto* live = dynamic_cast<PluginInsertSet*> (r.engine->getTrackInserts (1));
             const auto* replay = dynamic_cast<PluginInsertSet*> (r.engine->getReplayInserts (1));
             expectWithinAbsoluteError (fakeOf (live, 0)->gain->getValue(), 0.8f, 1.0e-6f);
             expectWithinAbsoluteError (fakeOf (replay, 0)->gain->getValue(), 0.8f, 1.0e-6f);
 
-            beginTest ("the FBV switch flips the slot on both instances");
-            auto* set = r.engine->getTrackInserts (1);
+            // the input chain's plugins: one instance (loops are recorded through it), its insert
+            // point and its board switch
+            expect (rack.addPlugin (MixerStripKind::Input, 0, fx.plugin ("Crunch"), InsertPoint::PreAmp, error), error);
+            rack.editorPlugin (MixerStripKind::Input, 0, 0)->instance()->getParameters()[0]->setValue (0.7f);
+            rack.setBoardSwitch (0, PluginInsertSet::switchCode (Engine::kFirstEffectsBank + 1, 1));
+            rack.setBypassed (MixerStripKind::Input, 0, 0, true);
+            const auto inputJson = juce::JSON::toString (rack.toVar (MixerStripKind::Input, 0));
+            expect (inputJson.contains ("preAmp") && inputJson.contains ("\"switch\""));
+            rack.removePlugin (MixerStripKind::Input, 0, 0);
+            expectEquals (rack.slotCount (MixerStripKind::Input, 0), 0);
+            expect (r.engine->getInputInserts() == nullptr);
+            rack.fromVar (MixerStripKind::Input, 0, juce::JSON::parse (inputJson));
+            const auto inputView = rack.slot (MixerStripKind::Input, 0, 0);
+            expectEquals (inputView.name, juce::String ("Crunch"));
+            expect (inputView.point == InsertPoint::PreAmp && inputView.bypassed && ! inputView.missing);
+            expectEquals (inputView.boardSwitch, 5);
+            auto* set = r.engine->getInputInserts();
+            expect (set != nullptr);
+            expectWithinAbsoluteError (fakeOf (dynamic_cast<PluginInsertSet*> (set), 0)->gain->getValue(), 0.7f, 1.0e-6f);
+            // a track's saved slot never takes a board switch, even from a 4.x file
+            rack.fromVar (MixerStripKind::Track, 2, juce::JSON::parse (inputJson));
+            expectEquals (rack.slot (MixerStripKind::Track, 2, 0).boardSwitch, -1);
+            rack.removePlugin (MixerStripKind::Track, 2, 0);
+
+            beginTest ("the FBV switch flips the input chain's slot");
             expectEquals (set->boardSwitchState (Engine::kFirstEffectsBank + 1, 1), 0);
             expectEquals (set->toggleBoardSwitch (Engine::kFirstEffectsBank + 1, 1), 0);
             expectEquals (set->boardSwitchState (Engine::kFirstEffectsBank + 1, 1), 1);
             expectEquals (set->boardSwitchName (Engine::kFirstEffectsBank + 1, 1), juce::String ("Crunch"));
-            expectEquals (r.engine->getReplayInserts (1)->boardSwitchState (Engine::kFirstEffectsBank + 1, 1), 1);
             expectEquals (set->toggleBoardSwitch (Engine::kFirstEffectsBank, 0), -1);
+            expectEquals (r.engine->getTrackInserts (1)->boardSwitchState (Engine::kFirstEffectsBank + 1, 1), -1);
 
-            beginTest ("a board switch assigned Plugin 1 flips that insert on the live track, both instances");
+            beginTest ("a board switch assigned Plugin 1 flips that insert on the input chain, whatever track is selected");
             expectEquals (set->slotState (0), 1);
             expectEquals (set->slotName (0), juce::String ("Crunch"));
             expectEquals (set->slotState (3), -1);
             expectEquals (set->toggleSlot (3), -1);
-            r.post (Command::Type::Select, 1, 0);   // track 2 (the plugin's) is live
+            const auto trackSlotBefore = r.engine->getTrackInserts (1)->slotState (0);
+            r.post (Command::Type::Select, 1, 0);   // the track with plugins of its own is selected
             r.block (1);
             r.engine->setBoardMode (BoardMode::Pedalboard);
             r.engine->setStompAssignment (BoardMode::Pedalboard, BoardSlot::A, BoardStomps::kPluginBase);
@@ -607,7 +631,8 @@ public:
                 r.block (1, &releaseA);
             }
             expectEquals (set->slotState (0), 0);
-            expectEquals (r.engine->getReplayInserts (1)->slotState (0), 0);
+            expectEquals (r.engine->getTrackInserts (1)->slotState (0), trackSlotBefore);   // not the track's
+            expectEquals (r.engine->getReplayInserts (1)->slotState (0), trackSlotBefore);
             Engine::UiRequest switched;
             bool reported = false;
             while (r.engine->popUiRequest (switched))
@@ -620,16 +645,20 @@ public:
             rack.poll();
             expectWithinAbsoluteError (fakeOf (replay, 0)->tone->getValue(), 0.6f, 1.0e-6f);
 
-            beginTest ("user FX presets carry the plugins");
+            beginTest ("user FX presets carry the input chain's plugins");
             const auto preset = FxPresets::fromJson (FxPresets::toJson ("With plugin", trackChain(),
-                                                                        FxPresets::pluginHooks().capture (0)));
+                                                                        FxPresets::pluginHooks().capture()));
             expect (preset.has_value() && preset->plugins.isArray());
+            expectEquals (FxPresets::pluginHooks().count(), 1);
+            rack.removePlugin (MixerStripKind::Input, 0, 0);
+            expectEquals (FxPresets::pluginHooks().count(), 0);
             ProjectInfo info;
-            FxPresets::applyPreset (*r.engine, info, 3, -1, *preset);
-            expectEquals (rack.slot (MixerStripKind::Track, 3, 0).name, juce::String ("Crunch"));
+            FxPresets::applyPreset (*r.engine, info, *preset);
+            expectEquals (rack.slot (MixerStripKind::Input, 0, 0).name, juce::String ("Crunch"));
+            expectEquals (rack.slotCount (MixerStripKind::Track, 3), 0);   // never a track
             const auto factory = FxPresets::factory().front();
-            FxPresets::applyPreset (*r.engine, info, 3, -1, factory);
-            expectEquals (rack.slotCount (MixerStripKind::Track, 3), 1);   // no plugins in it: left alone
+            FxPresets::applyPreset (*r.engine, info, factory);
+            expectEquals (rack.slotCount (MixerStripKind::Input, 0), 1);   // no plugins in it: left alone
 
             beginTest ("a plugin instrument round-trips through the instrument-track JSON");
             auto instrument = rack.createInstrument (fx.plugin ("Keys", "instrument=1"), error);
@@ -650,6 +679,8 @@ public:
             ProjectIO::resetMixer (*r.engine);
             expectEquals (rack.slotCount (MixerStripKind::Track, 1), 0);
             expect (r.engine->getTrackInserts (1) == nullptr);
+            expectEquals (rack.slotCount (MixerStripKind::Input, 0), 0);
+            expect (r.engine->getInputInserts() == nullptr);
         }
     }
 };
@@ -748,7 +779,7 @@ public:
 
     void runTest() override
     {
-        beginTest ("a latent plugin on loop playback: the take is compensated, the loop stays sample-aligned");
+        beginTest ("a latent plugin on the input chain: the wet take is compensated and stays on the loop grid");
         {
             constexpr int kLatency = 100;
             constexpr int kLoop = 4800;
@@ -757,13 +788,14 @@ public:
             r.sizes = { 64, 13, 200 };
             PluginRack rack (*r.engine, fx.formats, fx.catalog);
             juce::String error;
-            expect (rack.addPlugin (MixerStripKind::Track, 0, fx.plugin ("Lookahead", "latency=" + juce::String (kLatency)),
+            expect (rack.addPlugin (MixerStripKind::Input, 0, fx.plugin ("Lookahead", "latency=" + juce::String (kLatency)),
                                     InsertPoint::PostCab, error), error);
-            expectEquals (rack.slot (MixerStripKind::Track, 0, 0).latency, kLatency);
-            expectEquals (r.engine->getReplayInserts (0)->latencySamples(), kLatency);
+            expectEquals (rack.slot (MixerStripKind::Input, 0, 0).latency, kLatency);
+            expectEquals (r.engine->getInputInserts()->latencySamples(), kLatency);
             r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
             r.engine->trackParams (0).monitor.store (false);
-            r.block (64);
+            r.run (512);   // the plugin's delay line holds the input
+            expectEquals (r.engine->boardLatencySamples(), kLatency);
             r.cycle (0, 0);
             r.run (1);
             r.runTo (kLoop);
@@ -782,17 +814,77 @@ public:
             r.runTo (kLoop * 3);
             r.onBlock = nullptr;
 
+            // the plugin's output is kLatency late and the take is written that much earlier:
+            // each input sample sits exactly where it was played ...
+            const auto anchor = r.anchor (0, 0);
+            int bad = 0;
+            for (int64_t w = 0; w < kLoop; ++w)
+                if (r.sample (0, 0, w) != r.rampAt (anchor + w))
+                    ++bad;
+            expectEquals (bad, 0);
+            // ... and plays back there: nothing runs on playback, so nothing shifts it again
+            bad = 0;
+            for (int64_t k = 64; k < kLoop - 64; ++k)
+                if (std::abs (heard[(size_t) (2 * kLoop + k)] - r.rampAt (anchor + k)) > 0.01f)
+                    ++bad;
+            expectEquals (bad, 0);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a latent plugin on an instrument track's loop playback: the dry take is compensated, the loop stays sample-aligned");
+        {
+            constexpr int kLatency = 100;
+            constexpr int kLoop = 4800;
+            Fixture fx;
+            Rig r (48000.0, 5.0, 0, 1);
+            r.sizes = { 64, 13, 200 };
+            r.source = [] (int64_t, int) { return 0.0f; };
+            PluginRack rack (*r.engine, fx.formats, fx.catalog);
+            juce::String error;
+            auto owned = std::make_unique<SignalInstrument> ([] (int64_t n) { return (float) (n + 1); });
+            auto* instrument = owned.get();
+            r.engine->setTrackInstrument (0, std::move (owned));
+            expect (rack.addPlugin (MixerStripKind::Track, 0, fx.plugin ("Lookahead", "latency=" + juce::String (kLatency)),
+                                    InsertPoint::PostCab, error), error);
+            expectEquals (rack.slot (MixerStripKind::Track, 0, 0).latency, kLatency);
+            expectEquals (r.engine->getReplayInserts (0)->latencySamples(), kLatency);
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.engine->trackParams (0).monitor.store (false);
+            r.block (64);
+            r.block (64);
+            // the instrument renders every callback from here on: its sample n sounds at this clock
+            const auto offset = r.clock - instrument->rendered;
+            r.cycle (0, 0);
+            r.run (1);
+            r.runTo (kLoop);
+            r.cycle (0, 0);
+            r.run (1);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) kLoop);
+            expectEquals ((juce::int64) (r.clock - instrument->rendered), (juce::int64) offset);
+            const auto played = [&] (int64_t position) { return (float) (r.clockAt (position) - offset + 1); };
+
+            std::vector<float> heard ((size_t) kLoop * 4, 0.0f);
+            r.onBlock = [&] (int n)
+            {
+                const auto start = r.pos() - n;
+                for (int i = 0; i < n; ++i)
+                    if (start + i >= 0 && start + i < (int64_t) heard.size())
+                        heard[(size_t) (start + i)] = r.out[0][(size_t) i];
+            };
+            r.runTo (kLoop * 3);
+            r.onBlock = nullptr;
+
             // the take is written kLatency samples early ...
             const auto anchor = r.anchor (0, 0);
             int bad = 0;
             for (int64_t w = 0; w < kLoop - kLatency; ++w)
-                if (r.sample (0, 0, w) != r.rampAt (anchor + kLatency + w))
+                if (r.sample (0, 0, w) != played (anchor + kLatency + w))
                     ++bad;
             expectEquals (bad, 0);
             // ... so through the plugin each sample comes back exactly where it was played
             bad = 0;
             for (int64_t k = kLatency + 64; k < kLoop - 64; ++k)
-                if (std::abs (heard[(size_t) (2 * kLoop + k)] - r.rampAt (anchor + k)) > 0.01f)
+                if (std::abs (heard[(size_t) (2 * kLoop + k)] - played (anchor + k)) > 0.01f)
                     ++bad;
             expectEquals (bad, 0);
             expectEquals (r.callbackAllocations, 0LL);
@@ -868,11 +960,11 @@ public:
             Rig r;
             PluginRack rack (*r.engine, fx.formats, fx.catalog);
             juce::String error;
-            expect (rack.addPlugin (MixerStripKind::Track, 0, fx.plugin ("Blast", "mode=mul\namount=1000000"),
+            expect (rack.addPlugin (MixerStripKind::Input, 0, fx.plugin ("Blast", "mode=mul\namount=1000000"),
                                     InsertPoint::PreAmp, error), error);
             r.source = [] (int64_t, int) { return 0.5f; };
             r.run (2048);
-            expect (rack.slot (MixerStripKind::Track, 0, 0).faulted);
+            expect (rack.slot (MixerStripKind::Input, 0, 0).faulted);
             bool finite = true;
             for (int i = 0; i < 64; ++i)
                 finite = finite && std::isfinite (r.out[0][(size_t) i]) && std::abs (r.out[0][(size_t) i]) < 10.0f;
@@ -918,11 +1010,14 @@ public:
             r.sizes = { 64, 13, 511, 1, 300, 512, 7, 1024, 4096 };
             PluginRack rack (*r.engine, fx.formats, fx.catalog);
             juce::String error;
-            expect (rack.addPlugin (MixerStripKind::Track, 0, fx.plugin ("Crunch", "latency=17"), InsertPoint::PreAmp, error), error);
-            expect (rack.addPlugin (MixerStripKind::Track, 0, fx.plugin ("Space"), InsertPoint::End, error), error);
+            // the input chain (track 1 records it), an instrument track's live and replay sets,
+            // a bus and an output
+            expect (rack.addPlugin (MixerStripKind::Input, 0, fx.plugin ("Crunch", "latency=17"), InsertPoint::PreAmp, error), error);
+            expect (rack.addPlugin (MixerStripKind::Input, 0, fx.plugin ("Space"), InsertPoint::End, error), error);
             expect (rack.addPlugin (MixerStripKind::Bus, 0, fx.find ("Space"), InsertPoint::End, error), error);
             expect (rack.addPlugin (MixerStripKind::Output, 0, fx.find ("Space"), InsertPoint::End, error), error);
             expect (rack.choosePluginInstrument (1, fx.plugin ("Keys", "instrument=1"), error), error);
+            expect (rack.addPlugin (MixerStripKind::Track, 1, fx.plugin ("Crunch2", "latency=9"), InsertPoint::PostCab, error), error);
             r.engine->trackParams (1).outputBus.store (0);
 
             r.cycle (0, 0);
@@ -937,11 +1032,11 @@ public:
             r.cycle (0, 0);
             r.cycle (1, 0);
             r.run (30000);
-            rack.setBypassed (MixerStripKind::Track, 0, 1, true);
+            rack.setBypassed (MixerStripKind::Input, 0, 1, true);
             r.run (9000);
             expectEquals (r.callbackAllocations, 0LL);
 
-            const auto* live = dynamic_cast<PluginInsertSet*> (r.engine->getTrackInserts (0));
+            const auto* live = dynamic_cast<PluginInsertSet*> (r.engine->getInputInserts());
             expectEquals (fakeOf (live, 0)->preparedRate, 48000.0);
             r.engine->prepare (44100.0, 4096, r.numIn, r.numOut);   // the device restarts at another rate
             expectEquals (fakeOf (live, 0)->preparedRate, 44100.0);
@@ -1018,6 +1113,102 @@ public:
     }
 };
 
+//==============================================================================
+/** A LoopMind 4 project (format version 1) whose tracks had plugins (docs/INPUT-FX.md). */
+class PluginMigrationTest : public juce::UnitTest
+{
+public:
+    PluginMigrationTest() : juce::UnitTest ("PluginMigration", kCategory) {}
+
+    void runTest() override
+    {
+        beginTest ("a LoopMind 4 track's plugins: its dry loops are rendered through instances of their own, with their saved state; the plugins move to the input chain");
+        {
+            Fixture fx;
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getNonexistentChildFile ("LoopMindPluginMigration", "");
+            expect (folder.createDirectory().wasOk());
+            juce::String error;
+            const std::vector<float> dry (4800, 0.125f);
+            juce::var saved;
+            {
+                Rig r;
+                PluginRack rack (*r.engine, fx.formats, fx.catalog);
+                rack.installHooks();
+                // x2, and its own gain parameter (saved in its state) at 0.8: another x1.6
+                expect (rack.addPlugin (MixerStripKind::Track, 0, fx.plugin ("Double", "mode=mul\namount=2"), InsertPoint::End, error), error);
+                rack.editorPlugin (MixerStripKind::Track, 0, 0)->instance()->getParameters()[0]->setValue (0.8f);
+                saved = juce::JSON::parse (juce::JSON::toString (rack.toVar (MixerStripKind::Track, 0)));
+                rack.removePlugin (MixerStripKind::Track, 0, 0);
+                const float* channels[] { dry.data() };
+                expect (r.engine->installClip (0, 0, channels, 1, (int64_t) dry.size()));
+                expect (r.engine->installClip (1, 0, channels, 1, (int64_t) dry.size()));
+                r.block (64);
+                ProjectInfo info;
+                expect (ProjectIO::save (*r.engine, info, folder, error), error);
+            }
+            expect (saved.isArray() && saved.size() == 1);
+
+            // as LoopMind 4 wrote it: track 1 has the plugin, track 2 one that is not installed here
+            const auto file = folder.getChildFile (ProjectIO::kProjectFileName);
+            auto root = juce::JSON::parse (file.loadFileAsString());
+            root.getDynamicObject()->setProperty ("format", "LoopMind");
+            root.getDynamicObject()->setProperty ("version", 1);
+            root.getDynamicObject()->removeProperty ("requires");
+            root.getDynamicObject()->removeProperty ("inputFx");
+            for (auto& clip : *root.getProperty ("clips", {}).getArray())
+                clip.getDynamicObject()->removeProperty ("printedFx");
+            auto* tracks = root.getProperty ("tracks", {}).getArray();
+            tracks->getReference (0).getDynamicObject()->setProperty ("plugins", saved);
+            {
+                auto* ghost = new juce::DynamicObject();
+                ghost->setProperty ("format", kFakeFormat);
+                ghost->setProperty ("uid", "LoopMindFake-Ghost-1-1");
+                ghost->setProperty ("name", "Ghost");
+                ghost->setProperty ("file", fx.dir.getChildFile ("Ghost.fakeplugin").getFullPathName());
+                ghost->setProperty ("point", "end");
+                tracks->getReference (1).getDynamicObject()->setProperty ("plugins", juce::Array<juce::var> { juce::var (ghost) });
+            }
+            expect (file.replaceWithText (juce::JSON::toString (root)));
+
+            Rig r;
+            PluginRack rack (*r.engine, fx.formats, fx.catalog);
+            rack.installHooks();
+            ProjectInfo info;
+            expect (ProjectIO::load (*r.engine, info, folder, error), error);
+            r.run (256);
+            expect (r.state (0, 0) != ClipState::Empty && r.state (1, 0) != ClipState::Empty);
+            if (r.state (0, 0) != ClipState::Empty && r.state (1, 0) != ClipState::Empty)
+            {
+                ClipSnapshot snap;
+                expect (r.engine->readClip (0, 0, snap) && snap.audio->printedFx);
+                expectEquals (r.slot (0, 0).channels.load(), 2);
+                for (int c = 0; c < r.slot (0, 0).channels.load(); ++c)
+                    for (const int64_t i : { 0, 100, 2400, 4799 })
+                        expectWithinAbsoluteError (r.sample (0, 0, i, c), 0.125f * 2.0f * 1.6f, 1.0e-5f);
+                // the plugin that is missing passed audio through in LoopMind 4 as well
+                expect (r.engine->readClip (1, 0, snap) && snap.audio->printedFx);
+                expectWithinAbsoluteError (r.sample (1, 0, 2400), 0.125f, 1.0e-6f);
+            }
+            const auto notes = info.fxNotes.joinIntoString ("\n");
+            expect (notes.contains ("Track 2: Ghost is not available here"), notes);
+            expect (! notes.contains ("Track 1: Double"), notes);
+
+            // the live plugins: on the input chain (track 1 was the live track), none on a track
+            expectEquals (rack.slotCount (MixerStripKind::Input, 0), 1);
+            expectEquals (rack.slot (MixerStripKind::Input, 0, 0).name, juce::String ("Double"));
+            expectWithinAbsoluteError (fakeOf (dynamic_cast<PluginInsertSet*> (r.engine->getInputInserts()), 0)->gain->getValue(), 0.8f, 1.0e-6f);
+            for (int t = 0; t < kMaxTracks; ++t)
+            {
+                expectEquals (rack.slotCount (MixerStripKind::Track, t), 0);
+                expect (r.engine->getTrackInserts (t) == nullptr && r.engine->getReplayInserts (t) == nullptr);
+            }
+            expectEquals (r.callbackAllocations, 0LL);
+            folder.deleteRecursively();
+        }
+    }
+};
+
 static PluginScanTest pluginScanTest;
 static PluginInsertOrderTest pluginInsertOrderTest;
 static PluginStateTest pluginStateTest;
@@ -1026,4 +1217,5 @@ static PluginLatencyTest pluginLatencyTest;
 static PluginGuardsTest pluginGuardsTest;
 static PluginNoAllocationTest pluginNoAllocationTest;
 static PluginInstrumentMidiTest pluginInstrumentMidiTest;
+static PluginMigrationTest pluginMigrationTest;
 } // namespace lmtest

@@ -232,13 +232,13 @@ public:
             }
         }
 
-        beginTest ("a mono input is monitored in stereo through the track chain, allocation-free");
+        beginTest ("a mono input is monitored in stereo through the input chain, allocation-free");
         {
             Rig r;
             r.source = [] (int64_t clock, int channel)
             { return channel == 0 ? 0.3f * (float) std::sin ((double) clock * 0.05) : 0.0f; };
             r.sizes = { 32 };
-            r.engine->setTrackChain (0, std::make_unique<MixerFxStack> (
+            r.engine->setInputChain (std::make_unique<MixerFxStack> (
                 FxStackConfig { defaultFxSlot (FxType::Amp), defaultFxSlot (FxType::Cab),
                                 slot (FxType::Room, { 0.5f, 1.0f, 6000.0f }, 0.5f) }));
             r.run (48000 / 4);
@@ -448,14 +448,14 @@ public:
                 {
                     Rig r;
                     ProjectInfo info;
-                    info.trackFx[0] = preset.stack;
-                    info.applyFxStack (*r.engine, MixerStripKind::Track, 0);
+                    info.inputFx = preset.stack;
+                    info.applyFxStack (*r.engine, MixerStripKind::Input, 0);
                     expect (ProjectIO::save (*r.engine, info, folder, error), error);
                 }
                 Rig r;
                 ProjectInfo loaded;
                 expect (ProjectIO::load (*r.engine, loaded, folder, error), error);
-                expect (loaded.trackFx[0] == preset.stack, preset.name);
+                expect (loaded.inputFx == preset.stack, preset.name);
                 r.run (256);
                 expectEquals (r.callbackAllocations, 0LL);
                 folder.deleteRecursively();
@@ -482,13 +482,13 @@ public:
             ProjectInfo info;
             juce::String error;
             expect (ProjectIO::load (*r.engine, info, folder, error), error);
-            // mapped onto the track chain: the first cab takes the Cab slot unchanged; the chain
+            // a LoopMind 4 track: its chain becomes the input chain, mapped onto the fixed slots: the first cab takes the Cab slot unchanged; the chain
             // has one Cab, so the second is left out and reported
-            expect (isTrackChain (info.trackFx[0]));
-            if (isTrackChain (info.trackFx[0]))
+            expect (isTrackChain (info.inputFx));
+            if (isTrackChain (info.inputFx))
             {
-                expectEquals (info.trackFx[0][TrackSlot::Cab].values[CabParam::Cabinet], 3.0f);
-                expectEquals (info.trackFx[0][TrackSlot::Amp].values[AmpParam::Master], -1.6f);
+                expectEquals (info.inputFx[TrackSlot::Cab].values[CabParam::Cabinet], 3.0f);
+                expectEquals (info.inputFx[TrackSlot::Amp].values[AmpParam::Master], -1.6f);
             }
             expect (info.fxNotes.size() == 1 && info.fxNotes[0].contains ("Cab 2"), info.fxNotes.joinIntoString (";"));
             r.run (256);

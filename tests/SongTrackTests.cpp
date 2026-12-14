@@ -56,12 +56,12 @@ public:
 
     void runTest() override
     {
-        beginTest ("items play on their song track through its own chain, never through a LOOPER track's");
+        beginTest ("items play on their song track through its own chain, never through the LOOPER input chain");
         {
             Rig r (48000.0, 5.0, 0, 2);
             r.source = [] (int64_t, int) { return 0.0f; };
             publish (r, { constItem (1, 0, 0, 480000, 0.25f) }, 1);
-            r.engine->setTrackChain (0, gainStack (6.0f));   // a LOOPER chain: song items must not touch it
+            r.engine->setInputChain (gainStack (6.0f));   // the LOOPER input chain: song items must not touch it
             r.engine->trackParams (0).monitor.store (false);
             r.engine->song().locate (0);
             r.engine->song().play();
@@ -149,16 +149,16 @@ public:
             expectWithinAbsoluteError (total ([] (Engine& e) { e.songTrackParams (1).solo.store (true); }), 0.125f, 0.003f);
         }
 
-        beginTest ("the live input is monitored through the LOOPER live track in Loop mode and the selected song track in Song mode");
+        beginTest ("the live input is monitored through the input chain in Loop mode and the selected song track in Song mode");
         {
             Rig r (48000.0, 5.0, 0, 2);
             r.source = [] (int64_t, int) { return 0.3f; };
             publish (r, {}, 2);
-            r.engine->setTrackChain (0, gainStack (6.0f));          // LOOPER live track: x1.995
+            r.engine->setInputChain (gainStack (6.0f));             // the LOOPER input chain: x1.995
             r.engine->setSongTrackChain (0, gainStack (-6.0f));     // song track 0: x0.501
             r.engine->setSongTrackChain (1, nullptr);               // song track 1: dry
             expect (r.engine->appMode() == AppMode::Loop);
-            expectWithinAbsoluteError (level (r), 0.3f * 1.995f, 0.006f);   // Loop mode: the LOOPER track only
+            expectWithinAbsoluteError (level (r), 0.3f * 1.995f, 0.006f);   // Loop mode: the input chain, on one LOOPER track only
 
             r.engine->setAppMode (AppMode::Song);
             r.engine->setSelectedSongTrack (0);

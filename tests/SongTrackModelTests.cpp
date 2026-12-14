@@ -230,18 +230,20 @@ public:
             expectEquals (song.numTracks(), kMaxSongTracks);
         }
 
-        beginTest ("a loop brought from the LOOPER arrives printed through its replay effects at its loop level");
+        beginTest ("a loop brought from the LOOPER arrives as it sounds there, at its loop level: an audio loop as recorded, an instrument's printed through its effects");
         {
             Rig r;
-            putClip (r, 0, 0, 4000, 0.25f);
             ProjectInfo info;
-            for (auto& slot : info.trackFx[0])
+            // track 1: an audio track. Its loop carries its sound (it was recorded through the
+            // input chain); whatever the input chain plays now is not put on top
+            putClip (r, 0, 0, 4000, 0.25f);
+            for (auto& slot : info.inputFx)
                 if (slot.type == FxType::Drive)
                 {
                     slot.bypassed = false;
                     break;
                 }
-            info.applyFxStack (*r.engine, MixerStripKind::Track, 0);
+            info.applyFxStack (*r.engine, MixerStripKind::Input, 0);
             r.engine->trackParams (0).volume.store (0.5f);
             r.engine->trackParams (0).pan.store (0.4f);
             SongModel song (*r.engine, info);
@@ -250,13 +252,38 @@ public:
             const auto id = song.addClip (0, 0, 0, 0, 0, &missed);
             expect (id != 0 && ! missed);
             const auto* item = song.find (id);
+            expect (item != nullptr);
             if (item != nullptr)
             {
-                expect (item->printed);
+                expect (! item->printed, "nothing was rendered: the audio is the loop's");
                 expectWithinAbsoluteError (item->gain, 0.5f, 1e-4f);   // the loop's level
                 expectWithinAbsoluteError (item->pan, 0.4f, 1e-4f);
                 expect (item->take->length() == 4000);
-                expect (std::abs (item->take->channels[0][2000] - 0.25f) > 0.01f, "the replay chain is in the print");
+                expectEquals (item->take->channels[0][2000], 0.25f, "the wet loop moves sample for sample");
+            }
+
+            // track 3: an instrument track. Its loop is recorded before its effects and plays
+            // through them in the LOOPER: it is printed through them
+            r.engine->setTrackInstrument (2, std::make_unique<SignalInstrument> (0.0f));
+            for (auto& slot : info.trackFx[2])
+                if (slot.type == FxType::Drive)
+                {
+                    slot.bypassed = false;
+                    break;
+                }
+            info.applyFxStack (*r.engine, MixerStripKind::Track, 2);
+            putClip (r, 2, 1, 4000, 0.25f);
+            r.engine->trackParams (2).volume.store (0.5f);
+            const auto keysId = song.addClip (2, 1, 0, 8000, 0, &missed);
+            expect (keysId != 0 && ! missed);
+            const auto* keys = song.find (keysId);
+            expect (keys != nullptr);
+            if (keys != nullptr)
+            {
+                expect (keys->printed);
+                expectWithinAbsoluteError (keys->gain, 0.5f, 1e-4f);
+                expect (keys->take->length() == 4000);
+                expect (std::abs (keys->take->channels[0][2000] - 0.25f) > 0.01f, "the instrument's replay chain is in the print");
             }
             // a scene is printed the same way, on the song tracks of the same number
             putClip (r, 1, 0, 4000, 0.25f);

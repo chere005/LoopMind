@@ -81,7 +81,7 @@ double guitarRms()
     ProjectIO::installTrackChains (*r.engine, info);
     const auto& factory = FxPresets::factory();
     const auto clean = std::find_if (factory.begin(), factory.end(), [] (const FxPreset& p) { return p.name == "Clean"; });
-    FxPresets::applyToTrack (*r.engine, info, 0, -1, clean->stack);
+    FxPresets::applyToInput (*r.engine, info, clean->stack);   // the looper's one chain, on the guitar's input
     r.source = [&di] (int64_t clock, int) { return clock < (int64_t) di.size() ? di[(size_t) clock] : 0.0f; };
     r.block (64);
     r.run (48000 * 6);   // the strummed chords follow
@@ -476,7 +476,7 @@ public:
             expectEquals (s.info.clipNames[1][0], juce::String());
             expectWithinAbsoluteError (e.trackParams (0).volume.load(), 0.5f, 1.0e-6f);   // the track's fader is left alone
             ClipSnapshot snap;
-            expect (e.readClip (0, 0, snap) && snap.audio->legacyPrintedFx, "marked as printed: no replay effects on top");
+            expect (e.readClip (0, 0, snap) && snap.audio->printedFx, "marked as printed: no replay effects on top");
             expectWithinAbsoluteError (s.clip (0, 0, 0)[100], 0.2f / 0.5f, 2.0e-3f);   // the scene's 0.2, stored against the target's 0.5 fader
 
             const auto after = s.heard (0);
@@ -547,7 +547,9 @@ public:
             auto& e = *s.r.engine;
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = 6.0f;
-            s.info.trackFx[0] = { gain };   // track 1's replay rack: +6 dB
+            // track 1 is an instrument track (silent here): its loops play through its replay rack, +6 dB
+            e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
+            s.info.trackFx[0] = { gain };
             ProjectIO::installTrackChains (e, s.info);
             s.r.block (64);
             putMono (s.r, 0, 0, 4800, [] (int64_t) { return 0.1f; });
@@ -567,6 +569,7 @@ public:
 
             // and as a duplicate: the same mix in the new scene, the original still plays through its rack
             SceneRig d;
+            d.r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
             d.info.trackFx[0] = { gain };
             ProjectIO::installTrackChains (*d.r.engine, d.info);
             d.r.block (64);

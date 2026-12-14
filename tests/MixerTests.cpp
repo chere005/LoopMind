@@ -37,17 +37,15 @@ public:
 
     void runTest() override
     {
-        beginTest ("Stereo input trim feeds dry recording and replay effects reach the output meter");
+        beginTest ("Stereo input trim feeds the recording; an audio track's loop reaches the output meter as recorded");
         {
             Rig r (48000, 0.1);
             silenceMonitors (r);
             r.source = [] (int64_t, int channel) { return channel == 0 ? 0.125f : -0.25f; };
             auto& track = r.engine->trackParams (0);
-            track.stereoInput.store (true);
+            track.stereoInput.store (true);   // a stereo pair: not the (mono) board input, its own trim
             track.inputTrim.store (2.0f);
-            auto gain = defaultFxSlot (FxType::Gain);
-            gain.values[0] = juce::Decibels::gainToDecibels (0.5f);
-            r.engine->setTrackChain (0, std::make_unique<MixerFxStack> (FxStackConfig { gain }));
+            expect (! r.engine->recordsBoardInput (0));
             r.run (16000);
             r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
             r.cycle (0, 0);
@@ -59,7 +57,28 @@ public:
             expectWithinAbsoluteError (r.sample (0, 0, 10, 1), -0.5f, 2.0e-6f);
             expectWithinAbsoluteError (track.inputMeter.peakLeft.load(), 0.25f, 2.0e-6f);
             expectWithinAbsoluteError (track.inputMeter.peakRight.load(), 0.5f, 2.0e-6f);
-            expectWithinAbsoluteError (track.outputMeter.peakRight.load(), 0.25f, 2.0e-6f);
+            expectWithinAbsoluteError (track.outputMeter.peakRight.load(), 0.5f, 2.0e-6f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("An instrument track records before its effects and its replay effects reach the output meter");
+        {
+            Rig r (48000, 0.1);
+            silenceMonitors (r);
+            r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.5f));
+            auto& track = r.engine->trackParams (0);
+            auto gain = defaultFxSlot (FxType::Gain);
+            gain.values[0] = juce::Decibels::gainToDecibels (0.5f);
+            r.engine->setTrackChain (0, std::make_unique<MixerFxStack> (FxStackConfig { gain }));
+            r.run (16000);
+            r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.cycle (0, 0);
+            r.block (64);
+            r.cycleNow (0, 0);
+            expect (r.state (0, 0) == ClipState::Playing);
+            expectWithinAbsoluteError (r.sample (0, 0, 10), 0.5f, 2.0e-6f);
+            r.run (16000);
+            expectWithinAbsoluteError (track.outputMeter.peakRight.load(), 0.25f, 2.0e-4f);
             expectEquals (r.callbackAllocations, 0LL);
         }
 

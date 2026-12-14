@@ -56,13 +56,15 @@ public:
             auto& params = r.engine->trackParams (1);
             params.inputChannel.store (3);
             params.stereoInput.store (true);
-            info.trackFx[1] = defaultTrackChainForTest();
-            info.trackFx[1][(size_t) TrackSlot::Amp].bypassed = false;   // the guitar's chain
-            info.sceneTrackFx[1][2] = info.trackFx[1];
-            const auto audioFx = info.trackFx[1];
+            // the looper's sound is the input chain's: a track's slot never touches it
+            info.inputFx = defaultTrackChainForTest();
+            info.inputFx[(size_t) TrackSlot::Amp].bypassed = false;   // the guitar's chain
+            ProjectIO::installTrackChains (*r.engine, info);
+            const auto guitarFx = info.inputFx;
+            expect (r.engine->getTrackChain (1) == nullptr, "an audio track has no chain");
 
             expect (InstrumentTracks::chooseSlot (*r.engine, info, 1, presetIndex ("ep-tine")));
-            expect (! info.sceneTrackFx[1][2].has_value(), "an instrument track starts without scene FX");
+            expect (dynamic_cast<MixerFxStack*> (r.engine->getTrackChain (1)) != nullptr, "an instrument track has its own");
             auto* instrument = r.engine->getTrackInstrument (1);
             expect (instrument != nullptr && instrument->getPresetIndex() == presetIndex ("ep-tine"));
             expect (InstrumentTracks::isSlotOn (*r.engine, 1));
@@ -84,9 +86,11 @@ public:
             expect (params.stereoInput.load());
             expect (info.trackMidiInputs[1].isEmpty());
             expect (InstrumentTracks::describe (*r.engine, 1).isEmpty());
-            expect (info.trackFx[1] == audioFx, "back to audio in place: the effects it had (amp / cab) return");
-            expect (info.sceneTrackFx[1][2].has_value() && *info.sceneTrackFx[1][2] == audioFx, "and its scene FX");
-            expect (! info.audioFxBeforeInstrument[1].has_value());
+            expect (fxStackIsDry (info.trackFx[1]) && r.engine->getTrackChain (1) == nullptr,
+                    "back to audio: the instrument's FX go with it, the track has none");
+            expect (info.inputFx == guitarFx, "the input chain kept its sound throughout");
+            const auto* live = dynamic_cast<const MixerFxStack*> (r.engine->getInputChain());
+            expect (live != nullptr && live->currentConfig() == guitarFx);
             expect (! InstrumentTracks::chooseSlot (*r.engine, info, 1, InstrumentTracks::kNoInstrument), "already audio");
             expect (InstrumentTracks::toVar (*r.engine, info, 1).isVoid(), "an audio track saves no instrument");
         }

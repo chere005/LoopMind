@@ -67,6 +67,7 @@ set(LOOPMIND_CORE_SOURCES
     src/engine/Metronome.cpp
     src/engine/Transport.cpp
     src/model/Project.cpp
+    src/model/ProjectMigration.cpp
     src/model/FxPresets.cpp
     src/model/BoardController.cpp
     src/model/AppSettings.cpp
@@ -284,7 +285,7 @@ if(LOOPMIND_BUILD_TESTS)
         # The same 8 MiB main-thread stack as the app (and as macOS gives every process). MSVC
         # gives each block-scoped local its own slot, so a test's runTest() with one fixture
         # (Rig + ProjectInfo + BoardController) per block has a frame that is the sum of them:
-        # LiveInputTrack's reached 995 KB at 4.0.1 and overflowed the default 1 MiB stack.
+        # LiveInputTrack's (now InputChain) reached 995 KB at 4.0.1 and overflowed the default 1 MiB stack.
         target_link_options(LoopMindTests PRIVATE /STACK:8388608)
     endif()
     target_sources(LoopMindTests PRIVATE
@@ -334,7 +335,8 @@ if(LOOPMIND_BUILD_TESTS)
         tests/AppModeFocusTests.cpp
         tests/StemTests.cpp
         tests/LoopStackTests.cpp
-        tests/LiveInputTrackTests.cpp)
+        tests/InputChainTests.cpp
+        tests/MigrationTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests plugins/stack/src plugins/pedalboard/src)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
         LOOPMIND_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -436,6 +438,7 @@ if(LOOPMIND_BUILD_TESTS)
         PluginLatency
         PluginGuards
         PluginNoAllocation
+        PluginMigration
         PluginInstrumentMidi
         InstrumentSlot
         PaneLayout
@@ -449,7 +452,8 @@ if(LOOPMIND_BUILD_TESTS)
         PedalboardPresets
         PedalboardLive
         PedalboardRealtime
-        LiveInputTrack)
+        InputChain
+        ProjectMigration)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()
@@ -464,7 +468,8 @@ if(LOOPMIND_BUILD_TESTS)
             "${CMAKE_CURRENT_BINARY_DIR}/recording-preview.png" --panel layout-arrange-recording --compact)
         set_tests_properties(WindowsRecordingSnapshot PROPERTIES TIMEOUT 30)
         # every + Track route pressed in the app itself (the Loops pane's button, FUNCTION 1, an
-        # empty track switch): the new track is selected, monitored and has the live track's sound
+        # empty track switch): the new track is selected, monitored and records the input chain, whose
+        # sound never changes
         add_test(NAME WindowsAddTrackRoutes COMMAND LoopMind --snapshot
             "${CMAKE_CURRENT_BINARY_DIR}/add-track-routes.png" --panel add-track-routes --compact)
         set_tests_properties(WindowsAddTrackRoutes PROPERTIES TIMEOUT 60)

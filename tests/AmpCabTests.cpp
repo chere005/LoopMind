@@ -245,12 +245,12 @@ public:
             expectGreaterThan (rms (signal), 0.001f);
         }
 
-        beginTest ("an amp and cab track chain runs in the engine callback without allocating");
+        beginTest ("an amp and cab input chain runs in the engine callback without allocating");
         {
             Rig r;
             r.source = [] (int64_t clock, int) { return 0.3f * (float) std::sin ((double) clock * 0.05); };
             r.sizes = { 32 };
-            r.engine->setTrackChain (0, std::make_unique<MixerFxStack> (
+            r.engine->setInputChain (std::make_unique<MixerFxStack> (
                 FxStackConfig { ampSlot (2, 7.0f), cabSlot (2), defaultFxSlot (FxType::Reverb) }));
             r.run (48000 / 4);
             expectEquals (r.callbackAllocations, 0LL);

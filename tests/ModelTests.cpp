@@ -1,5 +1,6 @@
 #include "TestRig.h"
 #include "model/AppSettings.h"
+#include "model/InstrumentTracks.h"
 #include "model/Project.h"
 
 using namespace lm;
@@ -97,6 +98,9 @@ public:
             r.post (Command::Type::SetMetronomeSubdivision, 0, 0, (int) MetronomeSubdivision::Sixteenths);
             r.post (Command::Type::SetMetronomeSound, 0, 0, (int) MetronomeSound::Wood);
             r.post (Command::Type::SetMetronomeTiming, 0, 0, (int) MetronomeTiming::RecordingAndOverdub);
+            r.run (64);
+            expect (InstrumentTracks::chooseSlot (*r.engine, info, 1, InstrumentPresets::indexOf ("ep-tine")));
+            r.run (64);
             const float* ptrs[2] = { l.data(), rch.data() };
             auto ownedMotion = std::make_unique<FxAutomation>(); // too large for the stack
             auto& motion = *ownedMotion;
@@ -135,16 +139,18 @@ public:
             info.sceneNames[2] = "Chorus";
             info.clipNames[1][2] = "riff";
             info.busNames[2] = "Guitar group";
+            // track 2 plays an instrument, so it has FX of its own; the looper's audio tracks
+            // share the one input chain (docs/INPUT-FX.md)
             info.trackFx[1] = { defaultFxSlot (FxType::Drive), defaultFxSlot (FxType::Delay) };
             info.trackFx[1][0].bypassed = true;
             info.trackFx[1][1].mix = 0.33f;
-            info.sceneTrackFx[1][2] = FxStackConfig { defaultFxSlot (FxType::Wah) };
-            info.sceneTrackFx[1][3] = FxStackConfig {};
+            info.inputFx = FxStackConfig { defaultFxSlot (FxType::Wah) };
+            r.engine->setBoardInput ({ 1, true });
+            r.engine->setBoardTrim (1.25f);
             info.busFx[2] = { defaultFxSlot (FxType::HighPass) };
             info.outputFx[1] = { defaultFxSlot (FxType::Gain) };
             info.applyFxStack (*r.engine, MixerStripKind::Track, 1);
-            info.applyFxStack (*r.engine, MixerStripKind::Track, 1, 2);
-            info.applyFxStack (*r.engine, MixerStripKind::Track, 1, 3);
+            info.applyFxStack (*r.engine, MixerStripKind::Input, 0);
             info.applyFxStack (*r.engine, MixerStripKind::Bus, 2);
             info.applyFxStack (*r.engine, MixerStripKind::Output, 1);
 
@@ -229,13 +235,23 @@ public:
                 expectEquals (fxActiveCount (chain), 1);
             }
             expect (dynamic_cast<MixerFxStack*> (r.engine->getTrackChain (1)) != nullptr);
-            expect (loaded.sceneTrackFx[1][2].has_value());
-            const auto& chorusFx = loaded.trackFxForScene (1, 2);
-            expect (isTrackChain (chorusFx) && fxActiveCount (chorusFx) == 1 && ! chorusFx[TrackSlot::Wah].bypassed);
-            expect (loaded.sceneTrackFx[1][3].has_value());
-            expect (isTrackChain (loaded.trackFxForScene (1, 3)) && fxStackIsDry (loaded.trackFxForScene (1, 3)));
-            expect (loaded.trackFxForScene (1, 4) == loaded.trackFx[1]);
-            expect (r.engine->getSceneTrackChain (1, 2) != nullptr);
+            expect (r.engine->getTrackInstrument (1) != nullptr);
+            // the input chain: its stack, the input it is on and its trim
+            expect (loaded.inputFxLoaded);
+            expect (isTrackChain (loaded.inputFx) && fxActiveCount (loaded.inputFx) == 1 && ! loaded.inputFx[TrackSlot::Wah].bypassed);
+            expect (dynamic_cast<MixerFxStack*> (r.engine->getInputChain()) != nullptr);
+            expect (r.engine->boardInput() == TrackInput { 1, true });
+            expectEquals (r.engine->getBoardTrim(), 1.25f);
+            // an audio track saves no FX: it has none
+            {
+                const auto saved = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+                expectEquals (saved.getProperty ("format", {}).toString(), juce::String ("LoopMind2"));
+                expectEquals ((int) saved.getProperty ("version", 0), 2);
+                expect (saved.getProperty ("requires", {}).toString().isNotEmpty());
+                const auto tracks = saved.getProperty ("tracks", {});
+                expect (! tracks[0].hasProperty ("fx") && ! tracks[0].hasProperty ("replayFx") && ! tracks[0].hasProperty ("sceneFx"));
+                expect (tracks[1].hasProperty ("fx") && ! tracks[1].hasProperty ("sceneFx"));
+            }
             ClipSnapshot savedLoop;
             const auto hasLoop = r.engine->readClip (1, 2, savedLoop);
             expect (hasLoop);
@@ -248,6 +264,7 @@ public:
                 expectWithinAbsoluteError (motion.points[0].state.slots[0].values[0], 0.7f, 0.0001f);
                 expectEquals ((juce::int64) motion.points[1].sample, (juce::int64) 3125);
                 expectEquals (motion.points[1].state.count, 0);
+                expect (! savedLoop.audio->printedFx);   // an instrument's loop: dry, through its replay rack
             }
             expect (dynamic_cast<MixerFxStack*> (r.engine->getBusChain (2)) != nullptr);
             expect (dynamic_cast<MixerFxStack*> (r.engine->getOutputChain (1)) != nullptr);
@@ -266,9 +283,14 @@ public:
                 array->getReference (0).getDynamicObject()->removeProperty ("layers");
                 root.getDynamicObject()->removeProperty ("mixer");
                 root.getDynamicObject()->removeProperty ("numTracks");
+                // as LoopMind 1 wrote it: format 1, no input chain, no instruments
+                root.getDynamicObject()->setProperty ("format", "LoopMind");
+                root.getDynamicObject()->setProperty ("version", 1);
+                root.getDynamicObject()->removeProperty ("requires");
+                root.getDynamicObject()->removeProperty ("inputFx");
                 auto tracks = root.getProperty ("tracks", {});
                 auto* track = tracks.getArray()->getReference (1).getDynamicObject();
-                for (const auto* field : { "inputTrim", "outputBus", "sendBus", "sendLevel", "fx", "sceneFx",
+                for (const auto* field : { "inputTrim", "outputBus", "sendBus", "sendLevel", "fx", "sceneFx", "instrument",
                                           "liveFx", "replayFx", "captureFxChanges", "replayFxChanges" })
                     track->removeProperty (field);
                 track->setProperty ("printFx", true);
@@ -289,7 +311,7 @@ public:
                 const auto hasLegacyClip = r.engine->readClip (1, 2, legacyClip);
                 expect (hasLegacyClip);
                 if (hasLegacyClip)
-                    expect (legacyClip.audio->legacyPrintedFx);
+                    expect (legacyClip.audio->printedFx);
                 expect (isTrackChain (loaded.trackFx[1]) && fxStackIsDry (loaded.trackFx[1]));
             }
         }

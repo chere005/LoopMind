@@ -112,7 +112,8 @@ public:
                 auto& e = s.e();
                 auto gain = defaultFxSlot (FxType::Gain);
                 gain.values[0] = 6.0f;
-                s.info.trackFx[1] = { gain };   // track 2's replay rack: +6 dB
+                e.setTrackInstrument (1, std::make_unique<SignalInstrument> (0.0f));   // an instrument track (silent here)
+                s.info.trackFx[1] = { gain };   // its replay rack: +6 dB
                 ProjectIO::installTrackChains (e, s.info);
                 s.r.block (64);
                 putMono (s.r, 0, 0, 4800, [] (int64_t i) { return 0.2f * std::sin ((float) i * 0.01f); });
@@ -143,7 +144,7 @@ public:
                 expect (x == y, "channel " + juce::String (ch) + " identical");
             }
             ClipSnapshot snap;
-            expect (b.e().readClip (0, landed, snap) && snap.audio->legacyPrintedFx, "printed: the target's rack is not run again");
+            expect (b.e().readClip (0, landed, snap) && snap.audio->printedFx, "printed: the target's rack is not run again");
             expectEquals (b.info.clipNames[0][(size_t) landed], juce::String ("Scene 1"));
         }
 
@@ -494,7 +495,7 @@ public:
             expect (p.stack (0, 2) == nullptr);
             expect (p.clip (0, 2, 0) == s.clip (0, 2, 0));
             ClipSnapshot snap;
-            expect (p.e().readClip (0, 2, snap) && snap.audio->legacyPrintedFx);
+            expect (p.e().readClip (0, 2, snap) && snap.audio->printedFx);
             folder.deleteRecursively();
         }
     }
@@ -516,7 +517,11 @@ public:
             auto& e = s.e();
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = 6.0f;
-            s.info.trackFx[3] = { gain };   // the destination track's replay rack: +6 dB
+            // instrument tracks (silent here): a loop that is not final plays through the rack of
+            // the track it is on. The destination's: +6 dB
+            e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
+            e.setTrackInstrument (3, std::make_unique<SignalInstrument> (0.0f));
+            s.info.trackFx[3] = { gain };
             ProjectIO::installTrackChains (e, s.info);
             s.r.block (64);
             std::vector<float> data (3000, 0.1f);

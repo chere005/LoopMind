@@ -1,6 +1,7 @@
 #include "TestRig.h"
 #include "model/BoardController.h"
 #include "model/FxPresets.h"
+#include "model/InstrumentTracks.h"
 #include "model/Project.h"
 
 #include <map>
@@ -128,25 +129,31 @@ public:
             folder.deleteRecursively();
         }
 
-        beginTest ("applying a preset replaces the live stack, or the scene's own stack");
+        beginTest ("applying a preset replaces the input chain's stack in place, and no track's");
         {
             Rig r;
             ProjectInfo info;
             ProjectIO::installTrackChains (*r.engine, info);
-            const auto* before = r.engine->getTrackChain (0);
+            const auto* before = r.engine->getInputChain();
+            expect (before != nullptr);
+            for (int t = 0; t < kMaxTracks; ++t)
+                expect (r.engine->getTrackChain (t) == nullptr, "an audio track has no chain");
             const auto& lead = FxPresets::factory()[2];
-            FxPresets::applyToTrack (*r.engine, info, 0, 0, lead.stack);
-            expect (info.trackFx[0] == lead.stack);
-            const auto* live = dynamic_cast<const MixerFxStack*> (r.engine->getTrackChain (0));
+            FxPresets::applyToInput (*r.engine, info, lead.stack);
+            expect (info.inputFx == lead.stack);
+            const auto* live = dynamic_cast<const MixerFxStack*> (r.engine->getInputChain());
             expect (live != nullptr && live->currentConfig() == lead.stack);
             expect (live == before, "a preset is applied in place: same slots, nothing rebuilt");
+            for (int t = 0; t < kMaxTracks; ++t)
+                expect (fxStackIsDry (info.trackFx[(size_t) t]) && r.engine->getTrackChain (t) == nullptr);
 
-            info.sceneTrackFx[0][1] = trackChain();
+            // whatever track and scene are selected, it is the one chain
+            r.post (Command::Type::Select, 2, 1);
+            r.run (64);
             const auto& clean = FxPresets::factory()[0];
-            FxPresets::applyToTrack (*r.engine, info, 0, 1, clean.stack);
-            expect (info.sceneTrackFx[0][1] == clean.stack);
-            expect (info.trackFx[0] == lead.stack);
-            expect (r.engine->getSceneTrackChain (0, 1) != nullptr);
+            FxPresets::applyPreset (*r.engine, info, clean);
+            expect (info.inputFx == clean.stack);
+            expect (r.engine->getInputChain() == before);
             r.run (512);
             expectEquals (r.callbackAllocations, 0LL);
         }
@@ -174,15 +181,42 @@ public:
 
     void runTest() override
     {
-        beginTest ("duplicating copies the FX stacks and track settings onto a new empty track");
+        beginTest ("duplicating an audio track copies its settings onto a new empty track, and no sound");
+        {
+            Rig r (48000.0, 2.0, 0, 2);
+            ProjectInfo info;
+            ProjectIO::installTrackChains (*r.engine, info);
+            FxPresets::applyToInput (*r.engine, info, FxPresets::factory()[2].stack);
+            const auto sound = info.inputFx;
+            info.trackNames[1] = "Rhythm gtr";
+            auto& source = r.engine->trackParams (1);
+            source.volume.store (0.6f);
+            source.outputBus.store (1);
+            r.block (32);
+            int created = -1;
+            juce::String error;
+            expect (ProjectIO::duplicateTrack (*r.engine, info, 1, created, error), error);
+            r.block (32);
+            expectEquals (created, 2);
+            expectEquals (info.trackNames[2], juce::String ("Rhythm gtr copy"));
+            expectEquals (r.engine->trackParams (2).volume.load(), 0.6f);
+            expectEquals (r.engine->trackParams (2).outputBus.load(), 1);
+            expect (r.engine->recordsBoardInput (2), "it records the input chain like its source");
+            expect (r.engine->getTrackChain (2) == nullptr && fxStackIsDry (info.trackFx[2]));
+            expect (info.inputFx == sound, "the input chain is not touched");
+            r.run (480);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("duplicating an instrument track copies its instrument, FX and settings onto a new empty track");
         {
             Rig r (48000.0, 2.0, 0, 2);
             ProjectInfo info;
             info.trackNames[1] = "Lead gtr";
+            expect (InstrumentTracks::chooseSlot (*r.engine, info, 1, InstrumentPresets::indexOf ("ep-tine")));
+            r.block (32);
             info.trackFx[1] = FxPresets::factory()[2].stack;
-            info.sceneTrackFx[1][2] = FxStackConfig { defaultFxSlot (FxType::Wah) };
             info.applyFxStack (*r.engine, MixerStripKind::Track, 1);
-            info.applyFxStack (*r.engine, MixerStripKind::Track, 1, 2);
             auto& source = r.engine->trackParams (1);
             source.inputChannel.store (1);
             source.stereoInput.store (true);
@@ -227,8 +261,7 @@ public:
             for (const auto& slot : info.trackFx[2])
                 delayBypassed |= slot.type == FxType::Delay && slot.bypassed;
             expect (delayBypassed);
-            expect (info.sceneTrackFx[2][2].has_value() && info.sceneTrackFx[2][2]->front().type == FxType::Wah);
-            expect (r.engine->getSceneTrackChain (2, 2) != nullptr);
+            expect (r.engine->getTrackInstrument (2) != nullptr && r.engine->getTrackInstrument (2) != r.engine->getTrackInstrument (1));
 
             const auto& copied = r.engine->trackParams (2);
             expectEquals (copied.inputChannel.load(), 1);
@@ -308,35 +341,41 @@ public:
             expect (ProjectIO::load (*r.engine, info, folder, error), error);
             r.run (64);
             expectEquals (r.engine->transport().numTracks.load(), 2);
-            // every stack is rebuilt as the full track chain, each effect on its slot
-            expect (isTrackChain (info.trackFx[0]));
-            if (isTrackChain (info.trackFx[0]))
+            // Track 1's stack becomes the input chain's (docs/INPUT-FX.md), rebuilt as the full
+            // track chain with each effect on its slot. No loops: nothing else of the FX is kept.
+            expect (info.inputFxLoaded);
+            expect (isTrackChain (info.inputFx));
+            if (isTrackChain (info.inputFx))
             {
-                const auto& drive = info.trackFx[0][TrackSlot::Drive1];
+                const auto& drive = info.inputFx[TrackSlot::Drive1];
                 expect (! drive.bypassed);
                 expectEquals (drive.values[0], 14.0f);
-                expect (info.trackFx[0][TrackSlot::Delay].bypassed);
-                expectEquals (info.trackFx[0][TrackSlot::Delay].values[0], 300.0f);
-                expectEquals (fxActiveCount (info.trackFx[0]), 1);
+                expect (info.inputFx[TrackSlot::Delay].bypassed);
+                expectEquals (info.inputFx[TrackSlot::Delay].values[0], 300.0f);
+                expectEquals (fxActiveCount (info.inputFx), 1);
             }
-            expect (info.sceneTrackFx[0][1].has_value() && isTrackChain (*info.sceneTrackFx[0][1])
-                    && ! (*info.sceneTrackFx[0][1])[TrackSlot::Wah].bypassed);
-            expect (dynamic_cast<MixerFxStack*> (r.engine->getTrackChain (0)) != nullptr);
-            for (int t = 0; t < kMaxTracks; ++t)   // every track's chain is installed
-                expect (dynamic_cast<MixerFxStack*> (r.engine->getTrackChain (t)) != nullptr);
+            const auto* live = dynamic_cast<MixerFxStack*> (r.engine->getInputChain());
+            expect (live != nullptr && live->currentConfig() == info.inputFx);
+            for (int t = 0; t < kMaxTracks; ++t)   // audio tracks have no chain of their own
+                expect (r.engine->getTrackChain (t) == nullptr && fxStackIsDry (info.trackFx[(size_t) t]));
+            // track 2 sounded different: the one thing the user is told
+            expectEquals (info.fxNotes.size(), 1);
+            expect (info.fxNotes.joinIntoString (";").contains ("Track 2"), info.fxNotes.joinIntoString (";"));
 
             // An unknown type is skipped; a short value list keeps the remaining defaults.
-            expect (isTrackChain (info.trackFx[1]));
-            if (isTrackChain (info.trackFx[1]))
+            const auto future = toTrackChain (ProjectIO::fxStackFromJson (juce::JSON::parse (
+                R"([ { "type": "someFutureEffect", "values": [ 1.0 ] }, { "type": "amp", "values": [ 2.0, 7.0 ] } ])"))).chain;
+            expect (isTrackChain (future));
+            if (isTrackChain (future))
             {
-                const auto& amp = info.trackFx[1][TrackSlot::Amp];
+                const auto& amp = future[TrackSlot::Amp];
                 const auto defaults = defaultFxSlot (FxType::Amp);
                 expect (amp.type == FxType::Amp);
                 expectEquals (amp.values[AmpParam::Voicing], 2.0f);
                 expectEquals (amp.values[AmpParam::Gain], 7.0f);
                 expectEquals (amp.values[AmpParam::Master], defaults.values[AmpParam::Master]);
+                expectEquals (fxActiveCount (future), 1);
             }
-            expect (info.fxNotes.isEmpty());
             expectEquals (r.callbackAllocations, 0LL);
             folder.deleteRecursively();
         }
@@ -365,7 +404,7 @@ public:
             juce::String error;
             expect (ProjectIO::load (*r.engine, info, folder, error), error);
             r.run (64);
-            const auto& chain = info.trackFx[0];
+            const auto chain = info.inputFx;   // track 1's stack is the input chain's now
             expect (isTrackChain (chain));
             if (isTrackChain (chain))
             {
@@ -384,7 +423,7 @@ public:
             expect (ProjectIO::save (*r.engine, info, folder, error), error);
             ProjectInfo again;
             expect (ProjectIO::load (*r.engine, again, folder, error), error);
-            expect (again.trackFx[0] == chain && again.fxNotes.isEmpty());
+            expect (again.inputFx == chain && again.fxNotes.isEmpty());
             expectEquals (r.callbackAllocations, 0LL);
             folder.deleteRecursively();
         }
@@ -449,7 +488,7 @@ public:
             Rig r;
             ProjectInfo info;
             ProjectIO::installTrackChains (*r.engine, info);
-            const auto* live = r.engine->getTrackChain (0);
+            const auto* live = r.engine->getInputChain();
             const std::map<juce::String, std::vector<int>> on {
                 { "Clean", { TrackSlot::Compressor, TrackSlot::Amp, TrackSlot::Cab, TrackSlot::Eq1, TrackSlot::Eq2, TrackSlot::Room, TrackSlot::Reverb } },
                 { "Crunch", { TrackSlot::Amp, TrackSlot::Cab, TrackSlot::Eq1, TrackSlot::Eq2, TrackSlot::Room, TrackSlot::Reverb } },
@@ -457,10 +496,10 @@ public:
                 { "Ambient", { TrackSlot::Compressor, TrackSlot::Amp, TrackSlot::Cab, TrackSlot::Chorus, TrackSlot::Delay, TrackSlot::Room, TrackSlot::Reverb } } };
             for (const auto& preset : FxPresets::factory())
             {
-                FxPresets::applyToTrack (*r.engine, info, 0, -1, preset.stack);
-                const auto& chain = info.trackFx[0];
+                FxPresets::applyToInput (*r.engine, info, preset.stack);
+                const auto& chain = info.inputFx;
                 expect (isTrackChain (chain), preset.name);
-                expect (r.engine->getTrackChain (0) == live, preset.name + " applied in place");
+                expect (r.engine->getInputChain() == live, preset.name + " applied in place");
                 std::vector<int> active;
                 for (int i = 0; i < (int) chain.size(); ++i)
                     if (! chain[(size_t) i].bypassed)
@@ -674,16 +713,16 @@ public:
                 return std::pair { -1, -1 };
             };
             const auto old = bankOf ("A old");
-            controller.recall (old.second, 0, 0, old.first);
-            expect (project.trackFx[0] == stack);
+            controller.recall (old.second, old.first);
+            expect (project.inputFx == stack);
             expect (r.engine->stompAssignments() == before && saved == 0, "an old preset leaves the switches alone");
 
             const auto fresh = bankOf ("B new");
-            controller.recall (fresh.second, 0, 0, fresh.first);
+            controller.recall (fresh.second, fresh.first);
             expect (r.engine->stompAssignments() == custom());
             expectEquals (saved, 1);   // the app saves its settings from this hook
             // the factory presets never touch the table either
-            controller.recall (0, 0, 0, 0);
+            controller.recall (0, 0);
             expect (r.engine->stompAssignments() == custom() && saved == 1);
             root.deleteRecursively();
         }
@@ -708,13 +747,13 @@ public:
             expect (controller.savePreset ("Mine", error), error);
             expect (controller.userPresetExists ("Mine"));
             expect (messages.joinIntoString (" ").contains ("Saved preset Mine"));
-            expectEquals (controller.soundName (0, -1), juce::String ("Mine"));
+            expectEquals (controller.soundName(), juce::String ("Mine"));
 
             const auto loaded = FxPresets::loadUser (folder);
             expectEquals ((int) loaded.size(), 1);
             if (! loaded.empty())
             {
-                expect (loaded[0].stack == project.trackFx[0]);
+                expect (loaded[0].stack == project.inputFx);
                 expect (BoardStomps::fromVar (loaded[0].board) == custom());
             }
             bool listed = false;
@@ -740,7 +779,7 @@ public:
                 BoardController controller (*r.engine, project, folder);
                 expect (! controller.hasSavedDefault());
                 expect (controller.loadStartupSound());
-                expect (project.trackFx[0] == cleanStack);
+                expect (project.inputFx == cleanStack);
                 expect (r.engine->stompAssignments() == BoardStomps::defaults());
             }
             {   // a default from a Crunch-like live sound with custom switches
@@ -748,7 +787,7 @@ public:
                 ProjectInfo project;
                 ProjectIO::installTrackChains (*r.engine, project);
                 BoardController controller (*r.engine, project, folder);
-                FxPresets::applyToTrack (*r.engine, project, 0, -1, FxPresets::factory()[1].stack);
+                FxPresets::applyToInput (*r.engine, project, FxPresets::factory()[1].stack);
                 r.engine->setStompAssignments (custom());
                 expect (controller.saveAsDefault (error), error);
                 expect (controller.hasSavedDefault());
@@ -764,9 +803,9 @@ public:
                 int saved = 0;
                 controller.onBoardChanged = [&saved] { ++saved; };
                 expect (controller.loadStartupSound (true));
-                expect (project.trackFx[0] == FxPresets::factory()[1].stack);
+                expect (project.inputFx == FxPresets::factory()[1].stack);
                 expect (r.engine->stompAssignments() == custom() && saved == 1);
-                expectEquals (controller.soundName (0, -1), juce::String ("Default"));
+                expectEquals (controller.soundName(), juce::String ("Default"));
             }
             {   // the app opening: the default's sound, the switches stay as the settings left them
                 Rig r;
@@ -776,7 +815,7 @@ public:
                 int saved = 0;
                 controller.onBoardChanged = [&saved] { ++saved; };
                 expect (controller.loadStartupSound());
-                expect (project.trackFx[0] == FxPresets::factory()[1].stack);
+                expect (project.inputFx == FxPresets::factory()[1].stack);
                 expect (r.engine->stompAssignments() == BoardStomps::defaults() && saved == 0);
             }
             {   // an unreadable default falls back to the factory Clean
@@ -786,7 +825,7 @@ public:
                 ProjectIO::installTrackChains (*r.engine, project);
                 BoardController controller (*r.engine, project, folder);
                 expect (controller.loadStartupSound());
-                expect (project.trackFx[0] == cleanStack);
+                expect (project.inputFx == cleanStack);
                 expect (r.engine->stompAssignments() == BoardStomps::defaults());
             }
             {   // restore the factory default: the file goes, Clean is back
@@ -794,13 +833,13 @@ public:
                 ProjectInfo project;
                 ProjectIO::installTrackChains (*r.engine, project);
                 BoardController controller (*r.engine, project, folder);
-                FxPresets::applyToTrack (*r.engine, project, 0, -1, FxPresets::factory()[2].stack);
+                FxPresets::applyToInput (*r.engine, project, FxPresets::factory()[2].stack);
                 expect (controller.saveAsDefault (error), error);
                 expect (controller.restoreFactoryDefault (error), error);
                 expect (! controller.hasSavedDefault() && ! FxPresets::defaultFile (folder).existsAsFile());
                 expect (controller.restoreFactoryDefault (error), "restoring with none saved is fine");
-                FxPresets::applyToTrack (*r.engine, project, 0, -1, trackChain());
-                expect (controller.loadStartupSound() && project.trackFx[0] == cleanStack);
+                FxPresets::applyToInput (*r.engine, project, trackChain());
+                expect (controller.loadStartupSound() && project.inputFx == cleanStack);
             }
             root.deleteRecursively();
         }

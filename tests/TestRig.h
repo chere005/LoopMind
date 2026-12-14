@@ -2,6 +2,7 @@
 
 #include "AllocGuard.h"
 #include "engine/Engine.h"
+#include "instruments/Instrument.h"
 
 #include <functional>
 #include <memory>
@@ -10,6 +11,39 @@
 namespace lmtest
 {
 using namespace lm;
+
+/** An instrument that plays a test signal instead of notes: `signal (n)` for the n-th sample
+    it renders, on both channels, with no trim and no ceiling. A track with it in its slot is an
+    instrument track: it records the signal before its effects and has a chain, a replay rack
+    and Live FX / Replay FX of its own (an audio track has none: docs/INPUT-FX.md). */
+struct SignalInstrument final : Instrument
+{
+    explicit SignalInstrument (std::function<float (int64_t)> s)
+        : Instrument (InstrumentPresets::defaultIndex()), signal (std::move (s)) {}
+    explicit SignalInstrument (float level) : SignalInstrument ([level] (int64_t) { return level; }) {}
+
+    void prepare (double, int) override {}
+    void process (float* const* channels, int numChannels, int numSamples) noexcept override
+    {
+        for (int i = 0; i < numSamples; ++i)
+        {
+            const auto value = signal (rendered++);
+            for (int c = 0; c < numChannels; ++c)
+                channels[c][i] = value;
+        }
+    }
+    int activeVoices() const noexcept override { return 0; }
+    void panic() noexcept override {}
+
+    std::function<float (int64_t)> signal;
+    int64_t rendered = 0;
+
+protected:
+    void noteOn (int, float) noexcept override {}
+    void noteOff (int) noexcept override {}
+    void sustainChanged (bool) noexcept override {}
+    void renderBlock (float*, float*, int) noexcept override {}
+};
 
 /** Drives an Engine with simulated audio callbacks. The default input is a sample-index
     ramp: the input sample that arrives at engine clock c has value (c + 1), identical on

@@ -146,7 +146,7 @@ public:
         NamLibrary::instance().scan();
         const auto& clean = FxPresets::factory().front().stack;   // the maintainer's NAM Twin when present
 
-        beginTest ("live chain plus loops replaying through their tracks' FX (frozen): finite, allocation-free, load reported");
+        beginTest ("the input chain live, loops recorded through it, an instrument track's loop replaying through its FX (frozen): finite, allocation-free, load reported");
         // 32 samples here; LOOPMIND_SOAK_BLOCKS="32 64 128" measures more (the loads are logged).
         juce::Array<int> sizes { 32 };
         if (const auto env = juce::SystemStats::getEnvironmentVariable ("LOOPMIND_SOAK_BLOCKS", {}); env.isNotEmpty())
@@ -156,7 +156,9 @@ public:
                 sizes.add (token.getIntValue());
         }
         const auto seconds = juce::SystemStats::getEnvironmentVariable ("LOOPMIND_SOAK_SECONDS", "1").getDoubleValue();
-        // LOOPMIND_SOAK_TRACKS (default 4) loops; LOOPMIND_SOAK_FREEZE=0 replays them live (no frozen renders)
+        // LOOPMIND_SOAK_TRACKS (default 4) loops: audio tracks recording the input chain, and (with
+        // two or more) the last one an instrument track whose loop replays through its own FX;
+        // LOOPMIND_SOAK_FREEZE=0 replays that one live (no frozen render)
         const auto loops = std::clamp (juce::SystemStats::getEnvironmentVariable ("LOOPMIND_SOAK_TRACKS", "4").getIntValue(), 1, 8);
         const auto freeze = juce::SystemStats::getEnvironmentVariable ("LOOPMIND_SOAK_FREEZE", "1") != "0";
         for (const auto block : sizes)
@@ -165,8 +167,14 @@ public:
             r.sizes = { block };
             r.source = [&prog] (int64_t clock, int channel)
             { return channel == 0 ? prog.audio[(size_t) clock % prog.audio.size()] : 0.0f; };
-            for (int t = 0; t < loops; ++t)
-                r.engine->setTrackChain (t, std::make_unique<MixerFxStack> (clean));
+            r.engine->setInputChain (std::make_unique<MixerFxStack> (clean));
+            const auto keys = loops >= 2 ? loops - 1 : -1;
+            if (keys >= 0)
+            {
+                r.engine->setTrackInstrument (keys, std::make_unique<lmtest::SignalInstrument> ([&prog] (int64_t n)
+                { return prog.audio[(size_t) n % prog.audio.size()]; }));
+                r.engine->setTrackChain (keys, std::make_unique<MixerFxStack> (clean));
+            }
 
             bool finite = true;
             double loadSum = 0.0;
@@ -196,7 +204,7 @@ public:
             {
                 r.cycleNow (t, 0);              // record a loop on track t
                 r.run ((int64_t) (seconds * rate));
-                r.cycleNow (t, 0);              // close it: it plays through track t's replay rack
+                r.cycleNow (t, 0);              // close it: it plays as recorded (the instrument's: through its replay rack)
                 // let it freeze (the rig renders in service(), outside the timed callback)
                 r.run ((int64_t) (0.5 * rate));
                 loadSum = 0.0, loadPeak = 0.0f, blocks = 0;
@@ -204,14 +212,17 @@ public:
                 int frozen = 0;
                 for (int k = 0; k <= t; ++k)
                     frozen += r.engine->isReplayFrozen (k) ? 1 : 0;
-                phase ("live + " + juce::String (t + 1) + " replayed loops (" + juce::String (frozen) + " frozen)");
+                phase ("live + " + juce::String (t + 1) + " loops (" + juce::String (frozen) + " frozen)");
             }
             expect (finite, "non-finite engine output");
             expectEquals (r.callbackAllocations, 0LL);
             for (int t = 0; t < loops; ++t)
             {
                 expect (r.state (t, 0) == ClipState::Playing, "track " + juce::String (t) + " loop is not playing");
-                expect (! freeze || r.engine->isReplayFrozen (t), "track " + juce::String (t) + " loop did not freeze");
+                if (t == keys)
+                    expect (! freeze || r.engine->isReplayFrozen (t), "the instrument track's loop did not freeze");
+                else
+                    expect (! r.engine->isReplayFrozen (t), "an audio track's loop has nothing to freeze");
             }
         }
     }

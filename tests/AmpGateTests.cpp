@@ -228,7 +228,7 @@ public:
             r.sizes = { 32 };
             auto probe = std::make_unique<KeyProbe>();
             auto* seen = probe.get();
-            r.engine->setTrackChain (0, std::move (probe));
+            r.engine->setInputChain (std::move (probe));
             // the board's volume-mode pedal (CC35, ExpressionPedal2) at 60 % of its travel
             juce::MidiBuffer pedal;
             pedal.addEvent (juce::MidiMessage::controllerEvent (1, 35, 76), 0);

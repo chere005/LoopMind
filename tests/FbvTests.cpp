@@ -154,6 +154,7 @@ public:
             rig.source = [] (int64_t, int channel) { return channel == 0 ? 0.15f : 0.37f; };
             auto& engine = *rig.engine;
             engine.trackParams (0).inputChannel.store (1);
+            engine.setBoardInput ({ 1, false });   // the guitar is on input 2: the board, its chain and the tuner listen there
             for (int track = 1; track < kMaxTracks; ++track)
                 engine.trackParams (track).monitor.store (false);
             bindBoard (engine, BoardSlot::Tap, 24);
@@ -851,7 +852,7 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("a new live track inherits the previous live track's FX; a set-up track does not");
+        beginTest ("the board's sound is the input chain's: a new, recording or selected track never changes it");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
@@ -861,28 +862,29 @@ public:
             juce::StringArray messages;
             controller.onStatus = [&messages] (const juce::String& m) { messages.add (m); };
 
-            expect (controller.loadStartupSound());   // app open: track 1 has "Clean"
-            expect (project.trackFx[0] == FxPresets::factory()[0].stack);
-            expectEquals (controller.soundName (0, 0), juce::String ("Clean"));
+            expect (controller.loadStartupSound());   // app open: the input chain plays "Clean"
+            expect (project.inputFx == FxPresets::factory()[0].stack);
+            expectEquals (controller.soundName(), juce::String ("Clean"));
             controller.update();
 
-            recallPreset (rig, 2);   // preset 2 of bank 1 (Crunch) on the live track
+            recallPreset (rig, 2);   // preset 2 of bank 1 (Crunch)
             controller.update();
-            expect (project.trackFx[0] == FxPresets::factory()[1].stack);
-            expectEquals (controller.soundName (0, 0), juce::String ("Crunch"));
+            const auto crunch = FxPresets::factory()[1].stack;
+            expect (project.inputFx == crunch);
+            expectEquals (controller.soundName(), juce::String ("Crunch"));
             expectEquals (controller.activeBankSlot(), 1);
 
-            press (rig, 29);   // B: track 2 becomes live and records with the same sound
+            press (rig, 29);   // B: track 2 is selected and records the same chain
             expect (rig.state (1, 0) == ClipState::Recording);
             controller.update();
-            expect (! fxStackIsDry (project.trackFx[1]));
-            expect (project.trackFx[1] == project.trackFx[0]);
-            expectEquals (controller.soundName (1, 0), juce::String ("Crunch"));
-            expect (engine.getTrackChain (1) != nullptr);
-            expect (messages.joinIntoString ("\n").contains ("keeps the sound of"));
+            expect (engine.recordsBoardInput (1));
+            expect (project.inputFx == crunch && controller.liveStack() == crunch);
+            expect (fxStackIsDry (project.trackFx[1]) && engine.getTrackChain (1) == nullptr, "a track has no sound of its own");
+            expectEquals (controller.soundName(), juce::String ("Crunch"));
+            expect (! messages.joinIntoString ("\n").contains ("keeps the sound of"));
             rig.block (1);
 
-            // a track that already holds a finished (dry) loop keeps its own sound
+            // selecting a track that holds a loop: still the one sound
             std::vector<float> loop (300, 0.25f);
             const float* channels[] { loop.data() };
             expect (engine.installClip (2, 0, channels, 1, (int64_t) loop.size()));
@@ -890,11 +892,14 @@ public:
             rig.post (Command::Type::Select, 2, 0);
             rig.block (1);
             controller.update();
-            expect (isTrackChain (project.trackFx[2]) && fxStackIsDry (project.trackFx[2]));
-            expectEquals (controller.soundName (2, 0), juce::String ("Dry"));
+            expect (project.inputFx == crunch && controller.liveStack() == crunch);
+            expectEquals (controller.soundName(), juce::String ("Crunch"));
+            expectEquals (controller.activeBankSlot(), 1);
+            for (int t = 0; t < kMaxTracks; ++t)
+                expect (fxStackIsDry (project.trackFx[(size_t) t]));
         }
 
-        beginTest ("app open: B on a one-track project adds track 2, which records with track 1's sound");
+        beginTest ("app open: B on a one-track project adds track 2, which records the same input chain");
         {
             Rig rig (1000, 4, 0, 1);
             auto& engine = *rig.engine;
@@ -905,7 +910,7 @@ public:
             BoardController controller (engine, project, juce::File());
             controller.loadStartupSound();
             controller.update();
-            expectEquals (controller.liveTrack(), 0);
+            expect (engine.recordsBoardInput (0));
             expect (engine.trackParams (0).monitor.load());
 
             press (rig, 28);   // A: record, close, play
@@ -916,13 +921,13 @@ public:
             expect (rig.state (1, 0) == ClipState::Recording);
             expect (rig.state (0, 0) == ClipState::Playing);
             controller.update();
-            expectEquals (controller.liveTrack(), 1);
-            expect (project.trackFx[1] == FxPresets::factory()[0].stack);
-            expectEquals (controller.soundName (1, 0), juce::String ("Clean"));
+            expect (engine.recordsBoardInput (1));
+            expect (project.inputFx == FxPresets::factory()[0].stack);
+            expectEquals (controller.soundName(), juce::String ("Clean"));
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("a preset recall applies to the live track only, without interrupting playback");
+        beginTest ("a preset recall changes the input chain whatever track is selected, without interrupting playback");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
@@ -935,25 +940,29 @@ public:
             press (rig, 28);
             expect (rig.state (0, 0) == ClipState::Playing);
             controller.update();
+            rig.run (600);   // the close has written its seam
+            const auto recorded = rig.copyClip (0, 0);
 
-            rig.post (Command::Type::Select, 3, 0);   // track 4 becomes live without recording
+            rig.post (Command::Type::Select, 3, 0);   // track 4 selected, nothing recording
             rig.block (1);
-            controller.update();                       // inherits Clean
+            controller.update();
+            expect (project.inputFx == FxPresets::factory()[0].stack);
             recallPreset (rig, 3);                      // preset 3 (Lead)
             const auto playedBefore = rig.slot (0, 0).gen.load();
             controller.update();
             expectEquals (controller.bank(), 0);
-            expect (project.trackFx[3] == FxPresets::factory()[2].stack);
-            expect (project.trackFx[0] == FxPresets::factory()[0].stack);   // track 1 untouched
-            expect (fxStackIsDry (project.trackFx[1]) && fxStackIsDry (project.trackFx[2]));
+            expect (project.inputFx == FxPresets::factory()[2].stack);
+            for (int t = 0; t < kMaxTracks; ++t)
+                expect (fxStackIsDry (project.trackFx[(size_t) t]) && engine.getTrackChain (t) == nullptr);
             rig.run (200);
             expect (rig.state (0, 0) == ClipState::Playing);
             expectEquals ((int) rig.slot (0, 0).gen.load(), (int) playedBefore);   // the loop itself never changed
+            expect (rig.copyClip (0, 0) == recorded, "a recorded loop keeps the sound it was recorded with");
 
             recallPreset (rig, 1);   // preset 1: Clean
             controller.update();
             expectEquals (controller.bank(), 0);
-            expect (project.trackFx[3] == FxPresets::factory()[0].stack);
+            expect (project.inputFx == FxPresets::factory()[0].stack);
             expectEquals (controller.activeBankSlot(), 0);
             expectEquals (rig.callbackAllocations, 0LL);
         }
@@ -1027,7 +1036,7 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("FUNCTION 1: tap adds a live empty track with the live track's chain, records nothing; hold undoes");
+        beginTest ("FUNCTION 1: tap adds a selected, monitored empty track and never changes the sound, records nothing; hold undoes");
         {
             Rig rig (1000, 4, 0, 1);
             auto& engine = *rig.engine;
@@ -1057,10 +1066,13 @@ public:
             expect (rig.state (0, 0) == ClipState::Playing);             // the transport is untouched
             expectEquals (rig.slot (0, 0).layerCount.load(), layersBefore);
             controller.update();
-            expect (project.trackFx[1] == project.trackFx[0]);           // the same chain and settings
-            expectEquals (controller.soundName (1, 0), juce::String ("Crunch"));
+            expect (project.inputFx == FxPresets::factory()[1].stack);   // the input chain: untouched
+            expect (controller.liveStack() == FxPresets::factory()[1].stack);
+            expect (fxStackIsDry (project.trackFx[1]) && engine.getTrackChain (1) == nullptr);
+            expect (engine.recordsBoardInput (1));
+            expectEquals (controller.soundName(), juce::String ("Crunch"));
             expect (engine.trackParams (1).monitor.load());
-            expect (messages.joinIntoString ("\n").contains ("added and live"));
+            expect (messages.joinIntoString ("\n").contains ("added (nothing recording)"));
 
             // HOLD FUNCTION 1: undo the live track's last layer (and no track is added)
             press (rig, 28);   // A: track 1 live again, overdub a whole layer, keep it
@@ -1255,7 +1267,7 @@ public:
             auto& engine = *rig.engine;
             ProjectInfo project;
             BoardController controller (engine, project, juce::File());
-            controller.loadStartupSound();   // Clean: no wah
+            ProjectIO::installTrackChains (engine, project);   // the input chain, every slot off (no wah): what is recorded is the pedal's work alone
             rig.block (1);
             // through the device MIDI queue, as the FBV sends it
             const auto push = [&] (int cc, int value)
@@ -1322,7 +1334,7 @@ public:
             };
             const auto wahPosition = [&]
             {
-                for (const auto& slot : ProjectIO::liveTrackFx (engine, project, 0, 0))
+                for (const auto& slot : ProjectIO::liveInputFx (engine, project))
                     if (slot.type == FxType::Wah)
                         return slot.bypassed ? -1.0f : slot.values[0];
                 return -2.0f;   // no wah
@@ -1338,7 +1350,7 @@ public:
             rig.block (1);
             expect (engine.fbv().pedalWah());
             // the chain's own wah (slot 2) is switched on, on the audio thread; nothing is inserted
-            expect (isTrackChain (project.trackFx[0]));
+            expect (isTrackChain (project.inputFx));
             expectWithinAbsoluteError (wahPosition(), 20.0f / 127.0f, 1.0e-4f);
             expect (controller.liveHasWah());
             push (34, 100);
@@ -1490,7 +1502,7 @@ public:
             engine.setBoardMode (BoardMode::Pedalboard);
         }
 
-        FxStackConfig chain() const { return toTrackChain (ProjectIO::liveTrackFx (engine, project, 0, 0)).chain; }
+        FxStackConfig chain() const { return toTrackChain (ProjectIO::liveInputFx (engine, project)).chain; }
         bool on (int code) const { return ! chain()[(size_t) code].bypassed; }
         float value (int code, int parameter) const { return chain()[(size_t) code].values[(size_t) parameter]; }
         PedalAim aim() const { return engine.fbv().pedalAim(); }
@@ -1547,7 +1559,7 @@ public:
             expectEquals (BoardStomps::sticker (TrackSlot::Tremolo), juce::String ("TREM"));
             expectEquals (BoardStomps::sticker (TrackSlot::Compressor), juce::String ("COMP"));
             expectEquals (BoardStomps::sticker (BoardStomps::pedalCode (PedalAim::DelayTime)), juce::String ("DLY TIME"));
-            expect (isTrackChain (board.project.trackFx[0]), "switched in the chain, nothing inserted");
+            expect (isTrackChain (board.project.inputFx), "switched in the chain, nothing inserted");
             expectEquals (engine.transport().selectedTrack.load(), 0);
             expect (rig.state (0, 0) == ClipState::Empty && rig.state (1, 0) == ClipState::Empty);
             expectEquals (engine.transport().boardBank.load(), 0);
@@ -1571,10 +1583,10 @@ public:
             controller.update();
             expect (! engine.transport().wahLatched.load());
             engine.setStompAssignment (BoardMode::Pedalboard, BoardSlot::A, BoardStomps::kNone);
-            const auto stack = board.project.trackFx[0];
+            const auto stack = board.project.inputFx;
             press (rig, 28);
             controller.update();
-            expect (board.project.trackFx[0] == stack);
+            expect (board.project.inputFx == stack);
 
             // Plugin 1 with no plugin on the live track: nothing flips, the status says why
             juce::StringArray messages;
@@ -1844,7 +1856,7 @@ public:
             expectEquals (board.value (TrackSlot::Whammy, WhammyParam::Pedal), bend);
             board.tap (28);   // WAH: the Whammy off
             expect (! board.on (TrackSlot::Whammy) && board.on (TrackSlot::Wah));
-            expect (isTrackChain (board.project.trackFx[0]));
+            expect (isTrackChain (board.project.inputFx));
             expectEquals (board.rig.callbackAllocations, 0LL);
         }
 
@@ -1900,24 +1912,24 @@ public:
             controller.update();
             engine.setBoardMode (BoardMode::Pedalboard);
             const auto& factory = FxPresets::factory();
-            expectEquals (controller.presetPosition (0, 0), 0);
+            expectEquals (controller.presetPosition(), 0);
 
             hold (rig, 22);
             controller.update();
-            expectEquals (controller.soundName (0, 0), juce::String (factory[1].name));
-            expectEquals (controller.presetPosition (0, 0), 1);
-            expect (project.trackFx[0] == factory[1].stack);
+            expectEquals (controller.soundName(), juce::String (factory[1].name));
+            expectEquals (controller.presetPosition(), 1);
+            expect (project.inputFx == factory[1].stack);
             expectEquals (controller.stompState (TrackSlot::AutoFunk), factory[1].stack[TrackSlot::AutoFunk].bypassed ? 0 : 1);
             expect (engine.fbv().pedalAim() == PedalAim::Wah);   // the hold did not aim GAIN
 
             hold (rig, 23);
             hold (rig, 23);   // below the first: the last
             controller.update();
-            expectEquals (controller.presetPosition (0, 0), (int) factory.size() - 1);
-            expectEquals (controller.soundName (0, 0), juce::String (factory.back().name));
+            expectEquals (controller.presetPosition(), (int) factory.size() - 1);
+            expectEquals (controller.soundName(), juce::String (factory.back().name));
             hold (rig, 22);   // and up past the last: the first again
             controller.update();
-            expectEquals (controller.presetPosition (0, 0), 0);
+            expectEquals (controller.presetPosition(), 0);
             expect (engine.fbv().pedalAim() == PedalAim::Wah);
             expect (engine.fbv().mode() == BoardMode::Pedalboard);
             expectEquals (rig.callbackAllocations, 0LL);
@@ -1941,7 +1953,7 @@ public:
                 controller.update();
                 expectEquals (engine.transport().selectedScene.load(), n);
                 expectEquals (controller.stompState (BoardStomps::sceneCode (n)), 1);
-                expectEquals (controller.soundName (0, 0), FxPresets::factory()[0].name);
+                expectEquals (controller.soundName(), FxPresets::factory()[0].name);
             }
             engine.setStompAssignment (BoardMode::Loop, BoardSlot::Stomp, TrackSlot::Phaser);
             const auto drive = controller.stompState (TrackSlot::Drive1);
@@ -2157,8 +2169,8 @@ public:
             {
                 holdPreset (rig, n);
                 controller.update();
-                expectEquals (controller.presetPosition (0, 0), n);
-                expectEquals (controller.soundName (0, 0), FxPresets::factory()[(size_t) n].name);
+                expectEquals (controller.presetPosition(), n);
+                expectEquals (controller.soundName(), FxPresets::factory()[(size_t) n].name);
                 for (int other = 0; other < 4; ++other)
                     expectEquals (controller.stompState (BoardStomps::presetCode (other)), other == n ? 1 : 0);
                 expectEquals (controller.stompName (BoardStomps::presetCode (n)), FxPresets::factory()[(size_t) n].name);
@@ -2193,7 +2205,7 @@ public:
             expectEquals (controller.stompName (BoardStomps::presetCode (2)), juce::String ("no preset"));
             holdPreset (rig, 0);
             controller.update();
-            expectEquals (controller.soundName (0, 0), juce::String ("Mine A"));
+            expectEquals (controller.soundName(), juce::String ("Mine A"));
             expectEquals (controller.presetPage(), 1);
             expectEquals (controller.stompState (BoardStomps::presetCode (0)), 1);
             expectEquals (controller.presetSlots().selected, 0);
@@ -2202,14 +2214,14 @@ public:
             // a preset saved by 1.7.0 with LOOPER's quick effects: recalling it keeps the scene switches
             holdPreset (rig, 1);
             controller.update();
-            expectEquals (controller.soundName (0, 0), juce::String ("Mine B"));
+            expectEquals (controller.soundName(), juce::String ("Mine B"));
             for (int n = 0; n < 4; ++n)
                 expectEquals (engine.stompAssignment (BoardMode::Loop, BoardStomps::kQuickSlots[(size_t) n]), BoardStomps::sceneCode (n));
 
             // the page follows the preset the live track plays (a step from PEDALBOARD's hold BANK)
-            controller.stepPreset (1, 0, 0);   // wraps to Clean
+            controller.stepPreset (1);   // wraps to Clean
             controller.update();
-            expectEquals (controller.presetPosition (0, 0), 0);
+            expectEquals (controller.presetPosition(), 0);
             expectEquals (controller.presetPage(), 0);
             expectEquals (rig.callbackAllocations, 0LL);
         }
@@ -2230,7 +2242,7 @@ public:
             controller.setPresetPage (1);
             holdPreset (rig, 0);
             controller.update();
-            const auto stack = project.trackFx[0];
+            const auto stack = project.inputFx;
             const auto table = engine.stompAssignments();
             int changes = 0;
             controller.onFxChanged = [&changes] { ++changes; };
@@ -2240,9 +2252,9 @@ public:
             holdPreset (rig, 3);   // REVERB: slot 4, empty
             controller.update();
             expectEquals (changes, 0);
-            expect (project.trackFx[0] == stack);
+            expect (project.inputFx == stack);
             expect (engine.stompAssignments() == table);
-            expectEquals (controller.soundName (0, 0), juce::String ("Mine A"));
+            expectEquals (controller.soundName(), juce::String ("Mine A"));
             expectEquals (controller.presetPage(), 1);
             expectEquals (messages.size(), 2);
             expect (messages[0].contains ("No preset 3") && messages[0].contains ("Save preset"), messages[0]);
@@ -2253,9 +2265,9 @@ public:
             controller.toggleStomp (BoardStomps::presetCode (3));
             expectEquals (changes, 0);
             // with no presets at all (no factory list is never the case, but an out-of-range slot) nothing happens
-            controller.recallPresetAt (999, 0, 0);
-            controller.recallPresetSwitch (7, 0, 0);
-            expect (project.trackFx[0] == stack);
+            controller.recallPresetAt (999);
+            controller.recallPresetSwitch (7);
+            expect (project.inputFx == stack);
         }
 
         beginTest ("PEDALBOARD taps keep their effects and custom assignments");
@@ -2276,11 +2288,11 @@ public:
             for (const auto& [cc, code] : middle)
             {
                 const auto before = controller.stompState (code);
-                const auto position = controller.presetPosition (0, 0);
+                const auto position = controller.presetPosition();
                 press (rig, cc);
                 controller.update();
                 expectEquals (controller.stompState (code), 1 - before, BoardStomps::name (code));
-                const auto after = controller.presetPosition (0, 0);
+                const auto after = controller.presetPosition();
                 expect (after == position || after == -1, "no preset recalled");   // an edited sound is "Custom"
             }
             expectEquals (engine.stompAssignment (BoardMode::Pedalboard, BoardSlot::Stomp), (int) TrackSlot::Tremolo);
@@ -2301,7 +2313,7 @@ public:
             engine.setStompAssignment (BoardMode::Pedalboard, BoardSlot::A, BoardStomps::presetCode (2));
             press (rig, 28);
             controller.update();
-            expectEquals (controller.soundName (0, 0), FxPresets::factory()[2].name);
+            expectEquals (controller.soundName(), FxPresets::factory()[2].name);
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
