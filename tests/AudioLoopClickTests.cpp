@@ -21,7 +21,7 @@ constexpr float kPop = 0.02f;
 
 struct AudioRig
 {
-    explicit AudioRig (bool monitor, double rate = 48000.0, double maxClip = 20.0) : r (rate, maxClip, 0, 4, false, true, 0.0f, 0.0f, false)
+    explicit AudioRig (bool monitor, double rate = 48000.0, double maxClip = 20.0) : r (rate, maxClip)
     {
         r.source = [] (int64_t clock, int)
         {
@@ -302,6 +302,123 @@ public:
             const auto [lowest, highest] = std::minmax_element (clip.begin(), clip.end());
             expectWithinAbsoluteError (*lowest, 0.25f, 1.0e-6f, "no dip anywhere in the loop");
             expectWithinAbsoluteError (*highest, 0.25f, 1.0e-6f, "nothing stacked anywhere in the loop");
+            expectEquals (a.r.callbackAllocations, 0LL);
+        }
+
+        {
+            beginTest ("an overdub whose fade-out runs over the loop end: undo and redo to the sample");
+            AudioRig a (false);
+            a.r.cycle (0, 0);
+            a.step();
+            a.run (kTake - 1);
+            a.r.cycle (0, 0);
+            a.step();
+            a.run (kTake - 1 + kTake / 2);
+            const auto orig = a.r.copyClip (0, 0);
+            a.r.post (Command::Type::Overdub, 0, 0);
+            a.step();
+            a.run (kTake / 2 - 100 - 1);     // ends 100 samples before the loop end
+            a.r.post (Command::Type::Overdub, 0, 0);
+            a.step();
+            a.run (2000);
+            const auto dubbed = a.r.copyClip (0, 0);
+            expect (dubbed[50] != orig[50], "fade wrapped");
+            expect (dubbed[200] == orig[200], "fade over");
+            expectLessThan (clipMaxStep (dubbed), kPop, "dubbed");
+            a.r.post (Command::Type::Undo, 0, 0);
+            a.step();
+            a.run (2000);
+            expect (a.r.copyClip (0, 0) == orig, "undo exact");
+            a.r.post (Command::Type::Redo, 0, 0);
+            a.step();
+            a.run (2000);
+            expect (a.r.copyClip (0, 0) == dubbed, "redo exact");
+            expectEquals (a.r.callbackAllocations, 0LL);
+        }
+        for (const int lat : { 0, 138 })
+        {
+            beginTest ("Tempo mode, takes closed late, by Stop on the bar and by another scene, and an overdub on a fractional bar; latency " + juce::String (lat));
+            AudioRig a (false);
+            a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+            a.r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            a.r.post (Command::Type::SetTempo, 0, 0, 0, 133.0);
+            a.r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Bar);
+            a.r.post (Command::Type::TransportPlay);
+            a.step();
+            const auto bar = (int64_t) (48000.0 * 60.0 / 133.0 * 4.0);
+            a.r.cycle (0, 0);
+            a.run (bar * 2 + bar * 3 / 10);    // recording from bar 1; 1.3 bars in: closes late at 1 bar
+            a.r.cycle (0, 0);
+            a.step();
+            expect (a.r.state (0, 0) == ClipState::Playing);
+            a.run (bar * 2);
+            expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "late close in tempo mode");
+
+            a.r.cycle (1, 0);
+            a.run (bar + bar * 6 / 10);
+            a.r.post (Command::Type::StopTrack, 1);
+            a.step();
+            a.run (bar * 2);
+            expect (a.r.state (1, 0) == ClipState::Stopped, "stopped");
+            expectLessThan (clipMaxStep (a.r.copyClip (1, 0)), kPop, "stop track while recording");
+
+            a.r.cycle (2, 0);
+            a.run (bar * 2 + bar * 4 / 10);
+            expect (a.r.state (2, 0) == ClipState::Recording, "rec");
+            a.r.cycle (3, 1);                  // a take in another scene ends this one now
+            a.step();
+            a.run (bar * 3);
+            expect (a.r.state (2, 0) == ClipState::Stopped, "forced");
+            expectLessThan (clipMaxStep (a.r.copyClip (2, 0)), kPop, "forced end");
+            const auto at = a.mark();
+            a.r.cycle (3, 1);
+            a.run (bar * 4);
+            expectLessThan (clipMaxStep (a.r.copyClip (3, 1)), kPop, "fractional bar take");
+            a.r.post (Command::Type::Overdub, 3, 1);
+            a.step();
+            a.run (bar / 3);
+            a.r.post (Command::Type::Overdub, 3, 1);
+            a.step();
+            a.run (bar * 3);
+            expectLessThan (clipMaxStep (a.r.copyClip (3, 1)), kPop, "fractional overdub");
+            expectLessThan (a.maxStep (at, a.mark()), kPop, "heard");
+            expectEquals (a.r.callbackAllocations, 0LL);
+        }
+        for (const int lat : { 0, 138 })
+        {
+            beginTest ("a take that ends because its buffer is full; latency " + juce::String (lat));
+            AudioRig a (false, 48000.0, 1.0);
+            a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+            a.step();
+            a.r.cycle (0, 0);
+            a.step();
+            a.run (60000);
+            expect (a.r.state (0, 0) == ClipState::Playing, "closed");
+            expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "capacity");
+            expectEquals (a.r.callbackAllocations, 0LL);
+        }
+        {
+            beginTest ("an overdub started inside the fold of the take it lies on, then undone");
+            AudioRig a (false);
+            a.r.cycle (0, 0);
+            a.step();
+            a.run (kTake - 1);
+            a.r.cycle (0, 0);
+            a.step();
+            a.run (99);
+            a.r.post (Command::Type::Overdub, 0, 0);
+            a.step();
+            a.run (kTake / 2);
+            a.r.post (Command::Type::Overdub, 0, 0);
+            a.step();
+            a.run (2000);
+            expectEquals (a.r.slot (0, 0).layerCount.load(), 2);
+            expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "dubbed");
+            a.r.post (Command::Type::Undo, 0, 0);
+            a.step();
+            a.run (2000);
+            expectEquals (a.r.slot (0, 0).layerCount.load(), 1);
+            expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "undone");
             expectEquals (a.r.callbackAllocations, 0LL);
         }
     }

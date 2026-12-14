@@ -49,10 +49,14 @@ public:
             r.run (16000);
             r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
             r.cycle (0, 0);
-            r.block (64);
+            r.run (1024);
             r.cycleNow (0, 0);
             expect (r.state (0, 0) == ClipState::Playing);
-            expectEquals ((int) r.length (0, 0), 64);
+            expectEquals ((int) r.length (0, 0), 1024);
+            r.run (2 * r.declick());   // the fold over the take's seam, and the loop has faded in
+            expectEquals (r.sample (0, 0, 500), 0.25f);
+            expectEquals (r.sample (0, 0, 500, 1), -0.5f);
+            // (a steady input: the take's fade-in and the fold of its end sum to the same level)
             expectWithinAbsoluteError (r.sample (0, 0, 10), 0.25f, 2.0e-6f);
             expectWithinAbsoluteError (r.sample (0, 0, 10, 1), -0.5f, 2.0e-6f);
             expectWithinAbsoluteError (track.inputMeter.peakLeft.load(), 0.25f, 2.0e-6f);
@@ -65,7 +69,9 @@ public:
         {
             Rig r (48000, 0.1);
             silenceMonitors (r);
-            r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.5f));
+            auto owned = std::make_unique<SignalInstrument> (0.5f);
+            auto* instrument = owned.get();
+            r.engine->setTrackInstrument (0, std::move (owned));
             auto& track = r.engine->trackParams (0);
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = juce::Decibels::gainToDecibels (0.5f);
@@ -74,12 +80,15 @@ public:
             r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
             r.cycle (0, 0);
             r.run (960);
+            instrument->signal = [] (int64_t) { return 0.0f; };   // the sound ends with the take: nothing rings on into the loop
             r.cycleNow (0, 0);
             expect (r.state (0, 0) == ClipState::Playing);
             // dry, after the 5 ms an instrument take fades in over (Engine::kLoopDeclickSeconds)
-            expect (r.sample (0, 0, 10) < 0.5f);
-            expectWithinAbsoluteError (r.sample (0, 0, 300), 0.5f, 2.0e-6f);
+            expectEquals (r.sample (0, 0, 10), 0.5f * r.fadeIn (10));
+            expectEquals (r.sample (0, 0, r.declick()), 0.5f);
+            expectEquals (r.sample (0, 0, 959), 0.5f);
             r.run (16000);
+            expectEquals (r.sample (0, 0, 10), 0.5f * r.fadeIn (10));   // (a silent tail added nothing)
             expectWithinAbsoluteError (track.outputMeter.peakRight.load(), 0.25f, 2.0e-4f);
             expectEquals (r.callbackAllocations, 0LL);
         }
@@ -119,9 +128,16 @@ public:
             expect (r.state (1, 0) == ClipState::Playing);
             expectEquals (r.slot (0, 0).channels.load(), 2);
             expectEquals (r.slot (1, 0).channels.load(), 1);
-            expectEquals (r.sample (0, 0, 10, 0), 0.125f);
-            expectEquals (r.sample (0, 0, 10, 1), -0.375f);
-            expectEquals (r.sample (1, 0, 10), -0.375f);
+            // the takes' seams are folded, the loops have faded in (5 ms each) and their buffers have
+            // been shrunk to the loops; the next block plays loop samples 256 .. 319
+            r.run (960);
+            r.block (64);
+            expectEquals ((int) ((r.pos() - 64 - r.anchor (0, 0)) % r.length (0, 0)), 256);
+            expectEquals (r.sample (0, 0, 266, 0), 0.125f);
+            expectEquals (r.sample (0, 0, 266, 1), -0.375f);
+            expectEquals (r.sample (1, 0, 266), -0.375f);
+            expectWithinAbsoluteError (r.sample (0, 0, 10, 0), 0.125f, 1.0e-7f);    // (the seam, a steady input)
+            expectWithinAbsoluteError (r.sample (0, 0, 10, 1), -0.375f, 1.0e-7f);
             expectEquals (r.out[0][10], 0.125f);
             expectEquals (r.out[1][10], -0.375f);
             expectEquals (r.out[2][10], -0.375f);
@@ -206,6 +222,7 @@ public:
             r.run (16000);
             r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
             r.post (CommandType::LaunchScene);
+            r.run (r.declick());   // the loops fade in over 5 ms
             r.block (64);
             // both loops end on hardware pair 6/7 and each keeps its full level (no 1/N split)
             expectWithinAbsoluteError (r.engine->busParams (4).meter.peakRight.load(), 0.25f, 2.0e-6f);
@@ -259,6 +276,9 @@ public:
             expectWithinAbsoluteError (r.out[2][0], 0.375f, 2.0e-6f);
 
             r.post (CommandType::Launch, 1, 0);
+            r.block (64);
+            expectWithinAbsoluteError (r.out[0][63], 0.5f + 0.5f * r.playFadeIn (63) + 0.125f, 2.0e-6f);   // it fades in over 5 ms
+            r.run (r.declick());
             r.block (64);
             expectWithinAbsoluteError (r.out[0][63], 1.125f, 2.0e-6f);   // 0.5 + 0.5 + monitor 0.125
             expectWithinAbsoluteError (r.out[2][0], 0.375f, 2.0e-6f);

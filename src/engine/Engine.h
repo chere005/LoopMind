@@ -56,12 +56,6 @@ struct EngineConfig
         ready and while the rack's settings are moving (re-frozen after freezeIdleSeconds).
         Tracks with replay plugin inserts are never frozen (see serviceFreeze). */
     bool freezeReplay = true;
-    /** Fade an audio loop at its edges (kLoopDeclickSeconds): a take fades in and its end is
-        folded, fading out, into its start; an overdub fades in and out; playback starts, stops
-        and changes on a crossfade. A loop of any sustained sound then never starts, wraps or
-        changes on a jump. Tests that compare every sample with the counter they fed in turn it
-        off (instrument loops keep their fades). */
-    bool captureDeclick = true;
     /** Render freezes on a background thread (the app). Tests turn this off: service()
         renders them synchronously. */
     bool asyncFreeze = true;
@@ -698,18 +692,18 @@ public:
     /** Phase-locked recording in a scene with a loop length L: the take is k * L long, k = the
         recorded span (start press to close press) in loops, rounded half up (at least 1). A close
         past the k * L end ends the clip there; the overshoot wraps to the clip start: it fills
-        the silent start of a late take (crossfaded into the take over kWrapSeamFadeSeconds, or
-        faded out over kTailFadeSeconds where it ends inside the silence), and where the start
-        already holds the take it only crossfades across the loop seam (kWrapBoundaryFadeSeconds). */
+        the silent start of a late take and fades out under the take's fade-in where it reaches
+        it (kWrapSeamFadeSeconds, the complement of that fade-in: one level through the seam), or
+        over kTailFadeSeconds where it ends inside the silence. */
     static constexpr double kTailFadeSeconds = 0.003;
     static constexpr double kWrapSeamFadeSeconds = 0.005;
-    static constexpr double kWrapBoundaryFadeSeconds = 0.010;
 
-    /** Instrument tracks never end a sound on a jump. A loop that starts, stops or changes under
+    /** A loop never starts, ends or changes on a jump. A loop that starts, stops or changes under
         the playhead (play, stop, a scene switch, undo, clear, a removed track) crossfades over
         kLoopDeclickSeconds, and so does the instrument slot's On switch; a take and an overdub fade
         in over it; a replaced or removed instrument fades out over kInstrumentFadeSeconds. */
     static constexpr double kLoopDeclickSeconds = 0.005;
+    static_assert (kWrapSeamFadeSeconds == kLoopDeclickSeconds, "the overshoot fades out under the take's fade-in");
     static constexpr double kInstrumentFadeSeconds = 0.010;
     /** What the instrument still sounds when a take or an overdub ends (a chord held across the
         loop end, the ring of released notes) is recorded on into the loop start, as it sounds
@@ -950,7 +944,6 @@ private:
         int64_t length = 0, over = 0, seam = 0;
         int channels = 1;
         bool additive = false;
-        bool faded = false;   // the take fades in at its start (foldOvershoot)
     };
 
     // command / action handling (audio thread)
@@ -1238,14 +1231,13 @@ private:
     std::array<Smoothed, kMixerOutputCount> outputGainSm {};
     std::array<Ramp, kMaxTracks> monLSm {}, monRSm {};   // monitor owner crossfade per bus side
 
-    // click-free loop edges on instrument tracks (kLoopDeclickSeconds)
+    // click-free loop edges (kLoopDeclickSeconds)
     struct LoopTrace   // what a slot played last block: where it would continue
     {
         const ClipBuffer* audio = nullptr;
         int channels = 1;
         int64_t length = 0, next = 0;
         float gain = 0.0f, fadeIn = 1.0f;
-        bool declick = false;
     };
     std::array<std::array<LoopTrace, kMaxScenes>, kMaxTracks> loopTraces {};
     struct LoopTail    // a loop that stopped or jumped, fading out where it would have continued

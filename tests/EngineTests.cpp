@@ -72,7 +72,17 @@ public:
             const auto bars = TempoGrid::autoBarsForLength (r.sr, len, 4, 4);
             expectWithinAbsoluteError (r.engine->transport().bpm.load(),
                                        TempoGrid::bpmForLength (r.sr, len, bars, 4, 4), 1.0e-9);
-            expectEquals (r.sample (0, 0, 0), r.rampAt (0));
+            // the take fades in, and what arrives in the 5 ms after the close is folded, fading
+            // out, into its start: the loop's end runs into its start
+            const auto fade = r.declick();
+            r.run (fade);
+            expect (! r.slot (0, 0).capturing.load());
+            const auto played = [&] (int64_t i) { return r.rampAt (i); };
+            for (const auto w : { (int64_t) 0, (int64_t) 1, fade / 2, fade - 1 })
+                expect (Rig::same (r.sample (0, 0, w), r.takeSample (w, len, played)), "the seam, sample " + juce::String (w));
+            expect (Rig::same (r.sample (0, 0, 0), r.rampAt (0) * (1.0f / (float) (fade + 1))
+                                                   + r.rampAt (len) * ((float) fade / (float) (fade + 1))));
+            expectEquals (r.sample (0, 0, fade), r.rampAt (fade));   // after the fade: every sample as it came in
             expectEquals (r.sample (0, 0, 12345), r.rampAt (12345));
             expectEquals (r.sample (0, 0, len - 1), r.rampAt (len - 1));
 
@@ -83,7 +93,7 @@ public:
             // Length k * L, k = the span from start press to close press in loops, rounded half up.
             const auto seamFade = (int64_t) std::llround (Engine::kWrapSeamFadeSeconds * r.sr);
             const auto tailFade = (int64_t) std::llround (Engine::kTailFadeSeconds * r.sr);
-            const auto boundaryFade = (int64_t) std::llround (Engine::kWrapBoundaryFadeSeconds * r.sr);
+            expectEquals ((juce::int64) seamFade, (juce::int64) fade);   // the overshoot fades out under the take's fade-in
             const auto settle = [&] { r.run (3 * bs); };   // service() folds and installs
             // press at loop offset d (in the next loop), close `span` later; returns the anchor
             const auto take = [&] (int t, int64_t d, int64_t span)
@@ -103,7 +113,8 @@ public:
 
             {
                 // span 1.2 L, started 0.3 L late: 1 loop, ends at the close press; the
-                // overshoot (0.5 L) completes the silent start and crossfades into the take
+                // overshoot (0.5 L) completes the silent start and fades out under the take's
+                // fade-in, its complement
                 const auto d = (int64_t) std::llround (0.3 * (double) len);
                 const auto a = take (1, d, (int64_t) std::llround (1.2 * (double) len));
                 expect (r.state (1, 0) == ClipState::Playing, "closed at the press");
@@ -117,8 +128,11 @@ public:
                 near (r.sample (1, 0, d - 1), r.rampAt (a + len + d - 1), "fills up to the take");
                 near (r.sample (1, 0, d + seamFade + 5), r.rampAt (a + d + seamFade + 5), "the take itself");
                 near (r.sample (1, 0, len - 1), r.rampAt (a + len - 1), "the take's end stays");
-                const auto mid = r.sample (1, 0, d + seamFade / 2);
-                expect (mid > r.rampAt (a + d + seamFade / 2) && mid < r.rampAt (a + len + d + seamFade / 2), "seam crossfade");
+                for (const auto i : { (int64_t) 0, seamFade / 2, seamFade - 1 })
+                    expect (Rig::same (r.sample (1, 0, d + i), r.rampAt (a + d + i) * r.fadeIn (i)
+                                                               + r.rampAt (a + len + d + i) * Rig::fadeOut (i, seamFade)),
+                            "the seam: the take fades in, the overshoot out, sample " + juce::String (i));
+                expectEquals (r.sample (1, 0, d + seamFade), r.rampAt (a + d + seamFade), "after the seam: the take only");
 
                 // overdub on the folded clip is unchanged: layers on top, undo restores it
                 const auto before = r.sample (1, 0, 0);
@@ -129,25 +143,27 @@ public:
                 expect (r.state (1, 0) == ClipState::Playing);
                 expectEquals (r.slot (1, 0).layerCount.load(), 2);
                 r.post (Command::Type::Undo, 1, 0);
+                r.run (fade);   // the layer ends on its fade-out first, then it goes
                 settle();
                 expectEquals (r.slot (1, 0).layerCount.load(), 1);
                 near (r.sample (1, 0, 0), before, "undo returns to the folded take");
                 clear (1);
             }
             {
-                // started on the boundary (start occupied): the overshoot only crossfades out
-                // across the loop seam, nothing is stacked on the take
+                // started 10 samples after the boundary: the overshoot fills those and fades out
+                // under the take's fade-in, across the loop seam; nothing is stacked on the take
                 const auto a = take (1, 10, (int64_t) std::llround (1.2 * (double) len));
                 expect (r.state (1, 0) == ClipState::Playing);
                 expectEquals ((juce::int64) r.length (1, 0), (juce::int64) len);
                 settle();
-                const auto g0 = 1.0f / (float) (boundaryFade + 1);
-                near (r.sample (1, 0, 0), r.rampAt (a + len) * (1.0f - g0), "seam starts on the overshoot");
-                const auto m = boundaryFade / 2;
-                const auto gm = (float) (m + 1) / (float) (boundaryFade + 1);
-                near (r.sample (1, 0, m), r.rampAt (a + m) * gm + r.rampAt (a + len + m) * (1.0f - gm), "seam crossfade");
-                near (r.sample (1, 0, boundaryFade + 1), r.rampAt (a + boundaryFade + 1), "after the fade: the take only");
-                near (r.sample (1, 0, len / 10), r.rampAt (a + len / 10), "no duplicate stacked");
+                expectEquals (r.sample (1, 0, 0), r.rampAt (a + len), "the loop starts on the overshoot");
+                expectEquals (r.sample (1, 0, 9), r.rampAt (a + len + 9));
+                for (const auto i : { (int64_t) 0, seamFade / 2, seamFade - 1 })
+                    expect (Rig::same (r.sample (1, 0, 10 + i), r.rampAt (a + 10 + i) * r.fadeIn (i)
+                                                                + r.rampAt (a + len + 10 + i) * Rig::fadeOut (i, seamFade)),
+                            "the seam: the take fades in, the overshoot out, sample " + juce::String (i));
+                expectEquals (r.sample (1, 0, 10 + seamFade), r.rampAt (a + 10 + seamFade), "after the fade: the take only");
+                expectEquals (r.sample (1, 0, len / 10), r.rampAt (a + len / 10), "no duplicate stacked");
                 clear (1);
             }
             {
@@ -163,7 +179,8 @@ public:
                 expect (std::abs (r.sample (1, 0, o - 1)) < 0.01f * r.rampAt (a + len + o - 1), "overshoot end faded");
                 near (r.sample (1, 0, o - tailFade - 1), r.rampAt (a + len + o - tailFade - 1), "before the fade");
                 expectEquals (r.sample (1, 0, o + 100), 0.0f);
-                near (r.sample (1, 0, d + 10), r.rampAt (a + d + 10), "the take");
+                expect (Rig::same (r.sample (1, 0, d + 10), r.rampAt (a + d + 10) * r.fadeIn (10)), "the take fades in");
+                expectEquals (r.sample (1, 0, d + fade), r.rampAt (a + d + fade), "the take");
                 clear (1);
             }
             {
@@ -177,12 +194,20 @@ public:
                 r.run (1);
                 expect (r.state (1, 0) == ClipState::Playing);
                 expectEquals ((juce::int64) r.length (1, 0), (juce::int64) (2 * len));
-                expectEquals (r.sample (1, 0, 0), 0.0f);   // before the press: silence
-                expectEquals (r.sample (1, 0, 777 + 10), r.rampAt (a + 777 + 10));
                 expectEquals (r.sample (1, 0, 2 * len - 1), r.rampAt (a + 2 * len - 1));
+                r.run (fade);
                 settle();
                 expect (! r.slot (1, 0).wrapPending.load());
-                expectEquals (r.sample (1, 0, 0), 0.0f);
+                expect (! r.slot (1, 0).capturing.load());
+                // before the press the loop is silent, but for its first 5 ms: what arrived just
+                // past the loop end fades out there, so the take's end is not cut off at the seam
+                const auto in = [&] (int64_t i) { return r.rampAt (a + i); };
+                for (const auto w : { (int64_t) 0, fade / 2, fade - 1, fade, (int64_t) 776, (int64_t) 777, (int64_t) 787, 777 + fade - 1 })
+                    expect (Rig::same (r.sample (1, 0, w), r.takeSample (w, 2 * len, in, 777)), "sample " + juce::String (w));
+                expectEquals (r.sample (1, 0, 0), r.rampAt (a + 2 * len) * ((float) fade / (float) (fade + 1)));
+                expectEquals (r.sample (1, 0, fade), 0.0f);
+                expectEquals (r.sample (1, 0, 776), 0.0f);
+                expectEquals (r.sample (1, 0, 777 + fade), r.rampAt (a + 777 + fade));
                 clear (1);
             }
             {
@@ -265,7 +290,11 @@ public:
             r.run (128);
             expect (r.state (0, 0) == ClipState::Playing);
             expectEquals ((juce::int64) r.length (0, 0), (juce::int64) (2 * bar));
-            expectEquals (r.sample (0, 0, 0), r.rampAt (bar));
+            // (closed 0.3 bars late: what was played just past the 2 bars is folded into the start)
+            const auto played = [&] (int64_t i) { return r.rampAt (bar + i); };
+            for (const auto w : { (int64_t) 0, r.declick() / 2, r.declick() - 1, r.declick(), bar })
+                expect (Rig::same (r.sample (0, 0, w), r.takeSample (w, 2 * bar, played)), "sample " + juce::String (w));
+            expectEquals (r.sample (0, 0, r.declick()), r.rampAt (bar + r.declick()));
             expectEquals (r.sample (0, 0, 2 * bar - 1), r.rampAt (3 * bar - 1));
 
             // 1.7 bars -> keeps recording to exactly 2 bars
@@ -354,7 +383,10 @@ public:
             r.runTo (expected + 700);
             expectEquals ((juce::int64) r.anchor (t, 0), (juce::int64) expected);
             expect (r.state (t, 0) == ClipState::Recording);
-            expectEquals (r.sample (t, 0, 0), r.rampAt (expected));     // first sample = boundary sample
+            // first sample = boundary sample, on the first step of the take's fade-in
+            expectEquals (r.sample (t, 0, 0), r.rampAt (expected) * r.fadeIn (0));
+            expectEquals (r.sample (t, 0, 100), r.rampAt (expected + 100) * r.fadeIn (100));
+            expectEquals (r.sample (t, 0, r.declick()), r.rampAt (expected + r.declick()));
             expectEquals (r.sample (t, 0, 699), r.rampAt (expected + 699));
         }
 
@@ -398,12 +430,14 @@ void recordMaster (Rig& r, int64_t n)
     r.runTo (n);
     r.cycle (0, 0);
     r.run (1);
-    r.run (2000); // latency tail
+    r.run (2000); // latency tail, and the fold over the seam
 }
 
 float dubSource (int64_t clock) { return (float) (500000 + clock % 13); }
 
-/** Overdub from transport position s for d samples; returns expected clip after the layer. */
+/** Overdub from transport position s for d samples; returns expected clip after the layer: every
+    sample of the input added where it was played, the layer fading in over its first 5 ms and
+    out over the 5 ms after the closing press (Rig::fadeIn, Rig::fadeOut). */
 std::vector<float> overdubAndExpect (Rig& r, const std::vector<float>& before, int64_t s, int64_t d, int64_t latency)
 {
     auto expected = before;
@@ -418,11 +452,13 @@ std::vector<float> overdubAndExpect (Rig& r, const std::vector<float>& before, i
     r.run (1);
     r.run (latency + 600);
 
-    for (auto p = s + latency; p < s + d + latency; ++p)
+    const auto fade = r.fadeLength (n);
+    for (auto p = s + latency; p < s + d + latency + fade; ++p)
     {
         auto w = (p - latency - anchor) % n;
         if (w < 0) w += n;
-        expected[(size_t) w] += dubSource (r.clockAt (p));
+        const auto k = p - (s + latency);
+        expected[(size_t) w] += dubSource (r.clockAt (p)) * (r.fadeIn (k) * Rig::fadeOut (k - d, fade));
     }
     r.source = [] (int64_t clock, int) { return (float) (clock + 1); };
     return expected;
@@ -461,12 +497,101 @@ public:
             const auto got = r.copyClip (0, 0);
             int mismatches = 0;
             for (size_t i = 0; i < got.size(); ++i)
-                if (got[i] != expected[i])
+                if (! Rig::same (got[i], expected[i]))
                     ++mismatches;
             expectEquals (mismatches, 0);
             expect (got[(size_t) (n - 1)] != orig[(size_t) (n - 1)]);  // end of loop was dubbed
             expect (got[100] != orig[100]);                            // ...and wrapped to the start
             expect (got[2000] == orig[2000]);                          // untouched middle
+            // its edges, to the sample: 5 ms in from the press, 5 ms out after the closing press
+            const auto fade = r.declick();
+            const auto first = (size_t) (n - 1000), last = (size_t) (1500 + fade - 1);
+            expect (got[first - 1] == orig[first - 1] && got[last + 1] == orig[last + 1]);
+            // (the overdubbed signal is 500000 .. 500012)
+            expectWithinAbsoluteError (got[first] - orig[first], 500006.0f / (float) (fade + 1), 0.05f, "the layer starts on the first step of its fade-in");
+            expectWithinAbsoluteError (got[last] - orig[last], 500006.0f / (float) (fade + 1), 0.05f, "and ends on the last step of its fade-out");
+            expect (got[1499] - orig[1499] >= 500000.0f && got[first + (size_t) fade] - orig[first + (size_t) fade] >= 500000.0f, "between them: all of it");
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("an overdub pressed again inside its fade-out goes on as the same layer, rising from the gain it had reached");
+        {
+            Rig r;
+            r.sizes = { 100, 37, 256 };
+            const int64_t n = 4800;
+            recordMaster (r, n);
+            const auto orig = r.copyClip (0, 0);
+            const auto fade = r.declick();
+            r.source = [] (int64_t, int) { return 1000.0f; };   // a steady level: the layer is its gain
+            const auto s = nextPhase (r, 1000, n);
+            for (const auto press : { s, s + 1000, s + 1100, s + 2000 })   // on, off, on again 100 samples later, off
+            {
+                r.runTo (press);
+                r.cycleNow (0, 0);
+            }
+            r.run (600);
+            expect (r.state (0, 0) == ClipState::Playing);
+            expectEquals (r.slot (0, 0).layerCount.load(), 2);
+            const auto got = r.copyClip (0, 0);
+            int mismatches = 0;
+            for (int64_t k = -10; k < 2000 + fade + 10; ++k)
+            {
+                auto gain = r.fadeIn (k) * Rig::fadeOut (k - 2000, fade);                    // the layer's two ends
+                if (k >= 1000 && k < 1100) gain = Rig::fadeOut (k - 1000, fade);            // fading out ...
+                if (k >= 1100)             gain = std::min (gain, r.fadeIn (k - 1100 + fade - 101));   // ... and up again from there
+                const auto w = (size_t) (1000 + k);
+                if (! Rig::same (got[w], orig[w] + 1000.0f * gain))
+                    ++mismatches;
+            }
+            expectEquals (mismatches, 0);
+            expectWithinAbsoluteError (got[1000 + 1099] - orig[1000 + 1099], 1000.0f * (float) (fade - 99) / (float) (fade + 1), 0.01f);
+            expectWithinAbsoluteError (got[1000 + 1100] - orig[1000 + 1100], 1000.0f * (float) (fade - 100) / (float) (fade + 1), 0.01f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("an overdub started with the closing press: the take's end fades out into the loop start as the overdub fades in, the input once");
+        {
+            Rig r;
+            r.sizes = { 100, 37, 256 };
+            const int64_t n = 4800;
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.cycle (0, 0);
+            r.run (1);
+            r.runTo (n);
+            r.cycle (0, 0);                              // closes the take ...
+            r.post (Command::Type::Overdub, 0, 0);       // ... and overdubs from the same sample
+            r.run (1);
+            expect (r.state (0, 0) == ClipState::Overdubbing);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) n);
+            r.runTo (n + 2000);
+            r.cycleNow (0, 0);
+            r.run (600);
+            expectEquals (r.slot (0, 0).layerCount.load(), 2);
+            const auto fade = r.declick();
+            const auto got = r.copyClip (0, 0);
+            const auto played = [&] (int64_t i) { return r.rampAt (i); };
+            int mismatches = 0, split = 0;
+            for (int64_t w = 0; w < n; ++w)
+            {
+                const auto take = r.takeSample (w, n, played);                                        // with its end folded in
+                const auto layer = r.rampAt (n + w) * (r.fadeIn (w) * Rig::fadeOut (w - 2000, fade));  // the overdub
+                if (! Rig::same (got[(size_t) w], take + layer))
+                    ++mismatches;
+                // what was played after the press is in the loop once, at full level: not twice, not dipped
+                if (w < 2000 && ! Rig::same (got[(size_t) w] - r.rampAt (w) * r.fadeIn (w), r.rampAt (n + w)))
+                    ++split;
+            }
+            expectEquals (mismatches, 0);
+            expectEquals (split, 0);
+            r.post (Command::Type::Undo, 0, 0);
+            r.run (64 + 300);
+            expectEquals (r.slot (0, 0).layerCount.load(), 1);
+            const auto undone = r.copyClip (0, 0);
+            mismatches = 0;
+            for (int64_t w = 0; w < n; ++w)
+                if (! Rig::same (undone[(size_t) w], r.takeSample (w, n, played)))
+                    ++mismatches;
+            expectEquals (mismatches, 0, "undo leaves the take, its seam whole");
             expectEquals (r.callbackAllocations, 0LL);
         }
     }
@@ -489,8 +614,10 @@ public:
         expect (! r.slot (0, 0).canUndo.load());
         expectEquals (r.slot (0, 0).layerCount.load(), 1);
 
+        // (the layer runs over the loop end, and so does its fade-out: 3000 .. 4800, 0 .. 700 + 5 ms)
         const auto dub1 = overdubAndExpect (r, orig, nextPhase (r, 3000, n), 2500, 0);
-        expect (r.copyClip (0, 0) == dub1);
+        expect (Rig::same (r.copyClip (0, 0), dub1));
+        const auto layered = r.copyClip (0, 0);
         expect (r.slot (0, 0).canUndo.load());
         expectEquals (r.slot (0, 0).layerCount.load(), 2);
 
@@ -503,20 +630,21 @@ public:
 
         r.post (Command::Type::Redo, 0, 0);
         r.run (64 + 300);
-        expect (r.copyClip (0, 0) == dub1);
+        expect (r.copyClip (0, 0) == layered);   // every sample back, the faded ends included
         expectEquals (r.slot (0, 0).layerCount.load(), 2);
 
         beginTest ("full layer longer than the loop (pointer swap)");
-        const auto dub2 = overdubAndExpect (r, dub1, nextPhase (r, 123, n), 2 * n + 777, 0);
-        expect (r.copyClip (0, 0) == dub2);
+        const auto dub2 = overdubAndExpect (r, layered, nextPhase (r, 123, n), 2 * n + 777, 0);
+        expect (Rig::same (r.copyClip (0, 0), dub2));
+        const auto layered2 = r.copyClip (0, 0);
         expectEquals (r.slot (0, 0).layerCount.load(), 3);
         r.post (Command::Type::Undo, 0, 0);
         r.run (64);
-        expect (r.copyClip (0, 0) == dub1);
+        expect (r.copyClip (0, 0) == layered);
         expectEquals (r.slot (0, 0).layerCount.load(), 2);
         r.post (Command::Type::Redo, 0, 0);
         r.run (64);
-        expect (r.copyClip (0, 0) == dub2);
+        expect (r.copyClip (0, 0) == layered2);
         expectEquals (r.slot (0, 0).layerCount.load(), 3);
 
         beginTest ("undo while overdubbing stops the overdub");
@@ -529,9 +657,13 @@ public:
         r.post (Command::Type::Undo, 0, 0);
         r.run (64);
         expect (r.state (0, 0) == ClipState::Playing);
+        // the layer ends on its 5 ms fade first (so a redo brings back a layer with an end), then goes
+        expect (r.slot (0, 0).undoPending.load());
+        expectEquals (r.slot (0, 0).layerCount.load(), 4);
         r.run (2000);
-        expect (r.copyClip (0, 0) == dub2);
+        expect (r.copyClip (0, 0) == layered2);
         expectEquals (r.slot (0, 0).layerCount.load(), 3);
+        expect (r.slot (0, 0).canRedo.load() && ! r.slot (0, 0).undoPending.load());
 
         beginTest ("overdub counts one layer when samples arrive, including a resumed tail");
         r.post (Command::Type::SetDeviceLatency, 0, 0, 24, 0, 16);
@@ -548,6 +680,12 @@ public:
         expectEquals (r.slot (0, 0).layerCount.load(), 4);
 
         beginTest ("copy, move and length edits preserve the count");
+        // the overdub closed 64 samples ago: its last input (latency 40) and its fade-out are still
+        // being written, and a clip is never copied while it is written
+        expect (r.slot (0, 0).capturing.load());
+        expect (! r.engine->copyClip (0, 0, 1, 1));
+        r.run (40 + r.declick());
+        expect (! r.slot (0, 0).capturing.load());
         expect (r.engine->copyClip (0, 0, 1, 1));
         r.run (64);
         expectEquals (r.slot (1, 1).layerCount.load(), 4);
@@ -602,28 +740,61 @@ public:
         expect (r.state (0, 0) == ClipState::Playing);
         expect (r.state (1, 0) == ClipState::Playing);
         expectEquals ((juce::int64) r.anchor (0, 0), (juce::int64) blockStart);
-        // sample-accurate playback: output = clip[(pos - anchor) % len]
+        // sample-accurate playback: output = clip[(pos - anchor) % len], rising over its first 5 ms
+        const auto fade = r.declick();
+        const auto clipAt = [&] (int64_t p) { return ramp[(size_t) ((p - r.anchor (0, 0)) % len)]; };
         for (int i = 0; i < 128; ++i)
-            expectEquals (r.out[0][(size_t) i], ramp[(size_t) ((blockStart + i - r.anchor (0, 0)) % len)]);
+            expectEquals (r.out[0][(size_t) i], clipAt (blockStart + i) * r.playFadeIn (i));
+        r.block (128);
+        for (int i = 0; i < 128; ++i)
+            expectEquals (r.out[0][(size_t) i], clipAt (blockStart + 128 + i) * r.playFadeIn (128 + i));
+        expect (r.playFadeIn (fade - 2) < 1.0f);
+        expectEquals (r.playFadeIn (fade), 1.0f);
+        r.block (128);   // from 5 ms on: the clip as it is
+        for (int i = 0; i < 128; ++i)
+            expectEquals (r.out[0][(size_t) i], clipAt (blockStart + 256 + i));
+
+        beginTest ("a loop that plays on is never faded: every sample as it is, through its wrap");
+        r.runTo (blockStart + len - 64);
+        r.block (128);
+        for (int i = 0; i < 128; ++i)
+            expectEquals (r.out[0][(size_t) i], i < 64 ? (float) (len - 63 + i) : (float) (i - 63));
+        r.runTo (blockStart + 2 * len - 64);
+        r.block (128);
+        for (int i = 0; i < 128; ++i)
+            expectEquals (r.out[0][(size_t) i], clipAt (blockStart + 2 * len - 64 + i));
 
         beginTest ("launch scene 2 stops all of scene 1 at the bar");
-        r.runTo (30000);
         r.post (Command::Type::LaunchScene, 0, 1);
         r.run (128);
         expect (r.slot (0, 1).getPending() == Pending::Play);
         expect (r.state (0, 0) == ClipState::Playing);
-        r.runTo (96000);
+        r.runTo (2 * 96000);
         expect (r.state (0, 1) == ClipState::Playing);
-        expectEquals ((juce::int64) r.anchor (0, 1), (juce::int64) 96000);
+        expectEquals ((juce::int64) r.anchor (0, 1), (juce::int64) (2 * 96000));
         expect (r.state (0, 0) == ClipState::Stopped);
         expect (r.state (1, 0) == ClipState::Stopped); // track 2 has no clip in scene 2
         expectEquals (r.engine->transport().activeScene.load(), 1);
-        r.block (128);
-        expectEquals (r.out[0][0], 2.0f);
+        // a 5 ms crossfade: scene 2's loop rises as scene 1's fades out from where it would have gone on
+        for (int64_t at = 0; at < 384; at += 128)
+        {
+            r.block (128);
+            for (int i = 0; i < 128; ++i)
+            {
+                const auto k = at + i;
+                const auto was = ramp[(size_t) ((2 * 96000 + k - blockStart) % len)];
+                expect (Rig::same (r.out[0][(size_t) i], 2.0f * r.playFadeIn (k) + was * r.playFadeOut (k)),
+                        "crossfade, sample " + juce::String (k));
+            }
+        }
+        for (const auto k : { (int64_t) 0, fade / 2, fade - 1, fade })
+            expectWithinAbsoluteError (r.playFadeIn (k) + r.playFadeOut (k), 1.0f, 2.0e-6f);   // complements
+        expectEquals (r.playFadeOut (fade - 1), 0.0f);
+        expectEquals (r.out[0][127], 2.0f);   // after it: scene 2 only
 
         beginTest ("launching a single clip takes over without starting its neighbours");
         r.post (Command::Type::Launch, 0, 0);
-        r.runTo (2 * 96000);
+        r.runTo (3 * 96000);
         expect (r.state (0, 0) == ClipState::Playing);
         expect (r.state (1, 0) == ClipState::Stopped);
         expect (r.state (0, 1) == ClipState::Stopped);
@@ -783,12 +954,22 @@ public:
             r.run (500);
             expect (! r.slot (0, 0).capturing.load());
 
+            // every sample where it was played (138 samples before it arrived); the take's 5 ms
+            // fade-in and the fold of what was played just past its end sit there too
             const auto clip = r.copyClip (0, 0);
-            int bad = 0;
+            const auto played = [&] (int64_t i) { return r.rampAt (r.anchor (0, 0) + 138 + i); };
+            int bad = 0, unfaded = 0;
             for (int64_t w = 0; w < 48000; ++w)
-                if (clip[(size_t) w] != r.rampAt (r.anchor (0, 0) + 138 + w))
+            {
+                if (! Rig::same (clip[(size_t) w], r.takeSample (w, 48000, played)))
                     ++bad;
+                if (w >= r.declick() && clip[(size_t) w] != played (w))
+                    ++unfaded;
+            }
             expectEquals (bad, 0);
+            expectEquals (unfaded, 0);
+            expect (Rig::same (clip[0], played (0) / (float) (r.declick() + 1)
+                                        + played (48000) * (float) r.declick() / (float) (r.declick() + 1)));
             expectEquals (r.callbackAllocations, 0LL);
         }
 
@@ -872,11 +1053,13 @@ public:
             r.run (1);
             r.runTo (4800);
             r.cycle (0, 0);
-            r.run (200);
+            r.run (600);
             expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
+            const auto played = [&] (int64_t i) { return r.rampAt (r.anchor (0, 0) + i); };
             int differences = 0;
             for (int64_t sample = 0; sample < 4800; ++sample)
-                if (r.sample (0, 0, sample) != r.rampAt (r.anchor (0, 0) + sample))
+                if (! Rig::same (r.sample (0, 0, sample), r.takeSample (sample, 4800, played))
+                     || (sample >= r.declick() && r.sample (0, 0, sample) != played (sample)))
                     ++differences;
             expectEquals (differences, 0);
 
@@ -918,21 +1101,25 @@ public:
             r.runTo (4800);
             r.cycle (0, 0);
             r.cycle (1, 0);
-            r.run (200);
+            r.run (600);
             expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
             ClipSnapshot wet, dry;
             expect (r.engine->readClip (0, 0, wet) && r.engine->readClip (1, 0, dry));
             expectEquals (wet.channels, 2);
             expectEquals (dry.channels, 1);     // a mono input off the board: as before
             expect (wet.audio->printedFx && dry.audio->printedFx);
+            const auto chainOut = [&] (int64_t i) { return 2.0f * r.rampAt (r.anchor (0, 0) + i); };
+            const auto other = [&] (int64_t i) { return r.rampAt (r.anchor (1, 0) + i); };
             int differences = 0;
             for (int64_t sample = 0; sample < 4800; ++sample)
             {
-                const auto in = r.rampAt (r.anchor (0, 0) + sample);
-                if (r.sample (0, 0, sample, 0) != 2.0f * in || r.sample (0, 0, sample, 1) != 2.0f * in)
+                const auto wetSample = r.takeSample (sample, 4800, chainOut);
+                if (! Rig::same (r.sample (0, 0, sample, 0), wetSample) || ! Rig::same (r.sample (0, 0, sample, 1), wetSample))
                     ++differences;
-                if (r.sample (1, 0, sample) != r.rampAt (r.anchor (1, 0) + sample))
+                if (! Rig::same (r.sample (1, 0, sample), r.takeSample (sample, 4800, other)))
                     ++differences;   // the other input is recorded as it is
+                if (sample >= r.declick() && (r.sample (0, 0, sample, 0) != chainOut (sample) || r.sample (1, 0, sample) != other (sample)))
+                    ++differences;
             }
             expectEquals (differences, 0);
             expectEquals (r.callbackAllocations, 0LL);
@@ -958,9 +1145,11 @@ public:
             expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
             // The note played on loop position w reaches the engine 128 samples later (device +
             // calibration) and leaves the chain 25 after that: the take holds it at w all the same.
+            const auto played = [&] (int64_t i) { return r.rampAt (r.anchor (0, 0) + 128 + i); };
             int differences = 0;
             for (int64_t sample = 0; sample < 4800; ++sample)
-                if (r.sample (0, 0, sample) != r.rampAt (r.anchor (0, 0) + 128 + sample))
+                if (! Rig::same (r.sample (0, 0, sample), r.takeSample (sample, 4800, played))
+                     || (sample >= r.declick() && r.sample (0, 0, sample) != played (sample)))
                     ++differences;
             expectEquals (differences, 0);
             expectEquals (r.callbackAllocations, 0LL);
@@ -1048,11 +1237,18 @@ public:
             r.cycle (0, 0);
             r.run (64);
             expect (r.state (0, 0) == ClipState::Playing);
+            r.run (r.declick());   // the fold over the loop seam
             const auto anchor = r.anchor (0, 0);
+            const auto length = r.length (0, 0);
+            const auto played = [&] (int64_t i) { return r.rampAt (anchor + i); };
             int bad = 0;
-            for (int64_t w = 0; w < r.length (0, 0); ++w)
-                if (r.sample (0, 0, w) != r.rampAt (anchor + w) || r.sample (0, 0, w, 1) != r.rampAt (anchor + w))
+            for (int64_t w = 0; w < length; ++w)
+            {
+                const auto want = r.takeSample (w, length, played);
+                if (! Rig::same (r.sample (0, 0, w), want) || ! Rig::same (r.sample (0, 0, w, 1), want)
+                     || (w >= r.declick() && r.sample (0, 0, w) != played (w)))
                     ++bad;
+            }
             expectEquals (bad, 0, "every sample where it was played, untouched by a chain that is off");
 
             expect (chain->setEffectBypassed (FxType::Amp, false));
@@ -1083,24 +1279,56 @@ public:
             r.run (1);
             r.runTo (4800);
             r.cycle (0, 0);
-            r.block (1024);
+            r.run (4800 + 256);
             const auto clip = r.copyClip (0, 0);
             expectEquals ((int) clip.size(), 4800);
-            // dry: the signal as it is. The take fades in over 5 ms (kLoopDeclickSeconds) and the sound
-            // still held at its end fades out into those 5 ms (no tail here: this instrument counts a new
-            // note every block), so the held level runs through the loop seam instead of restarting from 0
-            expect (std::all_of (clip.begin(), clip.begin() + 240, [] (float value) { return std::abs (value - 0.25f) < 1.0e-5f; }),
-                    "the seam: " + juce::String (clip.front()));
-            expect (std::all_of (clip.begin() + 240, clip.end(), [] (float value) { return value == 0.25f; }));
+            // dry: the signal as it is. The take fades in over 5 ms (kLoopDeclickSeconds). No note is
+            // struck after it, so what the instrument still sounds is recorded on into the loop start
+            // (its tail: a loop less one sample here), ending on its release (kTailReleaseSeconds)
+            const auto held = [] (int64_t) { return 0.25f; };
+            expect (Rig::same (clip, r.instrumentTake (4800, held)));
+            expect (Rig::same (clip[0], 0.25f / 241.0f + 0.25f), "the start: " + juce::String (clip[0]));
+            expectEquals (clip[500], 0.5f);    // the take and its tail
+            expect (clip[2000] > 0.25f && clip[2000] < 0.5f, "the tail's release");
+            expectEquals (clip[4799], 0.25f);  // the take alone: the tail ends a sample short of the loop
             ClipSnapshot snapshot;
             expect (r.engine->readClip (0, 0, snapshot));
             expect (! snapshot.audio->printedFx);
+            const auto playedLast = [&] { return clip[(size_t) ((r.pos() - 1 - r.anchor (0, 0)) % 4800)]; };
             track.monitor.store (false);
             r.block (2048);
-            expectWithinAbsoluteError (r.out[0][2047], 0.25f * std::pow (10.0f, 0.3f), 0.001f);
+            expectWithinAbsoluteError (r.out[0][2047], playedLast() * std::pow (10.0f, 0.3f), 0.001f);
             track.replayFx.store (false);
             r.block (2048);
-            expectWithinAbsoluteError (r.out[0][2047], 0.25f, 0.001f);
+            expectWithinAbsoluteError (r.out[0][2047], playedLast(), 0.001f);
+            expect (r.copyClip (0, 0) == clip);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("an instrument's take with a note struck at its end records no tail: its end is folded into its start");
+        {
+            Rig r (48000.0, 5.0, 0, 1);
+            r.source = [] (int64_t, int) { return 0.0f; };
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            auto owned = std::make_unique<SignalInstrument> (0.25f);
+            auto* instrument = owned.get();
+            r.engine->setTrackInstrument (0, std::move (owned));
+            r.run (256);
+            r.cycle (0, 0);
+            r.run (1);
+            r.runTo (4800);
+            r.cycle (0, 0);
+            instrument->strike();   // the player goes on playing: what sounds now is not the take's ring
+            r.run (4800 + 256);
+            const auto clip = r.copyClip (0, 0);
+            const auto held = [] (int64_t) { return 0.25f; };
+            int bad = 0;
+            for (int64_t w = 0; w < 4800; ++w)
+                if (! Rig::same (clip[(size_t) w], r.takeSample (w, 4800, held)))
+                    ++bad;
+            expectEquals (bad, 0);
+            expect (std::all_of (clip.begin(), clip.end(), [] (float value) { return std::abs (value - 0.25f) < 1.0e-6f; }),
+                    "one level through the seam");
             expectEquals (r.callbackAllocations, 0LL);
         }
 
@@ -1127,13 +1355,7 @@ public:
             r.runTo (4800);
             r.cycle (0, 0);
             r.block (1024);
-            const auto clip = r.copyClip (0, 0);
-            expectEquals ((int) clip.size(), 4800);
-            // dry: the signal as it is. Its start also holds what an instrument take adds there: the 5 ms
-            // fade-in, and (closed late by the output latency) the sound still held past the loop end,
-            // which ends within kTailReleaseSeconds
-            expect (std::all_of (clip.begin() + 1200, clip.end(), [] (float value) { return value == 0.25f; }));
-            expect (std::all_of (clip.begin(), clip.begin() + 1200, [] (float value) { return value > 0.0f && value < 0.5f; }));
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
             ClipSnapshot recorded;
             const auto read = r.engine->readClip (0, 0, recorded);
             expect (read);
@@ -1143,13 +1365,36 @@ public:
                 // an instrument has no input path: the move is placed by the output latency only
                 expectEquals ((juce::int64) recorded.audio->fxAutomation.points[1].sample, (juce::int64) (2400 - 49));
             }
+            // (the first pass: the tail is recorded behind the playhead, the loop plays the take alone)
             expectWithinAbsoluteError (r.out[0][1023], 0.25f * std::pow (10.0f, 0.3f), 0.001f);
             r.engine->setTrackChain (0, nullptr);
             r.block (2048);
             expectWithinAbsoluteError (r.out[0][2047], 0.25f, 0.001f);
             r.runTo (9600);
             r.block (1024);
-            expectWithinAbsoluteError (r.out[0][1023], 0.25f * std::pow (10.0f, 0.3f), 0.001f);
+            // dry: the signal as it is, every sample. The take fades in over 5 ms; what the instrument
+            // still sounds is recorded on into the loop start (the tail, a loop less one sample here,
+            // placed by the output latency like the take) and ends on its release (kTailReleaseSeconds)
+            const auto clip = r.copyClip (0, 0);
+            const auto expected = r.instrumentTake (4800, [] (int64_t) { return 0.25f; });
+            expectEquals ((int) clip.size(), 4800);
+            int bad = 0;
+            for (size_t w = 0; w < expected.size(); ++w)
+                if (! Rig::same (clip[w], expected[w]))
+                    ++bad;
+            expectEquals (bad, 0);
+            for (const size_t w : { (size_t) 0, (size_t) 100, (size_t) 239 })
+                expect (Rig::same (clip[w], 0.25f * (float) (w + 1) / 241.0f + 0.25f), "fade-in and tail, sample " + juce::String ((int) w));
+            expectEquals (clip[240], 0.5f);
+            expectEquals (clip[958], 0.5f);    // the last sample before the tail's release (4799 - 3840 - 1)
+            {
+                const auto x = 1920.0f / 3840.0f;   // half way through the release: the tail at half its level
+                expect (Rig::same (clip[4798 - 1920], 0.25f + 0.25f - 0.25f * (1.0f - x * x * (3.0f - 2.0f * x))));
+                expectWithinAbsoluteError (clip[4798 - 1920], 0.375f, 1.0e-6f);
+            }
+            expectEquals (clip[4798], 0.25f);  // the tail's last sample: released to nothing
+            expectEquals (clip[4799], 0.25f);  // the take alone
+            expectWithinAbsoluteError (r.out[0][1023], expected[1023] * std::pow (10.0f, 0.3f), 0.001f);
             expectEquals (r.callbackAllocations, 0LL);
         }
 
@@ -1287,7 +1532,16 @@ public:
         expect (r.state (0, 0) == ClipState::Playing);
         expectEquals ((juce::int64) r.length (0, 0), (juce::int64) (p2 + 5 - (p + 77)));
         r.run (1000);
-        expectEquals (r.sample (0, 0, 0), r.rampAt (p + 77));
+        {
+            // the first sample recorded is the one at the press (on the first step of the take's
+            // fade-in, with the fold of what was played just past the closing press)
+            const auto played = [&] (int64_t i) { return r.rampAt (p + 77 + i); };
+            const auto length = r.length (0, 0);
+            for (const auto w : { (int64_t) 0, (int64_t) 1, r.declick() - 1 })
+                expect (Rig::same (r.sample (0, 0, w), r.takeSample (w, length, played)));
+            expectEquals (r.sample (0, 0, r.declick()), r.rampAt (p + 77 + r.declick()));
+            expectEquals (r.sample (0, 0, length - 1), r.rampAt (p2 + 5 - 1));
+        }
 
         beginTest ("queued (device) MIDI applies at the start of the next block");
         r.post (Command::Type::Select, 1, 0);
@@ -1300,7 +1554,8 @@ public:
             // press) and its first recorded sample is the one at the start of the block
             const auto a = r.anchor (1, 0);
             expect (a <= p3 && p3 - a < r.engine->transport().sceneLength[0].load());
-            expectEquals (r.sample (1, 0, p3 - a), r.rampAt (p3));
+            expectEquals (r.sample (1, 0, p3 - a), r.rampAt (p3) * r.fadeIn (0));
+            expectEquals (r.sample (1, 0, p3 - a + 100), r.rampAt (p3 + 100) * r.fadeIn (100));
             if (p3 > a)
                 expectEquals (r.sample (1, 0, p3 - a - 1), 0.0f);
         }
@@ -1893,6 +2148,7 @@ public:
         expect (r.state (0, 0) == ClipState::Playing);
         expectEquals (r.slot (0, 0).layerCount.load(), 2);
         expect (! r.engine->trackParams (0).mute.load());   // finishing the overdub mutes nothing
+        r.run (r.declick());   // that layer has faded out: the next overdub is a layer of its own
         r.post (Command::Type::Overdub, 0, 0);
         r.run (64);
         r.post (Command::Type::Overdub, 0, 0);   // the menu's "Finish overdub"

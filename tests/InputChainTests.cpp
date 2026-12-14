@@ -478,6 +478,8 @@ public:
             s.rig.cycle (1, 0);
             s.rig.run (64);
             expect (s.rig.state (0, 0) == ClipState::Playing && s.rig.state (1, 0) == ClipState::Playing);
+            s.rig.run (s.rig.declick());   // what is played just past the loop end is folded into its start
+            expect (! s.rig.slot (0, 0).capturing.load() && ! s.rig.slot (1, 0).capturing.load());
             const auto length = s.rig.length (0, 0);
             expectGreaterThan ((juce::int64) length, (juce::int64) 0);
             const auto wetL = s.rig.copyClip (0, 0, 0);

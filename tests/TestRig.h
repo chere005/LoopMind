@@ -4,6 +4,8 @@
 #include "engine/Engine.h"
 #include "instruments/Instrument.h"
 
+#include <algorithm>
+#include <cmath>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -15,7 +17,10 @@ using namespace lm;
 /** An instrument that plays a test signal instead of notes: `signal (n)` for the n-th sample
     it renders, on both channels, with no trim and no ceiling. A track with it in its slot is an
     instrument track: it records the signal before its effects and has a chain, a replay rack
-    and Live FX / Replay FX of its own (an audio track has none: docs/INPUT-FX.md). */
+    and Live FX / Replay FX of its own (an audio track has none: docs/INPUT-FX.md).
+    Like a real instrument it counts a note-on only when one is sent to it (strike(), as the
+    KeyboardHub does): until then its signal is the ringing of what was played before, which
+    the engine records on past a loop's end (the instrument tail, Engine::armTail). */
 struct SignalInstrument final : Instrument
 {
     explicit SignalInstrument (std::function<float (int64_t)> s)
@@ -25,9 +30,6 @@ struct SignalInstrument final : Instrument
     void prepare (double, int) override {}
     void process (float* const* channels, int numChannels, int numSamples) noexcept override
     {
-        // a signal that never ends is not a note ringing out: struck anew all the time, it is
-        // never recorded on past a loop's end (the instrument tail, Engine::armTail)
-        countNoteOn();
         for (int i = 0; i < numSamples; ++i)
         {
             const auto value = signal (rendered++);
@@ -37,6 +39,8 @@ struct SignalInstrument final : Instrument
     }
     int activeVoices() const noexcept override { return 0; }
     void panic() noexcept override {}
+    /** A new note reaches the instrument (audio thread, or between callbacks in a test). */
+    void strike() noexcept { countNoteOn(); }
 
     std::function<float (int64_t)> signal;
     int64_t rendered = 0;
@@ -51,12 +55,17 @@ protected:
 /** Drives an Engine with simulated audio callbacks. The default input is a sample-index
     ramp: the input sample that arrives at engine clock c has value (c + 1), identical on
     every channel, so recorded content identifies its arrival time exactly. Every process()
-    call runs inside an allocation guard. */
+    call runs inside an allocation guard.
+
+    The engine fades every loop at its edges, as in the app (Engine::kLoopDeclickSeconds): a
+    take fades in and what arrives just past its loop end is folded, fading out, into its
+    start; an overdub fades in and out; playback starts and stops on a crossfade. The gains
+    are fixed, so fixtures compute them (fadeIn, fadeOut, takeSample, instrumentTake) and
+    still compare every sample. */
 struct Rig
 {
     explicit Rig (double sampleRate = 48000.0, double maxClipSeconds = 20.0, int poolBuffers = 0, int tracks = 4,
-                  bool limiter = false, bool freeze = true, float headroomDb = 0.0f, float liveLiftDb = 0.0f,
-                  bool exactCaptures = true)
+                  bool limiter = false, bool freeze = true, float headroomDb = 0.0f, float liveLiftDb = 0.0f)
         : sr (sampleRate)
     {
         EngineConfig cfg;
@@ -68,10 +77,6 @@ struct Rig
         cfg.outputLimiter = limiter;   // sample counters pass through the outputs unchanged
         cfg.outputHeadroomDb = headroomDb;   // 0: levels exact (the app trims by EngineConfig's default)
         cfg.liveMonitorLiftDb = liveLiftDb;  // 0: the live monitor exact (the app lifts it slightly)
-        // Fixtures compare every captured sample with the counter that was fed in, so an audio take's
-        // edge fades are off here. The app has them on: AudioLoopClicks and PianoLoopClicks run with
-        // them (exactCaptures false) and assert that nothing ever jumps.
-        cfg.captureDeclick = ! exactCaptures;
         engine = std::make_unique<Engine> (cfg);
         engine->prepare (sr, 4096, numIn, numOut);
         // The fixtures written for 1.1.0 reach overdub with a press on a playing loop: they run
@@ -183,6 +188,93 @@ struct Rig
         const auto len = length (t, s);
         return std::vector<float> (a->channel (ch), a->channel (ch) + len);
     }
+    // ---- the loop fades, as the engine computes them (Engine::renderTrack)
+    /** Samples of one fade (5 ms). */
+    int64_t declick() const { return std::max<int64_t> (1, std::lround (Engine::kLoopDeclickSeconds * sr)); }
+    /** Gain of the k-th sample (from 0) of a take or an overdub: it fades in, then stays at 1. */
+    float fadeIn (int64_t k) const
+    {
+        const auto n = declick();
+        return k < 0 ? 0.0f : k < n ? (float) (k + 1) / (float) (n + 1) : 1.0f;
+    }
+    /** Gain of the k-th sample (from 0) of a fade-out over `fade` samples: the input past a
+        take's loop end as it is folded into the start, or the end of an overdub. 0 after it. */
+    static float fadeOut (int64_t k, int64_t fade)
+    {
+        return k < 0 ? 1.0f : k < fade ? (float) (fade - k) / (float) (fade + 1) : 0.0f;
+    }
+    /** Gain of the k-th sample (from 0) a loop plays after it starts or changes under the
+        playhead: the engine's running ramp, one step a sample. */
+    float playFadeIn (int64_t k) const
+    {
+        const auto step = 1.0f / (float) declick();
+        auto gain = 0.0f;
+        for (int64_t i = 0; i <= k && gain < 1.0f; ++i)
+            gain = std::min (1.0f, gain + step);
+        return gain;
+    }
+    /** Gain of the k-th sample (from 0) of a loop that stopped or was replaced: it fades out
+        from where it would have gone on. */
+    float playFadeOut (int64_t k) const
+    {
+        const auto n = declick();
+        return k < n ? (float) (n - 1 - k) / (float) n : 0.0f;   // the complement of playFadeIn
+    }
+    /** How many samples past its loop end a take of `length` folds into its start, and an
+        overdub on it fades out over. */
+    int64_t fadeLength (int64_t length) const { return std::min (declick(), length / 2); }
+    /** Sample w of an audio take of `length` samples closed on its loop end, where in (i) is
+        the input recorded for clip index i (also for i >= length: what arrived after the
+        close) and the take started at index `start`: the fade-in from there, and at the loop
+        start what is folded in from just past the end. */
+    template <typename Input>
+    float takeSample (int64_t w, int64_t length, Input&& in, int64_t start = 0) const
+    {
+        auto v = w < start ? 0.0f : in (w) * fadeIn (w - start);
+        if (const auto fold = fadeLength (length); w < fold)
+            v += in (length + w) * fadeOut (w, fold);
+        return v;
+    }
+    /** The whole clip of an instrument take of `length` samples (closed on its loop end, no
+        note struck after it) of a signal that never falls silent, in (i) as in takeSample:
+        the fade-in, then the tail recorded on into the start for Engine::kTailMaxSeconds (at
+        most the loop less a sample), which ends on its release (kTailReleaseSeconds). */
+    template <typename Input>
+    std::vector<float> instrumentTake (int64_t length, Input&& in) const
+    {
+        std::vector<float> clip ((size_t) length);
+        for (int64_t w = 0; w < length; ++w)
+            clip[(size_t) w] = in (w) * fadeIn (w);
+        const auto tail = std::min (length - 1, (int64_t) std::llround (Engine::kTailMaxSeconds * sr));
+        for (int64_t w = 0; w < tail; ++w)
+            clip[(size_t) w] += in (length + w);
+        const auto release = std::min (tail, (int64_t) std::lround (Engine::kTailReleaseSeconds * sr));
+        for (int64_t j = 0; j < release; ++j)
+        {
+            const auto w = tail - 1 - j;   // newest first
+            const auto x = (float) j / (float) release;
+            const auto keep = x * x * (3.0f - 2.0f * x);
+            clip[(size_t) w] -= in (length + w) * (1.0f - keep);
+        }
+        return clip;
+    }
+    /** Two samples that are the same value: equal, or apart only by the rounding of the last
+        bits (a compiler may fuse a multiply and an add where the engine or the fixture does
+        not). Never wide enough to hide a wrong gain: one step of a 5 ms fade is 4e-3. */
+    static bool same (float got, float want)
+    {
+        return got == want || std::abs (got - want) <= 1.0e-6f * std::max (std::abs (got), std::abs (want));
+    }
+    static bool same (const std::vector<float>& got, const std::vector<float>& want)
+    {
+        if (got.size() != want.size())
+            return false;
+        for (size_t i = 0; i < got.size(); ++i)
+            if (! same (got[i], want[i]))
+                return false;
+        return true;
+    }
+
     /** Clock at which transport position p happened. */
     int64_t clockAt (int64_t p) const  { return transportStartClock + p; }
     /** Value the default ramp source delivered at transport position p. */

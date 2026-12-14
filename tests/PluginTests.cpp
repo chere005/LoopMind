@@ -816,16 +816,19 @@ public:
 
             // the plugin's output is kLatency late and the take is written that much earlier:
             // each input sample sits exactly where it was played ...
+            // (with the take's 5 ms fade-in and the fold of what was played just past its end)
             const auto anchor = r.anchor (0, 0);
+            const auto played = [&] (int64_t i) { return r.rampAt (anchor + i); };
             int bad = 0;
             for (int64_t w = 0; w < kLoop; ++w)
-                if (r.sample (0, 0, w) != r.rampAt (anchor + w))
+                if (! Rig::same (r.sample (0, 0, w), r.takeSample (w, kLoop, played))
+                     || (w >= r.declick() && r.sample (0, 0, w) != played (w)))
                     ++bad;
             expectEquals (bad, 0);
             // ... and plays back there: nothing runs on playback, so nothing shifts it again
             bad = 0;
-            for (int64_t k = 64; k < kLoop - 64; ++k)
-                if (std::abs (heard[(size_t) (2 * kLoop + k)] - r.rampAt (anchor + k)) > 0.01f)
+            for (int64_t k = 0; k < kLoop; ++k)
+                if (std::abs (heard[(size_t) (2 * kLoop + k)] - r.sample (0, 0, k)) > 0.01f)
                     ++bad;
             expectEquals (bad, 0);
             expectEquals (r.callbackAllocations, 0LL);
@@ -874,20 +877,21 @@ public:
             r.runTo (kLoop * 3);
             r.onBlock = nullptr;
 
-            // the take is written kLatency samples early ...
+            // the take is written kLatency samples early: sample w holds what sounded kLatency after
+            // loop position w. It fades in over 5 ms, and what the instrument still sounds after it
+            // (the signal never ends, no note is struck) is recorded on into its start: the tail
             const auto anchor = r.anchor (0, 0);
+            const auto expected = r.instrumentTake (kLoop, [&] (int64_t i) { return played (anchor + kLatency + i); });
             int bad = 0;
-            // (past the 5 ms an instrument take fades in over: Engine::kLoopDeclickSeconds)
-            constexpr int kFadeIn = 240;
-
-            for (int64_t w = kFadeIn; w < kLoop - kLatency; ++w)
-                if (r.sample (0, 0, w) != played (anchor + kLatency + w))
+            for (int64_t w = 0; w < kLoop; ++w)
+                if (! Rig::same (r.sample (0, 0, w), expected[(size_t) w]))
                     ++bad;
             expectEquals (bad, 0);
+            expectEquals (r.sample (0, 0, kLoop - 1), played (anchor + kLatency + kLoop - 1));   // (the tail ends a sample short)
             // ... so through the plugin each sample comes back exactly where it was played
             bad = 0;
-            for (int64_t k = kLatency + kFadeIn + 64; k < kLoop - 64; ++k)
-                if (std::abs (heard[(size_t) (2 * kLoop + k)] - played (anchor + k)) > 0.01f)
+            for (int64_t k = 2 * kLatency + 64; k < kLoop - 64; ++k)
+                if (std::abs (heard[(size_t) (2 * kLoop + k)] - expected[(size_t) (k - kLatency)]) > 0.01f)
                     ++bad;
             expectEquals (bad, 0);
             expectEquals (r.callbackAllocations, 0LL);

@@ -105,7 +105,7 @@ constexpr float kPop = 0.03f;
 
 struct KeysRig
 {
-    KeysRig() : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f, false)
+    KeysRig()
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
