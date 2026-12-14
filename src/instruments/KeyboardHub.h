@@ -187,7 +187,67 @@ public:
     /** Bumps when the configuration changed (save settings, refresh the UI). */
     uint32_t getConfigVersion() const noexcept { return configVersion.load(); }
 
-    /** A profile's layout and map: { layout, controls: [...], pads: {...} }. */
+    /** A profile holds the layout's factory maps (1, or 2 with KeyboardLayout::hasAltMap) and the maps
+        learned with beginMapLearn ("Learn this keyboard"), up to kMaxKeyMaps in all. */
+    static constexpr int kMaxKeyMaps = 8;
+    int getMapCount (int profile = 0) const noexcept;
+    int getFactoryMapCount (int profile = 0) const noexcept;
+    /** "full map (Dec 5 preset)", "learned Dec 14"... (message thread) */
+    juce::String getMapName (int map, int profile = 0) const;
+    /** Forget a learned map (a factory map stays). The keyboard's map is found again if it was that one. */
+    bool removeLearnedMap (int map, int profile = 0);
+
+    /** Which map (preset) the keyboard is on: -1 not known yet, else a map index. With more than one map it
+        is found from the first fader or fader-button message that only one map sends, found again when
+        another map's own messages arrive, and saved with the profile. getControl / setControl / learning
+        work on the active map (map 0 while it is not known). */
+    int getPreset (int profile = 0) const noexcept;
+    void setPreset (int preset, int profile = 0) noexcept;
+
+    /** With more than one map: is the keyboard's map known (and did its last control message belong to
+        some map)? Always true with a single map. */
+    bool isMapRecognised (int profile = 0) const noexcept;
+    /** "Oxygen 49: full map (Dec 5 preset)" or "Oxygen 49: preset not recognised - press < or > ...";
+        empty with a single map (nothing to pick). Message thread. */
+    juce::String mapStatus (int profile = 0) const;
+    /** Bumps when the recognised map changes or the first control message arrives (the main window shows
+        mapStatus briefly then). */
+    uint32_t getMapStatusVersion (int profile = 0) const noexcept;
+    /** A control message (not a note) has arrived from this profile's keyboard. */
+    bool hasControlArrived (int profile = 0) const noexcept;
+
+    // ---- "Learn this keyboard": a guided learn of a new map, one control at a time (message thread,
+    //      except the messages it takes, on the audio thread). Faders and fader buttons first, then the
+    //      optional knobs and other buttons. Each step takes the first message that fits (a CC no earlier
+    //      step took; a button's press, whose release is swallowed; a button may share an earlier
+    //      button's CC with another value: value-encoded buttons). Control messages do nothing else
+    //      while it runs. Cancel changes nothing; finish adds the map (or replaces a learned map with
+    //      the same faders and fader buttons) and makes it the active one.
+    bool beginMapLearn (int profile = 0);
+    bool isMapLearning (int profile = 0) const noexcept;
+    int getMapLearnStep() const noexcept;
+    int getMapLearnStepCount() const noexcept;
+    int getMapLearnRequiredSteps() const noexcept;
+    /** The control the current step learns, -1 when every step is done or none runs. */
+    int getMapLearnControl (int profile = 0) const noexcept;
+    int getMapLearnStepControl (int step) const noexcept;
+    /** What a step took (type None if nothing yet). */
+    KeyBinding getMapLearnCapture (int step) const noexcept;
+    /** "Step 3 of 18: Move fader 3 (F3)", "All done: Save map"... */
+    juce::String mapLearnPrompt() const;
+    /** The last step taken, as a live check: "F2: CC 34". Empty before the first. */
+    juce::String mapLearnCheck() const;
+    void mapLearnSkip() noexcept;
+    void mapLearnBack() noexcept;
+    void cancelMapLearn() noexcept;
+    /** Save what was learned as a map (name empty: "learned <date>"). Returns its index, or -1. */
+    int finishMapLearn (const juce::String& name = {});
+    /** The phrase for learning a control: "Move fader 3", "Press the button under fader 1", "Turn knob 2". */
+    static juce::String learnPhrase (const KeyboardLayout&, int control);
+
+    /** A profile's layout and map: { layout, controls: [...], pads: {...} }; with a second factory map
+        also altControls: [...]; with learned maps learnedMaps: [{ name, controls }]; preset: "a" | "b" |
+        "learned-<n>" when known (older versions read "controls" and ignore the rest). */
     juce::var toVar (int profile = 0) const;
     void fromVar (const juce::var&, int profile = 0);
 
@@ -211,7 +271,23 @@ private:
         std::atomic<int> layout { 0 };
         uint32_t attachOrder = 0;   // message thread
 
-        std::array<std::atomic<uint64_t>, kMaxKeyControls> controls {};
+        using ControlMap = std::array<std::atomic<uint64_t>, kMaxKeyControls>;
+        /** 0: the layout's defaults; 1 (KeyboardLayout::hasAltMap): its altBindings; then learned maps. */
+        std::array<ControlMap, kMaxKeyMaps> maps {};
+        std::atomic<int> numMaps { 1 }, factoryMaps { 1 };
+        std::array<juce::String, kMaxKeyMaps> mapNames;   // learned maps' names (message thread)
+        /** Which map the hardware is on: -1 not known yet, else a map index (a single map: 0). */
+        std::atomic<int> preset { 0 };
+        int activeIndex() const noexcept
+        {
+            const auto m = preset.load (std::memory_order_relaxed);
+            return m > 0 && m < numMaps.load (std::memory_order_relaxed) ? m : 0;
+        }
+        ControlMap& active() noexcept { return maps[(size_t) activeIndex()]; }
+        const ControlMap& active() const noexcept { return maps[(size_t) activeIndex()]; }
+        std::atomic<bool> stray { false };          // the last control message was in no map
+        std::atomic<bool> controlSeen { false };
+        std::atomic<uint32_t> mapStatusVersion { 0 };
         std::array<std::atomic<int8_t>, 128> padOfNote {};
         std::array<std::atomic<int>, kMaxPads> padNotes {};
         std::atomic<int> padChannel { 10 }, padCount { 8 };
@@ -242,6 +318,27 @@ private:
     const Profile* get (int profile) const noexcept;
     Profile* get (int profile) noexcept;
     void applyLayout (Profile&, int layout) noexcept;
+    static juce::var controlsToVar (const KeyboardLayout&, const Profile::ControlMap&);
+    /** `staleMap` >= 0: the saved bindings give way to that factory map's (an older default map). */
+    static void controlsFromVar (const KeyboardLayout&, const juce::var& controls, Profile::ControlMap&, int staleMap);
+    /** The factory binding of a control in factory map `map` (0 defaults, 1 altBinding). */
+    static KeyBinding factoryBinding (const KeyboardLayout&, int map, int control) noexcept;
+    static bool identifiesMap (const KeyboardLayout&, int control) noexcept;
+    void setMapState (Profile&, int preset, bool stray) noexcept;
+    /** The map learn's handling of one message (audio thread): true if it took or swallowed it. */
+    bool mapLearnMessage (Profile&, int status, int channel, int d1, int d2, bool noteOn, bool noteOff) noexcept;
+    int indexOf (const Profile& p) const noexcept { return (int) (&p - profiles.data()); }
+
+    // "Learn this keyboard" (one at a time). The steps are written before mapLearnProfile is set.
+    std::atomic<int> mapLearnProfile { -1 }, mapLearnStep { 0 };
+    int mapLearnSteps = 0, mapLearnRequired = 0, mapLearnBase = 0;
+    std::array<int, kMaxKeyControls> mapLearnControls {};
+    std::array<std::atomic<uint64_t>, kMaxKeyControls> mapLearnCaptures {};   // packed binding, value = the value sent
+    std::atomic<int> mapLearnLast { -1 };   // the step taken last (the live check)
+    // audio thread: the press just taken, whose release is swallowed
+    struct PendingRelease { uint8_t type = 0, number = 0, value = 0; };
+    PendingRelease mapLearnRelease {};
+    std::atomic<bool> mapLearnReleaseClear { false };
     void updateFocus (const KeyboardHost&) noexcept;
     bool applyControls (KeyboardHost&, Profile&, int status, int channel, int number, int value,
                         uint8_t port, uint32_t timeMs) noexcept;

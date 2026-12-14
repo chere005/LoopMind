@@ -178,6 +178,7 @@ private:
     PaneSlot looperPane;   // the grid's viewport and the track inspector
     PaneArea panes;        // Looper, Song | Pedalboard, Keys, Edit with draggable dividers
     uint32_t keyboardConfigSeen = 0;
+    std::array<uint32_t, KeyboardHub::kMaxKeyDevices> keyboardMapSeen {};   // KeyboardHub::getMapStatusVersion
     std::map<uint32_t, juce::String> keyboardKeys;   // device id -> device group key (settings)
     int keyboardScanTicks = 0;
     juce::TooltipWindow tooltips { this, 600 };

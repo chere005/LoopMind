@@ -91,9 +91,19 @@ public:
     std::function<juce::String()> preferredKeyboard;
     std::function<void (const juce::String& name)> onKeyboardPlayed;
 
+    /** The status line and the "Learn this keyboard" step shown now (snapshot checks). */
+    juce::String statusText() const { return status.getText(); }
+    juce::String learnStepText() const { return learnPrompt.isVisible() ? learnPrompt.getText() : juce::String(); }
+    /** Start "Learn this keyboard" on the keyboard shown (the Pads & mapping menu does it). */
+    void startMapLearn();
+
 private:
     void timerCallback() override;
     int padsTrack() const;
+    juce::Label learnPrompt;
+    juce::TextButton learnKeyboard { "Learn this keyboard" }, learnBack { "Back" }, learnSkip { "Skip" },
+                     learnSave { "Save map" }, learnCancel { "Cancel" };
+    bool learnShown = false, offerLearn = false;
     void stepBank (int step);
 
     Engine& engine;

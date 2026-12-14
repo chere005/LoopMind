@@ -659,6 +659,21 @@ void MainComponent::timerCallback()
         keyboardConfigSeen = v;
         saveSettings();
     }
+    // which map (preset) a keyboard is on: shown briefly when its controls first arrive and when it
+    // changes (longer while it is not recognised: what to do about it)
+    for (int p = 0; p < KeyboardHub::kMaxKeyDevices; ++p)
+    {
+        auto& hub = engine.keyboardHub();
+        if (const auto v = hub.getMapStatusVersion (p); v != keyboardMapSeen[(size_t) p])
+        {
+            keyboardMapSeen[(size_t) p] = v;
+            if (const auto text = hub.mapStatus (p); text.isNotEmpty() && hub.getDevice (p) != 0 && hub.hasControlArrived (p))
+            {
+                statusMessage = text;
+                statusUntil = juce::Time::getMillisecondCounterHiRes() + (hub.isMapRecognised (p) ? 3000.0 : 8000.0);
+            }
+        }
+    }
     const bool tunerActive = engine.fbv().tunerActive();
     if (tuner.isVisible() != tunerActive)
     {
@@ -1626,7 +1641,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
 {
     // keys-oxygen / keys-minilab: the Keys view with that controller attached and a few
     // knobs / faders moved on the hardware (some away from the sound's value, so the pickup ticks show)
-    const bool keysDemo = requested == "keys-oxygen" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
+    const bool keysDemo = requested == "keys-oxygen" || requested == "keys-oxygen-learn" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
     const auto which = keysDemo ? juce::String ("panes-keys") : requested;
     if (which == "add-track-routes")
     {
@@ -2013,13 +2028,13 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         if (keysDemo)
         {
             const bool keyStep37 = requested == "keys-keystep37", keyStep = requested == "keys-keystep";
-            const auto name = requested == "keys-oxygen" ? juce::String ("Oxygen 49 MKV")
+            const auto name = requested.startsWith ("keys-oxygen") ? juce::String ("Oxygen 49 MKV")
                             : keyStep37 ? juce::String ("KeyStep 37") : keyStep ? juce::String ("KeyStep") : juce::String ("MiniLab37 MIDI");
             const auto key = MidiDuplicateFilter::deviceOf (name);
             const auto id = midiDeviceId (key);
             engine.keyboardHub().attachDevice (id, KeyboardLayouts::forDeviceName (name));
             keys.keyboards = [id, key] { return std::vector<std::pair<uint32_t, juce::String>> { { id, key } }; };
-            const bool oxygen = requested == "keys-oxygen";
+            const bool oxygen = requested.startsWith ("keys-oxygen");
             const int knobCCs[] = { oxygen ? 31 : 74, oxygen ? 33 : 71, oxygen ? 34 : 76, oxygen ? 56 : 77 };
             if (keyStep)
             {
@@ -2067,6 +2082,40 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             engine.pushKeyboardMidi (id, padHit, 3, 1);
             for (int i = 0; i < 4; ++i)
                 engine.process (nullptr, 0, nullptr, 0, 128);
+            if (requested == "keys-oxygen-learn")
+            {
+                // The map status as the keyboard is found (not recognised until fader 1 of a known
+                // preset moves), then "Learn this keyboard" one step in: the Dec 14 preset's F1 (CC 33)
+                // taken, fader 2 asked for. Each is checked (--snapshot exits with 1 otherwise).
+                auto& hub = engine.keyboardHub();
+                const auto profile = hub.profileOf (id);
+                juce::StringArray problems;
+                const auto send = [this, id] (int cc, int value)
+                {
+                    const uint8_t m[3] { 0xb0, (uint8_t) cc, (uint8_t) value };
+                    engine.pushKeyboardMidi (id, m, 3, 1);
+                    for (int i = 0; i < 4; ++i)
+                        engine.process (nullptr, 0, nullptr, 0, 128);
+                    keys.refreshNow();
+                };
+                hub.setPreset (-1, profile);
+                keys.refreshNow();
+                if (! keys.statusText().contains ("preset not recognised - press < or > on the keyboard"))
+                    problems.add ("unknown preset: the Keys view says \"" + keys.statusText() + "\"");
+                send (20, 50);   // fader 1 of the Dec 5 preset
+                if (! keys.statusText().startsWith ("Oxygen 49: full map (Dec 5 preset)"))
+                    problems.add ("fader 1 moved: the Keys view says \"" + keys.statusText() + "\"");
+                keys.startMapLearn();
+                keys.refreshNow();
+                if (! keys.learnStepText().contains ("Move fader 1 (F1)"))
+                    problems.add ("learn step 1: \"" + keys.learnStepText() + "\"");
+                send (33, 64);   // the Dec 14 preset's fader 1
+                if (! keys.learnStepText().contains ("Step 2 of") || ! keys.learnStepText().contains ("Move fader 2 (F2)"))
+                    problems.add ("learn step 2: \"" + keys.learnStepText() + "\"");
+                if (! keys.statusText().contains ("F1: CC 33"))
+                    problems.add ("learn check: \"" + keys.statusText() + "\"");
+                snapshotIssue = problems.joinIntoString ("; ");
+            }
         }
         if (layoutDemo)
         {
