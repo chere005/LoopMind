@@ -282,6 +282,10 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
         fadingInstrument[(size_t) t].fill (nullptr);
         for (auto& published : fadingPublished[(size_t) t])
             published.store (nullptr);
+        fxHeld[(size_t) t].fill (nullptr);
+        for (auto& published : fxHeldPublished[(size_t) t])
+            published.store (nullptr);
+        fadeTrim[(size_t) t] = 1.0f;
         instrumentFadeLeft[(size_t) t].fill (0);
         instrumentOnGain[(size_t) t].current = tracks[(size_t) t].instrumentOn.load() ? 1.0f : 0.0f;
         noteOnsOf[(size_t) t] = nullptr;
@@ -978,6 +982,10 @@ void Engine::serviceRetired()
         for (const auto& held : boardPublished)   // the input chain plays on until it has faded out
             if (held.load (std::memory_order_acquire) == chain)
                 return true;
+        for (const auto& track : fxHeldPublished)   // an instrument's FX play on until they have faded out
+            for (const auto& held : track)
+                if (held.load (std::memory_order_acquire) == chain)
+                    return true;
         return false;
     };
     for (auto it = retiredChains.begin(); it != retiredChains.end();)
@@ -3030,6 +3038,8 @@ bool Engine::trackFading (int t) const noexcept
     for (const auto& trace : loopTraces[index])
         if (trace.audio != nullptr)
             return true;
+    if (holdsFx (index))
+        return true;   // its FX fading out
     // a removed instrument track's live sound rides its monitor fade down
     return liveInstrument (t) != nullptr && (monLSm[index].current > 0.0f || monRSm[index].current > 0.0f);
 }
@@ -4796,6 +4806,37 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
     }
 }
 
+void Engine::snapshotTrackFx (bool wasRunning) noexcept
+{
+    for (size_t t = 0; t < (size_t) kMaxTracks; ++t)
+    {
+        // The instrument has left and something is still heard through its FX (a ringing note
+        // through Live FX, a loop through the replay rack): what went with it is held until
+        // both have faded out (renderTrack), so neither steps to the dry sound.
+        const bool leaving = wasRunning && liveInstrument ((int) t) == nullptr
+                             && (liveFxMix[t].current > 0.0f || replayFxMix[t].current > 0.0f);
+        const bool faded = liveFxMix[t].current == 0.0f && replayFxMix[t].current == 0.0f;
+        ChainSlot* fxSlots[kHeldFx] { &trackChains[t], &trackInserts[t], &replayInserts[t] };
+        for (size_t k = 0; k < (size_t) kHeldFx; ++k)
+        {
+            auto& slot = *fxSlots[k];
+            auto& held = fxHeld[t][k];
+            auto* now = slot.current.load (std::memory_order_acquire);
+            if (held != nullptr && (! wasRunning || faded))
+            {
+                held = nullptr;   // (after a device stop it may be gone)
+                fxHeldPublished[t][k].store (nullptr, std::memory_order_release);
+            }
+            if (held == nullptr && leaving && slot.active != nullptr && now != slot.active)
+            {
+                held = slot.active;
+                fxHeldPublished[t][k].store (held, std::memory_order_release);
+            }
+            slot.active = held != nullptr ? held : now;
+        }
+    }
+}
+
 FxState Engine::trackFxState (int track) const noexcept
 {
     if (const auto* fx = dynamic_cast<const MixerFxStack*> (trackChains[(size_t) track].active))
@@ -5133,6 +5174,10 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         {
             source = wanted;
             sourceGain.current = first || wanted.kind == InputSource::Kind::Keys ? 1.0f : 0.0f;
+            // An instrument put in sounds through its FX from its first sample (it starts from
+            // silence: no dry attack). (Its predecessor's FX still fading out finish first.)
+            if ((first || wanted.kind == InputSource::Kind::Keys) && ! holdsFx (index))
+                liveFxMix[index].current = liveNow != nullptr && tp.liveFx.load (std::memory_order_relaxed) ? 1.0f : 0.0f;
         }
     }
     const auto sourceTarget = wanted == source ? 1.0f : 0.0f;
@@ -5173,6 +5218,14 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             fadingPublished[index][k].store (nullptr, std::memory_order_release);
         }
     }
+    // An instrument just lost was heard (and recorded) at the track's input trim: its fade-out
+    // keeps that level once the track reads its input (with an instrument it is trimmed below).
+    if (fadeL != nullptr && instrument == nullptr && fadeTrim[index] != 1.0f)
+        for (int i = 0; i < n; ++i)
+        {
+            scratchFaded[0][(size_t) i] *= fadeTrim[index];
+            scratchFaded[1][(size_t) i] *= fadeTrim[index];
+        }
     if (instrument != nullptr)
     {
         // a note-on reached it since the last chunk: it sounds from this chunk's first sample
@@ -5237,6 +5290,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             x1[i] = stereoIn ? (inR != nullptr ? inR[readOff + i] * gain : 0.0f) : x0[i];
             inputPeak.observe (x0[i], x1[i]);
         }
+        if (instrument != nullptr)
+            fadeTrim[index] = trim.current;
     }
 
     if (sourceGain.current != 1.0f || sourceTarget != 1.0f)
@@ -5657,15 +5712,44 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     // 3. An instrument track's loops play through its independent playback rack, before the
     //    live monitoring is mixed in (a fading loop keeps its scene's rack while it fades). An
     //    audio track's loops play as recorded. (Song items play on the SONG tracks: renderSongTrack.)
+    //    A loop that plays on while the rack comes or goes (the instrument put in or taken out,
+    //    Replay FX switched) crossfades between the rack and its dry sound (kLoopDeclickSeconds).
+    //    What goes into the rack fades with it: a rack that comes back (cleared while it rested)
+    //    takes the loop in on a fade, so no echo or chorus starts on a step.
     const auto replayScene = playingScene >= 0 ? playingScene : tailScene;
     const auto* playing = playingScene >= 0 ? slot (t, playingScene).audio : tailAudio;
-    const bool appliesReplay = replayFx && replayScene >= 0 && playing != nullptr && ! playing->printedFx;
+    const bool rackable = replayScene >= 0 && playing != nullptr && ! playing->printedFx;
+    auto& rackMix = replayFxMix[index];
+    const auto rackTarget = replayFx && ! holdsFx (index) ? 1.0f : 0.0f;
+    if (! rackable)
+        rackMix.current = rackTarget;   // (nothing plays through it: a loop that starts starts as switched)
+    const bool appliesReplay = rackable && (replayFx || rackMix.current > 0.0f);
     if (appliesReplay)
     {
+        const bool crossfade = rackMix.current != 1.0f || rackTarget != 1.0f;
+        float* dry[] { scratchReplayDry[0].data(), scratchReplayDry[1].data() };
+        auto* mixAt = scratchFxMix.data();
+        if (crossfade)
+        {
+            std::copy_n (b0, n, dry[0]);
+            std::copy_n (b1, n, dry[1]);
+            for (int i = 0; i < n; ++i)
+            {
+                mixAt[i] = rackMix.next (rackTarget, declickStep);
+                b0[i] *= mixAt[i];
+                b1[i] *= mixAt[i];
+            }
+        }
         selectReplayScene (t, replayScene);
         const auto* motion = replayChanges && playingScene >= 0 ? &playing->fxAutomation : nullptr;
         if (! renderFrozenReplay (t, replayScene, playingCount, motion, b0, b1, n))
             renderReplayFx (t, replayScene, motion, b0, b1, n);
+        if (crossfade)
+            for (int i = 0; i < n; ++i)
+            {
+                b0[i] = dry[0][i] * (1.0f - mixAt[i]) + b0[i] * mixAt[i];
+                b1[i] = dry[1][i] * (1.0f - mixAt[i]) + b1[i] * mixAt[i];
+            }
     }
     else
     {
@@ -5719,18 +5803,63 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const float* liveL = x0;
     const float* liveR = x1;
     const bool audioFade = fadeL != nullptr && instrument == nullptr;
-    if (! instrumentMonitor && ! audioFade)
+    // The instrument's own FX on its monitor (an audio track is heard as it is recorded). They
+    // fade in and out (liveFxMix): switched, or the instrument taken out, what was heard through
+    // them goes over to the dry sound, never on a step. What goes into them fades the same way,
+    // so they rest on silence and start again from it (an echo never resumes on a step). An
+    // instrument taken out goes on through them while they fade (its fade-out, then silence);
+    // that part is added below as the difference it makes to the dry fade-out. A monitor going
+    // silent (MON off) takes them down with it, so they rest on silence there too.
+    auto& fxMix = liveFxMix[index];
+    const bool monitorOn = monTargetL > 0.0f || monTargetR > 0.0f;
+    const auto fxTarget = liveFx && monitorOn && ! holdsFx (index) ? 1.0f : 0.0f;
+    auto* liveChain = monitorSilent ? nullptr : trackChains[index].active;
+    auto* livePlugins = monitorSilent ? nullptr : activeInserts (trackInserts[index]);
+    const bool runLive = (liveChain != nullptr || livePlugins != nullptr) && (liveFx || fxMix.current > 0.0f);
+    const bool fxOut = runLive && instrument == nullptr;
+    if (! instrumentMonitor && ! audioFade && ! fxOut)
         instL.current = instR.current = 1.0f;   // (an instrument just lost fades at the level it had)
-    // the instrument's own FX on its monitor (an audio track is heard as it is recorded)
-    auto* livePlugins = liveFx && ! monitorSilent ? activeInserts (trackInserts[index]) : nullptr;
-    if (auto* chain = liveFx && ! monitorSilent ? trackChains[index].active : nullptr; chain != nullptr || livePlugins != nullptr)
+    if (! runLive)
+        fxMix.current = fxTarget;   // (nothing heard through them)
+    else
     {
         float* live[] { scratchLive[0].data(), scratchLive[1].data() };
-        std::copy_n (x0, n, live[0]);
-        std::copy_n (x1, n, live[1]);
-        runFx (chain, livePlugins, live, 2, n);
-        liveL = live[0];
-        liveR = live[1];
+        const float* dryL = instrument != nullptr ? x0 : fadeL;
+        const float* dryR = instrument != nullptr ? x1 : fadeR;
+        if (dryL != nullptr)
+        {
+            std::copy_n (dryL, n, live[0]);
+            std::copy_n (dryR, n, live[1]);
+        }
+        else
+        {
+            std::fill (live[0], live[0] + n, 0.0f);
+            std::fill (live[1], live[1] + n, 0.0f);
+        }
+        const bool crossfade = fxOut || fxMix.current != 1.0f || fxTarget != 1.0f;
+        auto* mixAt = scratchFxMix.data();
+        if (crossfade)
+            for (int i = 0; i < n; ++i)
+            {
+                mixAt[i] = fxMix.next (fxTarget, declickStep);
+                live[0][i] *= mixAt[i];
+                live[1][i] *= mixAt[i];
+            }
+        runFx (liveChain, livePlugins, live, 2, n);
+        if (crossfade)
+            for (int i = 0; i < n; ++i)
+            {
+                const auto g = mixAt[i];
+                const auto d0 = dryL != nullptr ? dryL[i] : 0.0f;
+                const auto d1 = dryR != nullptr ? dryR[i] : 0.0f;
+                live[0][i] = (fxOut ? -d0 * g : d0 * (1.0f - g)) + live[0][i] * g;
+                live[1][i] = (fxOut ? -d1 * g : d1 * (1.0f - g)) + live[1][i] * g;
+            }
+        if (! fxOut)
+        {
+            liveL = live[0];
+            liveR = live[1];
+        }
     }
 
     // the track's mute: a press's change waiting for its beat / bar lands on its sample
@@ -5763,6 +5892,12 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             // (where it is recorded it is in the input already, at the input's level)
             b0[i] += fadeL[i] * ml * (instL.current - (fadeRecorded ? 1.0f : 0.0f));
             b1[i] += fadeR[i] * mr * (instR.current - (fadeRecorded ? 1.0f : 0.0f));
+        }
+        if (fxOut)
+        {
+            // what its FX still make of it, fading out (at the same level and place)
+            b0[i] += scratchLive[0][(size_t) i] * ml * instL.current;
+            b1[i] += scratchLive[1][(size_t) i] * mr * instR.current;
         }
     }
 
@@ -6879,7 +7014,6 @@ void Engine::process (const float* const* inputs, int numInputs,
         for (auto& chain : chains)
             chain.active = chain.current.load (std::memory_order_acquire);
     };
-    snapshotChains (trackChains);
     snapshotChains (songMonitorChains);
     snapshotChains (songPlaybackChains);
     inputChain.active = inputChain.current.load (std::memory_order_acquire);
@@ -6923,8 +7057,7 @@ void Engine::process (const float* const* inputs, int numInputs,
         }
         seenInstrument[t] = now;
     }
-    snapshotChains (trackInserts);
-    snapshotChains (replayInserts);
+    snapshotTrackFx (wasRunning);   // trackChains, trackInserts, replayInserts
     snapshotChains (busInserts);
     snapshotChains (outputInserts);
     const auto hostTempo = [this] (auto& chains)
