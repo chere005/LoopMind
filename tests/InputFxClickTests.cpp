@@ -870,6 +870,61 @@ public:
                     expectEquals (r.callbackAllocations, 0LL);
                 }
 
+        // An instrument heard through its track's own FX (Live FX) while its loop plays through
+        // the replay rack is taken out: neither the ringing note nor the loop steps to the dry
+        // sound. What the chain and the rack made of them fades out with the instrument.
+        for (const bool boost : { true, false })
+            for (const int what : { 0, 1, 2 })
+                for (const int offset : { 0, 109, 218 })   // around the note's 436-sample cycle
+                {
+                    static const char* const names[] { "its note rings through Live FX", "its loop plays through the replay rack",
+                                                       "its note rings through Live FX and its loop through the replay rack" };
+                    beginTest (juce::String ("an instrument is taken out of a track (") + (boost ? "+6 dB" : "delay, chorus, reverb")
+                               + "): " + names[what] + "; at " + juce::String (offset));
+                    constexpr int64_t kTake = 35111;
+                    Rig r (48000.0, 20.0, 0, 2);
+                    r.source = [] (int64_t clock, int)
+                    {
+                        return kAmplitude * (float) std::sin (juce::MathConstants<double>::twoPi * 1.37 * kHz * (double) clock / 48000.0);
+                    };
+                    r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+                    r.engine->trackParams (0).monitor.store (what != 1);
+                    r.engine->trackParams (1).monitor.store (false);
+                    r.engine->trackParams (0).volume.store (0.7f);
+                    auto gain = defaultFxSlot (FxType::Gain);
+                    gain.values[0] = 6.0f;
+                    r.engine->setTrackInstrument (0, makeHeldNote());
+                    r.engine->setTrackChain (0, std::make_unique<MixerFxStack> (boost ? FxStackConfig { gain } : ambient()));
+                    std::vector<float> heard;
+                    r.onBlock = [&] (int n) { heard.insert (heard.end(), r.out[0].begin(), r.out[0].begin() + n); };
+                    r.run (64);
+                    const uint8_t on[3] { 0x90, 50, 100 };
+                    r.engine->pushKeyboardMidi (7, on, 3);
+                    r.run (4800);
+                    if (what >= 1)
+                    {
+                        r.cycle (0, 0);
+                        r.run (1);
+                        r.run (kTake - 1);
+                        r.cycle (0, 0);
+                        r.run (9600);
+                        expect (r.state (0, 0) == ClipState::Playing, "playing");
+                        ClipSnapshot snapshot;
+                        expect (r.engine->readClip (0, 0, snapshot) && r.engine->replaysTrackFx (0, *snapshot.audio), "through the replay rack");
+                    }
+                    r.run (offset);
+                    const auto from = heard.size();
+                    r.engine->setTrackInstrument (0, nullptr);
+                    r.run (kTake);
+                    float step = 0.0f;
+                    for (size_t i = std::max<size_t> (from, 1); i < heard.size(); ++i)
+                        step = std::max (step, std::abs (heard[i] - heard[i - 1]));
+                    expectLessThan (step, 0.02f, "heard");
+                    if (what >= 1)
+                        expect (r.state (0, 0) == ClipState::Playing, "the loop plays on, as recorded");
+                    expectEquals (r.callbackAllocations, 0LL);
+                }
+
         // Two changes of instrument inside the first one's fade-out (10 ms), each sounding: all
         // of them fade to their end, none is cut by the next.
         for (const bool recording : { false, true })
