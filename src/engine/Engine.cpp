@@ -958,6 +958,9 @@ void Engine::serviceRetired()
         for (const auto& f : fadingPublished)
             if (f.load (std::memory_order_acquire) == chain)
                 return true;
+        for (const auto& held : boardPublished)   // the input chain plays on until it has faded out
+            if (held.load (std::memory_order_acquire) == chain)
+                return true;
         return false;
     };
     for (auto it = retiredChains.begin(); it != retiredChains.end();)
@@ -4649,7 +4652,8 @@ bool Engine::boardWanted() const noexcept
     const bool song = appMode() == AppMode::Song;
     for (int t = 0; t < numTracks; ++t)
     {
-        if (! recordsBoard (t))
+        // (a track that just left the board input still reads it while it fades out)
+        if (! recordsBoard (t) && trackSource[(size_t) t].kind != InputSource::Kind::Board)
             continue;
         if (! song)
             return true;
@@ -4669,9 +4673,9 @@ bool Engine::boardWanted() const noexcept
 int Engine::boardLatencyNow() const noexcept
 {
     int samples = 0;
-    if (const auto* chain = inputChain.active)
+    if (const auto* chain = boardPathValid ? boardPath.chain : inputChain.active)
         samples += std::max (0, chain->signalLatencySamples());   // an Amp that is off delays nothing
-    if (const auto* plugins = boardInserts())
+    if (const auto* plugins = boardPathValid ? boardPath.inserts : boardInserts())
         samples += std::max (0, plugins->latencySamples());
     return samples;
 }
@@ -4684,27 +4688,86 @@ const float* Engine::boardInputPtr() const noexcept
     return input.stereo ? inPtr (input.channel + 1) : nullptr;
 }
 
+void Engine::takeBoardPath (const BoardPath& next) noexcept
+{
+    boardPath = next;
+    boardPathValid = true;
+    boardPublished[0].store (next.chain, std::memory_order_release);
+    boardPublished[1].store (next.inserts, std::memory_order_release);
+}
+
 void Engine::renderBoardInput (int off, int n) noexcept
 {
     boardValid = false;
     const bool wanted = boardWanted();
     const auto trimTarget = mixerGain (boardTrimTarget.load (std::memory_order_relaxed), 4.0f);
+    const BoardPath next { boardInput(), inputChain.active, boardInserts() };
     if (! wanted)
     {
         boardTrimSm.current = trimTarget;
+        takeBoardPath (next);   // nothing is heard or recorded through it
+        boardDuck.current = 1.0f;
+        boardDuckHold = 0;
         return;
     }
+    if (! boardPathValid)
+    {
+        takeBoardPath (next);
+        boardDuck.current = 1.0f;
+        boardDuckHold = 0;
+    }
 
+    // In pieces: up to the sample where the old path has faded out, then on with the new one.
+    for (int done = 0; done < n;)
+    {
+        // a new socket, chain or plugin set is taken at silence
+        if (! (next == boardPath) && boardDuck.current == 0.0f)
+        {
+            takeBoardPath (next);
+            boardDuckHold = boardLatencyNow();   // (what it first puts out, its latency long, is not its sound yet)
+        }
+        const auto duckTarget = next == boardPath ? 1.0f : 0.0f;
+        auto length = n - done;
+        if (duckTarget == 0.0f)
+        {
+            int left = 0;
+            for (auto g = boardDuck.current; g > 0.0f && left < length; ++left)
+                g -= declickStep;
+            length = std::max (1, left);
+        }
+        renderBoardPiece (off + done, done, length, duckTarget, trimTarget);
+        done += length;
+    }
+    boardValid = true;
+}
+
+void Engine::renderBoardPiece (int off, int at, int n, float duckTarget, float trimTarget) noexcept
+{
     // board input -> trim -> volume pedal -> the chain and its plugins. A mono input feeds
     // both channels, so stereo effects (chorus, room, reverb) keep their width.
-    const auto input = boardInput();
+    const auto input = boardPath.input;
     const float* inL = inPtr (input.channel);
     const float* inR = input.stereo ? inPtr (input.channel + 1) : nullptr;
-    float* board[] { scratchBoard[0].data(), scratchBoard[1].data() };
-    const auto* pedal = scratchPedal.data();
+    float* board[] { scratchBoard[0].data() + at, scratchBoard[1].data() + at };
+    // The dip is on both sides of the chain: its output (the old chain's last sound, the new
+    // one's first) and its input, so a delay never repeats the change as a jump later on.
+    auto* duck = scratchDuck.data();
+    const bool ducking = boardDuck.current != 1.0f || duckTarget != 1.0f;
+    if (ducking)
+        for (int i = 0; i < n; ++i)
+        {
+            if (boardDuckHold > 0 && boardDuck.current == 0.0f && duckTarget > 0.0f)
+            {
+                --boardDuckHold;
+                duck[i] = 0.0f;
+                continue;
+            }
+            duck[i] = boardDuck.next (duckTarget, declickStep);
+        }
+    const auto* pedal = scratchPedal.data() + at;
     // The guitar's level before the pedal keys the chain's amp gate: a swell or a pedal left
     // part way down must not close it on a ringing note.
-    auto* gateKey = scratchGateKey.data();
+    auto* gateKey = scratchGateKey.data() + at;
     for (int i = 0; i < n; ++i)
     {
         const auto gain = boardTrimSm.next (trimTarget, smoothCoeff);
@@ -4714,12 +4777,23 @@ void Engine::renderBoardInput (int off, int n) noexcept
         board[1][i] = r * pedal[i];
         gateKey[i] = std::max (std::abs (l), std::abs (r));
     }
-    auto* chain = inputChain.active;
-    auto* plugins = boardInserts();
+    if (ducking)
+        for (int i = 0; i < n; ++i)
+        {
+            board[0][i] *= duck[i];
+            board[1][i] *= duck[i];
+        }
+    auto* chain = boardPath.chain;
+    auto* plugins = boardPath.inserts;
     if (chain != nullptr)
         chain->setGateKey (gateKey);
     runFx (chain, plugins, board, 2, n);
-    boardValid = true;
+    if (ducking)
+        for (int i = 0; i < n; ++i)
+        {
+            board[0][i] *= duck[i];
+            board[1][i] *= duck[i];
+        }
 }
 
 void Engine::captureTrackFx (Slot& clip, int64_t sample, const FxState& state) noexcept
@@ -4836,8 +4910,30 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const auto targetR = mix.audible ? vol * std::min (1.0f, 1.0f + pan) : 0.0f;
 
     auto* instrument = liveInstrument (t);
-    const auto inCh = instrument != nullptr ? -1 : tp.inputChannel.load (std::memory_order_relaxed);
-    const auto stereoIn = instrument != nullptr || tp.stereoInput.load (std::memory_order_relaxed);
+    // What the track reads: its instrument, the input chain's output (its input is the board
+    // input: the one the chain is on, or the one it is still fading out of) or a device input.
+    // A change is taken at silence: the old input fades out, the new one fades in.
+    auto& source = trackSource[index];
+    auto& sourceGain = trackSourceGain[index];
+    const TrackInput own { tp.inputChannel.load (std::memory_order_relaxed), tp.stereoInput.load (std::memory_order_relaxed) };
+    const auto wanted = instrument != nullptr ? InputSource { InputSource::Kind::Keys, -1, true }
+                        : own == boardInput() || (boardPathValid && own == boardPath.input) ? InputSource { InputSource::Kind::Board, -1, false }
+                        : InputSource { InputSource::Kind::Direct, own.channel, own.stereo };
+    if (! (wanted == source))
+    {
+        // (an instrument put in or taken out has its own fade: kInstrumentFadeSeconds)
+        const bool atOnce = source.kind == InputSource::Kind::None || source.kind == InputSource::Kind::Keys
+                            || wanted.kind == InputSource::Kind::Keys;
+        if (atOnce || sourceGain.current == 0.0f)
+        {
+            source = wanted;
+            if (atOnce)
+                sourceGain.current = 1.0f;
+        }
+    }
+    const auto sourceTarget = wanted == source ? 1.0f : 0.0f;
+    const auto inCh = source.kind == InputSource::Kind::Direct ? source.channel : -1;
+    const auto stereoIn = instrument != nullptr || (source.kind == InputSource::Kind::Direct && source.stereo);
     const float* inL = inPtr (inCh);
     const float* inR = stereoIn ? inPtr (inCh + 1) : nullptr;
     // A replaced or removed instrument fades out over kInstrumentFadeSeconds (never cut).
@@ -4901,7 +4997,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const bool replayChanges = tp.replayFxChanges.load (std::memory_order_relaxed);
     // A track on the board input takes the input chain's output (stereo, trimmed and pedalled
     // before the chain): that is what it monitors and what it records.
-    const bool board = boardValid && recordsBoard (t);
+    const bool board = boardValid && source.kind == InputSource::Kind::Board;
 
     // 1. input -> trim -> scratch: what the track records
     float* x0 = scratchIn[0].data();
@@ -4927,6 +5023,14 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             inputPeak.observe (x0[i], x1[i]);
         }
     }
+
+    if (sourceGain.current != 1.0f || sourceTarget != 1.0f)
+        for (int i = 0; i < n; ++i)
+        {
+            const auto g = sourceGain.next (sourceTarget, declickStep);
+            x0[i] *= g;
+            x1[i] *= g;
+        }
 
     // 2. The looper captures that input and collects playback.
     float* b0 = scratchBus[0].data();
@@ -6494,6 +6598,7 @@ void Engine::process (const float* const* inputs, int numInputs,
         auto* now = static_cast<Instrument*> (instrumentSlots[t].active);
         if (! wasRunning)
         {
+            boardPathValid = false;   // (a chain or plugin set from before the stop may be gone)
             fadingInstrument[t] = nullptr;
             instrumentFadeLeft[t] = 0;
             fadingPublished[t].store (nullptr, std::memory_order_release);

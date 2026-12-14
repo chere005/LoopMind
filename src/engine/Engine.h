@@ -1305,6 +1305,36 @@ private:
     std::array<std::array<LoopTail, kLoopTails>, kMaxTracks> loopTails {};
     std::array<Ramp, kMaxTracks> loopEnvelope {};          // the loop bus after the replay rack
     std::array<bool, kMaxTracks> loopFading {};             // keeps the frozen replay out of a fade
+    // The input chain never changes on a jump. What the board renders with (its socket, its
+    // chain, its plugins) is replaced under a short dip: the output fades out with the old
+    // set (kLoopDeclickSeconds), the new one is taken at silence and fades in. The old chain
+    // and plugins stay alive while boardPublished names them (serviceRetired).
+    struct BoardPath
+    {
+        TrackInput input;
+        InputProcessor* chain = nullptr;
+        FxInserts* inserts = nullptr;
+        bool operator== (const BoardPath&) const = default;
+    };
+    BoardPath boardPath;
+    bool boardPathValid = false;
+    Ramp boardDuck { 1.0f };
+    int boardDuckHold = 0;   // samples the dip stays at silence (the new path's latency)
+    std::array<std::atomic<const InputProcessor*>, 2> boardPublished {};
+    void takeBoardPath (const BoardPath& next) noexcept;
+    void renderBoardPiece (int off, int at, int n, float duckTarget, float trimTarget) noexcept;
+    // A track's input never changes on a jump either (another socket, onto or off the board
+    // input): what it reads fades out, the new input is taken at silence and fades in.
+    struct InputSource
+    {
+        enum class Kind : uint8_t { None, Direct, Board, Keys };
+        Kind kind = Kind::None;
+        int channel = -1;
+        bool stereo = false;
+        bool operator== (const InputSource&) const = default;
+    };
+    std::array<InputSource, kMaxTracks> trackSource {};
+    std::array<Ramp, kMaxTracks> trackSourceGain {};
     int declickSamples = 240;
     float declickStep = 1.0f / 240.0f;
     int64_t wrapTailFade = 144;   // kTailFadeSeconds
@@ -1565,6 +1595,7 @@ private:
     bool streamCaptured = false;
     std::array<float, kChunk> scratchFeedback {}, scratchMaster {}, scratchMonitor {}, scratchPedal {};
     std::array<float, kChunk> scratchGateKey {};   // the board input's level before the volume pedal (amp gate key)
+    std::array<float, kChunk> scratchDuck {};      // the dip around a change of the board path
     struct StereoPeaks
     {
         float left = 0.0f, right = 0.0f;
