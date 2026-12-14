@@ -1332,6 +1332,39 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
+        beginTest ("a note struck before the transport stopped is no new note for the next take: a sound held on still gets its tail");
+        {
+            Rig r (48000.0, 5.0, 0, 1);
+            r.source = [] (int64_t, int) { return 0.0f; };
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            auto owned = std::make_unique<SignalInstrument> (0.25f);
+            auto* instrument = owned.get();
+            r.engine->setTrackInstrument (0, std::move (owned));
+            r.run (256);
+            r.cycle (0, 0);
+            r.run (1);
+            r.runTo (20000);
+            instrument->strike();            // a chord, late in a first take ...
+            r.runTo (24000);
+            r.cycle (0, 0);
+            r.run (64);
+            r.post (Command::Type::StopAll);
+            r.run (600);
+            expect (! r.engine->transport().running.load());
+            r.post (Command::Type::Clear, 0, 0);
+            r.run (64);
+            r.cycle (0, 0);                  // ... still held when a shorter take of it starts from 0
+            r.run (1);
+            r.runTo (4800);
+            r.cycle (0, 0);
+            r.run (4800 + 256);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
+            const auto clip = r.copyClip (0, 0);
+            expect (Rig::same (clip, r.instrumentTake (4800, [] (int64_t) { return 0.25f; })), "the take, its tail and the release");
+            expectEquals (clip[500], 0.5f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
         beginTest ("an instrument track's new take saves FX moves but never prints them into its audio");
         {
             Rig r (48000.0, 5.0, 0, 1);

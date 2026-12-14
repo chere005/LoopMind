@@ -1548,6 +1548,9 @@ double Engine::gridPhase (int64_t p) const noexcept
 
 void Engine::closeCaptureWindows() noexcept
 {
+    // a note struck on the old timeline came before anything on the new one (its position
+    // would read as a new note at the end of every shorter take: no tail)
+    lastNoteOnPos.fill (std::numeric_limits<int64_t>::min() / 4);
     for (int t = 0; t < kMaxTracks; ++t)
         for (int s = 0; s < kMaxScenes; ++s)
         {
