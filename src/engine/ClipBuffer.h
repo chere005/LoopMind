@@ -3,6 +3,7 @@
 #include "MixerFx.h"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -45,7 +46,9 @@ struct ClipBuffer
     const int numChannels;
     const int64_t capacity;
     FxAutomation fxAutomation;
-    bool printedFx = false; // final audio: plays as recorded (an audio take, a converted or printed loop), never through a track rack
+    /** Atomic: the audio thread marks a track's loops final (Command::MarkPrinted) while the message
+        thread may read them (a save, a copy). */
+    std::atomic<bool> printedFx { false }; // final audio: plays as recorded (an audio take, a converted or printed loop), never through a track rack
     /** Nonzero: this audio is the mix of a loop stack (model/LoopStack.h), which knows it by this
         tag. Copies of the clip keep it; anything that changes the audio drops it. */
     uint32_t stackTag = 0;

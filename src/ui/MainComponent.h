@@ -84,6 +84,7 @@ private:
     void updateChannelNames();
     /** The input a new track starts on (remembered choice, else the board's, else In 1). */
     TrackInput newTrackInput() const;
+    bool inputUsable (TrackInput) const;
     void trackInputChosen (int channel, bool stereo);
     void showSettings();
     void showMidiPanel();

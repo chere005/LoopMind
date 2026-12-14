@@ -276,12 +276,14 @@ public:
             expectEquals (r.engine->trackParams (2).inputChannel.load(), 2);
             expectEquals (r.engine->trackParams (7).inputChannel.load(), 2);   // added later
 
-            // once an input was picked in a selector, a device change moves only unused tracks
+            // once an input was picked in a selector, a device change moves only unused tracks, onto
+            // the board input (In 3, which the fresh tracks took above), not the remembered one
+            expect (r.engine->boardInput() == TrackInput { 2, false });
             r.engine->trackParams (0).inputChannel.store (5);
             ProjectIO::applyDeviceTrackInput (*r.engine, { 3, false }, false);
             expectEquals (r.engine->trackParams (0).inputChannel.load(), 5);
             expectEquals (r.engine->trackParams (2).inputChannel.load(), 2);
-            expectEquals (r.engine->trackParams (6).inputChannel.load(), 3);
+            expectEquals (r.engine->trackParams (6).inputChannel.load(), 2);
         }
 
         beginTest ("a click destination picked in the panel is not put back by the refresh, and persists per device");

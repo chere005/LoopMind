@@ -86,7 +86,7 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | AmpCab | every amp voicing and cabinet gives finite, bounded output; cabs and user IRs add 0 samples; IR import; allocation-free switching live, on replay and in the engine callback |
 | FxPresets | the four factory presets are full track chains; user presets save, list and round-trip; an older user preset maps onto the chain and names what was left out; recall replaces the input chain in place whatever track and scene are selected, and no track's chain; FBV recall/bank actions reach the UI |
 | TrackChain | the documented 16-slot order, all off on a new track; every factory preset keeps the chain with its expected slots on and is applied in place; bypassed slots cost about nothing (in-chain Amp+Cab within 1.3x of the pair alone, all off under 10 %) and all off is an exact pass-through; a delay switched off rings out, then sleeps; switching is allocation-free |
-| TrackVolumeAndInput | track fader law (0 dB in the middle, +12 dB top, silence at the bottom), old-project gains, smooth boost, the volume pedal never boosts, the remembered input for new tracks, its fallback to the first enabled input, the remembered input reaching track 1 when the device opens late, click destinations that stay picked |
+| TrackVolumeAndInput | track fader law (0 dB in the middle, +12 dB top, silence at the bottom), old-project gains, smooth boost, the volume pedal never boosts, new tracks on the board input (not the remembered one), the remembered input's fallback to the first enabled input, the remembered input reaching track 1 when the device opens late, unused tracks on the board input after a device change, click destinations that stay picked |
 | DuplicateTrack | a duplicate of an audio track gets its input, routing and levels with empty clips and no sound of its own (the input chain is untouched); a duplicate of an instrument track gets the instrument and its FX (live bypass included); the track limit is reported |
 | LegacyProjectFx | a project saved before Amp/Cab existed loads into the input chain; unknown effect types are skipped; a project with a high-pass, three drives and a post-amp compressor is rebuilt into the chain, reports the High-pass and Drive 3 it left out, and saves and reloads clean |
 | PedalboardFx | Phaser, Tremolo, Auto-Funk and Whammy: finite at every parameter extreme, allocation-free, 0 latency, save/load round trip; Tremolo syncs to the scene tempo; Auto-Funk opens with picking strength |
@@ -164,13 +164,17 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
    a velocity-100 chord is about as loud as the monitored guitar at its default settings.
 3. Pick a mono input or stereo pair in the track header or Mixer. New tracks (+Track,
    the board's B-D, a new keys track) start on the Input FX input, so they record the
-   Input FX. LoopMind remembers the input you picked last (across restarts): the project
-   LoopMind opens with, and a New project, start their Input FX on it. A duplicate keeps
-   its source's input. If that input is missing or disabled on the current interface,
-   the Input FX input is used, then the first enabled input; never a disabled one.
-   When the interface opens after LoopMind (or changes), the opening project's unused
-   tracks move to the remembered input. The Mixer shows the input device and opens Audio
-   Settings from **Audio Inputs**.
+   Input FX. LoopMind remembers the Input FX input (across restarts): the project LoopMind
+   opens with, and a New project, start their Input FX on it. Moving the Input FX (its
+   input menu, or the input of its only track) changes what is remembered; a microphone
+   picked on another track does not. A duplicate keeps its source's input. If the
+   remembered input is missing or disabled on the current interface, the Input FX input
+   is used, then the first enabled input; never a disabled one. When the Input FX input of
+   a project is missing or disabled (at open, or when the interface changes), the Input FX
+   moves, with its tracks, to the remembered input, else the first enabled one. When the
+   interface opens after LoopMind (or changes), the opening project's unused tracks stay
+   on the Input FX input. The Mixer shows the input device and opens Audio Settings from
+   **Audio Inputs**.
 4. Every change in Audio Settings (driver, device, sample rate, buffer, enabled
    inputs and outputs) is saved a moment after you make it, including changes made in
    the driver's own control panel, and the next start opens exactly that setup.

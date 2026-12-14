@@ -429,22 +429,25 @@ void MainComponent::updateChannelNames()
     songView.setChannelNames (ins, outs, activeInputs);
     deviceInputNames = ins;
     deviceActiveInputs = activeInputs;
-    // tracks not in use yet follow the remembered input on this device (a duplicate
-    // waiting for its grid change keeps the input it copied); on the app-open project that
-    // includes track 1 when the device opens late
+    // the app-open project's fresh tracks follow the remembered input on this device (track 1
+    // too when the device opens late); a board input this device lacks moves to it; tracks not in
+    // use wait on the board input (a duplicate waiting for its grid change keeps the input it copied)
     if (! snapshotMode && pendingMixerTrack < 0)
-        ProjectIO::applyDeviceTrackInput (engine, newTrackInput(), freshTracksFollowInput);
+        ProjectIO::applyDeviceTrackInput (engine, newTrackInput(), freshTracksFollowInput,
+                                          [this] (TrackInput input) { return inputUsable (input); });
     applyDeviceMetronomeRoutes();
+}
+
+bool MainComponent::inputUsable (TrackInput input) const
+{
+    // no device yet: trust it; otherwise it must exist and be enabled
+    return deviceInputNames.isEmpty()
+           || inputRouteAvailable (deviceInputNames, deviceActiveInputs, input.channel, input.stereo);
 }
 
 TrackInput MainComponent::newTrackInput() const
 {
-    return settings.newTrackInput (engine.boardInput(), [this] (TrackInput input)
-    {
-        // no device yet: trust the remembered input; otherwise it must exist and be enabled
-        return deviceInputNames.isEmpty()
-               || inputRouteAvailable (deviceInputNames, deviceActiveInputs, input.channel, input.stereo);
-    });
+    return settings.newTrackInput (engine.boardInput(), [this] (TrackInput input) { return inputUsable (input); });
 }
 
 void MainComponent::trackInputChosen (int channel, bool stereo)
@@ -452,9 +455,11 @@ void MainComponent::trackInputChosen (int channel, bool stereo)
     const TrackInput input { channel, stereo };
     if (! input.valid())
         return;
-    // remembered for the next fresh project's board input (app open, New project); the tracks not
-    // in use stay on the board input (it may just have followed its only track there)
-    settings.lastTrackInput = input;
+    // The board input as it is after the choice is what the next fresh project (app open, New
+    // project) starts its Input FX on: a pick that moved the board (the Input FX strip's menu, the
+    // board's only track) changes it; a microphone picked on a second track does not. The tracks
+    // not in use stay on the board input.
+    settings.lastTrackInput = engine.boardInput();
     freshTracksFollowInput = false;
     if (pendingMixerTrack < 0)
         ProjectIO::setNewTrackInput (engine, engine.transport().numTracks.load(), engine.boardInput());
@@ -1640,6 +1645,31 @@ void MainComponent::checkAddTrackRoutes()
         problems.add ("-Track: + Track button not clickable");
     }
 
+    // 5. The input remembered for the next session is the board input: a microphone picked on a
+    //    second track leaves it, the Input FX strip's input menu changes it (settings are not
+    //    saved in this mode)
+    {
+        const auto board = engine.boardInput();
+        const TrackInput mic { board.channel + 1, false };
+        int second = -1;
+        for (int t = 0, n = engine.transport().numTracks.load(); t < n && second < 0; ++t)
+            if (t != engine.transport().selectedTrack.load() && engine.recordsBoardInput (t))
+                second = t;
+        if (second < 0 || engine.countBoardTracks (engine.transport().numTracks.load()) < 2)
+            problems.add ("remembered input: no second track on the board input");
+        else
+        {
+            engine.chooseTrackInput (second, mic.channel, mic.stereo);   // as the header's input menu
+            trackInputChosen (mic.channel, mic.stereo);
+            if (! (engine.boardInput() == board) || ! settings.lastTrackInput || ! (*settings.lastTrackInput == board))
+                problems.add ("remembered input: a microphone on a second track became the next session's board input");
+            engine.moveBoardInput (mic);                                  // as the Input FX strip's menu
+            trackInputChosen (mic.channel, mic.stereo);
+            if (! settings.lastTrackInput || ! (*settings.lastTrackInput == mic))
+                problems.add ("remembered input: the Input FX strip's choice is not remembered");
+        }
+    }
+
     FxPresets::pluginHooks() = savedHooks;
     snapshotIssue = problems.joinIntoString ("; ");
 }
@@ -2499,7 +2529,10 @@ void MainComponent::openProjectFile (const juce::File& f)
     // An accepted manifest replaces the engine's tracks even if an audio file is
     // missing. Reset Song selection, arming and history in that case as well.
     auto loaded = std::make_unique<ProjectInfo>();
-    const bool complete = ProjectIO::load (engine, *loaded, f.getParentDirectory(), err, newTrackInput());
+    // a board input this device lacks or has disabled: the remembered input, else the first enabled one
+    const auto usable = [this] (TrackInput input) { return inputUsable (input); };
+    const bool complete = ProjectIO::load (engine, *loaded, f.getParentDirectory(), err,
+                                           settings.newTrackInput ({ -1, false }, usable), usable);
     if (loaded->folder == juce::File())
     {
         showError ("Open: " + err);

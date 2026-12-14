@@ -1135,7 +1135,7 @@ void installSongTracks (Engine& engine, const ProjectInfo& info)
 }
 
 bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error,
-           TrackInput newTrackInput)
+           TrackInput newTrackInput, const InputUsable& usable)
 {
     const auto file = folder.getChildFile (kProjectFileName);
     if (! file.existsAsFile())
@@ -1277,6 +1277,8 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
         if (pluginHooks().load && old.hasPlugins())
             pluginHooks().load (MixerStripKind::Input, 0, old.plugins);
     }
+    // a board input this device lacks or has disabled: the fallback (with the tracks on it)
+    keepBoardUsable (engine, newTrackInput, usable, nt);
     // the tracks beyond the project's count wait on its board input (+ Track puts them there too)
     setNewTrackInput (engine, nt, engine.boardInput());
     if (version1)
@@ -1773,44 +1775,55 @@ void setNewTrackInput (Engine& engine, int firstTrack, TrackInput input)
         params.stereoInput.store (input.stereo);
     }
     if (firstTrack <= 0)
-        engine.setBoardInput (input);   // every track moved: the input chain is on their input
+        engine.retargetBoardInput (input);   // every track moved: the input chain is on their input
 }
 
-void applyDeviceTrackInput (Engine& engine, TrackInput input, bool freshTracksToo)
+void keepBoardUsable (Engine& engine, TrackInput fallback, const InputUsable& usable, int tracksInUse)
 {
-    if (! input.valid())
+    // A board input this device lacks or has disabled would leave the chain, and every track
+    // added on it, silent: the board moves to the fallback with the tracks that record it and
+    // the keys tracks on it (a track on another input keeps it).
+    if (! usable || usable (engine.boardInput()) || ! fallback.valid() || ! usable (fallback))
         return;
+    engine.moveBoardInput (fallback, tracksInUse);
+}
+
+void applyDeviceTrackInput (Engine& engine, TrackInput input, bool freshTracksToo, const InputUsable& usable)
+{
     const auto count = engine.transport().numTracks.load();
-    for (int t = 0; t < kMaxTracks; ++t)
+    if (freshTracksToo && input.valid())
     {
-        bool follows = t >= count;
-        if (! follows && freshTracksToo)
+        // the app-open project before any input was picked: its tracks with no clips follow too
+        for (int t = 0; t < count; ++t)
         {
-            follows = true;
+            bool follows = true;
             for (int s = 0; s < kMaxScenes && follows; ++s)
                 follows = engine.slotStatus (t, s).getState() == ClipState::Empty;
-        }
-        if (follows)
-        {
-            engine.trackParams (t).inputChannel.store (input.channel);
-            engine.trackParams (t).stereoInput.store (input.stereo);
-        }
-    }
-    // The input chain stays with the tracks it was on: when none of the tracks in use records
-    // the board input any more (they all followed the device), the board follows too.
-    if (engine.countBoardTracks (count) == 0)
-    {
-        bool anyAudio = false, anyOnInput = false;
-        for (int t = 0; t < count; ++t)
-            if (engine.getTrackInstrument (t) == nullptr)
+            if (follows)
             {
-                anyAudio = true;
-                const auto& params = engine.trackParams (t);
-                anyOnInput = anyOnInput || TrackInput { params.inputChannel.load(), params.stereoInput.load() } == input;
+                engine.trackParams (t).inputChannel.store (input.channel);
+                engine.trackParams (t).stereoInput.store (input.stereo);
             }
-        if (anyOnInput || ! anyAudio)
-            engine.setBoardInput (input);
+        }
+        // The input chain stays with the tracks it was on: when none of the tracks in use records
+        // the board input any more (they all followed the device), the board follows too.
+        if (engine.countBoardTracks (count) == 0)
+        {
+            bool anyAudio = false, anyOnInput = false;
+            for (int t = 0; t < count; ++t)
+                if (engine.getTrackInstrument (t) == nullptr)
+                {
+                    anyAudio = true;
+                    const auto& params = engine.trackParams (t);
+                    anyOnInput = anyOnInput || TrackInput { params.inputChannel.load(), params.stereoInput.load() } == input;
+                }
+            if (anyOnInput || ! anyAudio)
+                engine.retargetBoardInput (input, count);
+        }
     }
+    keepBoardUsable (engine, input, usable, count);
+    // the tracks not in use wait on the board input, where + Track puts them
+    setNewTrackInput (engine, count, engine.boardInput());
 }
 
 bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created, juce::String& error)

@@ -23,19 +23,28 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   chain is on: a channel, or a stereo pair. An audio track records the chain's output when its
   input is exactly the board input; a track on any other input records and monitors that input
   dry (a microphone beside the guitar). It is not derived from the selection, so selecting a
-  track, + Track, FUNCTION 1 and an empty switch never move it. It changes in two ways only:
+  track, + Track, FUNCTION 1 and an empty switch never move it. It changes in these ways only:
   the input menu of the mixer's Input FX strip (`Engine::moveBoardInput`: the tracks that record
-  it come along, their MON unchanged), and a track's input menu when that track was the last one
-  on the board input (the board follows its only track). Either way the instrument tracks that
-  were on it come along too (`Engine::keysFollowBoard`), so "Back to an audio input" returns to
-  the chain. The device opening does the same for a fresh project.
+  it come along, their MON unchanged); a track's input menu when that track was the last one
+  on the board input (the board follows its only track); the device opening for a fresh project
+  (its tracks with no clips follow the remembered input, and the board with them); and a board
+  input the device lacks or has disabled, at open or at a device change
+  (`ProjectIO::keepBoardUsable`): it moves, with the tracks that record it, to the remembered
+  input when the device has it, else the first enabled input, so the chain and every new track
+  are never on a dead input. Every move goes through `Engine::retargetBoardInput`: the
+  instrument tracks that were on it come along, so "Back to an audio input" returns to the
+  chain.
 - **New tracks are on the board input.** + Track, FUNCTION 1, an empty track switch
   (`Engine::addTrack`, `cycleTrack`: in the engine, before an empty switch's take starts) and
   a new keys track put the track on the board input, whatever input it was left on while
-  unused, so a new track always records the input chain. A removed track and an opened
-  project's unused tracks go back to it too. The input last picked in a track's selector
-  (`AppSettings::lastTrackInput`) is the board input of a fresh project only (app open, New
-  project, the device opening late); a track on another input is chosen in its own menu.
+  unused, so a new track always records the input chain, from its first sample (its input
+  source starts fresh, nothing of an input it read before fades out into an empty switch's
+  take). A removed track, an opened project's unused tracks and the unused tracks after a
+  device change go back to it too. The remembered input (`AppSettings::lastTrackInput`) is the
+  board input as it is after a pick in any input menu: a pick that moved the board changes
+  it, a microphone picked on a second track does not. It is the board input of a fresh project
+  only (app open, New project, the device opening late); a track on another input is chosen in
+  its own menu.
 - **Input trim** of the board input is one value (`Engine::setBoardTrim`), before the chain: it
   sets how hard the guitar hits the amp. The mixer's trim knob of every track on the board
   input shows and edits it. Tracks on other inputs keep their own trim.

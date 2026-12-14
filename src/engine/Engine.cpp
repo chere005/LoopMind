@@ -502,20 +502,25 @@ void Engine::chooseTrackInput (int track, int channel, bool stereo) noexcept
     // new input dry (a microphone beside the guitar).
     const TrackInput next { channel, stereo };
     if (next.valid() && recordsBoardInput (track) && countBoardTracks (transport().numTracks.load()) == 1)
-    {
-        keysFollowBoard (next);
-        setBoardInput (next);
-    }
+        retargetBoardInput (next);
     setTrackInput (track, channel, stereo);
 }
 
-void Engine::keysFollowBoard (TrackInput next) noexcept
+void Engine::retargetBoardInput (TrackInput next, int count) noexcept
+{
+    if (! next.valid())
+        return;
+    keysFollowBoard (next, count);
+    setBoardInput (next);
+}
+
+void Engine::keysFollowBoard (TrackInput next, int count) noexcept
 {
     // An instrument track that was on the board input (a guitar track given an instrument, or a
     // keys track added beside it) moves with the board, so "Back to an audio input" brings it
     // back to the input chain, not to the socket the chain has left.
     const auto board = boardInput();
-    for (int t = 0, n = std::clamp (transport().numTracks.load(), 0, kMaxTracks); t < n; ++t)
+    for (int t = 0, n = std::clamp (count < 0 ? transport().numTracks.load() : count, 0, kMaxTracks); t < n; ++t)
     {
         auto& params = tracks[(size_t) t];
         if (getTrackInstrument (t) != nullptr
@@ -527,16 +532,15 @@ void Engine::keysFollowBoard (TrackInput next) noexcept
     }
 }
 
-void Engine::moveBoardInput (TrackInput next) noexcept
+void Engine::moveBoardInput (TrackInput next, int tracksInUse) noexcept
 {
     if (! next.valid() || next == boardInput())
         return;
-    const auto count = std::clamp (transport().numTracks.load(), 0, kMaxTracks);
+    const auto count = std::clamp (tracksInUse < 0 ? transport().numTracks.load() : tracksInUse, 0, kMaxTracks);
     std::array<bool, kMaxTracks> follows {};
     for (int t = 0; t < count; ++t)
         follows[(size_t) t] = recordsBoardInput (t);
-    keysFollowBoard (next);
-    setBoardInput (next);
+    retargetBoardInput (next, count);
     for (int t = 0; t < count; ++t)
     {
         if (! follows[(size_t) t])
@@ -1058,7 +1062,7 @@ void Engine::serviceUndo()
         try { na = new ClipBuffer (ch, len); }
         catch (const std::bad_alloc&) { ++it; continue; }
         copyFxPoints (na->fxAutomation, it->audio->fxAutomation, len);
-        na->printedFx = it->audio->printedFx;
+        na->printedFx = it->audio->printedFx.load();
 
         const auto start = std::clamp<int64_t> (it->start, 0, len - 1);
         const auto written = std::clamp<int64_t> (it->written, 0, len);
@@ -1139,12 +1143,12 @@ void Engine::serviceWrap()
             continue;
         }
         copyFxPoints (na->fxAutomation, it->audio->fxAutomation, len);
-        na->printedFx = it->audio->printedFx;
+        na->printedFx = it->audio->printedFx.load();
         const auto* u = it->undo;
         if (u != nullptr)
         {
             copyFxPoints (nu->fxAutomation, u->fxAutomation, len);
-            nu->printedFx = u->printedFx;
+            nu->printedFx = u->printedFx.load();
         }
 
         // (with the gains playback reads the overshoot with until this is installed: pendingFold)
@@ -1218,7 +1222,7 @@ void Engine::serviceCompaction()
             auto* nu = new ClipBuffer (ch, len);
             copyFxPoints (na->fxAutomation, a->fxAutomation, len);
             nu->fxAutomation = na->fxAutomation;
-            na->printedFx = nu->printedFx = a->printedFx;
+            na->printedFx = nu->printedFx = a->printedFx.load();
             na->stackTag = a->stackTag;   // the same audio, shorter buffer
             for (int c = 0; c < ch; ++c)
             {
@@ -1398,7 +1402,7 @@ bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int n
         delete u;
         return false;
     }
-    a->printedFx = u->printedFx = snap.audio->printedFx;
+    a->printedFx = u->printedFx = snap.audio->printedFx.load();
     copyFxPoints (a->fxAutomation, snap.audio->fxAutomation, length);
     u->fxAutomation = a->fxAutomation;
     a->stackTag = stackTag;
@@ -1490,7 +1494,7 @@ bool Engine::doubleClipLength (int track, int scene)
             appendFxPoint (automation, point.sample + second, point.state);
     }
     nu->fxAutomation = na->fxAutomation;
-    na->printedFx = nu->printedFx = snap.audio->printedFx;
+    na->printedFx = nu->printedFx = snap.audio->printedFx.load();
     for (int c = 0; c < snap.channels; ++c)
     {
         const auto* src = snap.audio->channel (c);
@@ -3368,6 +3372,10 @@ void Engine::onBoardInput (int first, int end) noexcept
     {
         tracks[(size_t) t].inputChannel.store (board.channel, std::memory_order_relaxed);
         tracks[(size_t) t].stereoInput.store (board.stereo, std::memory_order_relaxed);
+        // a fresh start: its first render takes the board input at once, never fading out an
+        // input it read before it was removed (an empty switch records from that render on)
+        trackSource[(size_t) t].kind = InputSource::Kind::None;
+        printWhenDry[(size_t) t] = false;   // (a MarkPrinted for the loops it had before is void)
     }
 }
 
@@ -4430,7 +4438,12 @@ void Engine::handleCommand (const Command& c) noexcept
             latencySamples = latency.totalSamples (sampleRate);
             break;
         case Command::Type::SetGridSize:
+        {
+            // a track that goes, or comes back, leaves no MarkPrinted waiting for its old loops
+            const auto before = numTracks;
             numTracks = std::clamp (c.track, 1, kMaxTracks);
+            for (int t = std::min (before, numTracks); t < kMaxTracks; ++t)
+                printWhenDry[(size_t) t] = false;
             numScenes = std::clamp (c.scene, 1, kMaxScenes);
             for (int t = 0; t < kMaxTracks; ++t)
                 for (int s = 0; s < kMaxScenes; ++s)
@@ -4439,6 +4452,7 @@ void Engine::handleCommand (const Command& c) noexcept
             selTrack = std::min (selTrack, numTracks - 1);
             selScene = std::min (selScene, numScenes - 1);
             break;
+        }
         case Command::Type::SetMasterLength:
             masterLength = std::max<int64_t> (0, c.i64);
             setTempo (bpm);

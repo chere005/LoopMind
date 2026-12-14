@@ -10,6 +10,7 @@
 #include "model/BoardController.h"
 #include "model/FxPresets.h"
 #include "model/InstrumentTracks.h"
+#include "model/LoopStack.h"
 #include "model/Project.h"
 
 #include <juce_core/juce_core.h>
@@ -78,6 +79,23 @@ const FxStackConfig& factoryStack (const char* name)
     const auto found = std::find_if (factory.begin(), factory.end(), [name] (const FxPreset& p) { return p.name == name; });
     jassert (found != factory.end());
     return found->stack;
+}
+
+/** `track` is on the board input and records the input chain. */
+bool onBoardInput (const Rig& rig, int track)
+{
+    const auto& p = rig.engine->trackParams (track);
+    return TrackInput { p.inputChannel.load(), p.stereoInput.load() } == rig.engine->boardInput()
+           && rig.engine->recordsBoardInput (track);
+}
+
+/** A project file in a new temporary folder. */
+juce::File projectFolder (const char* name, const char* json)
+{
+    const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile (name, "");
+    folder.createDirectory();
+    folder.getChildFile (ProjectIO::kProjectFileName).replaceWithText (json);
+    return folder;
 }
 
 /** A one-track project as the app opens it: track 1 monitors the board input, and the input
@@ -1149,21 +1167,42 @@ public:
             };
             juce::String error;
             {
-                Stage s;
+                Stage s (2);
                 s.makeInstrument (0);
+                s.makeInstrument (1);   // a second keys track, to copy a loop onto
                 std::vector<float> keys (4800, 0.25f);
                 const float* data[] { keys.data() };
                 for (int scene = 0; scene < 2; ++scene)
                     expect (s.rig.engine->installClip (0, scene, data, 1, (int64_t) keys.size()));
                 s.settle();
+                s.rig.post (Command::Type::Launch, 0, 0);
+                s.settle (4);
+                expect (s.rig.state (0, 0) == ClipState::Playing);
                 {
                     ClipSnapshot snap;
                     expect (s.rig.engine->readClip (0, 0, snap) && s.rig.engine->replaysTrackFx (0, *snap.audio),
                             "an instrument's loop plays through its replay rack");
                 }
-                // None: the track is an audio track, its loops play as recorded
+                // None while the loop plays: the track is an audio track, its loops play as recorded
                 InstrumentTracks::chooseSlot (*s.rig.engine, s.project, 0, InstrumentTracks::kNoInstrument);
-                s.settle (8);   // past the rack's fade-out
+                s.settle (16);   // past the rack's fade-out
+                expect (s.rig.state (0, 0) == ClipState::Playing);
+                {
+                    ClipSnapshot snap;
+                    expect (s.rig.engine->readClip (0, 0, snap) && snap.audio->printedFx
+                            && s.rig.engine->readClip (0, 1, snap) && snap.audio->printedFx,
+                            "final once the rack has faded out, before any instrument is picked again");
+                }
+                // copied to the other keys track now: it keeps the sound it has, never that track's FX
+                LoopStacks::Clipboard clip;
+                expect (LoopStacks::copyLoop (*s.rig.engine, s.project, 0, 0, clip, error), error);
+                expect (LoopStacks::pasteLoop (*s.rig.engine, s.project, clip, 1, 1, error), error);
+                s.settle();
+                {
+                    ClipSnapshot snap;
+                    expect (s.rig.engine->readClip (1, 1, snap) && snap.audio->printedFx && ! s.rig.engine->replaysTrackFx (1, *snap.audio),
+                            "the copy on a keys track plays as recorded");
+                }
                 expect (ProjectIO::save (*s.rig.engine, s.project, folder, error), error);
                 // another instrument picked in the session
                 s.makeInstrument (0);
@@ -1182,6 +1221,113 @@ public:
                 expect (printed (s, 0) && printed (s, 1), "reopened: as recorded, the same");
             }
             folder.deleteRecursively();
+        }
+
+        beginTest ("an empty switch on a track used before records the input chain from its first sample, not the input it had");
+        {
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            s.rig.source = [] (int64_t, int channel) { return channel == 1 ? 0.5f : 0.0f; };   // the guitar silent, In 2 loud
+            engine.setTrackInput (1, 1, false);   // track 2 on In 2 (a microphone)
+            s.settle (8);
+            s.removeLastTrack();                  // -Track: its input goes back to the board's
+            s.settle (40);                        // long past every fade: track 2 is no longer rendered
+            press (s.rig, 29);                    // B: track 2 again, recording at once
+            expectEquals (s.numTracks(), 2);
+            expect (s.rig.state (1, 0) == ClipState::Recording);
+            s.rig.run (4800);
+            press (s.rig, 29);                    // close the take
+            s.rig.run (4800);
+            expect (s.rig.state (1, 0) == ClipState::Playing);
+            const auto clip = s.rig.copyClip (1, 0);
+            expect (! clip.empty());
+            float peak = 0.0f;
+            for (size_t i = 0; i < std::min<size_t> (clip.size(), 960); ++i)
+                peak = std::max (peak, std::abs (clip[i]));
+            // (the startup sound has a faint noise floor, under 0.001; In 2 fading out reached 0.12)
+            expectWithinAbsoluteError (peak, 0.0f, 2.0e-3f, "nothing of In 2 fades out into the take");
+        }
+
+        beginTest ("a track moved off the board input takes the keys tracks on it along when the board follows it");
+        {
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            s.makeInstrument (1);                        // keys, on the board input (In 1)
+            engine.chooseTrackInput (0, 1, false);       // the only guitar track to In 2: the board follows it
+            expect (engine.boardInput() == TrackInput { 1, false } && onBoardInput (s.rig, 0));
+            InstrumentTracks::chooseSlot (engine, s.project, 1, InstrumentTracks::kNoInstrument);
+            s.settle();
+            expect (onBoardInput (s.rig, 1), "back to an audio input: In 2, the input chain");
+        }
+
+        beginTest ("a microphone track beside the board keeps its input through save and reopen");
+        {
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("LoopMindMicTrack", "");
+            expect (folder.createDirectory().wasOk());
+            juce::String error;
+            {
+                Stage s (2);
+                s.rig.engine->setTrackInput (1, 1, false);
+                expect (ProjectIO::save (*s.rig.engine, s.project, folder, error), error);
+            }
+            {
+                Stage s;
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error, { 1, false }), error);   // remembered: In 2
+                s.settle();
+                expect (s.rig.engine->boardInput() == TrackInput { 0, false } && onBoardInput (s.rig, 0));
+                expectEquals (s.rig.engine->trackParams (1).inputChannel.load(), 1);
+                expect (! s.rig.engine->recordsBoardInput (1), "the microphone stays dry");
+                act (s.rig, s.controller, Action::AddTrack);
+                expect (onBoardInput (s.rig, 2));
+            }
+            folder.deleteRecursively();
+        }
+
+        beginTest ("a board input the device does not have (or has disabled) moves to a usable one: at open and at a device change");
+        {
+            const auto noIn2 = [] (TrackInput input) { return input.channel + (input.stereo ? 1 : 0) < 8 && input.channel != 1 && ! (input.stereo && input.channel == 0); };
+            {
+                const auto folder = projectFolder ("LoopMindDisabledBoard", R"({
+                    "format": "LoopMind2", "version": 2, "sampleRate": 48000.0, "numTracks": 2, "numScenes": 4,
+                    "tracks": [ { "inputChannel": 1 }, { "inputChannel": 2 } ],
+                    "inputFx": { "input": { "channel": 1, "stereo": false } }, "clips": [] })");
+                Stage s;
+                juce::String error;
+                expect (ProjectIO::load (*s.rig.engine, s.project, folder, error, { 0, false }, noIn2), error);
+                s.settle();
+                expect (s.rig.engine->boardInput() == TrackInput { 0, false }, "In 2 is off: the board is on the fallback, In 1");
+                expect (onBoardInput (s.rig, 0), "the guitar track came along");
+                expectEquals (s.rig.engine->trackParams (1).inputChannel.load(), 2, "a track on another input keeps it");
+                act (s.rig, s.controller, Action::AddTrack);
+                expect (onBoardInput (s.rig, 2), "+ Track never records a dead input");
+                folder.deleteRecursively();
+            }
+            {
+                // the device changes under an opened project: In 2 goes away
+                Stage s (2);
+                auto& engine = *s.rig.engine;
+                s.makeInstrument (1);
+                engine.moveBoardInput ({ 1, false });
+                expect (onBoardInput (s.rig, 0) && engine.trackParams (1).inputChannel.load() == 1);
+                ProjectIO::applyDeviceTrackInput (engine, { 0, false }, false, noIn2);
+                expect (engine.boardInput() == TrackInput { 0, false } && onBoardInput (s.rig, 0));
+                InstrumentTracks::chooseSlot (engine, s.project, 1, InstrumentTracks::kNoInstrument);
+                s.settle();
+                expect (onBoardInput (s.rig, 1), "the keys track came along with the board");
+                act (s.rig, s.controller, Action::AddTrack);
+                expect (onBoardInput (s.rig, 2));
+            }
+        }
+
+        beginTest ("a device change puts an opened project's unused tracks on its board input, not the remembered input");
+        {
+            Stage s;
+            auto& engine = *s.rig.engine;
+            engine.moveBoardInput ({ 1, false });
+            ProjectIO::applyDeviceTrackInput (engine, { 2, false }, false, [] (TrackInput) { return true; });
+            expect (engine.boardInput() == TrackInput { 1, false } && onBoardInput (s.rig, 0));
+            for (const int t : { 1, kMaxTracks - 1 })
+                expectEquals (engine.trackParams (t).inputChannel.load(), 1);
         }
     }
 };

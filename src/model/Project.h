@@ -136,6 +136,9 @@ struct ProjectInfo
 };
 
 /** A project folder contains project.loopmind (JSON) and 32-bit float WAVs under audio. */
+/** The audio device has this input (a channel, or the pair from it) and it is enabled. */
+using InputUsable = std::function<bool (TrackInput)>;
+
 namespace ProjectIO
 {
     constexpr const char* kProjectFileName = "project.loopmind";
@@ -164,9 +167,11 @@ namespace ProjectIO
         was saved at another rate, keeping whole multiples of the master loop. A project of a
         newer format is refused before anything is reset. A version 1 project is converted in
         memory (ProjectMigration: its loops rendered through the effects they played through);
-        the file is not touched until the next save. */
+        the file is not touched until the next save. Tracks beyond the project's count start on
+        `newTrackInput` and end on the project's board input; a board input `usable` rejects moves
+        to `newTrackInput` (keepBoardUsable). */
     bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error,
-               TrackInput newTrackInput = {});
+               TrackInput newTrackInput = {}, const InputUsable& usable = {});
 
     /** Clear the mixer state that belongs to the previous project. Message thread only.
         Every track's record input becomes `newTrackInput` (the remembered input choice). */
@@ -259,11 +264,15 @@ namespace ProjectIO
         not in use yet, so a track added later (+Track, the board's B/C/D) starts on it. */
     void setNewTrackInput (Engine&, int firstTrack, TrackInput);
 
-    /** Message thread. The audio device opened or changed: tracks not in use yet follow `input`
-        (the remembered one, or the first enabled input). While `freshTracksToo` (the app-open
-        project, before any input was picked) the visible tracks with no clips follow it as well,
-        so track 1 gets the remembered input even when the device opens after startup. */
-    void applyDeviceTrackInput (Engine&, TrackInput input, bool freshTracksToo);
+    /** Message thread. The audio device opened or changed. While `freshTracksToo` (the app-open
+        project, before any input was picked) the visible tracks with no clips follow `input` (the
+        remembered one, or the first enabled input), and the board with them, so track 1 gets the
+        remembered input even when the device opens after startup. A board input `usable` rejects
+        moves to `input` (keepBoardUsable). Tracks not in use then wait on the board input. */
+    void applyDeviceTrackInput (Engine&, TrackInput input, bool freshTracksToo, const InputUsable& usable = {});
+    /** Message thread. The board input is not `usable` on this device: it moves to `fallback` (when
+        usable) with the first `tracksInUse` tracks that record it and the keys tracks on it. */
+    void keepBoardUsable (Engine&, TrackInput fallback, const InputUsable& usable, int tracksInUse);
 
     /** User plugin slots (src/plugins/PluginRack) of a track, bus or output. The app installs
         these; projects store save()'s value as "plugins" (identity + base64 state) and hand

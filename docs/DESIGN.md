@@ -570,11 +570,14 @@ edited in the mixer and captured by FX automation like the others.
   A fallback device (the chosen one missing at startup) never replaces the choice.
 - Startup passes that XML to `AudioDeviceManager::initialise`, which reopens exactly
   that rate, buffer and input mask.
-- Remembered input: a fresh project's board input (app open, New project) is `lastTrackInput`
-  whenever the device has it enabled, else the board input, else the first enabled input
-  (never a disabled one). New tracks start on the board input (INPUT-FX.md).
-  When the device opens or changes, unused tracks follow it, and so do the app-open
-  project's tracks with no clips until an input is picked or a project is opened.
+- Remembered input: `lastTrackInput` is the board input after the last pick in an input menu.
+  A fresh project's board input (app open, New project) is `lastTrackInput` whenever the device
+  has it enabled, else the board input, else the first enabled input (never a disabled one).
+  New tracks start on the board input (INPUT-FX.md). When the device opens or changes, the
+  app-open project's tracks with no clips follow the remembered input until an input is picked
+  or a project is opened; a board input the device lacks or has disabled moves to the
+  remembered input, else the first enabled one (`ProjectIO::keepBoardUsable`, also at open);
+  unused tracks wait on the board input.
 
 ## Merging a scene (SceneMerge)
 
