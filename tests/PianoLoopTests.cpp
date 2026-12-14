@@ -696,6 +696,55 @@ public:
             expectEquals (k.r.callbackAllocations, 0LL);
         }
 
+        // An overdub started while the take's overshoot is still to be folded into the loop (the
+        // take closed late, its tail still recorded), then stopped on a held note: the layer ends
+        // on a fade like any other.
+        for (const int lat : { 0, 111 })
+            for (const int gap : { 400, 3900 })
+                for (const bool scene : { false, true })
+                {
+                    beginTest ("an instrument's overdub started " + juce::String (gap) + " samples after a take closed late, stopped by "
+                               + juce::String (scene ? "another scene" : "Stop Track") + " on a held note; latency " + juce::String (lat));
+                    KeysRig k;
+                    k.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                    k.r.engine->setSceneSwitch (SceneSwitch::Immediate);
+                    auto keys = std::make_unique<SineKeys>();
+                    keys->steady = true;
+                    k.r.engine->setTrackInstrument (0, std::move (keys));
+                    k.step (64);
+                    k.r.cycle (1, 0);                     // the scene's loop: 12000 samples (silent)
+                    k.step();
+                    k.run (11999);
+                    k.r.cycle (1, 0);
+                    k.step();
+                    k.run (12000 + 4500);
+                    k.key (0x90, 50);
+                    k.r.cycle (0, 0);                     // the take starts 4500 samples into the loop
+                    k.step();
+                    k.run (12000 + 1000);                 // ... and is closed 1000 samples late
+                    k.r.cycle (0, 0);
+                    k.step();
+                    k.run (gap);
+                    k.r.post (Command::Type::Overdub, 0, 0);
+                    k.step();
+                    expect (k.r.state (0, 0) == ClipState::Overdubbing, "overdubbing");
+                    k.run (5000);
+                    if (scene)
+                        k.r.cycle (1, 1);                 // (a take in the other scene stops this one)
+                    else
+                        k.r.post (Command::Type::StopTrack, 0);
+                    k.step();
+                    k.run (kSecond / 2);
+                    k.key (0x80, 50);
+                    if (scene)
+                        k.r.post (Command::Type::StopAll);
+                    k.run (kSecond);
+                    expect (k.r.state (0, 0) == ClipState::Stopped, "stopped");
+                    expect (! k.r.slot (0, 0).wrapPending.load(), "folded");
+                    expectLessThan (clipMaxStep (k.r.copyClip (0, 0)), kPop, "the layer has no cut end");
+                    expectEquals (k.r.callbackAllocations, 0LL);
+                }
+
         // A take ended by another scene and its scene launched again at once: the loop waits for
         // the take's end to arrive, then starts on a fade like any other.
         for (const int lat : { 0, 128, 480 })

@@ -2880,14 +2880,15 @@ void Engine::fadeEndWithoutTail (Slot& c) noexcept
 {
     // An instrument's take or overdub whose tail is not recorded on (a new note, a stop, another
     // overdub): its end fades like an audio one's, over the samples that arrive next.
-    if (! c.tailOpen() || c.tailDecided || c.wrapDeferred || c.wrapPending)
+    if (! c.tailOpen() || c.tailDecided)
         return;
     if (c.tailLayer)
     {
+        // (also while the take's overshoot still waits to be folded: the layer's end is its own)
         if (c.dubEnd == c.tailFrom && c.dubFadeOut == 0)
             fadeOutDub (c);
     }
-    else if (c.recEnd == c.tailFrom && c.seamFold == 0)
+    else if (! c.wrapDeferred && ! c.wrapPending && c.recEnd == c.tailFrom && c.seamFold == 0)
     {
         armSeamFold (c);
     }
