@@ -176,7 +176,16 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         settings.boardStomps = engine.stompAssignments();
         saveSettings();
     };
-    inspector.onEdit = [this] { showMixer (engine.transport().selectedTrack.load()); };
+    // an instrument track's own FX, or the looper's one input chain
+    inspector.onEdit = [this]
+    {
+        const auto track = engine.transport().selectedTrack.load();
+        if (engine.getTrackInstrument (track) != nullptr)
+            showMixer (track);
+        else
+            showInputFx();
+    };
+    pedalboard.onEditInputFx = [this] { showInputFx(); };
 
     boardStrip.onBoard = [this] { toggleBoard(); };
     boardStrip.onTuner = [this]
@@ -304,8 +313,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         midiRouter.start (settings.wantedMidiInputs, ! hadSettings, settings.knownMidiInputs);
         attachKeyboards();
         keyboardConfigSeen = engine.keyboardHub().getConfigVersion();
-        // app open: track 1 is live with the factory "Clean" sound, monitoring on, recording
-        // the input last chosen in a track's selector
+        // app open: the input chain plays the default sound (else the factory "Clean") on the
+        // input last chosen in a track's selector; track 1 monitors and records it
         ProjectIO::setNewTrackInput (engine, 0, newTrackInput());
         ProjectIO::installTrackChains (engine, project);   // every track: the whole chain, all off
         boardController.loadStartupSound();
@@ -430,8 +439,7 @@ void MainComponent::updateChannelNames()
 
 TrackInput MainComponent::newTrackInput() const
 {
-    const auto& live = engine.trackParams (engine.transport().liveTrack.load());
-    return settings.newTrackInput ({ live.inputChannel.load(), live.stereoInput.load() }, [this] (TrackInput input)
+    return settings.newTrackInput (engine.boardInput(), [this] (TrackInput input)
     {
         // no device yet: trust the remembered input; otherwise it must exist and be enabled
         return deviceInputNames.isEmpty()
@@ -1036,9 +1044,9 @@ void MainComponent::showMixer (int track)
     panel->selectStrip (MixerStripKind::Track, selected);
     panel->onAudioSettings = [this] { showSettings(); };
     panel->onEdited = [this] { mixerEdited = true; };
-    panel->onStackChanged = [this] (MixerStripKind kind, int index, int scene)
+    panel->onStackChanged = [this] (MixerStripKind kind, int index)
     {
-        project.applyFxStack (engine, kind, index, scene);
+        project.applyFxStack (engine, kind, index);
         mixerEdited = true;
     };
     panel->onDuplicateTrack = [this] (int t) { duplicateTrack (t); };
@@ -1071,6 +1079,13 @@ void MainComponent::selectMixerTrack (int track)
         static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (MixerStripKind::Track, track);
 }
 
+void MainComponent::showInputFx()
+{
+    showMixer (engine.transport().selectedTrack.load());
+    if (mixerWindow != nullptr)
+        static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (MixerStripKind::Input, 0);
+}
+
 void MainComponent::showMixerSongTrack (int songTrack)
 {
     showMixer (engine.transport().selectedTrack.load());
@@ -1090,13 +1105,12 @@ void MainComponent::duplicateTrack (int track)
     mixerEdited = true;
     pendingMixerTrack = created;   // the strip appears once the engine applied the grid change
     showError ("Track " + juce::String (created + 1) + " has " + project.trackNames[(size_t) (track)]
-               + "'s sound and is ready to record");
+               + "'s settings and is ready to record");
 }
 
 void MainComponent::handleUiRequests()
 {
-    // preset recall and bank steps on the live track, and the second-track-keeps-the-sound
-    // rule; duplicate requests come back here
+    // preset recall and bank steps on the input chain; duplicate requests come back here
     boardController.update ([this] (const Engine::UiRequest& request)
     {
         if (request.action == Action::DuplicateTrack)
@@ -1482,19 +1496,28 @@ void MainComponent::checkAddTrackRoutes()
     boardController.loadStartupSound (true);
     run (2);
 
-    // user plugins as the plugin host reports them: one "amp" on track 1
-    std::array<juce::var, kMaxTracks> rack;
+    // user plugins as the plugin host reports them: one "amp" on the input chain
+    juce::var rack;
     const auto savedHooks = FxPresets::pluginHooks();
-    FxPresets::pluginHooks().capture = [&rack] (int track) { return track >= 0 && track < kMaxTracks ? rack[(size_t) track] : juce::var(); };
-    FxPresets::pluginHooks().apply = [&rack] (int track, const juce::var& plugins) { if (track >= 0 && track < kMaxTracks) rack[(size_t) track] = plugins; };
+    FxPresets::pluginHooks().capture = [&rack] { return rack; };
+    FxPresets::pluginHooks().apply = [&rack] (const juce::var& plugins) { rack = plugins; };
+    FxPresets::pluginHooks().count = [&rack] { return rack.size(); };
+    engine.postAction (Action::RecallPreset2);   // a preset on the input chain
+    run (3);
     juce::Array<juce::var> amp;
     amp.add (juce::var ("plugin amp"));
-    rack[0] = amp;
-    engine.postAction (Action::RecallPreset2);   // a preset on the guitar track
-    run (3);
+    rack = amp;
 
+    // The looper has one sound: the input chain's (docs/INPUT-FX.md). Whatever adds a track,
+    // the new track is selected, monitored and records that chain; the sound itself (chain,
+    // preset, plugins) is never touched.
+    const auto sound = project.inputFx;
+    const auto soundName = boardController.soundName();
+    const auto position = boardController.presetPosition();
     juce::StringArray problems;
-    const auto check = [&] (const juce::String& route, int from, int added)
+    if (fxStackIsDry (sound))
+        problems.add ("the preset did not reach the input chain");
+    const auto check = [&] (const juce::String& route, int added)
     {
         const auto& ts = engine.transport();
         const auto fail = [&] (const juce::String& what) { problems.add (route + ": " + what); };
@@ -1502,17 +1525,18 @@ void MainComponent::checkAddTrackRoutes()
             fail ("tracks " + juce::String (ts.numTracks.load()) + ", expected " + juce::String (added + 1));
         if (ts.selectedTrack.load() != added)
             fail ("selected track " + juce::String (ts.selectedTrack.load() + 1));
-        if (boardController.liveTrack() != added)
-            fail ("live track " + juce::String (boardController.liveTrack() + 1));
         if (! engine.trackParams (added).monitor.load())
             fail ("MON is off");
-        if (fxStackIsDry (project.trackFx[(size_t) added]) || ! (project.trackFx[(size_t) added] == project.trackFx[(size_t) from]))
-            fail ("the chain of track " + juce::String (from + 1) + " did not carry over");
-        if (boardController.soundName (added, 0) != boardController.soundName (from, 0)
-            || boardController.presetPosition (added, 0) != boardController.presetPosition (from, 0))
-            fail ("preset " + boardController.soundName (added, 0) + ", expected " + boardController.soundName (from, 0));
-        if (rack[(size_t) added].size() != 1 || ! (rack[(size_t) added] == rack[(size_t) from]))
-            fail ("the user plugins did not carry over");
+        if (! engine.recordsBoardInput (added))
+            fail ("the new track does not record the input chain");
+        if (! (project.inputFx == sound) || ! (boardController.liveStack() == sound))
+            fail ("the input chain's sound changed");
+        if (boardController.soundName() != soundName || boardController.presetPosition() != position)
+            fail ("preset " + boardController.soundName() + ", expected " + soundName);
+        if (rack.size() != 1)
+            fail ("the input chain's plugins changed");
+        if (! fxStackIsDry (project.trackFx[(size_t) added]))
+            fail ("the new audio track has effects of its own");
     };
     const auto press = [this, &run] (BoardSlot slot)
     {
@@ -1527,7 +1551,7 @@ void MainComponent::checkAddTrackRoutes()
     {
         button.onClick();
         run (4);
-        check ("+ Track button", 0, 1);
+        check ("+ Track button", 1);
     }
     else
     {
@@ -1536,10 +1560,10 @@ void MainComponent::checkAddTrackRoutes()
 
     // 2. FUNCTION 1
     press (BoardSlot::Function1);
-    check ("FUNCTION 1", 1, 2);
+    check ("FUNCTION 1", 2);
 
-    // 3. an empty track switch, with an instrument track selected: the sound comes from the
-    //    live audio track (track 3), never from the selected instrument
+    // 3. an empty track switch, with an instrument track selected: the instrument keeps its
+    //    own FX, and the input chain its sound
     InstrumentTracks::chooseSlot (engine, project, 0, InstrumentPresets::indexOf ("grand"));
     run (2);
     Command select;
@@ -1549,10 +1573,8 @@ void MainComponent::checkAddTrackRoutes()
     engine.post (select);
     run (2);
     const auto keysFx = project.trackFx[0];
-    if (boardController.liveTrack() != 2)
-        problems.add ("instrument track selected: live track " + juce::String (boardController.liveTrack() + 1) + ", expected 3");
     press (BoardSlot::D);
-    check ("empty track switch D", 2, 3);
+    check ("empty track switch D", 3);
     if (! (project.trackFx[0] == keysFx))
         problems.add ("empty track switch D: the instrument track's FX changed");
 
@@ -1578,14 +1600,15 @@ void MainComponent::checkAddTrackRoutes()
             problems.add ("-Track: the remaining selected track's MON is off");
         if (engine.trackParams (removed).monitor.load())
             problems.add ("-Track: the removed track still holds MON");
-        if (engine.getTrackInstrument (removed) != nullptr || ! fxStackIsDry (project.trackFx[(size_t) removed])
-             || rack[(size_t) removed].size() > 0)
-            problems.add ("-Track: the removed track kept its instrument, FX or plugins");
+        if (engine.getTrackInstrument (removed) != nullptr || ! fxStackIsDry (project.trackFx[(size_t) removed]))
+            problems.add ("-Track: the removed track kept its instrument or FX");
+        if (! (project.inputFx == sound) || rack.size() != 1)
+            problems.add ("-Track: the input chain's sound changed");
         if (auto& again = grid.addTrackButton(); again.onClick != nullptr)
         {
             again.onClick();
             run (4);
-            check ("+ Track after -Track", kept, removed);
+            check ("+ Track after -Track", removed);
             if (engine.getTrackInstrument (removed) != nullptr)
                 problems.add ("+ Track after -Track: the new track is an instrument track");
         }
@@ -1946,7 +1969,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             // -preset: the live track plays preset 3 (Lead), so the board marks DELAY's hold
             boardController.update();
             const auto said = std::exchange (boardController.onStatus, nullptr);   // no toast over the picture
-            boardController.recallPresetAt (2, boardController.liveTrack(), boardController.liveScene());
+            boardController.recallPresetAt (2);
             boardController.onStatus = said;
         }
         setPanes (layout);
@@ -2127,7 +2150,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     std::unique_ptr<juce::Component> panel;
     if (which == "midi")
         panel = std::make_unique<MidiLearnPanel> (engine);
-    else if (which == "mixer" || which == "mixer-stream" || which == "mixer-instrument" || which == "mixer-song")
+    else if (which == "mixer" || which == "mixer-stream" || which == "mixer-instrument" || which == "mixer-song" || which == "mixer-input")
     {
         if (which == "mixer-song")
         {
@@ -2153,6 +2176,13 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             project.trackNames[1] = "Mono lead";
             preview->setSize (1240, 820);
             preview->selectStrip (MixerStripKind::Track, 1);
+            preview->refreshFromProject();
+        }
+        if (which == "mixer-input")
+        {
+            // the looper's one chain: its input, trim, plugins and effects
+            preview->setSize (1240, 820);
+            preview->selectStrip (MixerStripKind::Input, 0);
             preview->refreshFromProject();
         }
         if (which == "mixer-song")
@@ -2280,10 +2310,7 @@ void MainComponent::prepareSnapshotDemo()
     project.clipNames[0][0] = "Fingerpicked guitar";
     project.clipNames[1][0] = "Low bass";
     project.clipNames[0][1] = "Long name for the verse guitar take";
-    project.trackFx[0] = FxPresets::factory()[2].stack;   // Lead: drive, amp, cab, delay, reverb
-    project.applyFxStack (engine, MixerStripKind::Track, 0);
-    project.sceneTrackFx[0][0] = FxPresets::factory()[3].stack;   // Ambient: comp, amp, cab, chorus, delay...
-    project.applyFxStack (engine, MixerStripKind::Track, 0, 0);
+    FxPresets::applyToInput (engine, project, FxPresets::factory()[2].stack);   // Lead: drive, amp, cab, delay, reverb
     project.busNames[0] = "Guitar and bass group";
     engine.trackParams (0).outputBus.store (0);
     engine.trackParams (1).outputBus.store (0);
@@ -2426,6 +2453,10 @@ void MainComponent::openProjectFile (const juce::File& f)
     freshTracksFollowInput = false;
     song.projectLoaded();
     boardController.projectChanged();
+    // a project that brought no sound for the input chain (an old one without audio tracks):
+    // the saved default, else Clean
+    if (! project.inputFxLoaded)
+        boardController.loadStartupSound();
     selectMixerTrack (0);
     mixerEdited = false;
     markSessionSaved();

@@ -60,6 +60,6 @@ public:
 private:
     Engine& engine;
     ProjectInfo& project;
-    juce::TextButton edit { "Edit FX Stack" };
+    juce::TextButton edit { "Edit FX" };
 };
 } // namespace lm

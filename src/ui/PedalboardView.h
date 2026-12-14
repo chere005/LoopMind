@@ -42,6 +42,8 @@ public:
     std::function<void()> onAssignmentsChanged;
     /** The FUNCTION 2 box was clicked: switch the board mode (LOOPER <-> PEDALBOARD). */
     std::function<void()> onToggleBoardMode;
+    /** A click on the display: edit the input chain (the mixer's Input FX). */
+    std::function<void()> onEditInputFx;
     /** A switch pressed (true) / released with the mouse: the app sends the footswitch's
         own message for the slot (the same path as the computer keys). */
     std::function<void (BoardSlot, bool down)> onBoardSlot;

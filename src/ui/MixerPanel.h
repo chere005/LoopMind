@@ -41,7 +41,7 @@ public:
 
     std::function<void()> onEdited;
     std::function<void()> onAudioSettings;
-    std::function<void (MixerStripKind, int, int)> onStackChanged;
+    std::function<void (MixerStripKind, int)> onStackChanged;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (int channel, bool stereo)> onTrackInputChosen;   // the user picked an input
     /** A SONG track strip's name was edited (the song model owns the name). */
@@ -61,9 +61,6 @@ private:
     void refreshSelectors();
     void layoutStrips();
     void refreshFx();
-    void refreshScenePicker();
-    void editSceneStack();
-    void relinkSceneStack();
     void layoutFx();
     void syncLiveFx (bool refreshWah = false);
     void notifyFxChange();
@@ -76,7 +73,8 @@ private:
     juce::String outputName (int index) const;
     juce::String outputDescription (int index) const;
     juce::String stripName (MixerStripKind, int index) const;
-    int editedScene() const noexcept;
+    /** The selected strip is a LOOPER track that plays an instrument (it has FX of its own). */
+    bool instrumentTrackSelected() const;
     FxStackConfig* selectedStack();
     Strip* findStrip (MixerStripKind, int index) const;
 
@@ -85,13 +83,16 @@ private:
     juce::AudioDeviceManager& deviceManager;
     juce::Label title { {}, "Mixer" }, routeMessage, inputDevice, inputCount;
     juce::TextButton goToTracks { "Tracks" }, goToBuses { "Group buses" }, goToOutputs { "Outputs" }, goToStream { "Stream" };
+    juce::TextButton inputFx { "Input FX" };   // the looper's one input chain (docs/INPUT-FX.md)
+    juce::Label boardInputLabel { {}, "Input" }, boardTrimLabel { {}, "Trim" };
+    juce::ComboBox boardInputPick;   // the input the chain is on
+    juce::Slider boardTrim;
     juce::TextButton audioInputs { "Audio Inputs" };
     juce::Component stripBank, fxList;
     juce::Viewport stripViewport, fxViewport;
-    juce::Label fxTitle { {}, "Effects" }, fxTarget, fxEmpty, sceneLabel { {}, "Scene" },
-                captureNote { {}, "The next new take stores effect moves and wah separately from its audio." };
-    juce::ComboBox addFx, scenePicker;
-    juce::TextButton sharedFx { "Shared Track FX" }, sceneFx { "This Scene" }, relinkFx { "Relink Scene to Shared" };
+    juce::Label fxTitle { {}, "Effects" }, fxTarget, fxEmpty,
+                captureNote { {}, "The next new take stores effect moves separately from its audio." };
+    juce::ComboBox addFx;
     juce::TextButton presets { "Presets" }, duplicateTrack { "Duplicate Track" };
     juce::ToggleButton liveFx { "Live FX" }, captureFx { "Capture FX changes" };
     juce::ToggleButton replayMoves { "Replay captured moves" };
@@ -107,10 +108,7 @@ private:
     juce::BigInteger activeInputs, activeOutputs;
     MixerStripKind selectedKind = MixerStripKind::Track;
     int selectedIndex = 0;
-    int selectedFxScene = 0;
-    int knownSceneCount = 0;
-    std::array<juce::String, kMaxScenes> knownSceneNames;
-    bool editingSceneFx = false;
+    bool shownInstrumentTrack = false;   // what refreshFx() last laid out for the selected track
     int visibleTracks = 0, visibleSongTracks = 0;
     bool showSong = false, shownSongMode = false;   // SONG track strips on show instead of the LOOPER ones
     juce::Rectangle<int> fxBounds;

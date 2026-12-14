@@ -212,7 +212,7 @@ public:
         if (! compact)   // the badge's tip names the hold too (the page's preset by name)
         {
             const auto tip = note.startsWith ("hold: ") ? badgeTip() + ". Hold: " + note.fromFirstOccurrenceOf ("hold: ", false, false).replace (PresetPage::marker(), {})
-                                                         + (marked ? " (the live track's preset)" : juce::String())
+                                                         + (marked ? " (the live preset)" : juce::String())
                                                        : badgeTip();
             if (tip != badge.getTooltip())
                 badge.setTooltip (tip);
@@ -725,9 +725,9 @@ PedalboardView::PedalboardView (Engine& e, BoardController& c) : engine (e), con
     help.setComponentID ("compact-control");
     help.setTooltip ("How the pedalboard works");
     help.onClick = [this] { showHelp(); };
-    savePreset.setTooltip ("Save the live track's sound and what every switch does as a preset (it joins the FBV banks)");
+    savePreset.setTooltip ("Save the Input FX sound and what every switch does as a preset (it joins the FBV banks)");
     savePreset.onClick = [this] { savePresetDialog(); };
-    saveDefault.setTooltip ("Make the live track's sound and these switches the start of every new project");
+    saveDefault.setTooltip ("Make the Input FX sound and these switches the start of every new project");
     saveDefault.onClick = [this] { saveDefaultDialog(); };
     for (auto* button : std::initializer_list<juce::Button*> { &looperSwitches, &savePreset, &saveDefault, &help })
     {
@@ -796,7 +796,7 @@ juce::PopupMenu PedalboardView::switchMenu (BoardMode mode, BoardSlot slot, int 
     menu.addSectionHeader ("Aim the pedal (its WAH position); press again: back to the wah");
     for (int code = BoardStomps::kPedalBase; code < BoardStomps::kPresetBase; ++code)
         menu.addItem (base + code + 1, BoardStomps::name (code), true, code == current);
-    menu.addSectionHeader ("Recall a preset of the page (live track)");
+    menu.addSectionHeader ("Recall a preset of the page");
     for (int code = BoardStomps::kPresetBase; code < BoardStomps::kSceneBase; ++code)
         menu.addItem (base + code + 1, BoardStomps::name (code) + ": " + controller.stompName (code), true, code == current);
     menu.addSeparator();
@@ -852,13 +852,13 @@ void PedalboardView::showHelp()
                                       .withIconType (juce::MessageBoxIconType::InfoIcon)
                                       .withTitle ("The pedalboard")
                                       .withMessage (juce::String::fromUTF8 (
-                                          "The Logic pedalboard on the FBV, on the live track.\n\n"
+                                          "The Logic pedalboard on the FBV: the looper's one Input FX chain, before the looper. Loops are recorded with its sound.\n\n"
                                           "\xe2\x80\xa2 Click a switch to switch it, as its footswitch does. GAIN, WHAMMY and DLY TIME aim the pedal; "
                                           "again: back to the wah.\n"
                                           "\xe2\x80\xa2 Click a switch's name to choose what it does (an effect, a plugin insert, a pedal target or nothing).\n"
                                           "\xe2\x80\xa2 Effects on no switch sit in the rack below; their + puts them on a switch.\n"
                                           "\xe2\x80\xa2 Hold BANK \xe2\x96\xb2 / \xe2\x96\xbc: next / previous preset. Hold FUNCTION 1: undo.\n"
-                                          "\xe2\x80\xa2 Hold FUNCTION 2: record / overdub the live track. Tap FUNCTION 2 or Tab: LOOPER.\n"
+                                          "\xe2\x80\xa2 Hold FUNCTION 2: record / overdub the selected track. Tap FUNCTION 2 or Tab: LOOPER.\n"
                                           "\xe2\x80\xa2 Hold STOMP, MODULATION, DELAY or REVERB (in both modes) for presets 1-4 of the current page; "
                                           "a tap then acts when you lift your foot.\n"
                                           "\xe2\x80\xa2 In LOOPER, STOMP, MODULATION, DELAY and REVERB select scenes 1-4. "
@@ -968,7 +968,7 @@ void PedalboardView::report (const juce::String& message) const
 void PedalboardView::savePresetDialog()
 {
     auto* window = new juce::AlertWindow ("Save preset",
-                                          "Saves the live track's sound and what every switch does. The preset follows the factory presets in the FBV banks; "
+                                          "Saves the Input FX sound and what every switch does. The preset follows the factory presets in the FBV banks; "
                                           "recalling it puts the switches back.",
                                           juce::MessageBoxIconType::NoIcon);
     window->addTextEditor ("name", controller.suggestedPresetName());
@@ -1011,7 +1011,7 @@ void PedalboardView::savePresetNamed (const juce::String& name, bool confirmed)
 void PedalboardView::saveDefaultDialog()
 {
     auto* window = new juce::AlertWindow ("Save as default",
-                                          "New projects will start from the live track's sound and these switch assignments. "
+                                          "New projects will start from this Input FX sound and these switch assignments. "
                                           "Restore factory default goes back to the factory Clean sound and the built-in switches.",
                                           juce::MessageBoxIconType::QuestionIcon);
     window->addButton ("Save as default", 1, juce::KeyPress (juce::KeyPress::returnKey));
@@ -1043,11 +1043,16 @@ void PedalboardView::mouseUp (const juce::MouseEvent& e)
         onToggleBoardMode();
         return;
     }
+    if (displayBox.contains (e.getPosition()) && onEditInputFx)
+    {
+        onEditInputFx();   // the display names the input chain: a click opens it in the mixer
+        return;
+    }
     if (shownMode == BoardMode::Loop)
         for (const auto& chip : presetChips)
             if (chip.bounds.contains (e.getPosition()))
             {
-                controller.recallPresetAt (chip.index, controller.liveTrack(), controller.liveScene());
+                controller.recallPresetAt (chip.index);
                 refresh();
                 return;
             }
@@ -1059,7 +1064,8 @@ void PedalboardView::mouseMove (const juce::MouseEvent& e)
     if (shownMode == BoardMode::Loop)
         for (const auto& chip : presetChips)
             overChip = overChip || chip.bounds.contains (e.getPosition());
-    setMouseCursor (overChip || function2Box.contains (e.getPosition()) ? juce::MouseCursor::PointingHandCursor
+    setMouseCursor (overChip || function2Box.contains (e.getPosition()) || displayBox.contains (e.getPosition())
+                        ? juce::MouseCursor::PointingHandCursor
                                                                         : juce::MouseCursor::NormalCursor);
 }
 
@@ -1069,9 +1075,7 @@ void PedalboardView::refresh()
         applyMode();   // FUNCTION 2, Tab, `I` or a click switched the board: show its cells
     const auto mode = shownMode;
     const bool looper = mode == BoardMode::Loop;
-    const auto track = controller.liveTrack();
-    const auto scene = controller.liveScene();
-    const auto chain = toTrackChain (ProjectIO::liveTrackFx (engine, controller.projectInfo(), track, scene)).chain;
+    const auto chain = toTrackChain (controller.liveStack()).chain;   // the input chain, as it sounds now
     const auto fxFor = [&chain] (int code) -> const FxSlotConfig*
     {
         return BoardStomps::isChain (code) && code < (int) chain.size() ? &chain[(size_t) code] : nullptr;
@@ -1177,9 +1181,13 @@ void PedalboardView::refresh()
         }
     }
 
-    headline = controller.trackLabel (track);
-    sound = controller.soundName (track, scene);
-    // the display: the switch whose hold recalls the live track's preset, or the page it is on
+    // the looper's one chain, on the board's input (docs/INPUT-FX.md)
+    {
+        const auto in = engine.boardInput();
+        headline = "In " + juce::String (in.channel + 1) + (in.stereo ? "/" + juce::String (in.channel + 2) : juce::String());
+    }
+    sound = controller.soundName();
+    // the display: the switch whose hold recalls the live preset, or the page it is on
     {
         const auto& slots = controller.presetSlots();
         soundIsPreset = slots.current >= 0;
@@ -1279,7 +1287,7 @@ void PedalboardView::paintFunction2 (juce::Graphics& g) const
 
 void PedalboardView::paintDisplay (juce::Graphics& g) const
 {
-    // the board's display: the live track and its sound
+    // the board's display: the input chain's input and its sound
     const auto body = displayBox.toFloat().reduced (2.0f);
     g.setColour (Palette::accent.withAlpha (0.10f));
     g.fillRoundedRectangle (body, 8.0f);
@@ -1288,9 +1296,9 @@ void PedalboardView::paintDisplay (juce::Graphics& g) const
     if (displayBox.getHeight() < 64)
     {
         auto info = displayBox.reduced (7, 3);
-        g.setColour (Palette::track (controller.liveTrack()));
+        g.setColour (Palette::accent);
         g.setFont (uiFont (Type::small, true));
-        drawFitted (g, headline, info.removeFromTop (info.getHeight() / 2), juce::Justification::centredLeft);
+        drawFitted (g, "INPUT FX: " + headline, info.removeFromTop (info.getHeight() / 2), juce::Justification::centredLeft);
         g.setColour (Palette::text);
         g.setFont (uiFont (Type::caption));
         drawFitted (g, shownMode == BoardMode::Loop ? modeLine : sound, info, juce::Justification::centredLeft);
@@ -1298,9 +1306,9 @@ void PedalboardView::paintDisplay (juce::Graphics& g) const
     }
     auto area = displayBox.reduced (12, 8);
     const auto line = juce::jmax (16, area.getHeight() / 3);
-    g.setColour (Palette::track (controller.liveTrack()));
+    g.setColour (Palette::accent);
     g.setFont (uiFont (juce::jlimit (14.0f, 26.0f, (float) line * 0.75f), true));
-    drawFitted (g, "LIVE: " + headline, area.removeFromTop (line), juce::Justification::centredLeft, 1);
+    drawFitted (g, "INPUT FX: " + headline, area.removeFromTop (line), juce::Justification::centredLeft, 1);
     if (shownMode == BoardMode::Loop)   // LOOPER: the mode and the page A-D press, then the sound
     {
         g.setColour (Palette::playing);

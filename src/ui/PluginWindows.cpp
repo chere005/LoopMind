@@ -247,7 +247,7 @@ public:
     int preferredHeight() const override
     {
         const auto count = host.getRack().slotCount (kind, index);
-        return 30 + (count == 0 ? 22 : count * Row::height (kind == MixerStripKind::Track));
+        return 30 + (count == 0 ? 22 : count * Row::height (PluginRack::hasInsertPoints (kind)));
     }
 
     void resized() override
@@ -261,7 +261,7 @@ public:
         empty.setBounds (area.removeFromTop (22));
         for (auto& row : rows)
             if (row->isVisible())
-                row->setBounds (area.removeFromTop (Row::height (kind == MixerStripKind::Track)));
+                row->setBounds (area.removeFromTop (Row::height (PluginRack::hasInsertPoints (kind))));
     }
 
     void paint (juce::Graphics& g) override
@@ -305,7 +305,7 @@ private:
         void update()
         {
             const auto view = rack().slot (panel.kind, panel.index, slot);
-            const auto track = panel.kind == MixerStripKind::Track;
+            const auto track = PluginRack::hasInsertPoints (panel.kind);
             name.setText (view.missing ? "Missing: " + view.name : view.name, quiet);
             name.setColour (juce::Label::textColourId, view.missing ? Palette::recording : Palette::text);
             on.setToggleState (! view.bypassed && ! view.faulted, quiet);
@@ -366,7 +366,7 @@ private:
     void refresh()
     {
         const auto count = host.getRack().slotCount (kind, index);
-        empty.setText (kind == MixerStripKind::Track
+        empty.setText (PluginRack::hasInsertPoints (kind)
                            ? "No plugins. They go before the amp, after the cab or at the end of the chain."
                            : "No plugins.", quiet);
         empty.setVisible (count == 0);
@@ -546,8 +546,7 @@ PluginHost::PluginHost (Engine& e, ProjectInfo& p, PluginLibrary& l, BoardContro
         if (choice < 0 || choice >= instrumentChoices.size())
             return false;
         const bool wasAudio = eng.getTrackInstrument (track) == nullptr;
-        // an audio track becomes an instrument track: the instrument FX chain first (its own FX
-        // are kept, for "Back to an audio input" or a plugin that fails to load)
+        // an audio track becomes an instrument track: the instrument FX chain first
         if (wasAudio)
             InstrumentTracks::chooseSlot (eng, info, track, InstrumentPresets::defaultIndex());
         juce::String error;
@@ -567,9 +566,10 @@ PluginHost::PluginHost (Engine& e, ProjectInfo& p, PluginLibrary& l, BoardContro
 
     board.onPluginSwitched = [this] (const Engine::UiRequest& request)
     {
-        const auto view = rack.slot (MixerStripKind::Track, request.track, request.instance);
+        // the board plays the input chain's plugins
+        const auto view = rack.slot (MixerStripKind::Input, 0, request.instance);
         if (onMessage)
-            onMessage (view.name + (request.bypassed ? " OFF" : " ON") + " on Track " + juce::String (request.track + 1));
+            onMessage (view.name + (request.bypassed ? " OFF" : " ON") + " on the Input FX");
         bump();
     };
 
@@ -632,7 +632,8 @@ void PluginHost::openEditor (MixerStripKind kind, int index, int slot)
     if (plugin == nullptr)
         return;
     const auto view = rack.slot (kind, index, slot);
-    juce::String where = kind == MixerStripKind::Track ? "Track " + juce::String (index + 1)
+    juce::String where = kind == MixerStripKind::Input ? juce::String ("Input FX")
+                       : kind == MixerStripKind::Track ? "Track " + juce::String (index + 1)
                        : kind == MixerStripKind::Bus ? "Bus " + juce::String (index + 1)
                                                      : "Output " + juce::String (index * 2 + 1) + "/" + juce::String (index * 2 + 2);
     editors.push_back (std::make_unique<EditorWindow> (*this, plugin, kind, index, slot, view.name + " - " + where));

@@ -445,7 +445,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
             text.meaning = "Tap delay";
             if (controller != nullptr)
             {
-                const auto stack = ProjectIO::liveTrackFx (engine, controller->projectInfo(), controller->liveTrack(), scene);
+                const auto stack = controller->liveStack();
                 for (const auto& effect : stack)
                     if (effect.type == FxType::Delay)
                     {
@@ -493,7 +493,6 @@ juce::String boardModeText (const Engine& engine)
 
 juce::String liveHeadline (const Engine& engine, const BoardController& controller)
 {
-    const auto live = controller.liveTrack();
     if (engine.appMode() == AppMode::Song)
     {
         const auto targets = engine.songPerformanceMask();
@@ -506,7 +505,7 @@ juce::String liveHeadline (const Engine& engine, const BoardController& controll
         const auto name = SongNames::songTrack (controller.projectInfo(), std::countr_zero (targets));
         return "MULTITRACK" + dot + name + (recording ? dot + "REC" : engine.songArmMask() != 0 ? dot + "Armed" : juce::String());
     }
-    return "LIVE: " + controller.trackLabel (live) + dot + controller.soundName (live, controller.liveScene());
+    return "INPUT FX" + dot + controller.soundName();   // the looper has one sound: the input chain's
 }
 
 //==============================================================================
@@ -602,7 +601,7 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         juce::String second ("built-in board profile");
         if (controller != nullptr && ! editing)
             second = boardMode == BoardMode::Loop ? switchModeText (engine)
-                                                  : controller->soundName (controller->liveTrack(), controller->liveScene());
+                                                  : controller->soundName();
         g.setFont (fitBoardLabel (infoFont, second, area.getWidth()));
         drawFitted (g, second, verticalBand (area, 0.62f, 1.0f), juce::Justification::centred, 1);
     }
@@ -774,6 +773,6 @@ bool FbvBoardOverlay::keyPressed (const juce::KeyPress& key)
 void FbvBoardOverlay::timerCallback()
 {
     heading.setText (liveHeadline (engine, controller) + "   " + boardModeText (engine), juce::dontSendNotification);
-    heading.setColour (juce::Label::textColourId, engine.appMode() == AppMode::Song ? Palette::recording : Palette::track (controller.liveTrack()));
+    heading.setColour (juce::Label::textColourId, engine.appMode() == AppMode::Song ? Palette::recording : Palette::accent);
 }
 } // namespace lm

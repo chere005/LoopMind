@@ -70,6 +70,8 @@ private:
     void trackMenuChosen (int result, int lastPreset);
     juce::PopupMenu sourceMenu();
     juce::String instrumentName() const;
+    /** A MULTITRACK track, or a LOOPER track that plays an instrument: it has effects of its own. */
+    bool hasOwnFx() const { return song || instrumentName().isNotEmpty(); }
     bool sourceLocked() const;
     void chooseInstrument (int preset);
     void showInstrumentPanel();

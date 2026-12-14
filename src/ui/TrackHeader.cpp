@@ -165,7 +165,7 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
         if (song)
             engine.setSongTrackInput (track, channel, stereo);
         else
-            engine.setTrackInput (track, channel, stereo);   // a free input starts monitoring, a monitored one is not taken over
+            engine.chooseTrackInput (track, channel, stereo);   // a free input starts monitoring; the board follows its only track
         if (onInputChosen) onInputChosen (channel, stereo);
         if (onEdited) onEdited();
         refresh();
@@ -190,10 +190,12 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
     styleToggle (monitor, Palette::accent);
     styleToggle (mute, Palette::muted);
     styleToggle (solo, Palette::stopped.darker (0.45f));
-    monitor.setTooltip ("Hear the live input through LoopMind. The mixer's Live FX switch controls its effects.");
+    monitor.setTooltip (song ? "Hear the live input through LoopMind. The mixer's Live FX switch controls its effects."
+                             : "Hear the live input through LoopMind (with the Input FX on the board's input).");
     mute.setTooltip ("Mute");
     solo.setTooltip ("Solo");
-    more.setTooltip ("Edit FX, Replay FX, input and output, duplicate, instruments (or right-click the track)");
+    more.setTooltip (song ? "Edit FX, input and output, rename, delete (or right-click the track)"
+                          : "Input and output, duplicate, instruments (or right-click the track)");
 
     monitor.onClick = [this]
     {
@@ -207,7 +209,8 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
     mute.onClick = [this] { params().mute.store (mute.getToggleState()); };
     solo.onClick = [this] { params().solo.store (solo.getToggleState()); };
     more.onClick = [this] { showTrackMenu (&more); };
-    fxButton.setTooltip ("Edit this track's effects");
+    // LOOPER: only an instrument track has effects of its own (docs/INPUT-FX.md)
+    fxButton.setTooltip (song ? "Edit this track's effects" : "Edit this instrument's effects");
     fxButton.onClick = [this] { if (onEditFx) onEditFx(); };
     for (auto* b : std::initializer_list<juce::Button*> { &monitor, &solo, &mute })
         addAndMakeVisible (b);
@@ -408,12 +411,13 @@ void TrackHeader::refresh()
     const auto& tp = params();
     refreshInputSelection();
 
+    const auto instrument = instrumentName().isNotEmpty();
     const auto effects = song ? (track < (int) project.songTracks.size() ? fxActiveCount (project.songTracks[(size_t) track].fx) : 0)
-                              : fxActiveCount (project.trackFxForScene (track, engine.transport().selectedScene.load()));
+                              : instrument ? fxActiveCount (project.trackFx[(size_t) track]) : 0;
     fxButton.setButtonText (effects == 0 ? juce::String ("FX") : "FX " + juce::String (effects));
+    fxButton.setVisible (hasOwnFx());
 
     const auto locked = sourceLocked();
-    const auto instrument = instrumentName().isNotEmpty();
     const auto channel = tp.inputChannel.load();
     const auto stereo = tp.stereoInput.load();
     auto label = input.getText();
@@ -552,11 +556,16 @@ juce::PopupMenu TrackHeader::trackMenu()
     juce::PopupMenu menu, outputs;
     addComboItems (outputs, output, kOutputBase);
     menu.addSectionHeader (storedName());
-    menu.addItem (2, "Edit FX (Mixer)");
     if (song)
+    {
+        menu.addItem (2, "Edit FX (Mixer)");
         menu.addItem (8, juce::String::fromUTF8 ("Rename\xe2\x80\xa6"));
-    else
+    }
+    else if (hasOwnFx())
+    {
+        menu.addItem (2, "Edit instrument FX (Mixer)");
         menu.addItem (6, "Replay FX on loop playback (off: hear the dry recording)", true, params().replayFx.load());
+    }
     menu.addSubMenu ("Source: " + input.getText().replace ("  ", " "), sourceMenu(), ! sourceLocked());
     menu.addSubMenu ("Output: " + output.getText(), outputs, outputs.getNumItems() > 0);
     menu.addSeparator();
@@ -568,7 +577,7 @@ juce::PopupMenu TrackHeader::trackMenu()
 
     const bool canAdd = engine.transport().numTracks.load() < kMaxTracks;
     juce::PopupMenu add;
-    menu.addItem (1, "Duplicate track (same FX and settings, no clips)", canAdd);
+    menu.addItem (1, "Duplicate track (same settings, no clips)", canAdd);
     menu.addItem (5, "Add a new instrument track (" + lastPresetName() + ")", canAdd);
     InstrumentUi::addPresetItems (add, kAddBase);
     menu.addSubMenu ("Add a new instrument track with...", add, canAdd);

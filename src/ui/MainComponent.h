@@ -58,7 +58,7 @@ public:
 private:
     juce::String snapshotIssue;
     /** snapshotPanel ("add-track-routes"): presses every + Track route and records in
-        snapshotIssue what a new track did not get (selection, MON, the live track's sound). */
+        snapshotIssue what went wrong (selection, MON, a changed input chain sound). */
     void checkAddTrackRoutes();
     // audio device callback (audio thread -> engine)
     void audioDeviceIOCallbackWithContext (const float* const* inputs, int numInputs,
@@ -82,13 +82,14 @@ private:
     void initialiseAudio();
     void chooseDefaultDevice();
     void updateChannelNames();
-    /** The input a new track starts on (remembered choice, else the live track's, else In 1). */
+    /** The input a new track starts on (remembered choice, else the board's, else In 1). */
     TrackInput newTrackInput() const;
     void trackInputChosen (int channel, bool stereo);
     void showSettings();
     void showMidiPanel();
     void showMixer (int track = -1);
     void showMixerSongTrack (int songTrack);
+    void showInputFx();   // the mixer on the looper's input chain
     void selectMixerTrack (int track);
     void duplicateTrack (int track);
     void handleUiRequests();

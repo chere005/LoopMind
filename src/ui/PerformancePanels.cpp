@@ -95,8 +95,7 @@ void BoardStrip::paint (juce::Graphics& g)
     g.setFont (font);
     drawFitted (g, modeText, modeArea.reduced (6, 0), juce::Justification::centred, 1);
 
-    const auto live = controller.liveTrack();
-    g.setColour (engine.appMode() == AppMode::Song ? Palette::recording : Palette::track (live));
+    g.setColour (engine.appMode() == AppMode::Song ? Palette::recording : Palette::accent);
     drawFitted (g, liveHeadline (engine, controller), line, juce::Justification::centredLeft, 1);
 
 }
@@ -131,25 +130,31 @@ void TrackInspector::paint (juce::Graphics& g)
     g.drawVerticalLine (0, 0.0f, (float) getHeight());
     auto area = getLocalBounds().reduced (16, 14);
 
+    // An instrument track has effects of its own. An audio track has none: the looper's one
+    // chain sits on the board's input, and the loops recorded from it carry its sound.
     const auto track = engine.transport().selectedTrack.load();
-    const auto scene = engine.transport().selectedScene.load();
-    const bool sceneOverride = project.sceneTrackFx[(size_t) track][(size_t) scene].has_value();
-    g.setColour (Palette::track (track));
+    const bool instrument = engine.getTrackInstrument (track) != nullptr;
+    const auto board = engine.boardInput();
+    auto inputName = "In " + juce::String (board.channel + 1);
+    if (board.stereo)
+        inputName << "/" << juce::String (board.channel + 2);
+    g.setColour (instrument ? Palette::track (track) : Palette::accent);
     g.setFont (uiFont (Type::caption, true));
-    g.drawText (sceneOverride ? "SCENE FX" : "SHARED TRACK FX", area.removeFromTop (21), juce::Justification::centredLeft);
+    g.drawText (instrument ? "INSTRUMENT FX" : "INPUT FX", area.removeFromTop (21), juce::Justification::centredLeft);
     g.setColour (Palette::text);
     g.setFont (uiFont (Type::title, true));
-    drawFitted (g, project.trackNames[(size_t) track], area.removeFromTop (41), juce::Justification::centredLeft, 1);
+    drawFitted (g, instrument ? project.trackNames[(size_t) track] : "Pedalboard on " + inputName, area.removeFromTop (41),
+                juce::Justification::centredLeft, 1);
 
-    const auto* chain = sceneOverride ? engine.getSceneTrackChain (track, scene) : engine.getTrackChain (track);
-    const auto latency = chain != nullptr ? chain->latencySamples() : 0;
+    const auto* chain = instrument ? engine.getTrackChain (track) : engine.getInputChain();
+    const auto latency = instrument ? (chain != nullptr ? chain->latencySamples() : 0) : engine.boardLatencySamples();
     g.setColour (Palette::textDim);
     g.setFont (uiFont (Type::small));
     drawFitted (g, "Chain latency  " + juce::String (latency) + " samples", area.removeFromTop (21), juce::Justification::centredLeft, 1);
 
     area.removeFromTop (56);
     // the chain in order, the effects that are on (live: board switches included)
-    const auto& effects = project.trackFxForScene (track, scene);
+    const auto& effects = instrument ? project.trackFx[(size_t) track] : project.inputFx;
     const auto* live = dynamic_cast<const MixerFxStack*> (chain);
     std::vector<int> on;
     for (int i = 0; i < (int) effects.size(); ++i)
@@ -169,6 +174,9 @@ void TrackInspector::paint (juce::Graphics& g)
         drawFitted (g, fxSlotLabel (effects, (size_t) i), card.removeFromTop (28), juce::Justification::centredLeft, 1);
     g.setColour (Palette::textDim);
     g.setFont (uiFont (Type::body));
-    drawFitted (g, engine.trackParams (track).replayFx.load() ? "Replay FX on" : "Dry playback", card, juce::Justification::centredLeft, 1);
+    const auto note = instrument ? juce::String (engine.trackParams (track).replayFx.load() ? "Replay FX on" : "Dry playback")
+                    : engine.recordsBoardInput (track) ? "Loops record this sound"
+                                                       : "Track " + juce::String (track + 1) + " records another input, dry";
+    drawFitted (g, note, card, juce::Justification::centredLeft, 1);
 }
 } // namespace lm
