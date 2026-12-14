@@ -161,6 +161,22 @@ struct TransportStatus
         effect switch and pedal move of the board lands on. Not always the selected track: an
         instrument track is never it while an audio-input track exists. */
     std::atomic<int> liveTrack { 0 };
+    /** liveTrack and the tracks the engine judged instrument tracks in the same block, in one
+        word so the message thread never mixes two blocks' judgments (BoardController): bits
+        0-15 one per track (set: it plays an instrument), bits 16-23 the live input track,
+        bits 24-31 the selected track (the live track follows a selection only when they match). */
+    std::atomic<uint32_t> liveInput { 0 };
+    static constexpr int liveTrackOf (uint32_t word) noexcept { return (int) ((word >> 16) & 0xffu); }
+    static constexpr int selectedTrackOf (uint32_t word) noexcept { return (int) ((word >> 24) & 0xffu); }
+    static constexpr bool playsInstrument (uint32_t word, int track) noexcept
+    {
+        return track >= 0 && track < kMaxTracks && ((word >> track) & 1u) != 0;
+    }
+    static constexpr uint32_t packLiveInput (int track, int selected, uint32_t instruments) noexcept
+    {
+        return (((uint32_t) selected & 0xffu) << 24) | (((uint32_t) track & 0xffu) << 16) | (instruments & 0xffffu);
+    }
+    static_assert (kMaxTracks <= 16, "liveInput holds one instrument bit per track in 16 bits");
     std::atomic<int> selectedScene { 0 };
     std::atomic<int> numTracks { kDefaultTrackCount };
     std::atomic<int> numScenes { kDefaultSceneCount };
@@ -1018,7 +1034,7 @@ private:
     bool sharesMonitorInput (int a, int b) const noexcept;
     bool songSharesMonitorInput (int a, int b) const noexcept;
     void serviceMonitorRule() noexcept;
-    int monitorSeenTrack = -1, monitorSeenSongTrack = -1;   // message thread
+    int monitorSeenTrack = -1, monitorSeenTracks = -1, monitorSeenSongTrack = -1;   // message thread
     bool metronomeFollowsRecording() const noexcept;
     void publishWaveforms() noexcept;
     int waveformCursor = 0;
@@ -1093,6 +1109,15 @@ private:
     int numTracks = kDefaultTrackCount, numScenes = kDefaultSceneCount;
     int selTrack = 0, selScene = 0;
     int audioLiveTrack = -1;   // the audio-input track that was selected last (liveInputTrack); -1: none yet
+    /** The tracks that play an instrument, one bit per track: the one judgment liveInputTrack,
+        audioLiveTrack and the board (TransportStatus::liveInput) use in a block. Taken with the
+        block's chain snapshot, then once more after the block's commands (judgeInstrumentTracks). */
+    uint32_t instrumentTracks = 0;
+    void judgeInstrumentTracks (bool afterCommands) noexcept;
+    bool isInstrumentTrack (int track) const noexcept
+    {
+        return track >= 0 && track < kMaxTracks && ((instrumentTracks >> track) & 1u) != 0;
+    }
     ExpressionTarget exprTarget = ExpressionTarget::TrackVolume;
 
     std::atomic<float> masterVolumeTarget { 1.0f };

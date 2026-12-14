@@ -56,6 +56,7 @@ void PluginRack::installHooks()
     ProjectIO::pluginHooks().copyTrack = [this] (int source, int target) { copyTrack (source, target); };
     FxPresets::pluginHooks().capture = [this] (int track) { return toVar (MixerStripKind::Track, track); };
     FxPresets::pluginHooks().apply = [this] (int track, const juce::var& v) { fromVar (MixerStripKind::Track, track, v); };
+    FxPresets::pluginHooks().count = [this] (int track) { return slotCount (MixerStripKind::Track, track); };
     InstrumentTracks::pluginHooks().save = [this] (const Instrument& i) { return instrumentToVar (i); };
     InstrumentTracks::pluginHooks().load = [this] (const juce::var& v) { return instrumentFromVar (v); };
 }

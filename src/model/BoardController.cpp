@@ -110,7 +110,8 @@ int BoardController::liveTrack() const noexcept
     const auto& ts = engine.transport();
     // the engine's rule (Engine::liveInputTrack): the selected track unless that plays an
     // instrument while an audio-input track exists
-    return juce::jlimit (0, juce::jmax (0, ts.numTracks.load() - 1), ts.liveTrack.load());
+    return juce::jlimit (0, juce::jmax (0, ts.numTracks.load() - 1),
+                         TransportStatus::liveTrackOf (ts.liveInput.load (std::memory_order_acquire)));
 }
 
 int BoardController::liveScene() const noexcept
@@ -669,9 +670,16 @@ void BoardController::inherit (int from, int to, int scene)
     const auto stack = ProjectIO::liveTrackFx (engine, project, from, scene);
     // the sound's user plugins come along (a preset's plugin amp), onto a track that has none
     const auto& hooks = FxPresets::pluginHooks();
-    const auto filled = [] (const juce::var& plugins) { return plugins.isArray() && plugins.size() > 0; };
-    const auto plugins = hooks.capture && hooks.apply ? hooks.capture (from) : juce::var();
-    const bool carryPlugins = filled (plugins) && ! filled (hooks.capture (to));
+    // whether a track has plugins is a count, not a capture: capture serialises every plugin's state
+    const auto hasPlugins = [&hooks] (int track)
+    {
+        if (hooks.count)
+            return hooks.count (track) > 0;
+        const auto plugins = hooks.capture ? hooks.capture (track) : juce::var();
+        return plugins.isArray() && plugins.size() > 0;
+    };
+    const bool carryPlugins = hooks.capture && hooks.apply && hasPlugins (from) && ! hasPlugins (to);
+    const auto plugins = carryPlugins ? hooks.capture (from) : juce::var();
     if (fxStackIsDry (stack) && ! carryPlugins)
         return;
     const auto name = soundName (from, scene);
@@ -689,10 +697,20 @@ void BoardController::giveBoardSound (int instrumentTrack, int to, int scene)
     // instrument's own FX are never copied onto an input. The track gets the audio FX that
     // track had before it became an instrument track, else the default sound a new project
     // starts with (the saved default, else the factory "Clean").
+    // The stash holds what was live on that track for each scene: the scene's own chain where
+    // the scene had one (sceneTrackFx), else the track's. The sound carried over is the one the
+    // player heard in this scene.
     juce::String name;
-    if (const auto& stash = project.audioFxBeforeInstrument[(size_t) instrumentTrack]; stash && ! fxStackIsDry (stash->track))
+    const auto& stash = project.audioFxBeforeInstrument[(size_t) instrumentTrack];
+    const FxStackConfig* before = nullptr;
+    if (stash)
     {
-        const auto stack = stash->track;   // copy: applying edits the project
+        const bool sceneOwn = scene >= 0 && scene < kMaxScenes && stash->scenes[(size_t) scene].has_value();
+        before = sceneOwn ? &*stash->scenes[(size_t) scene] : &stash->track;
+    }
+    if (before != nullptr && ! fxStackIsDry (*before))
+    {
+        const auto stack = *before;   // copy: applying edits the project
         const auto& known = sounds[(size_t) instrumentTrack];
         name = known.name.isNotEmpty() && known.stack == stack ? known.name : juce::String();
         FxPresets::applyToTrack (engine, project, to, scene, stack);
@@ -725,25 +743,99 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
         if (! handle (request) && others)
             others (request);
 
-    // The live input track changed to a track with no sound of its own (+ Track, an empty track
-    // switch): it keeps the sound of the previous live input track. An instrument track is never
-    // the source or the target: its FX belong to the instrument.
-    const auto live = liveTrack();
-    if (lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && engine.getTrackInstrument (live) == nullptr
-         && isFresh (live, liveScene()))
+    // The live input track changed to a track the user chose (+ Track, an empty track switch, a
+    // selection) with no sound of its own: it keeps the sound of the previous live input track.
+    // The live track also changes without a selection (the board falls back to an audio track
+    // when an instrument track is selected, MON toggles, a track is given an instrument): then
+    // nothing is written onto it. An instrument track is never
+    // the source or the target: its FX belong to the instrument. Which tracks are instrument
+    // tracks is the engine's judgment of the block that chose the live track (one word: never
+    // two blocks, and never the slots' newer pointers the engine has not judged yet).
+    const auto word = engine.transport().liveInput.load (std::memory_order_acquire);
+    const auto live = juce::jlimit (0, juce::jmax (0, engine.transport().numTracks.load() - 1), TransportStatus::liveTrackOf (word));
+    // a slot given an instrument since that block is left alone: the next block judges it
+    const bool takenSince = engine.getTrackInstrument (live) != nullptr;
+    // a new project's first blocks have not judged it yet: the word may still be the old project's
+    // (the one block in flight at projectChanged() publishes the old state, so two must pass)
+    if (awaitingBlocks && engine.transport().blocksProcessed.load (std::memory_order_acquire) - blocksAtChange >= 2)
+        awaitingBlocks = false;
+    const bool chosen = TransportStatus::selectedTrackOf (word) == TransportStatus::liveTrackOf (word);
+    if (awaitingBlocks)
+        lastLive = -1;
+    else if (chosen && lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && ! TransportStatus::playsInstrument (word, live)
+         && ! takenSince && isFresh (live, liveScene()))
     {
-        if (engine.getTrackInstrument (lastLive) == nullptr)
+        if (! TransportStatus::playsInstrument (word, lastLive))
             inherit (lastLive, live, liveScene());
         else
             giveBoardSound (lastLive, live, liveScene());
     }
-    lastLive = live;
+    if (! awaitingBlocks)
+        lastLive = live;
     followLivePreset();
+}
+
+void BoardController::lastTrackRemoved (int track)
+{
+    // The engine only cleared the removed track's clips (SetGridSize): everything else the
+    // track held would come back with the next + Track. It returns to what a new project's
+    // track has; the track that stays selected takes over the input monitor.
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    const auto t = (size_t) track;
+    const auto& ts = engine.transport();
+    const bool hadMonitor = engine.trackParams (track).monitor.load();
+    // the selection after the shrink (the engine clamps it when it applies SetGridSize)
+    const auto selected = juce::jlimit (0, juce::jmax (0, track - 1), ts.selectedTrack.load());
+
+    // its mixer settings too (a solo would silence every other track once it is back); the input
+    // stays, the next + Track takes the remembered one (Engine::addTrack)
+    {
+        const TrackParams defaults;
+        auto& p = engine.trackParams (track);
+        p.volume.store (defaults.volume.load());
+        p.pan.store (defaults.pan.load());
+        p.mute.store (defaults.mute.load());
+        p.solo.store (defaults.solo.load());
+        p.liveFx.store (defaults.liveFx.load());
+        p.replayFx.store (defaults.replayFx.load());
+        p.captureFxChanges.store (defaults.captureFxChanges.load());
+        p.replayFxChanges.store (defaults.replayFxChanges.load());
+        p.outputChannel.store (defaults.outputChannel.load());
+        p.inputTrim.store (defaults.inputTrim.load());
+        p.outputBus.store (defaults.outputBus.load());
+        p.sendBus.store (defaults.sendBus.load());
+        p.sendLevel.store (defaults.sendLevel.load());
+    }
+    project.trackNames[t].clear();
+    InstrumentTracks::clearInstrument (engine, track);
+    project.trackMidiInputs[t].clear();
+    project.audioFxBeforeInstrument[t].reset();
+    project.trackFx[t] = trackChain();
+    project.sceneTrackFx[t] = {};
+    project.applyFxStack (engine, MixerStripKind::Track, track);
+    for (int scene = 0; scene < kMaxScenes; ++scene)
+        project.applyFxStack (engine, MixerStripKind::Track, track, scene);
+    if (const auto& hooks = FxPresets::pluginHooks(); hooks.apply)
+        hooks.apply (track, juce::var());
+    sounds[t] = {};
+    if (lastLive >= track)
+        lastLive = selected;
+
+    if (hadMonitor)
+    {
+        engine.setTrackMonitor (track, false);
+        if (engine.getTrackInstrument (selected) == nullptr)
+            engine.setTrackMonitor (selected, true);
+    }
+    if (onFxChanged) onFxChanged();
 }
 
 void BoardController::projectChanged()
 {
     lastLive = -1;
+    awaitingBlocks = true;
+    blocksAtChange = engine.transport().blocksProcessed.load (std::memory_order_acquire);
     sounds = {};
     followedPosition = -1;
     refreshPresetSlots (-1);

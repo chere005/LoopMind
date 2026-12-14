@@ -446,10 +446,21 @@ if(LOOPMIND_BUILD_TESTS)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()
+    if(APPLE AND TARGET LoopMind)
+        # the same check on macOS (exit 0 = every route passes; it prints the problems otherwise)
+        add_test(NAME AddTrackRoutes COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/add-track-routes.png" --panel add-track-routes --compact)
+        set_tests_properties(AddTrackRoutes PROPERTIES TIMEOUT 60)
+    endif()
     if(WIN32 AND TARGET LoopMind)
         add_test(NAME WindowsRecordingSnapshot COMMAND LoopMind --snapshot
             "${CMAKE_CURRENT_BINARY_DIR}/recording-preview.png" --panel layout-arrange-recording --compact)
         set_tests_properties(WindowsRecordingSnapshot PROPERTIES TIMEOUT 30)
+        # every + Track route pressed in the app itself (the Loops pane's button, FUNCTION 1, an
+        # empty track switch): the new track is selected, monitored and has the live track's sound
+        add_test(NAME WindowsAddTrackRoutes COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/add-track-routes.png" --panel add-track-routes --compact)
+        set_tests_properties(WindowsAddTrackRoutes PROPERTIES TIMEOUT 60)
         # an opened loop stack's drawer lies inside the visible grid at the compact size (the app checks its own layout)
         foreach(panel IN ITEMS loop-stack-two loop-stack)
             add_test(NAME WindowsCompactDrawer-${panel} COMMAND LoopMind --snapshot

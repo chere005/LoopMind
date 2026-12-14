@@ -62,8 +62,13 @@ public:
     std::function<void (const juce::Image&)> onLoopDragBegin;
     std::function<bool (const juce::var& what, juce::Point<int> screenPos)> onLoopDragMove;
     std::function<void (const juce::var& what, juce::Point<int> screenPos, bool drop)> onLoopDragEnd;
-    /** "-Track": removes the last track when it is empty (else reports an error). */
-    void removeLastTrack() { removeTrack.triggerClick(); }
+    /** "-Track": removes the last track when it is empty (else reports an error). Runs the
+        button's handler at once (triggerClick posts it to the message queue). */
+    void removeLastTrack() { if (removeTrack.onClick != nullptr) removeTrack.onClick(); }
+    /** The Loops pane's "+ Track" button (the app's own add-track-routes check presses it). */
+    juce::Button& addTrackButton() noexcept { return addTrack; }
+    /** After "-Track" posted the smaller grid: the removed (last) track's index. */
+    std::function<void (int)> onLastTrackRemoved;
     std::function<void (int)> onEditTrackFx;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (SceneSwitch)> onSceneSwitchChanged;   // the scene menu changed it (saved in the settings)
