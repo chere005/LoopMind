@@ -901,3 +901,280 @@ public:
 };
 
 static InstrumentChangesTest instrumentChangesTest;
+
+//==============================================================================
+// The hand-offs between the audio thread and the message thread under a random session:
+// takes, overdubs, undo, redo, stops, launches and clears on audio and instrument tracks while
+// the message side swaps the input chain, recalls presets in place, changes the plugin set,
+// moves the board to another socket, changes a track's instrument and services the engine at
+// its own pace. Fixed seeds: a failure names the seed and the last actions.
+class HandoffSoakTest : public juce::UnitTest
+{
+public:
+    HandoffSoakTest() : juce::UnitTest ("HandoffSoak", "Engine") {}
+
+    void runTest() override
+    {
+        struct Session { int seed; int latency; bool tempo; };
+        std::vector<Session> sessions { { 11, 0, false },   { 23, 138, false },  { 37, 600, false },  { 41, 138, true },
+                                        { 59, 0, true },    { 73, 64, false },   { 1070, 194, false }, { 1147, 97, true },
+                                        { 2507, 244, false }, { 2793, 61, false }, { 9527, 123, false }, { 10547, 0, false },
+                                        { 25529, 111, false }, { 25871, 111, false }, { 34383, 37, false } };
+        for (const auto& session : sessions)
+        {
+            beginTest ("a random session, seed " + juce::String (session.seed) + ", latency " + juce::String (session.latency)
+                       + (session.tempo ? ", Tempo mode" : ", Free mode"));
+            constexpr int kTracks = 4, kScenes = 2;
+            Rig r (48000.0, 3.0, 0, kTracks);
+            r.autoService = false;
+            r.source = [] (int64_t clock, int channel)
+            {
+                const auto hz = channel == 0 ? kHz : 164.8;
+                return kAmplitude * (float) std::sin (juce::MathConstants<double>::twoPi * hz * (double) clock / 48000.0);
+            };
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.post (Command::Type::SetCountIn, 0, 0, 0);
+            r.post (Command::Type::SetMetronome, 0, 0, 0);
+            r.post (Command::Type::SetDeviceLatency, 0, 0, session.latency / 2, 0.0, session.latency - session.latency / 2);
+            if (session.tempo)
+            {
+                r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+                r.post (Command::Type::SetTempo, 0, 0, 0, 133.0);
+            }
+            r.engine->setSceneSwitch (SceneSwitch::Immediate);
+            r.engine->trackParams (0).monitor.store (true);
+            r.engine->trackParams (1).monitor.store (false);
+            r.engine->trackParams (2).monitor.store (false);
+            r.engine->trackParams (2).inputChannel.store (1);   // not on the board input
+            r.engine->trackParams (3).monitor.store (true);
+            r.engine->setTrackInstrument (3, makeHeldNote());
+
+            for (int i = 0; i < 8; ++i)
+            {
+                r.block (512);   // (the monitor has settled)
+                r.engine->service();
+            }
+
+            juce::Random rng (session.seed);
+            std::vector<std::shared_ptr<HostedPlugin>> rack;   // (kept alive as the plugin rack keeps them)
+            std::array<juce::String, 12> recent;
+            int recentAt = 0;
+            const auto note = [&] (const juce::String& what) { recent[(size_t) (recentAt++ % (int) recent.size())] = what; };
+            const auto lastActions = [&]
+            {
+                juce::String text = "; the last actions: ";
+                for (int k = 0; k < (int) recent.size(); ++k)
+                    text << recent[(size_t) ((recentAt + k) % (int) recent.size())] << " | ";
+                return text;
+            };
+            const auto key = [&] (bool down)
+            {
+                const uint8_t m[3] { (uint8_t) (down ? 0x90 : 0x80), 50, 100 };
+                r.engine->pushKeyboardMidi (7, m, 3);
+            };
+
+            // A hard edge of one of these sounds steps by up to its level (0.15 and more); the
+            // steepest all of them are together when everything plays is far below this. (Many
+            // layers on a short loop add up: what the sum may step by grows with its level.)
+            constexpr float kJump = 0.1f;
+            float last[2] { r.out[0][(size_t) r.lastBlock - 1], r.out[1][(size_t) r.lastBlock - 1] };
+            float level[2] {};
+            bool finite = true;
+            juce::String failure;
+            const auto listen = [&] (int step)
+            {
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < r.lastBlock; ++i)
+                    {
+                        const auto v = r.out[(size_t) c][(size_t) i];
+                        finite = finite && std::isfinite (v);
+                        const auto d = std::abs (v - last[c]);
+                        level[c] = std::max (std::abs (v), level[c] * 0.9995f);
+                        if (d >= std::max (kJump, 0.1f * level[c]) && failure.isEmpty())
+                            failure = "the output steps by " + juce::String (d, 4) + " (" + juce::String (last[c], 4) + " to "
+                                      + juce::String (v, 4) + ") after action " + juce::String (step) + ", at "
+                                      + juce::String (r.pos() - r.lastBlock + i) + lastActions();
+                        last[c] = v;
+                    }
+            };
+            // A loop at rest (nothing is being written to it) holds no jump either, its seam included.
+            juce::String loopFailure;
+            const auto inspectLoops = [&] (int step)
+            {
+                if (loopFailure.isNotEmpty())
+                    return;
+                for (int t = 0; t < kTracks; ++t)
+                    for (int s = 0; s < kScenes; ++s)
+                    {
+                        const auto& slot = r.slot (t, s);
+                        const auto state = slot.getState();
+                        const auto length = slot.length.load();
+                        auto* audio = slot.audio.load();
+                        if ((state != ClipState::Playing && state != ClipState::Stopped) || audio == nullptr || length < 2
+                             || slot.capturing.load() || slot.wrapPending.load() || slot.undoPending.load())
+                            continue;
+                        const auto* a = audio->channel (0);
+                        float jump = std::abs (a[0] - a[length - 1]);
+                        float peak = std::abs (a[0]);
+                        int64_t where = 0;
+                        for (int64_t i = 1; i < length; ++i)
+                        {
+                            peak = std::max (peak, std::abs (a[i]));
+                            if (const auto d = std::abs (a[i] - a[i - 1]); d > jump)
+                            {
+                                jump = d;
+                                where = i;
+                            }
+                        }
+                        if (jump >= std::max (kJump, 0.25f * peak))
+                        {
+                            loopFailure = "loop " + juce::String (t) + "/" + juce::String (s) + " holds a step of " + juce::String (jump, 4)
+                                          + " at " + juce::String (where) + " of " + juce::String (length) + " (its peak: "
+                                          + juce::String (peak, 3) + ") after action " + juce::String (step) + lastActions();
+                            return;
+                        }
+                    }
+            };
+            const auto run = [&] (int64_t samples, int step)
+            {
+                static const int sizes[] { 1, 17, 64, 128, 333, 512 };
+                while (samples > 0)
+                {
+                    const auto n = (int) std::min<int64_t> (samples, sizes[rng.nextInt (6)]);
+                    r.block (n);
+                    listen (step);
+                    if (rng.nextInt (4) == 0)
+                        r.engine->service();   // (a timer on the message thread, not every callback)
+                    samples -= n;
+                }
+            };
+
+            for (int step = 0; step < 1500; ++step)
+            {
+                const auto t = rng.nextInt (kTracks);
+                const auto s = rng.nextInt (kScenes);
+                const auto at = " " + juce::String (t) + "/" + juce::String (s);
+                // (Not the subject here: a loop of a few milliseconds. A take is not ended within
+                // 50 ms of its start and a loop under 100 ms is not halved: every loop has room
+                // for its 5 ms fades, and an overdub goes over it a few times, not hundreds.)
+                bool young = false;
+                for (int tt = 0; tt < kTracks; ++tt)
+                    for (int ss = 0; ss < kScenes; ++ss)
+                        young = young || (r.slot (tt, ss).getState() == ClipState::Recording && r.pos() - r.slot (tt, ss).anchor.load() < 2400);
+                auto action = rng.nextInt (30);
+                if ((young && (action <= 5 || (action >= 11 && action <= 13) || action == 15))
+                     || (action == 27 && r.slot (t, s).length.load() < 4800))
+                    action = 29;
+                switch (action)
+                {
+                    case 0: case 1: case 2: case 3: case 4: case 5:
+                        note ("cycle" + at); r.cycle (t, s); break;
+                    case 6: case 7: note ("overdub" + at); r.post (Command::Type::Overdub, t, s); break;
+                    case 8: case 9: note ("undo" + at); r.post (Command::Type::Undo, t, s); break;
+                    case 10: note ("redo" + at); r.post (Command::Type::Redo, t, s); break;
+                    case 11: case 12: note ("stop track" + at); r.post (Command::Type::StopTrack, t, s); break;
+                    case 13: note ("launch scene" + at); r.post (Command::Type::LaunchScene, 0, s); break;
+                    case 14: if (rng.nextInt (3) == 0) { note ("clear" + at); r.post (Command::Type::Clear, t, s); } break;
+                    case 15: if (rng.nextInt (3) == 0) { note ("stop all"); r.post (Command::Type::StopAll); } break;
+                    case 16: note ("select" + at); r.post (Command::Type::Select, t, s); break;
+                    case 17:
+                    {
+                        const auto which = rng.nextInt (3);
+                        note ("chain swap " + juce::String (which));
+                        r.engine->setInputChain (which == 0 ? nullptr : std::make_unique<MixerFxStack> (which == 1 ? ambient() : allOff()));
+                        break;
+                    }
+                    case 18: case 19:
+                        if (auto* stack = dynamic_cast<MixerFxStack*> (r.engine->getInputChain()))
+                        {
+                            note ("preset in place");
+                            stack->updateConfig (rng.nextBool() ? ambient() : allOff());
+                        }
+                        break;
+                    case 20: case 21:
+                    {
+                        const auto count = rng.nextInt (3);
+                        note ("plugins " + juce::String (count));
+                        std::vector<std::shared_ptr<HostedPlugin>> set;
+                        for (int i = 0; i < count; ++i)
+                        {
+                            if (rack.size() < 6 || rng.nextInt (4) == 0)
+                                rack.push_back (plugin (rng.nextBool() ? 0.7f : 1.2f, rng.nextBool() ? 0 : 32 * (1 + rng.nextInt (4))));
+                            auto next = rack[(size_t) rng.nextInt ((int) rack.size())];
+                            if (std::find (set.begin(), set.end(), next) == set.end())
+                                set.push_back (next);
+                        }
+                        const auto end = set.empty() || rng.nextBool();
+                        r.engine->setInputInserts (set.empty() ? nullptr : inserts (set, end ? InsertPoint::End : InsertPoint::PreAmp));
+                        break;
+                    }
+                    case 22:
+                    {
+                        const auto which = rng.nextInt (3);
+                        note ("socket " + juce::String (which));
+                        r.engine->moveBoardInput (which == 0 ? TrackInput { 0, false } : which == 1 ? TrackInput { 1, false } : TrackInput { 0, true });
+                        break;
+                    }
+                    case 23:
+                        if (rng.nextInt (3) == 0)
+                        {
+                            const auto on = rng.nextBool();
+                            note (on ? "instrument in" : "instrument out");
+                            r.engine->setTrackInstrument (3, on ? makeHeldNote() : nullptr);
+                        }
+                        break;
+                    case 24: case 25: note ("key down"); key (true); break;
+                    case 26: note ("key up"); key (false); break;
+                    case 27: if (rng.nextInt (4) == 0) { note ("halve" + at); r.post (Command::Type::Halve, t, s); } break;
+                    case 28: note ("service"); r.engine->service(); break;
+                    default: break;
+                }
+                // (often only a few samples apart: the next action lands inside the last one's fades)
+                run (rng.nextInt (3) == 0 ? 1 + rng.nextInt (400) : 1 + rng.nextInt (9000), step);
+                inspectLoops (step);
+            }
+
+            // everything comes to rest
+            key (false);
+            r.post (Command::Type::StopAll);
+            for (int i = 0; i < 400; ++i)
+            {
+                r.block (512);
+                listen (1500);
+                r.engine->service();
+            }
+            inspectLoops (1500);
+            expect (failure.isEmpty(), failure);
+            expect (loopFailure.isEmpty(), loopFailure);
+            expect (finite, "every output sample is finite");
+            expectEquals (r.callbackAllocations, 0LL);
+            for (int t = 0; t < kTracks; ++t)
+                for (int s = 0; s < kScenes; ++s)
+                {
+                    const auto& slot = r.slot (t, s);
+                    const auto where = "slot " + juce::String (t) + "/" + juce::String (s);
+                    const auto state = slot.getState();
+                    expect (state == ClipState::Empty || state == ClipState::Stopped, where + " is at rest");
+                    expect (! slot.capturing.load(), where + " still captures");
+                    expect (! slot.wrapPending.load(), where + " still waits for its fold");
+                    expect (! slot.undoPending.load(), where + " still waits for an undo");
+                    expect (slot.getPending() == Pending::None, where + " still has something pending");
+                    if (state == ClipState::Empty)
+                        expectEquals (slot.layerCount.load(), 0, where);
+                    else
+                    {
+                        expectGreaterThan (slot.layerCount.load(), 0, where);
+                        expectGreaterThan ((juce::int64) slot.length.load(), (juce::int64) 0, where);
+                        expect (slot.audio.load() != nullptr, where + " has no audio");
+                        bool sane = true;
+                        if (auto* audio = slot.audio.load())
+                            for (int64_t i = 0; i < slot.length.load(); ++i)
+                                sane = sane && std::isfinite (audio->channel (0)[i]);
+                        expect (sane, where + " holds a non-finite sample");
+                    }
+                }
+        }
+    }
+};
+
+static HandoffSoakTest handoffSoakTest;

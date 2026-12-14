@@ -452,6 +452,7 @@ if(LOOPMIND_BUILD_TESTS)
         LatencyChanges
         InstrumentChanges
         SongModeInputFx
+        HandoffSoak
         PaneLayout
         AppModeFocus
         FooterBoard
