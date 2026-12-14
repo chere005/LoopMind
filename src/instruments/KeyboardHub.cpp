@@ -109,6 +109,7 @@ void KeyboardHub::applyLayout (Profile& p, int layout) noexcept
     p.preset.store (factory > 1 ? -1 : 0);
     p.stray.store (false);
     p.sharedControl.store (false);
+    p.ruledOut.store (0);
     p.controlSeen.store (false);
     p.mapStatusVersion.fetch_add (1);
     p.takeoverReset.store (true);
@@ -738,23 +739,46 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
     // More than one map (presets): the map is the one this message belongs to when it is a fader or
     // fader button of one map and nothing in any other. Until the map is known, a message that means
     // different things in two maps (the Oxygen's CC 33: K2 or F1) does nothing; one that only one map
-    // binds does what it does there.
+    // binds does what it does there. A map that binds every control knows every control message its
+    // preset sends, so a main-port CC it does not bind rules it out (the keyboard left that preset); a
+    // control another map shares with only ruled-out maps then settles on that map (the Dec 5 map
+    // remembered, the keyboard on the Dec 14 preset: F3 rules the Dec 5 map out, F1 then settles it).
     uint32_t agreeMask = 0;   // the maps that must all bind a control for it to act (more than one)
     int chosen = -1;
     if (const auto count = pr.numMaps.load (std::memory_order_relaxed); count > 1)
     {
-        uint32_t inMask = 0, identifyMask = 0;
+        uint32_t inMask = 0, identifyMask = 0, partialMask = 0;
         for (int m = 0; m < count; ++m)
             for (int c = 0; c < layout.numControls; ++c)
-                if (matches (bindingOf (pr.maps[(size_t) m], c)))
+            {
+                const auto b = bindingOf (pr.maps[(size_t) m], c);
+                if (b.type == KeyBinding::None)
+                    partialMask |= 1u << m;           // a control it does not know: it cannot rule itself out
+                else if (matches (b))
                 {
                     inMask |= 1u << m;
                     if (identifiesMap (layout, c))
                         identifyMask |= 1u << m;
                 }
+            }
         auto preset = pr.preset.load (std::memory_order_relaxed);
+        auto ruledOut = pr.ruledOut.load (std::memory_order_relaxed);
+        const bool controlCC = type == KeyBinding::CC && port == KeyBinding::MainPort && ! isPerformance (0xb0, number);
+        if (controlCC)
+            ruledOut |= ~(inMask | partialMask) & ((1u << count) - 1);
+        if (preset >= 0 && (ruledOut & (1u << preset)) != 0)
+        {
+            pr.awaitingRelease.fill (false);           // the keyboard is not on that preset now
+            pr.takeoverReset.store (true);
+            preset = -1;
+            configVersion.fetch_add (1);               // not remembered as that map any more
+        }
         for (int m = 0; m < count; ++m)
-            if ((identifyMask & (1u << m)) != 0 && (inMask & ~(1u << m)) == 0 && preset != m)
+        {
+            const auto others = inMask & ~(1u << m);
+            const bool alone = others == 0                                                // no other map binds it
+                            || ((ruledOut & (1u << m)) == 0 && (others & ~ruledOut) == 0);  // only ruled-out ones do
+            if ((identifyMask & (1u << m)) != 0 && alone && preset != m)
             {
                 if (preset >= 0)
                 {
@@ -764,10 +788,11 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
                 preset = m;
                 configVersion.fetch_add (1);           // remembered with the profile
             }
+        }
         // a control message no map knows: the keyboard is on a preset LoopMind does not know
         auto stray = pr.stray.load (std::memory_order_relaxed);
         auto shared = pr.sharedControl.load (std::memory_order_relaxed);
-        const bool unknownControl = inMask == 0 && type == KeyBinding::CC && port == KeyBinding::MainPort && ! isPerformance (0xb0, number);
+        const bool unknownControl = inMask == 0 && controlCC;
         if (unknownControl)
             stray = true;
         else if (preset >= 0 && (identifyMask & (1u << preset)) != 0)
@@ -777,14 +802,17 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
             shared = false;
         else if (identifyMask != 0)
             shared = true;
-        setMapState (pr, preset, stray, shared);
+        setMapState (pr, preset, stray, shared, preset >= 0 ? 0u : ruledOut);
         if (preset < 0 && inMask != 0)
         {
+            const auto live = inMask & ~ruledOut;     // a ruled-out map's controls are not what the keyboard is on
+            if (live == 0)
+                return false;
             for (int m = count; --m >= 0;)
-                if ((inMask & (1u << m)) != 0)
+                if ((live & (1u << m)) != 0)
                     chosen = m;                       // the first map that knows it
-            if ((inMask & (inMask - 1)) != 0)
-                agreeMask = inMask;                   // more than one knows it: act only where they agree
+            if ((live & (live - 1)) != 0)
+                agreeMask = live;                     // more than one knows it: act only where they agree
         }
     }
     const auto& map = chosen >= 0 ? pr.maps[(size_t) chosen] : pr.active();
@@ -952,8 +980,9 @@ bool KeyboardHub::identifiesMap (const KeyboardLayout& l, int c) noexcept
     return control.identifiesMap || control.kind == KeyControlKind::Fader || control.underFaders;
 }
 
-void KeyboardHub::setMapState (Profile& p, int preset, bool stray, bool sharedControl) noexcept
+void KeyboardHub::setMapState (Profile& p, int preset, bool stray, bool sharedControl, uint32_t ruledOut) noexcept
 {
+    p.ruledOut.store (ruledOut, std::memory_order_relaxed);
     const bool presetChanged = p.preset.exchange (preset, std::memory_order_relaxed) != preset;
     const bool strayChanged = p.stray.exchange (stray, std::memory_order_relaxed) != stray;
     const bool sharedChanged = p.sharedControl.exchange (sharedControl, std::memory_order_relaxed) != sharedControl;
