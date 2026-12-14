@@ -183,7 +183,7 @@ void render (std::vector<Bake>& bakes, juce::StringArray& notes)
     for (const auto& bake : bakes)
         if (! bake.done)
             notes.add ("Track " + juce::String (bake.track + 1) + ", scene " + juce::String (bake.scene + 1)
-                       + ": the loop could not be rendered through its effects and plays as recorded");
+                       + ": the loop could not be rendered through its effects (it stays in the project and is rendered when the project is opened again)");
 }
 } // namespace ProjectMigration
 } // namespace lm

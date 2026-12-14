@@ -269,6 +269,7 @@ public:
                 expect (error.contains ("is not a file in the project's audio folder"), error);
                 expectEquals (info.unloadedClips.size(), 2, "both crafted clips are kept unloaded, not read");
                 r.block (16);
+                r.block (16);   // (a save waits for the engine to take the load in: two blocks)
                 r.engine->service();
                 expect (r.engine->slotStatus (0, 0).getState() == ClipState::Empty, "the outside file was never read in");
 

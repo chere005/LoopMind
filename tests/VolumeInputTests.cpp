@@ -76,6 +76,7 @@ public:
             juce::String error;
             expect (ProjectIO::load (*r.engine, info, folder, error), error);
             r.run (64);
+            r.run (64);   // (a save waits for the engine to take the load in: two blocks)
             expectEquals (r.engine->trackParams (0).volume.load(), 1.0f);
             expectEquals (r.engine->trackParams (1).volume.load(), 0.25f);
             expectEquals (r.engine->trackParams (2).volume.load(), 2.0f);

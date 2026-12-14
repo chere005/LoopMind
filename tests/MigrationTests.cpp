@@ -566,7 +566,7 @@ public:
             expectWithinAbsoluteError (audio[1][12000], 0.5f * std::pow (10.0f, -12.0f / 20.0f), 1.0e-3f);
             expectWithinAbsoluteError (audio[0][40000], 0.5f, 1.0e-3f);
             expectEquals (notes.size(), 1);
-            expect (notes[0].contains ("Track 5, scene 3") && notes[0].contains ("plays as recorded"), notes[0]);
+            expect (notes[0].contains ("Track 5, scene 3") && notes[0].contains ("opened again"), notes[0]);
 
             // a track with plugins and no plugin host here: rendered without them, and said
             Audio plain { std::vector<float> (4800, 0.25f) };
@@ -666,6 +666,316 @@ public:
             expect (file.replaceWithText (juce::JSON::toString (root)));
             refused ("another file", "Not a LoopMind project");
             newer.deleteRecursively();
+        }
+
+        beginTest ("a save before the engine has taken in the project just opened is refused: nothing is written, nothing is deleted");
+        {
+            const auto early = tempFolder ("LoopMindMigrationEarlySave");
+            const auto first = plucks (4800, 1, 0.2f), second = plucks (7200, 2, 0.3f);
+            juce::String why;
+            {
+                Rig r (kRate, 5.0, 0, 2);
+                ProjectInfo info;
+                const float* a[] { first.data() };
+                const float* b[] { second.data() };
+                expect (r.engine->installClip (0, 0, a, 1, (int64_t) first.size()));
+                expect (r.engine->installClip (1, 0, b, 1, (int64_t) second.size()));
+                r.block (64);
+                expect (ProjectIO::save (*r.engine, info, early, why), why);
+            }
+            const auto file = early.getChildFile (ProjectIO::kProjectFileName);
+            const auto text = file.loadFileAsString();
+            const auto files = audioFiles (early);
+            expectEquals ((int) files.size(), 2);
+
+            // the session that was open before: one other loop
+            Rig r (kRate, 5.0, 0, 2);
+            ProjectInfo info;
+            const auto other = plucks (2400, 3, 0.1f);
+            const float* o[] { other.data() };
+            expect (r.engine->installClip (0, 0, o, 1, (int64_t) other.size()));
+            r.block (64);
+            expect (ProjectIO::load (*r.engine, info, early, why), why);
+
+            // no block has run since (no audio device): the engine still holds the other session
+            const auto elsewhere = early.getSiblingFile (early.getFileName() + "-as");
+            const auto refused = [&] (const juce::String& when)
+            {
+                juce::String message;
+                expect (! ProjectIO::save (*r.engine, info, early, message), when + ": not saved");
+                expect (message.contains ("still loading") && message.contains ("Nothing was saved"), when + ": " + message);
+                expect (file.loadFileAsString() == text, when + ": the project file is untouched");
+                expect (audioFiles (early) == files, when + ": its audio is untouched");
+                expectEquals (early.getNumberOfChildFiles (juce::File::findFilesAndDirectories), 2, when + ": nothing was made in its folder");
+                expect (! ProjectIO::save (*r.engine, info, elsewhere, message), when + ": Save As neither");
+                expect (! elsewhere.exists(), when + ": no folder was made");
+            };
+            refused ("before any block");
+            r.block (64);
+            refused ("after one block");
+            r.block (64);
+
+            // the engine has the project: it saves, and it is the project that is saved
+            expect (ProjectIO::save (*r.engine, info, early, why), why);
+            const auto saved = juce::JSON::parse (file.loadFileAsString());
+            const auto savedClips = saved.getProperty ("clips", {});
+            expectEquals (savedClips.size(), 2);
+            expectEquals ((int) audioFiles (early).size(), 2);
+            Rig again (kRate, 5.0, 0, 2);
+            ProjectInfo reopened;
+            expect (ProjectIO::load (*again.engine, reopened, early, why), why);
+            again.run (256);
+            expect (again.state (0, 0) != ClipState::Empty && again.state (1, 0) != ClipState::Empty);
+            if (again.state (0, 0) != ClipState::Empty && again.state (1, 0) != ClipState::Empty)
+            {
+                expect (again.copyClip (0, 0) == first, "track 1's loop, not the other session's");
+                expect (again.copyClip (1, 0) == second);
+            }
+            early.deleteRecursively();
+            elsewhere.deleteRecursively();
+        }
+
+        beginTest ("a LoopMind 4 loop that cannot be read at open is never saved as a dry final loop: it is rendered when the project is opened again");
+        {
+            const auto unread = tempFolder ("LoopMindMigrationUnread");
+            const auto guitar = plucks (24000, 0, 0.30f), plain = plucks (12000, 4, 0.20f);
+            juce::String why;
+            {
+                Rig r (kRate, 5.0, 0, 2);
+                ProjectInfo info;
+                const float* a[] { guitar.data() };
+                const float* b[] { plain.data() };
+                expect (r.engine->installClip (0, 0, a, 1, (int64_t) guitar.size()));
+                expect (r.engine->installClip (1, 0, b, 1, (int64_t) plain.size()));
+                r.block (64);
+                expect (ProjectIO::save (*r.engine, info, unread, why), why);
+            }
+            // track 1 played through Crunch, track 2 had no effects
+            const auto version1Text = makeVersion1 (unread, [&] (juce::Array<juce::var>& tracks) { setTrackFx (tracks, 0, crunch); });
+            const auto dry = audioFiles (unread);
+            const auto file = unread.getChildFile (ProjectIO::kProjectFileName);
+            const auto clipOfTrack = [] (const juce::var& root, int track)
+            {
+                const auto list = root.getProperty ("clips", {});
+                for (int i = 0; i < list.size(); ++i)
+                    if ((int) list[i].getProperty ("track", -1) == track)
+                        return list[i];
+                return juce::var();
+            };
+            const auto rel = clipOfTrack (juce::JSON::parse (version1Text), 0).getProperty ("file", "").toString();
+            const auto wav = unread.getChildFile (rel);
+            expect (rel.isNotEmpty() && wav.existsAsFile());
+
+            // the same project opened with nothing in the way: what the loop has to become
+            const auto control = tempFolder ("LoopMindMigrationUnreadControl");
+            expect (unread.copyDirectoryTo (control));
+            Audio expected;
+            {
+                Rig c (kRate, 5.0, 0, 2);
+                ProjectInfo info;
+                expect (ProjectIO::load (*c.engine, info, control, why), why);
+                c.run (256);
+                expected = clipOf (c, 0, 0);
+                expectEquals ((int) expected.size(), 2);
+                if (expected.size() == 2)
+                    expectGreaterThan (worstDifference (expected[0], guitar), 0.01, "the chain changes the sound");
+            }
+            control.deleteRecursively();
+
+            // its file cannot be read while the project opens (a cloud file, a lock)
+            const auto away = unread.getChildFile ("away.tmp");
+            expect (wav.moveFileTo (away));
+            Rig r (kRate, 5.0, 0, 2);
+            ProjectInfo info;
+            juce::String problems;
+            expect (! ProjectIO::load (*r.engine, info, unread, problems), "the open reports the loop");
+            r.run (256);
+            expect (r.state (0, 0) == ClipState::Empty, "the loop is not installed");
+            expect (r.state (1, 0) != ClipState::Empty && r.copyClip (1, 0) == plain, "the other loop is there, as recorded");
+            expectEquals (info.unloadedClips.size(), 1);
+            expect (info.unloadedClips.size() == 1 && info.unloadedClips[0].getProperty ("convert", {}).isObject(),
+                    "it is kept with what its conversion needs");
+            const auto notes = info.fxNotes.joinIntoString ("\n");
+            expect (notes.contains ("Track 1, scene 1") && notes.contains ("could not be read") && notes.contains ("opened again"), notes);
+            expect (! notes.contains ("rendered through the effects of"), notes);
+
+            // the file is back; the project is saved (version 2 now)
+            expect (away.moveFileTo (wav));
+            expect (ProjectIO::save (*r.engine, info, unread, why), why);
+            {
+                const auto saved = juce::JSON::parse (file.loadFileAsString());
+                expectEquals (saved.getProperty ("format", "").toString(), juce::String (ProjectIO::kFormat));
+                const auto kept = clipOfTrack (saved, 0);
+                expectEquals (kept.getProperty ("file", "").toString(), rel, "the loop is still in the project, on its dry file");
+                expect (! (bool) kept.getProperty ("printedFx", false), "not as a final loop");
+                const auto convert = kept.getProperty ("convert", {});
+                expect (convert.isObject(), "with its conversion still to do");
+                expect (ProjectIO::fxStackFromJson (convert.getProperty ("fx", {})) == crunch, "through the chain it played through");
+                expect ((bool) convert.getProperty ("replayFxChanges", false));
+                expectGreaterThan ((double) convert.getProperty ("bpm", 0.0), 0.0, "at the tempo it played at");
+                const auto untouched = clipOfTrack (saved, 1);
+                expect ((bool) untouched.getProperty ("printedFx", false) && ! untouched.hasProperty ("convert"), "the other loop is an ordinary one");
+                juce::MemoryBlock onDisk;
+                expect (wav.loadFileAsData (onDisk) && dry.count (wav.getFileName()) == 1 && onDisk == dry.at (wav.getFileName()),
+                        "the dry recording is where it was, byte for byte");
+                expect (unread.getChildFile (ProjectIO::kBackupFolderName).getChildFile (rel).existsAsFile(), "and in the backup");
+            }
+
+            // opened again: the loop is rendered now, the same samples as in the project that opened whole
+            {
+                Rig again (kRate, 5.0, 0, 2);
+                ProjectInfo reopened;
+                expect (ProjectIO::load (*again.engine, reopened, unread, why), why);
+                again.run (256);
+                expectEquals (reopened.unloadedClips.size(), 0);
+                expect (again.state (0, 0) != ClipState::Empty, "the loop is there");
+                ClipSnapshot snap;
+                expect (again.engine->readClip (0, 0, snap) && snap.audio->printedFx, "carrying its sound");
+                expect (again.state (0, 0) != ClipState::Empty && clipOf (again, 0, 0) == expected, "sample for sample what the conversion makes");
+                expect (again.copyClip (1, 0) == plain, "the loop without effects is as recorded");
+                expect (reopened.fxNotes.size() == 1 && reopened.fxNotes[0].contains ("1 loop was rendered"), reopened.fxNotes.joinIntoString ("\n"));
+
+                // saved: an ordinary printed loop, nothing left to convert
+                expect (ProjectIO::save (*again.engine, reopened, unread, why), why);
+                const auto saved = juce::JSON::parse (file.loadFileAsString());
+                const auto savedClips = saved.getProperty ("clips", {});
+                expectEquals (savedClips.size(), 2);
+                for (int i = 0; i < savedClips.size(); ++i)
+                    expect ((bool) savedClips[i].getProperty ("printedFx", false) && ! savedClips[i].hasProperty ("convert"));
+            }
+            {
+                Rig third (kRate, 5.0, 0, 2);
+                ProjectInfo last;
+                expect (ProjectIO::load (*third.engine, last, unread, why), why);
+                third.run (256);
+                expect (last.fxNotes.isEmpty(), last.fxNotes.joinIntoString ("\n"));
+                expect (third.state (0, 0) != ClipState::Empty && clipOf (third, 0, 0) == expected, "never rendered a second time");
+            }
+            unread.deleteRecursively();
+        }
+
+        beginTest ("a loop stack that cannot be opened: a save never deletes its members' files");
+        {
+            const auto stacks = tempFolder ("LoopMindMigrationStackFiles");
+            const auto loop = plucks (4800, 1, 0.2f), member = plucks (4800, 2, 0.1f);
+            juce::String why;
+            {
+                Rig r (kRate, 5.0, 0, 2);
+                ProjectInfo info;
+                const float* a[] { loop.data() };
+                expect (r.engine->installClip (0, 0, a, 1, (int64_t) loop.size()));
+                expect (r.engine->installClip (1, 0, a, 1, (int64_t) loop.size()));
+                r.block (64);
+                expect (ProjectIO::save (*r.engine, info, stacks, why), why);
+            }
+            // both loops are stacks of two members, as LoopStacks::save writes them
+            const auto file = stacks.getChildFile (ProjectIO::kProjectFileName);
+            const auto root = juce::JSON::parse (file.loadFileAsString());
+            const auto clipList = root.getProperty ("clips", {});
+            const auto memberName = [] (int track, int m) { return "audio/stack_t" + juce::String (track + 1) + "_m" + juce::String (m) + ".wav"; };
+            juce::String track2File;
+            expectEquals (clipList.size(), 2);
+            for (int i = 0; i < clipList.size(); ++i)
+            {
+                const auto track = (int) clipList[i].getProperty ("track", -1);
+                if (track == 1)
+                    track2File = clipList[i].getProperty ("file", "").toString();
+                juce::Array<juce::var> members;
+                for (int m = 1; m <= 2; ++m)
+                {
+                    const float* channels[] { member.data() };
+                    expect (ProjectIO::writeWav (stacks.getChildFile (memberName (track, m)), channels, 1, (int64_t) member.size(), kRate, why), why);
+                    auto* mo = new juce::DynamicObject();
+                    mo->setProperty ("name", "Member " + juce::String (m));
+                    mo->setProperty ("sourceTrack", m - 1);
+                    mo->setProperty ("file", memberName (track, m));
+                    mo->setProperty ("length", (juce::int64) member.size());
+                    mo->setProperty ("volume", 1.0);
+                    mo->setProperty ("pan", 0.0);
+                    mo->setProperty ("mute", false);
+                    members.add (juce::var (mo));
+                }
+                auto* stack = new juce::DynamicObject();
+                stack->setProperty ("refLeft", 1.0);
+                stack->setProperty ("refRight", 1.0);
+                stack->setProperty ("sourceScene", 0);
+                stack->setProperty ("members", members);
+                clipList[i].getDynamicObject()->setProperty ("stack", juce::var (stack));
+            }
+            expect (file.replaceWithText (juce::JSON::toString (root)));
+            // track 1: its second member cannot be read (the stack loads as one loop);
+            // track 2: the loop itself cannot be read (it stays in the project, unloaded)
+            expect (stacks.getChildFile (memberName (0, 2)).replaceWithText (""));
+            expect (track2File.isNotEmpty() && stacks.getChildFile (track2File).replaceWithText (""));
+            juce::MemoryBlock memberData;
+            expect (stacks.getChildFile (memberName (0, 1)).loadFileAsData (memberData));
+
+            Rig r (kRate, 5.0, 0, 2);
+            ProjectInfo info;
+            juce::String problems;
+            expect (! ProjectIO::load (*r.engine, info, stacks, problems));
+            expect (problems.contains ("loads as one loop"), problems);
+            r.run (256);
+            expect (r.state (0, 0) != ClipState::Empty && r.state (1, 0) == ClipState::Empty);
+            expectEquals (info.unloadedClips.size(), 1);
+
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                expect (ProjectIO::save (*r.engine, info, stacks, why), why);
+                for (int track = 0; track < 2; ++track)
+                    for (int m = 1; m <= 2; ++m)
+                        expect (stacks.getChildFile (memberName (track, m)).existsAsFile(),
+                                memberName (track, m) + " is still there after save " + juce::String (pass + 1));
+                juce::MemoryBlock now;
+                expect (stacks.getChildFile (memberName (0, 1)).loadFileAsData (now) && now == memberData, "untouched");
+                expect (stacks.getChildFile (track2File).existsAsFile(), "the unread loop's own file as well");
+                // the unread loop keeps its stack in the project file
+                const auto saved = juce::JSON::parse (file.loadFileAsString());
+                const auto savedClips = saved.getProperty ("clips", {});
+                bool keptStack = false;
+                for (int i = 0; i < savedClips.size(); ++i)
+                    if ((int) savedClips[i].getProperty ("track", -1) == 1)
+                        keptStack = savedClips[i].getProperty ("stack", {}).getProperty ("members", {}).size() == 2;
+                expect (keptStack, "the unread loop is saved with its stack");
+            }
+            stacks.deleteRecursively();
+        }
+
+        beginTest ("the backup gets its name only when it is whole: what an interrupted save left behind is replaced");
+        {
+            const auto interrupted = tempFolder ("LoopMindMigrationInterrupted");
+            const auto guitar = plucks (9600, 0, 0.30f);
+            juce::String why;
+            {
+                Rig r (kRate, 5.0, 0, 1);
+                ProjectInfo info;
+                const float* a[] { guitar.data() };
+                expect (r.engine->installClip (0, 0, a, 1, (int64_t) guitar.size()));
+                r.block (64);
+                expect (ProjectIO::save (*r.engine, info, interrupted, why), why);
+            }
+            const auto version1Text = makeVersion1 (interrupted, [&] (juce::Array<juce::var>& tracks) { setTrackFx (tracks, 0, crunch); });
+            const auto dry = audioFiles (interrupted);
+            expectEquals ((int) dry.size(), 1);
+            // a save that was cut off while it copied the backup left this
+            const auto whole = interrupted.getChildFile (ProjectIO::kBackupFolderName);
+            const auto partial = interrupted.getChildFile (juce::String (ProjectIO::kBackupFolderName) + ".partial");
+            expect (partial.getChildFile ("audio").createDirectory().wasOk());
+            expect (partial.getChildFile (ProjectIO::kProjectFileName).replaceWithText ("half a copy"));
+            expect (partial.getChildFile ("audio").getChildFile ("stale.wav").replaceWithText ("stale"));
+
+            Rig r (kRate, 5.0, 0, 1);
+            ProjectInfo info;
+            expect (ProjectIO::load (*r.engine, info, interrupted, why), why);
+            r.run (256);
+            expect (! whole.exists(), "no backup before a save");
+            expect (ProjectIO::save (*r.engine, info, interrupted, why), why);
+            expect (whole.getChildFile (ProjectIO::kProjectFileName).loadFileAsString() == version1Text, "the backup: the LoopMind 4 project file");
+            expect (audioFiles (whole) == dry, "and exactly its audio (nothing of the cut-off copy)");
+            expect (! partial.exists(), "the cut-off copy is gone");
+            expect (! interrupted.getChildFile (juce::String (ProjectIO::kBackupFolderName) + "-2").exists());
+            expectEquals (interrupted.getNumberOfChildFiles (juce::File::findFilesAndDirectories), 3, "the project file, its audio, one backup");
+            interrupted.deleteRecursively();
         }
     }
 };

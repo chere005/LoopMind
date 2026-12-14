@@ -64,7 +64,8 @@ namespace ProjectMigration
     /** Calling (message) thread; returns when every loop is rendered. Loops without plugins
         render on worker threads, loops with plugins one after another on the calling thread
         through plugin instances of their own (ProjectIO::pluginHooks().offline). `notes` gets
-        what the user should know: a plugin that is not installed, a loop left as it was. */
+        what the user should know: a plugin that is not installed, a loop that could not be rendered
+        (`done` unset: ProjectIO::load keeps it in the project to render it at the next open). */
     void render (std::vector<Bake>&, juce::StringArray& notes);
 
     /** The version 1 track whose sound the input chain starts from: track 1 when it records an

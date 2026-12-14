@@ -98,6 +98,17 @@ struct ProjectInfo
         a failed open can never turn into lost recordings. */
     juce::Array<juce::var> unloadedClips;
 
+    /** Set by load: the engine applies what load posted (the reset, the clips) at its next
+        blocks, and a save reads the engine. `loadBlock` is TransportStatus::blocksProcessed at
+        the load; until two blocks have run since, save refuses: it would write the session that
+        was there before over the project just opened (no audio device running). */
+    bool loadPending = false;
+    uint32_t loadBlock = 0;
+
+    /** Set by load: audio files of the loaded project that no loaded loop uses any more and a
+        save must still never delete (the members of a loop stack that could not be loaded). */
+    juce::StringArray keptFiles;
+
     /** Set by load: effects of an older project that had no slot in the track chain, and what
         opening a version 1 project changed (loops rendered through their track effects). */
     juce::StringArray fxNotes;
@@ -123,7 +134,8 @@ namespace ProjectIO
         swapped in, and only after that are the WAVs the old JSON used (and the new one does
         not) deleted. If anything fails, the files written so far are removed and the
         existing project is left exactly as it was. Saving over a version 1 project first
-        copies it into kBackupFolderName (a failed copy fails the save). */
+        copies it into kBackupFolderName (a failed copy fails the save). Refused while a project
+        just loaded is not in the engine yet (ProjectInfo::loadPending). */
     bool save (const Engine& engine, const ProjectInfo& info, const juce::File& folder, juce::String& error);
 
     /** Posts commands to the engine (ResetAll, settings, clip installs). The engine applies

@@ -667,30 +667,47 @@ static bool backupVersion1 (const juce::File& folder, const juce::StringArray& f
     backup = folder.getChildFile (kBackupFolderName);
     for (int n = 2; backup.exists(); ++n)
         backup = folder.getChildFile (juce::String (kBackupFolderName) + "-" + juce::String (n));
+    // The copy is made under a staging name and gets the backup's name only when it is whole:
+    // a save interrupted half way (a crash, the power) never leaves a partial backup that
+    // looks like one. What such a save left under the staging name is removed first.
+    const auto staging = folder.getChildFile (backup.getFileName() + ".partial");
     const auto fail = [&] (const juce::String& what)
     {
         error = "Cannot keep a backup of the LoopMind 4 project (" + what + "). Nothing was saved.";
-        backup.deleteRecursively();   // only what was just made here: the name did not exist
+        staging.deleteRecursively();   // only what was just made here
+        backup = juce::File();
         return false;
     };
-    if (! backup.getChildFile ("audio").createDirectory())
-        return fail ("cannot create " + backup.getFullPathName());
-    if (! folder.getChildFile (kProjectFileName).copyFileTo (backup.getChildFile (kProjectFileName)))
+    if (staging.exists() && ! staging.deleteRecursively())
+        return fail ("cannot remove " + staging.getFullPathName());
+    if (! staging.getChildFile ("audio").createDirectory())
+        return fail ("cannot create " + staging.getFullPathName());
+    if (! folder.getChildFile (kProjectFileName).copyFileTo (staging.getChildFile (kProjectFileName)))
         return fail (kProjectFileName);
     for (const auto& rel : files)
     {
         const auto source = projectAudioFile (folder, rel);   // never a path out of the folder
-        const auto target = projectAudioFile (backup, rel);
+        const auto target = projectAudioFile (staging, rel);
         if (source == juce::File() || target == juce::File() || ! source.existsAsFile())
             continue;   // a file the old project named but did not have: nothing to keep
         if (! source.copyFileTo (target) || target.getSize() != source.getSize())
             return fail (source.getFileName());
     }
+    if (! staging.moveFileTo (backup) || ! backup.isDirectory())
+        return fail ("cannot name it " + backup.getFileName());
     return true;
 }
 
 bool save (const Engine& engine, const ProjectInfo& info, const juce::File& folder, juce::String& error)
 {
+    // A project just loaded is in the engine only after its next blocks (load posts commands).
+    // Until then the engine still holds the session before it: saving that over the project
+    // would empty it and delete its audio. (uint32 arithmetic: the block counter may wrap.)
+    if (info.loadPending && (uint32_t) (engine.transport().blocksProcessed.load() - info.loadBlock) < 2u)
+    {
+        error = "The project is still loading (is the audio device running?). Nothing was saved.";
+        return false;
+    }
     if (! folder.createDirectory())
     {
         error = "Cannot create " + folder.getFullPathName();
@@ -827,8 +844,10 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
 
     // 2. clips that failed to load stay in the project (and their files stay on disk)
     juce::StringArray preserved;
+    preserved.addArray (info.keptFiles);   // the members of a loop stack that could not be loaded
     for (const auto& u : info.unloadedClips)
     {
+        LoopStacks::referencedFiles (u.getProperty ("stack", {}), preserved);   // its stack's members too
         const auto rel = u.getProperty ("file", "").toString();
         if (rel.isEmpty())
             continue;
@@ -1141,6 +1160,8 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
 
     info = ProjectInfo();
     info.folder = folder;
+    info.loadPending = true;   // save waits until the engine has applied what is posted here
+    info.loadBlock = engine.transport().blocksProcessed.load();   // (set again when all is posted)
     resetMixer (engine, newTrackInput);   // tracks beyond the project's count start on the remembered input
     loadMixer (engine, info, root.getProperty ("mixer", {}));
 
@@ -1296,6 +1317,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
         bool printed = false;
         std::shared_ptr<LoopStack> stack;
         juce::String fileName;
+        bool unrendered = false;   // it had to be rendered through its effects (2) and could not be
     };
     std::vector<PendingClip> pending;
     std::vector<ProjectMigration::Bake> bakes;
@@ -1319,6 +1341,50 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             const auto savedExact = (double) c.getProperty ("exactLength", (double) savedLength);
             const auto layers = (int) c.getProperty ("layers", 1);
 
+            // What becomes of the loop. A version 1 loop that played through effects is
+            // rendered through them (2); `convert` is what that needs. A loop that cannot be
+            // read, rendered or installed now stays in the project as `kept`: its entry with
+            // "convert", so it is rendered when the project (version 2 by then) is opened
+            // again, never installed dry as a final loop. A version 2 entry with "convert" is
+            // such a loop.
+            const bool savedPrinted = (bool) c.getProperty ("printedFx", c.getProperty ("legacyPrintedFx", legacyPrintedTracks[(size_t) t]));
+            const auto* old = version1 && t < (int) oldTracks.size() ? &oldTracks[(size_t) t] : nullptr;
+            bool convertIt = false, isFinal = false;
+            juce::var convert, kept = c;
+            if (old != nullptr)
+            {
+                // (whether it has recorded effect changes does not depend on its length)
+                const auto fate = ProjectMigration::fateOf (*old, s, savedPrinted,
+                                                            fxAutomationFromVar (c.getProperty ("fxChanges", {}), 1)->count > 0);
+                convertIt = fate == ProjectMigration::Fate::Print;
+                isFinal = fate != ProjectMigration::Fate::Keep;
+                if (isFinal)
+                {
+                    kept = c.clone();
+                    if (auto* entry = kept.getDynamicObject())
+                    {
+                        if (convertIt)
+                        {
+                            auto* o = new juce::DynamicObject();
+                            convert = juce::var (o);
+                            o->setProperty ("fx", fxStackToVar (old->fxFor (s), nullptr));
+                            if (old->hasPlugins())
+                                o->setProperty ("plugins", old->plugins);
+                            o->setProperty ("replayFxChanges", old->replayFxChanges);
+                            o->setProperty ("bpm", sceneTempo[(size_t) s] > 0.0 ? sceneTempo[(size_t) s] : projectBpm);
+                            entry->setProperty ("convert", convert);
+                        }
+                        else
+                            entry->setProperty ("printedFx", true);   // it was heard as recorded
+                    }
+                }
+            }
+            else if (! version1 && c.getProperty ("convert", {}).isObject())
+            {
+                convert = c.getProperty ("convert", {});
+                convertIt = isFinal = true;
+            }
+
             ReadOptions opt;
             double exact = savedExact;
             if (rateDiffers && savedLength > 0)
@@ -1339,16 +1405,16 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             if (! ok)
             {
                 error += err + "\n";
-                info.unloadedClips.add (c);   // kept in the project, file never deleted
-                if (version1 && t < (int) oldTracks.size()
-                    && ProjectMigration::fateOf (oldTracks[(size_t) t], s, false, false) == ProjectMigration::Fate::Print)
+                info.unloadedClips.add (kept);   // kept in the project, file never deleted
+                if (convertIt)
                     info.fxNotes.add ("Track " + juce::String (t + 1) + ", scene " + juce::String (s + 1)
-                                      + ": the loop could not be read, so it was not rendered through its effects");
+                                      + ": the loop could not be read, so it was not rendered through its effects"
+                                        " (it stays in the project and is rendered when the project is opened again)");
                 continue;
             }
 
             PendingClip clip;
-            clip.entry = c;
+            clip.entry = kept;
             clip.track = t;
             clip.scene = s;
             clip.layers = layers;
@@ -1359,41 +1425,43 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
                 shortestClip[(size_t) s] = length;
             clip.motion = fxAutomationFromVar (c.getProperty ("fxChanges", {}), length);
             // "legacyPrintedFx": the key up to LoopMind 4 (its takes were dry unless an older one printed them)
-            clip.printed = (bool) c.getProperty ("printedFx", c.getProperty ("legacyPrintedFx", legacyPrintedTracks[(size_t) t]));
+            clip.printed = savedPrinted;
             if (c.hasProperty ("stack"))
             {
                 juce::String stackError;
                 clip.stack = LoopStacks::load (c.getProperty ("stack", {}), folder, rate, ratio, length,
                                                exact > 0.0 ? exact : (double) length, stackError);
                 if (clip.stack == nullptr)
+                {
                     error += stackError + " (the loop stack loads as one loop)\n";
+                    // its members' files stay on disk: a save never deletes what it could not open
+                    LoopStacks::referencedFiles (c.getProperty ("stack", {}), info.keptFiles);
+                }
             }
             clip.data = std::move (data);
 
-            if (version1 && t < (int) oldTracks.size())
+            if (convertIt)
             {
-                const auto& old = oldTracks[(size_t) t];
-                const auto fate = ProjectMigration::fateOf (old, s, clip.printed, clip.motion->count > 0);
-                if (fate == ProjectMigration::Fate::Print)
-                {
-                    ProjectMigration::Bake bake;
-                    bake.track = t;
-                    bake.scene = s;
-                    bake.layers = layers;
-                    bake.stack = old.fxFor (s);
-                    if (old.replayFxChanges)
-                        bake.points.assign (clip.motion->points.begin(), clip.motion->points.begin() + clip.motion->count);
-                    bake.plugins = old.hasPlugins() ? old.plugins : juce::var();
-                    bake.bpm = sceneTempo[(size_t) s] > 0.0 ? sceneTempo[(size_t) s] : projectBpm;
-                    bake.rate = rate;
-                    bakes.push_back (std::move (bake));
-                    bakeClip.push_back (pending.size());
-                }
-                if (fate != ProjectMigration::Fate::Keep)
-                {
-                    clip.printed = true;        // final: the effects are in the audio (or it never had any)
-                    clip.motion->count = 0;     // its recorded effect changes are in the print
-                }
+                // the chain it played through: the version 1 track's, or the kept entry's "convert"
+                ProjectMigration::Bake bake;
+                bake.track = t;
+                bake.scene = s;
+                bake.layers = layers;
+                bake.stack = old != nullptr ? old->fxFor (s) : fxStackFromVar (convert.getProperty ("fx", {}));
+                if (old != nullptr ? old->replayFxChanges : (bool) convert.getProperty ("replayFxChanges", true))
+                    bake.points.assign (clip.motion->points.begin(), clip.motion->points.begin() + clip.motion->count);
+                const auto plugins = old != nullptr ? old->plugins : convert.getProperty ("plugins", {});
+                bake.plugins = plugins.isArray() && plugins.size() > 0 ? plugins : juce::var();
+                bake.bpm = old != nullptr ? (sceneTempo[(size_t) s] > 0.0 ? sceneTempo[(size_t) s] : projectBpm)
+                                          : (double) convert.getProperty ("bpm", projectBpm);
+                bake.rate = rate;
+                bakes.push_back (std::move (bake));
+                bakeClip.push_back (pending.size());
+            }
+            if (isFinal)
+            {
+                clip.printed = true;        // final: the effects are in the audio (or it never had any)
+                clip.motion->count = 0;     // its recorded effect changes are in the print
             }
             pending.push_back (std::move (clip));
         }
@@ -1405,15 +1473,30 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
         for (size_t i = 0; i < bakes.size(); ++i)
             bakes[i].audio = &pending[bakeClip[i]].data;
         ProjectMigration::render (bakes, info.fxNotes);
-        info.fxNotes.insert (0, juce::String ((int) bakes.size()) + (bakes.size() == 1 ? " loop was" : " loops were")
-                                + " rendered through the effects of " + (bakes.size() == 1 ? "its track" : "their tracks")
-                                + " (LoopMind 5: loops carry their sound). Saving keeps the LoopMind 4 project in "
-                                + juce::String (kBackupFolderName) + " inside the project folder.");
+        // a loop that could not be rendered is not installed dry: it stays in the project (3)
+        int done = 0;
+        for (size_t i = 0; i < bakes.size(); ++i)
+        {
+            pending[bakeClip[i]].unrendered = ! bakes[i].done;
+            done += bakes[i].done ? 1 : 0;
+        }
+        if (done > 0)
+            info.fxNotes.insert (0, juce::String (done) + (done == 1 ? " loop was" : " loops were")
+                                    + " rendered through the effects of " + (done == 1 ? "its track" : "their tracks")
+                                    + " (LoopMind 5: loops carry their sound)."
+                                    + (version1 ? " Saving keeps the LoopMind 4 project in " + juce::String (kBackupFolderName)
+                                                      + " inside the project folder."
+                                                : juce::String()));
     }
 
     // (3)
     for (auto& clip : pending)
     {
+        if (clip.unrendered)
+        {
+            info.unloadedClips.add (clip.entry);   // with its "convert": rendered when the project is opened again
+            continue;
+        }
         const auto& data = clip.data;
         const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
         const auto length = (int64_t) data[0].size();
@@ -1503,6 +1586,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
     // a project saved with several monitoring tracks on one input (the old default was every track)
     // keeps one: the first track, which is the selected one once the load has reset the selection
     engine.enforceMonitorRule (nt, 0);
+    info.loadBlock = engine.transport().blocksProcessed.load();   // all is posted: save counts blocks from here
     return error.isEmpty();
 }
 

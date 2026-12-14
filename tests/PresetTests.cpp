@@ -404,6 +404,7 @@ public:
             juce::String error;
             expect (ProjectIO::load (*r.engine, info, folder, error), error);
             r.run (64);
+            r.run (64);   // (a save waits for the engine to take the load in: two blocks)
             const auto chain = info.inputFx;   // track 1's stack is the input chain's now
             expect (isTrackChain (chain));
             if (isTrackChain (chain))
