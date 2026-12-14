@@ -478,6 +478,61 @@ public:
             expectLessThan (clipMaxStep (a.r.copyClip (0, 0)), kPop, "capacity");
             expectEquals (a.r.callbackAllocations, 0LL);
         }
+        // The buffer runs full while a sustained sound records: the take closes itself, in whole
+        // bars (or whole lengths of the scene) where there are any, so later than its loop end.
+        for (const int lat : { 0, 138, 600 })
+            for (const bool monitor : { false, true })
+                for (const int kind : { 0, 1, 2, 3 })
+                {
+                    static const char* const names[] { "Tempo mode, whole bars", "Tempo mode, a bar longer than the buffer",
+                                                       "Free mode, beside a shorter loop", "Free mode, beside a loop as long as the buffer" };
+                    beginTest ("a take that ends because its buffer is full: " + juce::String (names[kind]) + "; latency "
+                               + juce::String (lat) + (monitor ? " (monitor on)" : " (monitor off)"));
+                    const double seconds = kind == 0 ? 5.0 : kind == 1 ? 1.0 : 2.0;
+                    AudioRig a (monitor, 48000.0, seconds);
+                    const auto capacity = (int64_t) (seconds * 48000.0);
+                    if (kind != 3)
+                        a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                    a.step();
+                    int track = 0;
+                    if (kind < 2)
+                    {
+                        a.r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+                        a.r.post (Command::Type::SetTempo, 0, 0, 0, 133.0);
+                        a.r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Bar);
+                        a.r.post (Command::Type::TransportPlay);
+                        a.step();
+                    }
+                    else
+                    {
+                        a.r.cycle (0, 0);
+                        a.step();
+                        a.run (kind == 2 ? kTake : capacity - 50);
+                        a.r.cycle (0, 0);
+                        a.step();
+                        a.run (3000);
+                        expect (a.r.state (0, 0) == ClipState::Playing, "the first loop");
+                        track = 1;
+                        // (with latency the scene's length no longer fits in before the buffer is full)
+                        a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                        a.step();
+                    }
+                    const auto at = a.mark();
+                    a.r.cycle (track, 0);
+                    a.step();
+                    a.run (capacity * 3 + 20000);
+                    expect (a.r.state (track, 0) == ClipState::Playing, "closed");
+                    const auto clip = a.r.copyClip (track, 0);
+                    expectLessThan (clipMaxStep (clip), kPop, "the loop runs from its end into its start without a jump");
+                    // (the sine passes through zero in a sample or two: a longer silence is a hole)
+                    int quiet = 0, longest = 0;
+                    for (const auto v : clip)
+                        longest = std::max (longest, quiet = std::abs (v) < 1.0e-4f ? quiet + 1 : 0);
+                    // (beside a loop as long as the buffer, the part of it before the press stays silent)
+                    expectLessThan (longest, kind == 3 ? 3001 : 16, "no part of the loop is left unrecorded");
+                    expectLessThan (a.maxStep (at, a.mark()), monitor ? kPop * 1.5f : kPop, "heard");
+                    expectEquals (a.r.callbackAllocations, 0LL);
+                }
         // A take ended by a take in another scene before its first bar (or scene length) is full:
         // the loop is one unit long, and what was recorded of it ends on a fade, not on a cut.
         for (const int lat : { 0, 138 })

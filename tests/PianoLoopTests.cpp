@@ -607,6 +607,50 @@ public:
             expectEquals (k.r.callbackAllocations, 0LL);
         }
 
+        // The buffer runs full under a held note: the take closes itself, in whole lengths of the
+        // scene (or bars) where there are any, and the note runs over its end without a jump.
+        for (const int lat : { 0, 480 })
+            for (const int kind : { 0, 1, 2 })
+            {
+                static const char* const names[] { "the first loop", "beside a shorter loop", "Tempo mode" };
+                beginTest ("an instrument's take that ends because its buffer is full, a note held: " + juce::String (names[kind])
+                           + "; " + juce::String (lat) + " samples of output latency");
+                KeysRig k (48000.0, 2.5);
+                k.r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, lat);
+                k.r.engine->setTrackInstrument (1, std::make_unique<SineKeys>());
+                k.step (64);
+                if (kind == 1)
+                {
+                    k.r.cycle (0, 0);
+                    k.step();
+                    k.run (kSecond - 1);
+                    k.r.cycle (0, 0);
+                    k.step();
+                }
+                else if (kind == 2)
+                {
+                    k.r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+                    k.r.post (Command::Type::SetTempo, 0, 0, 0, 133.0);
+                    k.r.post (Command::Type::TransportPlay);
+                }
+                k.r.post (Command::Type::Select, 1, 0);
+                k.step();
+                k.run (kSecond * 3 / 10);
+                const auto at = k.mark();
+                k.r.cycle (1, 0);
+                k.step();
+                k.run (kSecond / 20);
+                k.key (0x90, 50);
+                k.run (kSecond * 6);              // the buffer is full after 2.5 s
+                expect (k.r.state (1, 0) == ClipState::Playing, "closed");
+                k.key (0x80, 50);
+                k.run (kSecond * 3);
+                expect (! k.r.slot (1, 0).wrapPending.load() && ! k.r.slot (1, 0).capturing.load(), "settled");
+                expectLessThan (clipMaxStep (k.r.copyClip (1, 0)), kPop);
+                expectLessThan (k.maxStep (at, k.mark()), kPop, "heard");
+                expectEquals (k.r.callbackAllocations, 0LL);
+            }
+
         beginTest ("a take or an overdub that ends with no tail (a stop, an overdub at once, a new note) still ends on a fade");
         {
             // Stop All while the take records a held note

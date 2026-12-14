@@ -1022,6 +1022,7 @@ private:
     void setMasterFromClip (const Slot& c) noexcept;
     // free mode: per-scene loops
     double snapUnitFor (int scene) const noexcept;
+    double takeUnitFor (const Slot& c, int scene) const noexcept;   // 0 where the unit does not fit in the take's buffer
     bool sceneRunning (int scene, bool includeClick) const noexcept;
     int64_t sceneBoundaryAtOrBefore (int scene, int64_t p) const noexcept;
     void activateScene (int scene) noexcept;

@@ -1648,6 +1648,12 @@ void Engine::setTempo (double requested) noexcept
 
 //==============================================================================
 // Free mode: every scene has its own loop length L (see docs/DESIGN.md, "Scene loops")
+double Engine::takeUnitFor (const Slot& c, int s) const noexcept
+{
+    const auto unit = snapUnitFor (s);
+    return c.audio != nullptr && (int64_t) std::llround (unit) > c.audio->capacity ? 0.0 : unit;
+}
+
 double Engine::snapUnitFor (int s) const noexcept
 {
     if (mode == LoopMode::Tempo)
@@ -2002,7 +2008,8 @@ void Engine::requestEndRecord (int t, int s, bool stopAfter) noexcept
         return;
     }
 
-    const auto unit = snapUnitFor (s);
+    // (a bar or scene loop longer than the buffer: the take cannot be one, it ends as it is)
+    const auto unit = takeUnitFor (c, s);
     if (mode == LoopMode::Free && unit > 0.0)
     {
         // Scene loop L: the clip is k * L long from its phase 0, k = the recorded span (start
@@ -2113,11 +2120,12 @@ void Engine::forceEndRecord (int t, int s) noexcept
 
     auto len = elapsed;
     auto exact = (double) elapsed;
-    const auto unit = snapUnitFor (s);
+    const auto unit = takeUnitFor (c, s);
     if (unit > 0.0)
     {
         // the take ends now: round down to whole units (never past what was recorded,
-        // which would leave an unrecorded hole at the loop seam), at least one unit
+        // which would leave an unrecorded hole at the loop seam), at least one unit (a take
+        // shorter than that ends on a fade inside it: armSeamFold)
         const auto n = std::max<int64_t> (1, (int64_t) std::floor ((double) elapsed / unit + 1.0e-9));
         exact = (double) n * unit;
         len = (int64_t) std::llround (exact);
@@ -4263,23 +4271,13 @@ void Engine::firePending() noexcept
                         const auto stop = c.stopAfterEnd;
                         if (c.pendingAuto)
                         {
-                            // capacity limit reached: keep whole snap units like a press would
-                            auto len = pos - c.anchor;
-                            auto exact = (double) len;
-                            const auto unit = snapUnitFor (s);
-                            if (unit > 0.0)
-                            {
-                                const auto limit = std::max<int64_t> (1, c.audio->capacity - c.recLatency);
-                                const auto n = std::max<int64_t> (1, (int64_t) std::floor ((double) limit / unit));
-                                exact = (double) n * unit;
-                                len = std::min ((int64_t) std::llround (exact), c.audio->capacity);
-                            }
-                            endRecord (t, s, len, exact);
+                            // The buffer is full: the take closes as a press here would close it,
+                            // in whole units (what was recorded past them folded into its start).
+                            c.pendingAuto = false;
+                            requestEndRecord (t, s, stop);
+                            break;
                         }
-                        else
-                        {
-                            endRecord (t, s, c.pendingLen, c.pendingExact);
-                        }
+                        endRecord (t, s, c.pendingLen, c.pendingExact);
                         if (stop)
                             stopClip (c);
                     }
