@@ -5130,11 +5130,11 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const bool instrumentMonitor = instrument != nullptr;
     const auto instTargetL = instrumentMonitor ? vol * std::min (1.0f, 1.0f - pan) : 1.0f;
     const auto instTargetR = instrumentMonitor ? vol * std::min (1.0f, 1.0f + pan) : 1.0f;
-    if (! instrumentMonitor)
-        instL.current = instR.current = 1.0f;
     const float* liveL = x0;
     const float* liveR = x1;
     const bool audioFade = fadeL != nullptr && instrument == nullptr;
+    if (! instrumentMonitor && ! audioFade)
+        instL.current = instR.current = 1.0f;   // (an instrument just lost fades at the level it had)
     // the instrument's own FX on its monitor (an audio track is heard as it is recorded)
     auto* livePlugins = liveFx && ! monitorSilent ? activeInserts (trackInserts[index]) : nullptr;
     if (auto* chain = liveFx && ! monitorSilent ? trackChains[index].active : nullptr; chain != nullptr || livePlugins != nullptr)

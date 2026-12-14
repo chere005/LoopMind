@@ -1178,6 +1178,33 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
+        beginTest ("an instrument taken off a track fades out from the level and the side it had (fader down, panned left)");
+        {
+            Rig r (48000.0, 5.0, 0, 1);
+            r.source = [] (int64_t, int) { return 0.0f; };
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.5f));
+            r.engine->trackParams (0).volume.store (0.25f);
+            r.engine->trackParams (0).pan.store (-1.0f);
+            r.run (9600);
+            r.block (64);
+            const auto before = r.out[0][63];
+            expect (before > 0.01f);
+            expect (std::abs (r.out[1][63]) < 1.0e-5f);
+            r.engine->setTrackInstrument (0, nullptr);
+            r.block (64);
+            float loudest = 0.0f, right = 0.0f;
+            for (int i = 0; i < 64; ++i)
+            {
+                loudest = std::max (loudest, std::abs (r.out[0][(size_t) i]));
+                right = std::max (right, std::abs (r.out[1][(size_t) i]));
+            }
+            expect (r.out[0][0] > 0.5f * before, "not cut: " + juce::String (r.out[0][0]) + " after " + juce::String (before));
+            expect (loudest <= before * 1.001f, "never louder than it was: " + juce::String (loudest) + " after " + juce::String (before));
+            expect (right < 1.0e-5f, "it stays on its side: " + juce::String (right));
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
         beginTest ("monitoring: the input chain is heard once, whatever track is selected");
         {
             Rig m;
