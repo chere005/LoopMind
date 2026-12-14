@@ -877,9 +877,10 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             referenced.add (rel);
         }
     }
-    for (const auto& u : info.unloadedSongTakes)   // SongIO::save writes back those still in use
-        if (const auto rel = u.getProperty ("take", {}).getProperty ("file", "").toString();
-            rel.isNotEmpty() && SongIO::keptInUse (u))
+    // SongIO::save writes back the multitrack takes an item still plays. The file of every one,
+    // in use or not, is kept: one whose items the user deleted comes back with an undo.
+    for (const auto& u : info.unloadedSongTakes)
+        if (const auto rel = u.getProperty ("take", {}).getProperty ("file", "").toString(); rel.isNotEmpty())
             keepFile (rel);
 
     root->setProperty ("inputFx", inputFxToVar (engine, info));
@@ -1059,7 +1060,8 @@ SongTrackInfo makeSongTrack (int index, const juce::String& name)
 }
 
 /** The SONG tracks of the saved `song`; a project saved before SONG tracks gets one per item track
-    index used, named after the LOOPER track the items sat on, with default settings. */
+    index used (the items of takes that could not be read included), named after the LOOPER track
+    the items sat on, with default settings. */
 static void loadSongTracks (ProjectInfo& info, const juce::var& song)
 {
     info.songTracks.clear();
@@ -1098,6 +1100,10 @@ static void loadSongTracks (ProjectInfo& info, const juce::var& song)
     int used = 0;
     for (const auto& item : info.songItems)
         used = std::max (used, item.track + 1);
+    for (const auto& kept : info.unloadedSongTakes)   // their items come back on these lanes
+        if (const auto* list = kept.getProperty ("items", {}).getArray())
+            for (const auto& o : *list)
+                used = std::max (used, (int) o.getProperty ("track", 0) + 1);
     for (int i = 0; i < used && i < kMaxSongTracks; ++i)
     {
         const auto& named = info.trackNames[(size_t) i];

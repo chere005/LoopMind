@@ -112,7 +112,8 @@ public:
         undo. `bake`: the item's offset, fades, gain and reverse were rendered into `take`, so
         they reset; the item keeps its place and length. */
     bool replaceTake (int id, std::shared_ptr<const SongTake> take, bool bake = true);
-    /** Remove every item, those of takes kept unread at open included (one undo step). */
+    /** Remove every item, those of takes kept unread at open included (their files are never
+        deleted); one undo step. */
     void clear();
     /** The items on `track`, those of takes kept unread at open included. */
     int itemCount (int track) const;
@@ -215,10 +216,12 @@ namespace SongIO
     juce::var save (const ProjectInfo&, const juce::File& audioDir, const juce::String& stamp, double sampleRate,
                     juce::Array<juce::File>& written, juce::StringArray& referenced, juce::String& error);
     /** A take kept unread at open (ProjectInfo::unloadedSongTakes) that an item still plays:
-        save() writes it back and its file is kept. One without items leaves the project. */
+        save() writes it back. One without items is not written, but ProjectIO::save never
+        deletes its file (an undo can bring its items back). */
     bool keptInUse (const juce::var& kept);
     /** Load the song saved by save(); takes are resampled by `rate` / their saved rate. A take
-        that cannot be read goes, with its items, into ProjectInfo::unloadedSongTakes. */
+        that cannot be read goes, with its items, into ProjectInfo::unloadedSongTakes, and
+        `problems` says on which SONG track and where its items are (they are not drawn). */
     void load (ProjectInfo&, const juce::var& song, const juce::File& folder, double rate, double savedRate,
                juce::StringArray& problems);
     /** The audio files a saved song refers to (for the save's cleanup). */

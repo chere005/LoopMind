@@ -276,6 +276,9 @@ public:
                     juce::String error;
                     ProjectIO::load (*r.engine, info, folder, error);
                     expect (error.contains ("Multitrack audio"), what + ": the take is reported at open: " + error);
+                    // its items are not drawn: the report says where they are (2400 and 9000 at 48 kHz)
+                    expect (error.contains ("not shown") && error.contains ("SONG track 3 at 0:00.0, 0:00.1"),
+                            what + ": the report names the SONG track and the positions: " + error);
                     expectEquals ((int) info.songItems.size(), 1, what + ": take B's item loads");
                     expectEquals (info.unloadedSongTakes.size(), 1, what);
                     expect (info.songNextId > std::max (keptA, keptB), what + ": a new item never takes a kept item's id");
@@ -370,6 +373,39 @@ public:
                 juce::String error;
                 expect (ProjectIO::save (*r.engine, info, folder, error), error);
             };
+            const auto expectTakeABack = [&] (const ProjectInfo& info, const juce::String& what)
+            {
+                const SongItem* a = nullptr;
+                const SongItem* b = nullptr;
+                for (const auto& i : info.songItems)
+                {
+                    if (i.id == keptA) a = &i;
+                    if (i.id == keptB) b = &i;
+                }
+                expect (a != nullptr && b != nullptr, what + ": the take's items are back");
+                if (a == nullptr || b == nullptr)
+                    return;
+                expectEquals (a->track, 2, what);
+                expectEquals ((int64_t) a->start, (int64_t) 2400, what);
+                expectEquals ((int64_t) b->start, (int64_t) 9000, what);
+                expect (a->take == b->take && a->take->length() == 1200, what);
+                bool same = true;
+                for (int64_t i = 0; i < a->take->length(); ++i)
+                    same = same && a->take->channels[0][(size_t) i] == (float) i;
+                expect (same, what + ": the take is there sample for sample");
+            };
+            // the unreadable file becomes readable where it is (a cloud file downloaded, a lock
+            // released): only possible when no save deleted it
+            const auto hydrate = [&] (const juce::String& what)
+            {
+                const bool there = fileA.existsAsFile();
+                expect (there, what + ": no save deleted the kept take's file");
+                juce::MemoryBlock data;
+                expect (aside.loadFileAsData (data));
+                if (there)
+                    expect (fileA.replaceWithData (data.getData(), data.getSize()));
+                aside.deleteFile();
+            };
 
             beginTest ("a kept multitrack take follows a sample-rate change: its items come back in place");
             {
@@ -418,7 +454,7 @@ public:
                 }
             }
 
-            beginTest ("deleting a multitrack track moves and removes kept items like live ones, with undo");
+            beginTest ("deleting a multitrack track moves and removes kept items like live ones, with undo; their file stays on disk");
             {
                 {
                     Rig r;
@@ -447,7 +483,40 @@ public:
                         expectEquals (i.track, 1, "back on the track they moved to");
                 }
 
-                // deleting the kept take's own track removes it from the project; undo brings it back
+                // deleting the kept take's own track takes its items out of the project, but a
+                // save never deletes its file: undo, save, and the take is back when it can be read
+                {
+                    Rig r;
+                    ProjectInfo info;
+                    openWithoutA (r, info, true);
+                    SongModel song (*r.engine, info);
+                    song.projectLoaded();
+                    expectEquals (song.itemCount (2), 2, "the kept items count on their track");
+                    expect (song.removeTrack (2));
+                    expect (keptItems (info).empty(), "the kept items go with their track");
+                    saveIn (r, info);
+                    expect (fileA.existsAsFile() && fileA.getSize() == 7, "the save never deleted the kept take's file");
+                    expect (song.undo());
+                    expect (keptItems (info) == std::vector<std::pair<int, int64_t>> { { 2, 2400 }, { 2, 9000 } }, "undo");
+                    expect (song.redo());
+                    expect (keptItems (info).empty(), "redo");
+                    saveIn (r, info);   // a second save without it: still never deleted
+                    expect (fileA.existsAsFile() && fileA.getSize() == 7, "the second save never deleted it either");
+                    expect (song.undo());
+                    saveIn (r, info);
+                }
+                hydrate ("delete track, save, undo, save");
+                {
+                    Rig r;
+                    ProjectInfo info;
+                    juce::String error;
+                    expect (ProjectIO::load (*r.engine, info, folder, error), error);
+                    expectEquals (info.unloadedSongTakes.size(), 0);
+                    expectEquals ((int) info.songItems.size(), 3);
+                    expectTakeABack (info, "delete track, save, undo, save");
+                }
+
+                // saved and reopened without it: the project no longer has it, its file stays on disk
                 {
                     Rig r;
                     ProjectInfo info;
@@ -455,27 +524,27 @@ public:
                     SongModel song (*r.engine, info);
                     song.projectLoaded();
                     expect (song.removeTrack (2));
-                    expectEquals (info.unloadedSongTakes.size(), 0, "the take goes with its last item");
-                    expect (song.undo());
-                    expect (keptItems (info) == std::vector<std::pair<int, int64_t>> { { 2, 2400 }, { 2, 9000 } }, "undo");
-                    expect (song.redo());
-                    expectEquals (info.unloadedSongTakes.size(), 0, "redo");
                     saveIn (r, info);
-                    expect (! fileA.existsAsFile(), "its file follows the save rule for unused takes");
                 }
                 {
                     Rig r;
                     ProjectInfo info;
                     juce::String error;
                     ProjectIO::load (*r.engine, info, folder, error);
-                    expect (! error.contains ("Multitrack audio"), "never reported again: " + error);
+                    expect (! error.contains ("Multitrack audio"), "not in the project any more: " + error);
                     expectEquals (info.unloadedSongTakes.size(), 0);
                     expectEquals ((int) info.songItems.size(), 1, "take B's item stays");
+                    info.folder = folder;
+                    r.block (16);
+                    r.block (16);
+                    r.engine->service();
+                    saveIn (r, info);
+                    expect (fileA.existsAsFile() && fileA.getSize() == 7, "its file is never deleted, not even by a later save");
                 }
                 aside.deleteFile();
             }
 
-            beginTest ("clearing the multitrack removes kept takes too, with undo");
+            beginTest ("SongModel::clear takes kept items too, with undo; their file is never deleted");
             {
                 {
                     Rig r;
@@ -485,23 +554,121 @@ public:
                     song.projectLoaded();
                     song.clear();
                     expectEquals ((int) info.songItems.size(), 0);
-                    expectEquals (info.unloadedSongTakes.size(), 0, "the kept take is cleared with the rest");
+                    expect (keptItems (info).empty(), "the kept items are cleared with the rest");
+                    saveIn (r, info);
+                    expect (fileA.existsAsFile() && fileA.getSize() == 7, "the save never deleted the kept take's file");
                     expect (song.undo());
                     expectEquals ((int) info.songItems.size(), 1);
-                    expectEquals ((int) keptItems (info).size(), 2, "undo brings the kept take back");
-                    expect (song.redo());
-                    expectEquals (info.unloadedSongTakes.size(), 0, "redo");
+                    expectEquals ((int) keptItems (info).size(), 2, "undo brings the kept items back");
                     saveIn (r, info);
-                    expect (! fileA.existsAsFile(), "its file follows the save rule for unused takes");
                 }
+                hydrate ("clear, save, undo, save");
                 Rig r;
                 ProjectInfo info;
                 juce::String error;
-                ProjectIO::load (*r.engine, info, folder, error);
-                expect (! error.contains ("Multitrack audio"), "never reported again: " + error);
+                expect (ProjectIO::load (*r.engine, info, folder, error), error);
                 expectEquals (info.unloadedSongTakes.size(), 0);
-                expectEquals ((int) info.songItems.size(), 0);
-                aside.deleteFile();
+                expectEquals ((int) info.songItems.size(), 3);
+                expectTakeABack (info, "clear, save, undo, save");
+            }
+
+            beginTest ("new material over a kept take's items is never overwritten or deleted when the take comes back");
+            {
+                int fresh = 0;
+                {
+                    Rig r;
+                    ProjectInfo info;
+                    openWithoutA (r, info, true);
+                    SongModel song (*r.engine, info);
+                    song.projectLoaded();
+                    putClip (r, 2, 0, 1500, 0.5f);
+                    fresh = song.addClip (2, 0, 2, 2400, 1500);   // on the kept take's track, over its first item
+                    expect (fresh > std::max (keptA, keptB), "a new item never takes a kept item's id");
+                    saveIn (r, info);
+                }
+                hydrate ("new material");
+                Rig r;
+                ProjectInfo info;
+                juce::String error;
+                expect (ProjectIO::load (*r.engine, info, folder, error), error);
+                expectEquals ((int) info.songItems.size(), 4, "every item, old and new");
+                expectTakeABack (info, "new material");
+                const SongItem* n = nullptr;
+                const SongItem* a = nullptr;
+                for (const auto& i : info.songItems)
+                {
+                    if (i.id == fresh) n = &i;
+                    if (i.id == keptA) a = &i;
+                }
+                expect (n != nullptr, "the new item is there");
+                if (n != nullptr && a != nullptr)
+                {
+                    expectEquals (n->track, 2);
+                    expectEquals ((int64_t) n->start, (int64_t) 2400);
+                    expectEquals ((int64_t) n->length, (int64_t) 1500);
+                    expect (n->take != a->take, "its own take");
+                    bool same = n->take->length() == 1500;
+                    for (int64_t i = 0; same && i < n->take->length(); ++i)
+                        same = n->take->channels[0][(size_t) i] == 0.5f;
+                    expect (same, "the new take is there sample for sample");
+                }
+            }
+
+            beginTest ("a project saved without SONG tracks gets a lane for every kept take's items");
+            {
+                // as saved before SONG tracks: no "tracks" list, lanes come from the items
+                const auto dropTracks = [&]
+                {
+                    const auto file = folder.getChildFile (ProjectIO::kProjectFileName);
+                    auto root = juce::JSON::parse (file.loadFileAsString());
+                    if (auto* song = root.getProperty ("song", {}).getDynamicObject())
+                        song->removeProperty ("tracks");
+                    expect (file.replaceWithText (juce::JSON::toString (root)));
+                };
+                {
+                    makeProject();
+                    dropTracks();
+                    expect (fileA.moveFileTo (aside));
+                    Rig r;
+                    ProjectInfo info;
+                    juce::String error;
+                    ProjectIO::load (*r.engine, info, folder, error);
+                    expectEquals ((int) info.songTracks.size(), 3, "take A's items (track 3) get their lane");
+                    fileA.deleteFile();
+                    expect (aside.moveFileTo (fileA));
+                }
+                // every take unreadable: the lanes are still there, and the takes come back on them
+                makeProject();
+                dropTracks();
+                juce::String relB;
+                const auto root = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+                for (const auto& t : *root.getProperty ("song", {}).getProperty ("takes", {}).getArray())
+                    if (t.getProperty ("file", "").toString() != relA)
+                        relB = t.getProperty ("file", "").toString();
+                const auto fileB = ProjectIO::projectAudioFile (folder, relB);
+                const auto asideB = base.getChildFile ("asideB.wav");
+                expect (fileA.moveFileTo (aside) && fileB.moveFileTo (asideB));
+                {
+                    Rig r;
+                    ProjectInfo info;
+                    juce::String error;
+                    ProjectIO::load (*r.engine, info, folder, error);
+                    expectEquals (info.unloadedSongTakes.size(), 2);
+                    expectEquals ((int) info.songTracks.size(), 3, "a lane for every kept item's track");
+                    info.folder = folder;
+                    r.block (16);
+                    r.block (16);
+                    r.engine->service();
+                    saveIn (r, info);
+                }
+                expect (aside.moveFileTo (fileA) && asideB.moveFileTo (fileB), "the files are put back");
+                Rig r;
+                ProjectInfo info;
+                juce::String error;
+                expect (ProjectIO::load (*r.engine, info, folder, error), error);
+                expectEquals ((int) info.songTracks.size(), 3);
+                expectEquals ((int) info.songItems.size(), 3);
+                expectTakeABack (info, "every take unreadable, no tracks list");
             }
             base.deleteRecursively();
         }

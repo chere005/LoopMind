@@ -59,18 +59,16 @@ int keptItemCount (const juce::Array<juce::var>& kept, int track = -1)
     return n;
 }
 
-/** Song track `track` is deleted: its kept items go, later ones move up a track, and a kept
-    take left without items leaves the project (like a live take with no item). */
+/** Song track `track` is deleted: its kept items go, later ones move up a track. A kept take
+    left without items stays in the list (save() no longer writes it, and its file is never
+    deleted: an undo brings its items back). */
 void removeKeptTrack (juce::Array<juce::var>& kept, int track)
 {
-    for (int k = kept.size(); --k >= 0;)
+    for (auto& k : kept)
     {
-        auto* list = keptItems (kept.getReference (k));
+        auto* list = keptItems (k);
         if (list == nullptr)
-        {
-            kept.remove (k);
             continue;
-        }
         for (int i = list->size(); --i >= 0;)
         {
             const auto t = (int) list->getReference (i).getProperty ("track", 0);
@@ -80,9 +78,15 @@ void removeKeptTrack (juce::Array<juce::var>& kept, int track)
                 if (auto* o = list->getReference (i).getDynamicObject())
                     o->setProperty ("track", t - 1);
         }
-        if (list->isEmpty())
-            kept.remove (k);
     }
+}
+
+/** `sample` as m:ss.t at `rate` (the SONG view's clock). */
+juce::String songClock (int64_t sample, double rate)
+{
+    const auto t = std::max (0.0, (double) sample / std::max (1.0, rate));
+    const auto tenths = (int) std::floor (t * 10.0);
+    return juce::String (tenths / 600) + ":" + juce::String ((tenths / 10) % 60).paddedLeft ('0', 2) + "." + juce::String (tenths % 10);
 }
 
 /** The device rate changed by `ratio`: the kept items' positions (and the take's length) follow,
@@ -512,11 +516,13 @@ bool SongModel::replaceTake (int id, std::shared_ptr<const SongTake> take, bool 
 
 void SongModel::clear()
 {
-    if (info.songItems.empty() && info.unloadedSongTakes.isEmpty())
+    if (info.songItems.empty() && keptItemCount (info.unloadedSongTakes) == 0)
         return;
     remember();
     info.songItems.clear();
-    info.unloadedSongTakes.clear();   // takes kept unread at open go with the rest
+    for (auto& kept : info.unloadedSongTakes)   // takes kept unread at open lose their items, keep their files
+        if (auto* list = keptItems (kept))
+            list->clear();
     changed();
 }
 
@@ -1228,7 +1234,7 @@ juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce:
     for (const auto& kept : info.unloadedSongTakes)
     {
         if (! keptInUse (kept))
-            continue;   // no item plays it any more: it leaves the project like a live take would
+            continue;   // no item plays it any more: not written (ProjectIO::save still keeps its file)
         const auto id = takes.size() + 1;
         auto take = kept.getProperty ("take", {}).clone();
         if (auto* t = take.getDynamicObject())
@@ -1266,8 +1272,10 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
     std::map<int, std::shared_ptr<const SongTake>> takes;
     // a take that cannot be read stays in the project, its items with it (a save writes them back)
     std::map<int, int> unreadable;   // take id -> index in info.unloadedSongTakes
-    const auto keep = [&] (const juce::var& t)
+    std::vector<std::pair<int, juce::String>> reports;   // index in info.unloadedSongTakes -> what failed
+    const auto keep = [&] (const juce::var& t, const juce::String& why)
     {
+        reports.emplace_back (info.unloadedSongTakes.size(), why);
         auto take = t.clone();
         if (auto* o = take.getDynamicObject(); o != nullptr && t.hasProperty ("length"))
             o->setProperty ("length", (juce::int64) scale (t.getProperty ("length", 0)));
@@ -1284,18 +1292,14 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
             const auto file = ProjectIO::projectAudioFile (folder, rel);
             if (file == juce::File())
             {
-                problems.add ("Multitrack audio " + rel.quoted() + " is not a file in the project's audio folder"
-                              " (the take stays in the project)");
-                keep (t);
+                keep (t, "Multitrack audio " + rel.quoted() + " is not a file in the project's audio folder");
                 continue;
             }
             std::vector<std::vector<float>> data;
             juce::String err;
             if (! ProjectIO::readAudio (file, rate, data, err) || data.empty() || data[0].empty())
             {
-                problems.add ("Multitrack audio " + file.getFileName() + ": " + err
-                              + " (it stays in the project and loads when the file can be read)");
-                keep (t);
+                keep (t, "Multitrack audio " + file.getFileName() + ": " + err);
                 continue;
             }
             auto take = std::make_shared<SongTake>();
@@ -1349,6 +1353,33 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
         if (item.id <= 0 || seen[item.id]++ > 0)
             item.id = ++maxId;
     info.songNextId = std::max ((int) song.getProperty ("nextId", 1), maxId + 1);
+
+    // the takes that could not be read: their items are not drawn, so the report says where they are
+    const auto* savedTracks = song.getProperty ("tracks", {}).getArray();
+    for (const auto& [index, why] : reports)
+    {
+        std::map<int, std::vector<int64_t>> starts;   // SONG track -> item starts
+        if (const auto* list = keptItems (info.unloadedSongTakes.getReference (index)))
+            for (const auto& o : *list)
+                starts[(int) o.getProperty ("track", 0)].push_back ((juce::int64) o.getProperty ("start", 0));
+        juce::StringArray where;
+        for (auto& [track, at] : starts)
+        {
+            auto label = "SONG track " + juce::String (track + 1);
+            if (savedTracks != nullptr && track >= 0 && track < savedTracks->size())
+                if (const auto name = (*savedTracks)[track].getProperty ("name", "").toString();
+                    name.isNotEmpty() && name != "Track " + juce::String (track + 1))
+                    label << " " << name.quoted();
+            std::sort (at.begin(), at.end());
+            juce::StringArray times;
+            for (const auto s : at)
+                times.add (songClock (s, rate > 0.0 ? rate : songRate));
+            where.add (label + " at " + times.joinIntoString (", "));
+        }
+        problems.add (why + " (the take stays in the project, not shown"
+                      + (where.isEmpty() ? juce::String() : " on " + where.joinIntoString ("; "))
+                      + ", and loads when the file can be read)");
+    }
 }
 
 void referencedFiles (const juce::var& song, juce::StringArray& out)
