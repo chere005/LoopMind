@@ -57,6 +57,9 @@ public:
 
 private:
     juce::String snapshotIssue;
+    /** snapshotPanel ("add-track-routes"): presses every + Track route and records in
+        snapshotIssue what a new track did not get (selection, MON, the live track's sound). */
+    void checkAddTrackRoutes();
     // audio device callback (audio thread -> engine)
     void audioDeviceIOCallbackWithContext (const float* const* inputs, int numInputs,
                                            float* const* outputs, int numOutputs, int numSamples,

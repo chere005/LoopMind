@@ -1453,12 +1453,132 @@ void MainComponent::installInstrumentHooks()
     InstrumentUi::showMessage = [this] (const juce::String& m) { showError (m); };
 }
 
+void MainComponent::checkAddTrackRoutes()
+{
+    // a one-track project as the app opens it, the board in LOOPER (FUNCTION 1 = + Track, A-D the tracks)
+    Command reset;
+    reset.type = Command::Type::ResetAll;
+    engine.post (reset);
+    reset.type = Command::Type::SetGridSize;
+    reset.track = 1;
+    reset.scene = kDefaultSceneCount;
+    engine.post (reset);
+    ProjectIO::resetMixer (engine);
+    project = ProjectInfo();
+    song.projectLoaded();
+    ProjectIO::installTrackChains (engine, project);
+    engine.setBoardMode (BoardMode::Loop);
+    const auto run = [this] (int blocks)
+    {
+        for (int i = 0; i < blocks; ++i)
+        {
+            engine.process (nullptr, 0, nullptr, 0, 128);
+            timerCallback();   // the app's own message-thread turn: BoardController::update
+        }
+    };
+    run (1);
+    boardController.projectChanged();
+    boardController.loadStartupSound (true);
+    run (2);
+
+    // user plugins as the plugin host reports them: one "amp" on track 1
+    std::array<juce::var, kMaxTracks> rack;
+    const auto savedHooks = FxPresets::pluginHooks();
+    FxPresets::pluginHooks().capture = [&rack] (int track) { return track >= 0 && track < kMaxTracks ? rack[(size_t) track] : juce::var(); };
+    FxPresets::pluginHooks().apply = [&rack] (int track, const juce::var& plugins) { if (track >= 0 && track < kMaxTracks) rack[(size_t) track] = plugins; };
+    juce::Array<juce::var> amp;
+    amp.add (juce::var ("plugin amp"));
+    rack[0] = amp;
+    engine.postAction (Action::RecallPreset2);   // a preset on the guitar track
+    run (3);
+
+    juce::StringArray problems;
+    const auto check = [&] (const juce::String& route, int from, int added)
+    {
+        const auto& ts = engine.transport();
+        const auto fail = [&] (const juce::String& what) { problems.add (route + ": " + what); };
+        if (ts.numTracks.load() != added + 1)
+            fail ("tracks " + juce::String (ts.numTracks.load()) + ", expected " + juce::String (added + 1));
+        if (ts.selectedTrack.load() != added)
+            fail ("selected track " + juce::String (ts.selectedTrack.load() + 1));
+        if (boardController.liveTrack() != added)
+            fail ("live track " + juce::String (boardController.liveTrack() + 1));
+        if (! engine.trackParams (added).monitor.load())
+            fail ("MON is off");
+        if (fxStackIsDry (project.trackFx[(size_t) added]) || ! (project.trackFx[(size_t) added] == project.trackFx[(size_t) from]))
+            fail ("the chain of track " + juce::String (from + 1) + " did not carry over");
+        if (boardController.soundName (added, 0) != boardController.soundName (from, 0)
+            || boardController.presetPosition (added, 0) != boardController.presetPosition (from, 0))
+            fail ("preset " + boardController.soundName (added, 0) + ", expected " + boardController.soundName (from, 0));
+        if (rack[(size_t) added].size() != 1 || ! (rack[(size_t) added] == rack[(size_t) from]))
+            fail ("the user plugins did not carry over");
+    };
+    const auto press = [this, &run] (BoardSlot slot)
+    {
+        sendBoardSwitch (slot, true);
+        run (1);
+        sendBoardSwitch (slot, false);
+        run (4);
+    };
+
+    // 1. the Loops pane's "+ Track" button
+    if (auto& button = grid.addTrackButton(); button.isEnabled() && button.onClick != nullptr)
+    {
+        button.onClick();
+        run (4);
+        check ("+ Track button", 0, 1);
+    }
+    else
+    {
+        problems.add ("+ Track button: not clickable");
+    }
+
+    // 2. FUNCTION 1
+    press (BoardSlot::Function1);
+    check ("FUNCTION 1", 1, 2);
+
+    // 3. an empty track switch, with an instrument track selected: the sound comes from the
+    //    live audio track (track 3), never from the selected instrument
+    InstrumentTracks::chooseSlot (engine, project, 0, InstrumentPresets::indexOf ("grand"));
+    run (2);
+    Command select;
+    select.type = Command::Type::Select;
+    select.track = 0;
+    select.scene = 0;
+    engine.post (select);
+    run (2);
+    const auto keysFx = project.trackFx[0];
+    if (boardController.liveTrack() != 2)
+        problems.add ("instrument track selected: live track " + juce::String (boardController.liveTrack() + 1) + ", expected 3");
+    press (BoardSlot::D);
+    check ("empty track switch D", 2, 3);
+    if (! (project.trackFx[0] == keysFx))
+        problems.add ("empty track switch D: the instrument track's FX changed");
+
+    FxPresets::pluginHooks() = savedHooks;
+    snapshotIssue = problems.joinIntoString ("; ");
+}
+
 juce::Image MainComponent::snapshotPanel (const juce::String& requested)
 {
     // keys-oxygen / keys-minilab: the Keys view with that controller attached and a few
     // knobs / faders moved on the hardware (some away from the sound's value, so the pickup ticks show)
     const bool keysDemo = requested == "keys-oxygen" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
     const auto which = keysDemo ? juce::String ("panes-keys") : requested;
+    if (which == "add-track-routes")
+    {
+        // Every "+ Track" route as the app wires it, pressed for real: the Loops pane's button,
+        // FUNCTION 1 and an empty track switch (D) of the board. Each must select the new track,
+        // turn its MON on and carry the live audio track's chain, preset and user plugins over
+        // (BoardController). Anything else is a snapshot problem: --snapshot exits with 1.
+        checkAddTrackRoutes();
+        PaneLayout layout;
+        layout.showOnly (Pane::Looper);
+        setPanes (layout);
+        timerCallback();
+        resized();
+        return createComponentSnapshot (getLocalBounds());
+    }
     if (which == "first-loop")
     {
         Command clear;

@@ -64,6 +64,8 @@ public:
     std::function<void (const juce::var& what, juce::Point<int> screenPos, bool drop)> onLoopDragEnd;
     /** "-Track": removes the last track when it is empty (else reports an error). */
     void removeLastTrack() { removeTrack.triggerClick(); }
+    /** The Loops pane's "+ Track" button (the app's own add-track-routes check presses it). */
+    juce::Button& addTrackButton() noexcept { return addTrack; }
     std::function<void (int)> onEditTrackFx;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (SceneSwitch)> onSceneSwitchChanged;   // the scene menu changed it (saved in the settings)
