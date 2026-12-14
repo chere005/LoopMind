@@ -142,7 +142,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     grid.onProjectEdited = [this] { mixerEdited = true; };
-    grid.onLastTrackRemoved = [this] (int track) { boardController.lastTrackRemoved (track); mixerEdited = true; };
+    grid.onLastTrackRemoved = [this] (int track) { boardController.lastTrackRemoved (track, newTrackInput()); mixerEdited = true; };
     grid.onLayoutChanged = [this] { layoutGrid(); };
     songView.onEditSongTrackFx = [this] (int songTrack) { showMixerSongTrack (songTrack); };
     songView.onProjectEdited = [this] { mixerEdited = true; };

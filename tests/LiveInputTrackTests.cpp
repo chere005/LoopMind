@@ -743,6 +743,121 @@ public:
             }
             folder.deleteRecursively();
         }
+
+        beginTest ("-Track before the engine's next block: nothing is carried back onto the removed track");
+        {
+            std::array<juce::var, kMaxTracks> rack;
+            const auto savedHooks = FxPresets::pluginHooks();
+            FxPresets::pluginHooks().capture = [&rack] (int track) { return rack[(size_t) track]; };
+            FxPresets::pluginHooks().apply = [&rack] (int track, const juce::var& plugins) { rack[(size_t) track] = plugins; };
+            {
+                Stage s;
+                act (s.rig, s.controller, Action::RecallPreset2);
+                juce::Array<juce::var> amp;
+                amp.add (juce::var ("plugin amp"));
+                rack[0] = amp;
+                act (s.rig, s.controller, Action::AddTrack);
+                expectEquals (s.live(), 1);
+                expectEquals (s.selected(), 1);                     // the last track is selected and live
+                // the grid's -Track, then the app's timer before the audio callback: the engine
+                // still publishes the removed track as the live one
+                s.rig.post (Command::Type::SetGridSize, 1, s.rig.engine->transport().numScenes.load());
+                s.controller.lastTrackRemoved (1);
+                s.controller.update();
+                expect (fxStackIsDry (s.project.trackFx[1]), "the removed track stays empty");
+                expect (rack[1].isVoid(), "and gets no plugins");
+                for (int i = 0; i < 3; ++i)
+                {
+                    s.rig.block (64);
+                    s.controller.update();
+                }
+                expectEquals (s.numTracks(), 1);
+                expectEquals (s.live(), 0);
+                expect (fxStackIsDry (s.project.trackFx[1]) && rack[1].isVoid());
+
+                act (s.rig, s.controller, Action::AddTrack);        // the next + Track is a normal new track
+                expectEquals (s.live(), 1);
+                expect (s.project.trackFx[1] == factoryStack ("Crunch"));
+                expect (rack[1] == rack[0] && rack[1].size() == 1);
+
+                // -Track and + Track before the engine ran at all: the new track still gets the sound
+                s.rig.post (Command::Type::SetGridSize, 1, s.rig.engine->transport().numScenes.load());
+                s.controller.lastTrackRemoved (1);
+                s.controller.update();
+                s.rig.engine->postAction (Action::AddTrack);
+                s.controller.update();
+                expect (fxStackIsDry (s.project.trackFx[1]));
+                for (int i = 0; i < 4; ++i)
+                {
+                    s.rig.block (64);
+                    s.controller.update();
+                }
+                expectEquals (s.numTracks(), 2);
+                expectEquals (s.live(), 1);
+                expect (s.project.trackFx[1] == factoryStack ("Crunch"), "carried once the engine has added the track");
+                expect (s.rig.engine->trackParams (1).monitor.load());
+                expectEquals (s.rig.callbackAllocations, 0LL);
+            }
+            FxPresets::pluginHooks() = savedHooks;
+        }
+
+        beginTest ("-Track switches a MON on only for the input the removed track held");
+        {
+            {
+                // track 1: a microphone, MON off on purpose; track 2: the guitar on another input
+                Stage s (2);
+                auto& engine = *s.rig.engine;
+                engine.setTrackInput (1, 1, false);
+                select (s.rig, s.controller, 1);
+                engine.setTrackMonitor (0, false);
+                expectEquals (monitors (s.rig, 2), juce::String ("01"));
+                s.removeLastTrack();
+                expectEquals (s.selected(), 0);
+                expectEquals (monitors (s.rig, 2), juce::String ("00"), "the microphone's MON stays off");
+            }
+            {
+                // a keys track goes: the guitar's MON stays as the player left it
+                Stage s;
+                auto& engine = *s.rig.engine;
+                engine.setTrackMonitor (0, false);
+                int created = -1;
+                juce::String error;
+                expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+                s.rig.block (64);
+                s.controller.update();
+                s.rig.block (64);
+                expectEquals (s.selected(), 1);
+                expect (engine.trackParams (1).monitor.load());
+                s.removeLastTrack();
+                expectEquals (s.selected(), 0);
+                expect (! engine.trackParams (0).monitor.load(), "the guitar's MON stays off");
+                expect (! engine.trackParams (1).monitor.load());
+            }
+        }
+
+        beginTest ("-Track: the removed track's record input goes back to the one new tracks start on");
+        {
+            // track 2 was moved to another input; the player's input (the remembered one) is the first
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            act (s.rig, s.controller, Action::RecallPreset2);
+            engine.setTrackInput (1, 1, true);
+            select (s.rig, s.controller, 1);
+            select (s.rig, s.controller, 0);
+            s.rig.post (Command::Type::SetGridSize, 1, engine.transport().numScenes.load());
+            s.controller.lastTrackRemoved (1, TrackInput { 0, false });   // as the app calls it (MainComponent::newTrackInput)
+            s.rig.block (64);
+            s.controller.update();
+            s.rig.block (64);
+            expectEquals (monitors (s.rig, 2), juce::String ("10"));
+
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (s.live(), 1);
+            expectEquals (engine.trackParams (1).inputChannel.load(), 0, "the new track records the player's input");
+            expect (! engine.trackParams (1).stereoInput.load());
+            expectEquals (monitors (s.rig, 2), juce::String ("01"), "and takes it over from the track that held it");
+            expect (s.project.trackFx[1] == factoryStack ("Crunch"));
+        }
     }
 };
 

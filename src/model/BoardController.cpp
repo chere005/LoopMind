@@ -760,9 +760,15 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
     if (awaitingBlocks && engine.transport().blocksProcessed.load (std::memory_order_acquire) - blocksAtChange >= 2)
         awaitingBlocks = false;
     const bool chosen = TransportStatus::selectedTrackOf (word) == TransportStatus::liveTrackOf (word);
+    // -Track: until the engine has applied the smaller grid (two blocks, as above) its word may
+    // still name the removed track as the live one. Nothing is carried onto it, and the previous
+    // live track stays the source for a + Track that follows
+    if (removedTrack >= 0 && engine.transport().blocksProcessed.load (std::memory_order_acquire) - blocksAtRemoval >= 2)
+        removedTrack = -1;
+    const bool removedIsLive = removedTrack >= 0 && TransportStatus::liveTrackOf (word) >= removedTrack;
     if (awaitingBlocks)
         lastLive = -1;
-    else if (chosen && lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && ! TransportStatus::playsInstrument (word, live)
+    else if (! removedIsLive && chosen && lastLive >= 0 && live != lastLive && lastLive < kMaxTracks && ! TransportStatus::playsInstrument (word, live)
          && ! takenSince && isFresh (live, liveScene()))
     {
         if (! TransportStatus::playsInstrument (word, lastLive))
@@ -770,12 +776,12 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
         else
             giveBoardSound (lastLive, live, liveScene());
     }
-    if (! awaitingBlocks)
+    if (! awaitingBlocks && ! removedIsLive)
         lastLive = live;
     followLivePreset();
 }
 
-void BoardController::lastTrackRemoved (int track)
+void BoardController::lastTrackRemoved (int track, TrackInput newTrackInput)
 {
     // The engine only cleared the removed track's clips (SetGridSize): everything else the
     // track held would come back with the next + Track. It returns to what a new project's
@@ -787,9 +793,19 @@ void BoardController::lastTrackRemoved (int track)
     const bool hadMonitor = engine.trackParams (track).monitor.load();
     // the selection after the shrink (the engine clamps it when it applies SetGridSize)
     const auto selected = juce::jlimit (0, juce::jmax (0, track - 1), ts.selectedTrack.load());
+    // it held the input the selected track records: only then does that track take the monitor
+    // over (a keys track going, or a track on another input, never switches a MON on that the
+    // player had off: a microphone beside the speakers)
+    const auto& removedParams = engine.trackParams (track);
+    const auto& selectedParams = engine.trackParams (selected);
+    const bool heldInput = hadMonitor && selected != track
+                        && engine.getTrackInstrument (track) == nullptr && engine.getTrackInstrument (selected) == nullptr
+                        && removedParams.inputChannel.load() == selectedParams.inputChannel.load()
+                        && removedParams.stereoInput.load() == selectedParams.stereoInput.load();
+    removedTrack = track;
+    blocksAtRemoval = ts.blocksProcessed.load (std::memory_order_acquire);
 
-    // its mixer settings too (a solo would silence every other track once it is back); the input
-    // stays, the next + Track takes the remembered one (Engine::addTrack)
+    // its mixer settings too (a solo would silence every other track once it is back)
     {
         const TrackParams defaults;
         auto& p = engine.trackParams (track);
@@ -823,10 +839,15 @@ void BoardController::lastTrackRemoved (int track)
         lastLive = selected;
 
     if (hadMonitor)
-    {
         engine.setTrackMonitor (track, false);
-        if (engine.getTrackInstrument (selected) == nullptr)
-            engine.setTrackMonitor (selected, true);
+    if (heldInput)
+        engine.setTrackMonitor (selected, true);
+    // its record input: the one every track not in use is on (ProjectIO::setNewTrackInput), so the
+    // next + Track records the input the player chose last, not the one this track was moved to
+    if (newTrackInput.valid())
+    {
+        engine.trackParams (track).inputChannel.store (newTrackInput.channel);
+        engine.trackParams (track).stereoInput.store (newTrackInput.stereo);
     }
     if (onFxChanged) onFxChanged();
 }
@@ -834,6 +855,7 @@ void BoardController::lastTrackRemoved (int track)
 void BoardController::projectChanged()
 {
     lastLive = -1;
+    removedTrack = -1;
     awaitingBlocks = true;
     blocksAtChange = engine.transport().blocksProcessed.load (std::memory_order_acquire);
     sounds = {};

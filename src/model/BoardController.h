@@ -52,8 +52,10 @@ public:
     void projectChanged();
     /** The last track was removed (the grid posted SetGridSize): its instrument, MIDI input, FX
         chains, user plugins, stashed audio FX, remembered sound and MON go back to what a new
-        track has, and the selected track after the shrink takes over MON. */
-    void lastTrackRemoved (int track);
+        track has (its record input: `newTrackInput`, the one tracks not in use are on, when
+        valid), and the selected track after the shrink takes over MON when the removed track
+        held its input. */
+    void lastTrackRemoved (int track, TrackInput newTrackInput = { -1, false });
     /** Track 1 gets the saved default sound (FxPresets::loadDefault, with its switch table) or,
         when there is none / it is unreadable, the factory "Clean" preset, when it has no FX and
         (unless `ignoreLoops`, for a reset the engine has not applied yet) no loops. Returns
@@ -191,6 +193,8 @@ private:
     int lastLive = -1;
     bool awaitingBlocks = false;   // projectChanged(): no carry-over until the engine has judged the new project
     uint32_t blocksAtChange = 0;   // TransportStatus::blocksProcessed at projectChanged()
+    int removedTrack = -1;         // lastTrackRemoved(): the track the engine may still call live (-1: none)
+    uint32_t blocksAtRemoval = 0;  // TransportStatus::blocksProcessed at lastTrackRemoved()
     int page = 0;                 // presetPage()
     int followedPosition = -1;    // the live track's preset position the page last followed
     PresetPage::Slots pageSlots;  // presetSlots()
