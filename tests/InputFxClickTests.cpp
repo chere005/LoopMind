@@ -443,6 +443,76 @@ public:
 
 static InputFxClicksTest inputFxClicksTest;
 
+//==============================================================================
+// A plugin with latency switched on and straight off again (a double tap of its foot switch, a
+// switch that bounces) before its fade-in is through: what plays is the dry signal, or a fade
+// toward the plugin and back, never the plugin at a level above the crossfade (a burst of what
+// it held from before it was last switched off, or of its own output at full level).
+class PluginSwitchBackTest : public juce::UnitTest
+{
+public:
+    PluginSwitchBackTest() : juce::UnitTest ("PluginSwitchBack", "Engine") {}
+
+    void runTest() override
+    {
+        constexpr double rate = 48000.0;
+        constexpr int block = 16;
+        constexpr int fade = 480;   // the 10 ms crossfade
+        for (const int latency : { 256, 960, 2048 })
+            for (const int gap : { 1, latency / 2, latency - 1, latency + 1, latency + fade / 2, latency + fade - 16 })
+            {
+                beginTest ("a plugin with " + juce::String (latency) + " samples of latency is switched on and off again "
+                           + juce::String (gap) + " samples later");
+                auto host = plugin (0.5f, latency);
+                host->prepare (rate, 512);   // switched on: it plays from the start
+
+                std::vector<float> left ((size_t) block), right ((size_t) block);
+                float* channels[2] { left.data(), right.data() };
+                double phase = 0.0;
+                float previous = 0.0f, maxStep = 0.0f, steepest = 0.0f;
+                int t = 0;
+                const auto run = [&] (int samples, bool measure)
+                {
+                    for (int done = 0; done < samples;)
+                    {
+                        const auto n = std::min (block, samples - done);
+                        for (int i = 0; i < n; ++i)
+                        {
+                            left[(size_t) i] = right[(size_t) i] = kAmplitude * (float) std::sin (juce::MathConstants<double>::twoPi * phase);
+                            phase += kHz / rate;
+                            phase -= std::floor (phase);
+                        }
+                        host->process (channels, 2, n, nullptr);
+                        done += n;
+                        for (int i = 0; i < n; ++i, ++t)
+                        {
+                            const auto step = std::abs (left[(size_t) i] - previous);
+                            if (measure)
+                                maxStep = std::max (maxStep, step);
+                            else if (t > latency + fade)
+                                steepest = std::max (steepest, step);
+                            previous = left[(size_t) i];
+                        }
+                    }
+                };
+
+                run (latency + 4 * fade, false);   // on: it holds the sound
+                host->control().bypassed.store (true);
+                run (latency + 4 * fade, false);   // off, at rest: it still holds the sound from before
+                host->control().bypassed.store (false);
+                run (gap, true);
+                host->control().bypassed.store (true);
+                run (latency + 4 * fade, true);
+
+                expect (steepest > 0.001f, "the sound itself: " + juce::String (steepest));
+                expect (maxStep <= steepest * 1.1f,
+                        "the largest step " + juce::String (maxStep) + " against " + juce::String (steepest) + " for the sound");
+            }
+    }
+};
+
+static PluginSwitchBackTest pluginSwitchBackTest;
+
 namespace
 {
 /** One sine while a key is down (5 ms attack, 30 ms release); a restart of the device cuts it. */
