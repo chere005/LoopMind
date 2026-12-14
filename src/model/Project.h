@@ -92,6 +92,11 @@ struct ProjectInfo
     int songNextId = 1;
     /** The SONG tracks (at most kMaxSongTracks); SongItem::track indexes this list. */
     std::vector<SongTrackInfo> songTracks;
+    /** Multitrack takes of the loaded project whose audio could not be read (locked or
+        cloud-only file, unreadable...): {"take": its saved entry, "items": the items playing
+        it}, positions at the load's sample rate. Saving writes them back as they were (and
+        never deletes their WAVs), like unloadedClips; they load once the file can be read. */
+    juce::Array<juce::var> unloadedSongTakes;
 
     /** Clip entries of the loaded project whose audio could not be imported (locked or
         cloud-only file, unreadable...). Saving keeps them (and never deletes their WAVs) so

@@ -1131,6 +1131,26 @@ juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce:
             o->setProperty ("name", item.name);
         items.add (juce::var (o));
     }
+    // takes that could not be read at open: back in as they were, under fresh take ids
+    for (const auto& kept : info.unloadedSongTakes)
+    {
+        const auto id = takes.size() + 1;
+        auto take = kept.getProperty ("take", {}).clone();
+        if (auto* t = take.getDynamicObject())
+            t->setProperty ("id", id);
+        const auto rel = take.getProperty ("file", "").toString();
+        if (rel.isNotEmpty())
+            referenced.add (rel);
+        takes.add (take);
+        if (const auto* list = kept.getProperty ("items", {}).getArray())
+            for (const auto& o : *list)
+            {
+                auto item = o.clone();
+                if (auto* i = item.getDynamicObject())
+                    i->setProperty ("take", id);
+                items.add (item);
+            }
+    }
     root->setProperty ("takes", takes);
     root->setProperty ("items", items);
     root->setProperty ("nextId", info.songNextId);
@@ -1141,6 +1161,7 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
            juce::StringArray& problems)
 {
     info.songItems.clear();
+    info.unloadedSongTakes.clear();
     info.songNextId = 1;
     if (! song.isObject())
         return;
@@ -1148,6 +1169,19 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
     const auto ratio = songRate > 0.0 && rate > 0.0 ? rate / songRate : 1.0;
     const auto scale = [ratio] (const juce::var& v) { return (int64_t) std::llround ((double) (juce::int64) v * ratio); };
     std::map<int, std::shared_ptr<const SongTake>> takes;
+    // a take that cannot be read stays in the project, its items with it (a save writes them back)
+    std::map<int, int> unreadable;   // take id -> index in info.unloadedSongTakes
+    const auto keep = [&] (const juce::var& t)
+    {
+        auto take = t.clone();
+        if (auto* o = take.getDynamicObject(); o != nullptr && t.hasProperty ("length"))
+            o->setProperty ("length", (juce::int64) scale (t.getProperty ("length", 0)));
+        auto* kept = new juce::DynamicObject();
+        kept->setProperty ("take", take);
+        kept->setProperty ("items", juce::Array<juce::var>());
+        unreadable[(int) t.getProperty ("id", 0)] = info.unloadedSongTakes.size();
+        info.unloadedSongTakes.add (juce::var (kept));
+    };
     if (const auto* list = song.getProperty ("takes", {}).getArray())
         for (const auto& t : *list)
         {
@@ -1156,13 +1190,16 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
             if (file == juce::File())
             {
                 problems.add ("Multitrack audio " + rel.quoted() + " is not a file in the project's audio folder");
+                keep (t);
                 continue;
             }
             std::vector<std::vector<float>> data;
             juce::String err;
             if (! ProjectIO::readAudio (file, rate, data, err) || data.empty() || data[0].empty())
             {
-                problems.add ("Multitrack audio " + file.getFileName() + ": " + err);
+                problems.add ("Multitrack audio " + file.getFileName() + ": " + err
+                              + " (it stays in the project and loads when the file can be read)");
+                keep (t);
                 continue;
             }
             auto take = std::make_shared<SongTake>();
@@ -1175,7 +1212,20 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
         {
             const auto take = takes.find ((int) o.getProperty ("take", 0));
             if (take == takes.end())
+            {
+                if (const auto kept = unreadable.find ((int) o.getProperty ("take", 0)); kept != unreadable.end())
+                {
+                    auto item = o.clone();
+                    if (auto* i = item.getDynamicObject())
+                        for (const auto* key : { "start", "length", "offset", "fadeIn", "fadeOut" })
+                            if (o.hasProperty (key))
+                                i->setProperty (key, (juce::int64) scale (o.getProperty (key, 0)));
+                    if (auto* keptItems = info.unloadedSongTakes.getReference (kept->second).getProperty ("items", {}).getArray())
+                        keptItems->add (item);
+                    maxId = std::max (maxId, (int) o.getProperty ("id", 0));   // new items never take its id
+                }
                 continue;
+            }
             SongItem item;
             item.id = (int) o.getProperty ("id", 0);
             item.take = take->second;

@@ -218,6 +218,125 @@ public:
             folder.deleteRecursively();
         }
 
+        beginTest ("a take that cannot be read at open stays in the project: saved as it was, its file never deleted");
+        {
+            const auto base = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                  .getChildFile ("LoopMindUnreadTakeTest-" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt()));
+            const auto folder = base.getChildFile ("proj");
+            int keptA = 0, keptB = 0;
+            juce::String relA;
+            juce::File fileA;
+            const auto aside = base.getChildFile ("aside.wav");
+            // a fresh project: take A (two items, on song track 3) and take B (one item)
+            const auto makeProject = [&]
+            {
+                base.deleteRecursively();
+                {
+                    Rig r;
+                    putClip (r, 0, 0, 1200, -1.0f);   // take A: the ramp 0, 1, 2...
+                    putClip (r, 1, 0, 900, 0.25f);    // take B
+                    ProjectInfo info;
+                    SongModel song (*r.engine, info);
+                    keptA = song.addClip (0, 0, 2, 2400, 3600);
+                    auto item = *song.find (keptA);
+                    item.fadeIn = 100;
+                    item.offset = 37;
+                    item.gain = 0.5f;
+                    item.reverse = true;
+                    song.update (item);
+                    keptB = song.duplicate (keptA, 9000);
+                    song.addClip (1, 0, 0, 0, 900);
+                    juce::String error;
+                    expect (ProjectIO::save (*r.engine, info, folder, error), error);
+                }
+                const auto root = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+                const auto song = root.getProperty ("song", {});
+                int takeA = -1;
+                for (const auto& o : *song.getProperty ("items", {}).getArray())
+                    if ((int) o.getProperty ("id", 0) == keptA)
+                        takeA = (int) o.getProperty ("take", 0);
+                for (const auto& t : *song.getProperty ("takes", {}).getArray())
+                    if ((int) t.getProperty ("id", 0) == takeA)
+                        relA = t.getProperty ("file", "").toString();
+                fileA = ProjectIO::projectAudioFile (folder, relA);
+                expect (fileA.existsAsFile(), relA);
+            };
+
+            // open with take A unreadable, save in place (and Save As), put the file back, open
+            // again: every item of take A is there, its audio sample for sample
+            const auto openSaveReopen = [&] (const juce::String& what, bool garbageInPlace)
+            {
+                makeProject();
+                expect (fileA.moveFileTo (aside));
+                if (garbageInPlace)
+                    expect (fileA.replaceWithText ("garbage"));   // 7 bytes, not audio
+                {
+                    Rig r;
+                    ProjectInfo info;
+                    juce::String error;
+                    ProjectIO::load (*r.engine, info, folder, error);
+                    expect (error.contains ("Multitrack audio"), what + ": the take is reported at open: " + error);
+                    expectEquals ((int) info.songItems.size(), 1, what + ": take B's item loads");
+                    expectEquals (info.unloadedSongTakes.size(), 1, what);
+                    expect (info.songNextId > std::max (keptA, keptB), what + ": a new item never takes a kept item's id");
+                    r.block (16);
+                    r.block (16);   // (a save waits for the engine to take the load in: two blocks)
+                    r.engine->service();
+                    info.folder = folder;
+                    error.clear();
+                    expect (ProjectIO::save (*r.engine, info, folder, error), error);
+                    if (garbageInPlace)
+                        expect (fileA.existsAsFile() && fileA.getSize() == 7, what + ": the save never deleted or rewrote the unreadable file");
+                    // Save As: the kept file goes with the project
+                    const auto other = base.getChildFile ("copy");
+                    error.clear();
+                    expect (ProjectIO::save (*r.engine, info, other, error), error);
+                    if (garbageInPlace)
+                        expect (ProjectIO::projectAudioFile (other, relA).existsAsFile(), what + ": Save As copies the kept file");
+                    other.deleteRecursively();
+                }
+                fileA.deleteFile();
+                expect (aside.moveFileTo (fileA), "the file is put back");
+                {
+                    Rig r;
+                    ProjectInfo info;
+                    juce::String error;
+                    expect (ProjectIO::load (*r.engine, info, folder, error), error);
+                    expectEquals (info.unloadedSongTakes.size(), 0, what);
+                    expectEquals ((int) info.songItems.size(), 3, what + ": the take's items are back");
+                    const SongItem* a = nullptr;
+                    const SongItem* b = nullptr;
+                    for (const auto& i : info.songItems)
+                    {
+                        if (i.id == keptA)
+                            a = &i;
+                        else if (i.id == keptB)
+                            b = &i;
+                    }
+                    expect (a != nullptr && b != nullptr, what + ": the items keep their ids");
+                    if (a == nullptr || b == nullptr)
+                        return;
+                    expectEquals (a->track, 2);
+                    expectEquals ((int64_t) a->start, (int64_t) 2400);
+                    expectEquals ((int64_t) a->length, (int64_t) 3600);
+                    expectEquals ((int64_t) a->offset, (int64_t) 37);
+                    expectEquals ((int64_t) a->fadeIn, (int64_t) 100);
+                    expect (a->reverse);
+                    expectWithinAbsoluteError (a->gain, 0.5f, 1e-6f);
+                    expectEquals ((int64_t) b->start, (int64_t) 9000);
+                    expect (a->take == b->take, what + ": the copies still share one take");
+                    expectEquals ((int64_t) a->take->length(), (int64_t) 1200);
+                    bool same = true;
+                    for (int64_t i = 0; i < a->take->length(); ++i)
+                        same = same && a->take->channels[0][(size_t) i] == (float) i;
+                    expect (same, what + ": the take is there sample for sample");
+                }
+            };
+            openSaveReopen ("moved away", false);
+            openSaveReopen ("unreadable in place", true);
+            base.deleteRecursively();
+        }
+
         beginTest ("a project's file paths never reach outside its audio folder: load, save and Save As");
         {
             expect (ProjectIO::isProjectAudioPath ("audio/t1_s1_x.wav"));

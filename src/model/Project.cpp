@@ -842,17 +842,13 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
         }
     }
 
-    // 2. clips that failed to load stay in the project (and their files stay on disk)
+    // 2. clips and multitrack takes that failed to load stay in the project (and their files
+    //    stay on disk; Save As copies them into the new folder)
     juce::StringArray preserved;
     preserved.addArray (info.keptFiles);   // the members of a loop stack that could not be loaded
-    for (const auto& u : info.unloadedClips)
+    const auto keepFile = [&] (const juce::String& rel)
     {
-        LoopStacks::referencedFiles (u.getProperty ("stack", {}), preserved);   // its stack's members too
-        const auto rel = u.getProperty ("file", "").toString();
-        if (rel.isEmpty())
-            continue;
         preserved.add (rel);
-
         if (info.folder != juce::File() && info.folder != folder)
         {
             const auto src = projectAudioFile (info.folder, rel);   // never a path out of either folder
@@ -864,6 +860,14 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
                     written.add (dst);
             }
         }
+    };
+    for (const auto& u : info.unloadedClips)
+    {
+        LoopStacks::referencedFiles (u.getProperty ("stack", {}), preserved);   // its stack's members too
+        const auto rel = u.getProperty ("file", "").toString();
+        if (rel.isEmpty())
+            continue;
+        keepFile (rel);
 
         const auto t = (int) u.getProperty ("track", -1);
         const auto s = (int) u.getProperty ("scene", -1);
@@ -873,13 +877,16 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             referenced.add (rel);
         }
     }
+    for (const auto& u : info.unloadedSongTakes)   // SongIO::save writes their entries back
+        if (const auto rel = u.getProperty ("take", {}).getProperty ("file", "").toString(); rel.isNotEmpty())
+            keepFile (rel);
 
     root->setProperty ("inputFx", inputFxToVar (engine, info));
     root->setProperty ("tracks", trackList);
     root->setProperty ("scenes", sceneList);
     root->setProperty ("clips", clipList);
     root->setProperty ("mixer", mixerToVar (engine, info));
-    if (! info.songItems.empty() || ! info.songTracks.empty())
+    if (! info.songItems.empty() || ! info.songTracks.empty() || ! info.unloadedSongTakes.isEmpty())
     {
         auto song = SongIO::save (info, audioDir, stamp, engine.getSampleRate(), written, referenced, error);
         if (song.isVoid())

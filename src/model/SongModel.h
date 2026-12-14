@@ -204,10 +204,12 @@ namespace SongNames
 namespace SongIO
 {
     /** Save: every take to a new uniquely named WAV under audio/ (added to `written` and
-        `referenced`), the items as JSON. Returns void on a write error (`error` set). */
+        `referenced`), the items as JSON, and the takes that could not be read at open
+        (ProjectInfo::unloadedSongTakes) as they were. Returns void on a write error (`error` set). */
     juce::var save (const ProjectInfo&, const juce::File& audioDir, const juce::String& stamp, double sampleRate,
                     juce::Array<juce::File>& written, juce::StringArray& referenced, juce::String& error);
-    /** Load the song saved by save(); takes are resampled by `rate` / their saved rate. */
+    /** Load the song saved by save(); takes are resampled by `rate` / their saved rate. A take
+        that cannot be read goes, with its items, into ProjectInfo::unloadedSongTakes. */
     void load (ProjectInfo&, const juce::var& song, const juce::File& folder, double rate, double savedRate,
                juce::StringArray& problems);
     /** The audio files a saved song refers to (for the save's cleanup). */
