@@ -332,6 +332,26 @@ public:
                              [] (FxRig& f) { f.stack()->setEffectParameter (FxType::Delay, DelayParam::Time, 120.0f); },
                              kAmplitude * (float) (juce::MathConstants<double>::twoPi * kHz / 48000.0) * 9.4f });
 
+        // ---- the pedal swept toe - heel - toe while the note rings (VOL mode, then WAH mode)
+        const auto sweep = [] (FxRig& f)
+        {
+            for (int v = 127; v >= 0; v -= 4) { f.cc (kPedalCc, v); f.run (120); }
+            for (int v = 0; v <= 127; v += 4) { f.cc (kPedalCc, v); f.run (120); }
+            f.cc (kPedalCc, 127);
+        };
+        changes.push_back ({ "the volume pedal swept heel and back to toe", [setChain] (FxRig& f)
+                             {
+                                 setChain (ambient()) (f);
+                                 f.cc (kPedalCc, 127);
+                             }, sweep });
+        changes.push_back ({ "the wah swept heel and back to toe", [setChain] (FxRig& f)
+                             {
+                                 setChain (ambient()) (f);
+                                 f.cc (kPedalCc, 127);
+                                 f.cc (kToeCc, 127);   // WAH mode: the chain's wah engages
+                                 f.cc (kToeCc, 0);
+                             }, sweep });
+
         for (const auto& c : changes)
             check (c);
         check ({ "a preset recalled in place: crunch to ambient", setChain (crunch()), recall (ambient()) }, 44100.0, 128);
