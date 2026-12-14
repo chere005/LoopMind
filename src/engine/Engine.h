@@ -1268,7 +1268,7 @@ private:
             f.fill = std::min (overLen, f.start);
             f.tail = overLen < f.start ? std::clamp<int64_t> (tailFade, 1, f.fill) : (int64_t) 0;
             f.fade = overLen > f.start ? std::min ({ seamFade, overLen - f.start, len - f.start }) : (int64_t) 0;
-            f.end = std::max (f.fill, f.start + f.fade);
+            f.end = f.fade > 0 ? f.start + f.fade : f.fill;   // (never past the overshoot: nothing is read there)
             return f;
         }
     };
