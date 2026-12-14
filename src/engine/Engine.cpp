@@ -2150,15 +2150,10 @@ void Engine::endRecord (int t, int s, int64_t len, double exact) noexcept
     ++c.contentVersion;
     // an instrument's take closing on its own end records what still rings into the loop start
     // (an overshoot close arms it in requestEndRecord, a capacity cut has no tail)
-    if (c.fromInstrument && liveInstrument (t) != nullptr)
-    {
-        if (std::abs ((pos - c.anchor) - c.length) <= 1)
-            armTail (c, t, c.recEnd, c.recLatency, false);
-    }
+    if (c.fromInstrument && liveInstrument (t) != nullptr && std::abs ((pos - c.anchor) - c.length) <= 1)
+        armTail (c, t, c.recEnd, c.recLatency, false);
     else
-    {
-        armSeamFold (c);   // an audio take: its end runs into its start without a jump
-    }
+        armSeamFold (c);   // an audio take, or one closed past its end: its end runs into its start without a jump
 
     if (mode == LoopMode::Free)
     {

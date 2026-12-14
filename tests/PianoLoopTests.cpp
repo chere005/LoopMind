@@ -105,7 +105,7 @@ constexpr float kPop = 0.03f;
 
 struct KeysRig
 {
-    explicit KeysRig (double rate = 48000.0) : r (rate)
+    explicit KeysRig (double rate = 48000.0, double maxClip = 20.0) : r (rate, maxClip)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
@@ -576,6 +576,34 @@ public:
             expect (! k.r.slot (1, 0).wrapPending.load() && ! k.r.slot (1, 0).capturing.load(), "the fold was installed");
             expectLessThan (clipMaxStep (k.r.copyClip (1, 0)), kPop);
             expectLessThan (k.maxStep (closed, k.mark()), kPop, "no jump at the wrap, the decision or the install");
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
+        for (const int lat : { 0, 480 })
+        {
+            beginTest ("Tempo mode: an instrument's take closed late on a held note; " + juce::String (lat) + " samples of output latency");
+            KeysRig k;
+            k.r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, lat);
+            k.r.engine->setTrackInstrument (0, std::make_unique<SineKeys>());
+            k.r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Tempo);
+            k.r.post (Command::Type::SetTempo, 0, 0, 0, 133.0);
+            k.r.post (Command::Type::TransportPlay);
+            k.step (64);
+            const auto bar = (int64_t) (48000.0 * 60.0 / 133.0 * 4.0);
+            const auto at = k.mark();
+            k.r.cycle (0, 0);
+            k.step();
+            k.run (kSecond / 20);
+            k.key (0x90, 50);
+            k.run (bar + bar * 3 / 10);           // 1.3 bars in: the take is one bar, closed late
+            k.r.cycle (0, 0);
+            k.step();
+            expect (k.r.state (0, 0) == ClipState::Playing);
+            k.run (bar * 2);
+            k.key (0x80, 50);
+            k.run (bar * 2);
+            expectLessThan (clipMaxStep (k.r.copyClip (0, 0)), kPop);
+            expectLessThan (k.maxStep (at, k.mark()), kPop, "heard");
             expectEquals (k.r.callbackAllocations, 0LL);
         }
 
