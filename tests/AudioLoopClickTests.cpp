@@ -533,6 +533,52 @@ public:
                     expectLessThan (a.maxStep (at, a.mark()), monitor ? kPop * 1.5f : kPop, "heard");
                     expectEquals (a.r.callbackAllocations, 0LL);
                 }
+        // A take or an overdub is stopped and something starts again before its end has all
+        // arrived (the record latency and the 5 ms fade): the end is still recorded, in place.
+        for (const int lat : { 0, 138 })
+            for (const int how : { 0, 1, 2, 3, 4 })
+                for (const int after : { 1, 60, 200, 330 })
+                {
+                    static const char* const names[] { "Stop All while recording, then another take",
+                                                       "Stop All while recording, then the same loop played",
+                                                       "the track stopped while recording, then its loop played",
+                                                       "Stop All while overdubbing, then the same loop played",
+                                                       "the track stopped while overdubbing, then its loop played" };
+                    beginTest (juce::String (names[how]) + " " + juce::String (after) + " samples later; latency " + juce::String (lat));
+                    AudioRig a (false);
+                    a.r.post (Command::Type::SetDeviceLatency, 0, 0, lat / 2, 0.0, lat - lat / 2);
+                    a.step();
+                    a.r.cycle (0, 0);
+                    a.step();
+                    a.run (kTake - 1);
+                    if (how >= 3)
+                    {
+                        a.r.cycle (0, 0);
+                        a.step();
+                        a.run (kTake + 5000);
+                        a.r.post (Command::Type::Overdub, 0, 0);
+                        a.step();
+                        a.run (kTake / 2);
+                    }
+                    const auto at = a.mark();
+                    a.r.post (how == 2 || how == 4 ? Command::Type::StopTrack : Command::Type::StopAll, 0);
+                    a.step();
+                    a.run (after - 1);
+                    a.r.cycle (how == 0 ? 1 : 0, 0);
+                    a.step();
+                    a.run (kTake * 3);
+                    const auto clip = a.r.copyClip (0, 0);
+                    expectEquals ((int) clip.size(), (int) a.r.length (0, 0));
+                    expectLessThan (clipMaxStep (clip), kPop, "the loop has no jump");
+                    int quiet = 0, longest = 0;
+                    for (const auto v : clip)
+                        longest = std::max (longest, quiet = std::abs (v) < 1.0e-4f ? quiet + 1 : 0);
+                    expectLessThan (longest, 16, "no part of the loop is left unrecorded");
+                    expectLessThan (a.maxStep (at, a.mark()), kPop, "heard");
+                    expect (! a.r.slot (0, 0).capturing.load(), "settled");
+                    expectEquals (a.r.callbackAllocations, 0LL);
+                }
+
         // A take ended by a take in another scene before its first bar (or scene length) is full:
         // the loop is one unit long, and what was recorded of it ends on a fade, not on a cut.
         for (const int lat : { 0, 138 })

@@ -1538,10 +1538,38 @@ void Engine::closeCaptureWindows() noexcept
         }
 }
 
+void Engine::keepCaptureWindows (int64_t shift) noexcept
+{
+    // The timeline restarts at 0 while takes stopped by Stop All still record their ends (the
+    // record latency and the fade): their windows and loop phases move to the new timeline,
+    // so the ends are recorded on where they belong.
+    for (auto& at : lastNoteOnPos)
+        if (at > std::numeric_limits<int64_t>::min() / 8)
+            at -= shift;
+    for (int t = 0; t < kMaxTracks; ++t)
+        for (int s = 0; s < kMaxScenes; ++s)
+        {
+            auto& c = slot (t, s);
+            if (c.recEnd <= shift && c.dubEnd <= shift && ! (c.tailOpen() && c.tailEnd > shift))
+                continue;
+            for (auto* p : { &c.recStart, &c.recEnd, &c.dubStart, &c.dubEnd, &c.dubFadeFrom, &c.tailFrom, &c.tailEnd,
+                             &c.tailNotesFrom, &c.anchor })
+                if (*p != kForever)
+                    *p -= shift;
+            c.phase -= (double) shift;
+        }
+}
+
 int64_t Engine::ensureRunning (bool forRecord) noexcept
 {
-    if (stopping)
-        finishStop();   // a start during the Stop All tail: end the old timeline now
+    const bool restart = stopping;
+    if (restart)
+    {
+        // a start during the Stop All tail: the old timeline ends now
+        const auto shift = pos;
+        finishStop (true);
+        keepCaptureWindows (shift);
+    }
 
     if (running)
         return pos;
@@ -1551,7 +1579,8 @@ int64_t Engine::ensureRunning (bool forRecord) noexcept
     origin = 0;
     sceneOrigin.fill (0);    // every scene's loop restarts with the new timeline
     metronome.reset();
-    closeCaptureWindows();   // windows from an earlier run are on the old timeline
+    if (! restart)
+        closeCaptureWindows();   // windows from an earlier run are on the old timeline
 
     if (forRecord && countInBars > 0 && mode == LoopMode::Tempo)
     {
@@ -2195,6 +2224,11 @@ void Engine::requestPlay (int t, int s) noexcept
             at = b == earliest ? b : b + sceneLen[(size_t) activeScene];
         }
     }
+    // A loop stopped a moment ago still records its end (the record latency and the fade), at
+    // the phase it had: it starts again once that has arrived.
+    for (const auto end : { c.recEnd, c.dubEnd, c.tailOpen() ? c.tailEnd : (int64_t) 0 })
+        if (end != kForever)
+            at = std::max (at, end);
     if (at <= pos)
     {
         c.pending = Pending::None;
@@ -2430,7 +2464,7 @@ void Engine::stopAll() noexcept
     }
 }
 
-void Engine::finishStop() noexcept
+void Engine::finishStop (bool keepWindows) noexcept
 {
     stopping = false;
     stopAt = 0;
@@ -2438,7 +2472,8 @@ void Engine::finishStop() noexcept
     pos = 0;
     countInEnd = 0;
     metronome.reset();
-    closeCaptureWindows();   // pos is back at 0: no window from the old timeline may reopen
+    if (! keepWindows)   // (ensureRunning: the takes' ends still arrive, on the new timeline)
+        closeCaptureWindows();   // pos is back at 0: no window from the old timeline may reopen
 }
 
 void Engine::launchScene (int s, int onlyTrack) noexcept
@@ -5083,6 +5118,39 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             trace.fadeIn = 0.0f;
     }
 
+    // Loops that stopped or jumped fade out (kLoopDeclickSeconds), whether or not the transport
+    // still runs. Before anything is captured in this chunk: a loop stopped while it is
+    // overdubbed fades out as it played, without what the overdub's end writes to it now.
+    struct { int64_t index = 0; int left = 0; } tailWas[kLoopTails];
+    for (size_t k = 0; k < tails.size(); ++k)
+    {
+        auto& tail = tails[k];
+        if (tail.left <= 0)
+            continue;
+        tailWas[k] = { tail.index, tail.left };
+        const float* a0 = tail.audio->channel (0);
+        const float* a1 = tail.channels > 1 ? tail.audio->channel (1) : a0;
+        for (int i = 0; i < n && tail.left > 0; ++i)
+        {
+            // the complement of the fade-in of what plays now (declickStep a sample): a buffer
+            // replaced by one with the same audio (compaction, an installed fold) keeps its level
+            const auto g = tail.gain * (float) (tail.left - 1) / (float) declickSamples;
+            auto v0 = a0[tail.index];
+            auto v1 = a1[tail.index];
+            if (tail.index < tail.fold.end)
+            {
+                const auto over = tail.fold.gain (tail.index);
+                v0 += a0[tail.fold.from + tail.index] * over;
+                v1 += a1[tail.fold.from + tail.index] * over;
+            }
+            b0[i] += v0 * g;
+            b1[i] += v1 * g;
+            if (++tail.index >= tail.length)
+                tail.index = 0;
+            --tail.left;
+        }
+    }
+
     if (running)
     {
         const auto* fb = scratchFeedback.data();
@@ -5324,43 +5392,23 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         }
     }
 
-    // Loops that stopped or jumped fade out (kLoopDeclickSeconds), whether or not the
-    // transport still runs.
+    // (the loops that stopped or jumped were mixed in above: which of them sounded)
     int tailScene = -1;
     const ClipBuffer* tailAudio = nullptr;
     bool tailsSounding = false;
-    for (auto& tail : tails)
+    for (size_t k = 0; k < tails.size(); ++k)
     {
-        if (tail.left <= 0)
+        const auto& tail = tails[k];
+        if (tailWas[k].left <= 0)
             continue;
         if (! tailsSounding && playingScene < 0)
             std::fill (scratchReplayPhase.begin(), scratchReplayPhase.begin() + n, 0);
         tailsSounding = true;
         tailScene = tail.scene;
         tailAudio = tail.audio;
-        const float* a0 = tail.audio->channel (0);
-        const float* a1 = tail.channels > 1 ? tail.audio->channel (1) : a0;
-        for (int i = 0; i < n && tail.left > 0; ++i)
-        {
-            // the complement of the fade-in of what plays now (declickStep a sample): a buffer
-            // replaced by one with the same audio (compaction, an installed fold) keeps its level
-            const auto g = tail.gain * (float) (tail.left - 1) / (float) declickSamples;
-            if (playingScene < 0)
-                scratchReplayPhase[(size_t) i] = tail.index;
-            auto v0 = a0[tail.index];
-            auto v1 = a1[tail.index];
-            if (tail.index < tail.fold.end)
-            {
-                const auto over = tail.fold.gain (tail.index);
-                v0 += a0[tail.fold.from + tail.index] * over;
-                v1 += a1[tail.fold.from + tail.index] * over;
-            }
-            b0[i] += v0 * g;
-            b1[i] += v1 * g;
-            if (++tail.index >= tail.length)
-                tail.index = 0;
-            --tail.left;
-        }
+        if (playingScene < 0)
+            for (int i = 0; i < n && i < tailWas[k].left; ++i)
+                scratchReplayPhase[(size_t) i] = (tailWas[k].index + i) % tail.length;
     }
     loopFading[index] = tailsSounding || fadingIn;
 

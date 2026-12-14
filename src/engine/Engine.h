@@ -981,7 +981,7 @@ private:
     void takeScene (int s) noexcept;
     void stopTrack (int t) noexcept;
     void stopAll() noexcept;
-    void finishStop() noexcept;
+    void finishStop (bool keepWindows = false) noexcept;
     void closeCaptureWindows() noexcept;
     void launchScene (int s, int onlyTrack = -1) noexcept;
     void undoLayer (int t, int s, bool redo) noexcept;
@@ -1004,6 +1004,7 @@ private:
     {
         return running && (c.recEnd > pos || c.dubEnd > pos || (c.tailOpen() && c.tailEnd > pos));
     }
+    void keepCaptureWindows (int64_t shift) noexcept;
     void armSeamFold (Slot& c) noexcept;
     void fadeOutDub (Slot& c) noexcept;
     void fadeEndWithoutTail (Slot& c) noexcept;
