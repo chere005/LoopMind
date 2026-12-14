@@ -877,8 +877,9 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             referenced.add (rel);
         }
     }
-    for (const auto& u : info.unloadedSongTakes)   // SongIO::save writes their entries back
-        if (const auto rel = u.getProperty ("take", {}).getProperty ("file", "").toString(); rel.isNotEmpty())
+    for (const auto& u : info.unloadedSongTakes)   // SongIO::save writes back those still in use
+        if (const auto rel = u.getProperty ("take", {}).getProperty ("file", "").toString();
+            rel.isNotEmpty() && SongIO::keptInUse (u))
             keepFile (rel);
 
     root->setProperty ("inputFx", inputFxToVar (engine, info));

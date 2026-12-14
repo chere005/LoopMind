@@ -33,7 +33,8 @@ public:
     /** Append a SONG track (its chain all off; it starts on the input of the last song track, else
         the live LOOPER track's) and select it. Returns its index, -1 at kMaxSongTracks. */
     int addTrack (const juce::String& name = {});
-    /** Remove a track with its items (later tracks move up). False when `track` does not exist. */
+    /** Remove a track with its items (later tracks move up), the items of takes kept unread at
+        open (ProjectInfo::unloadedSongTakes) included. False when `track` does not exist. */
     bool removeTrack (int track);
     bool renameTrack (int track, const juce::String& name);
     /** -1 returns the track to its audio input. */
@@ -111,7 +112,10 @@ public:
         undo. `bake`: the item's offset, fades, gain and reverse were rendered into `take`, so
         they reset; the item keeps its place and length. */
     bool replaceTake (int id, std::shared_ptr<const SongTake> take, bool bake = true);
+    /** Remove every item, those of takes kept unread at open included (one undo step). */
     void clear();
+    /** The items on `track`, those of takes kept unread at open included. */
+    int itemCount (int track) const;
 
     /** A drag: every update until endGesture is one undo step. */
     void beginGesture();
@@ -124,7 +128,8 @@ public:
 
     /** The project changed underneath (load, new): forget the history, publish. */
     void projectLoaded();
-    /** The device rate changed by `ratio` (new / old): rescale positions and takes. */
+    /** The device rate changed by `ratio` (new / old): rescale positions and takes (and the
+        positions of the takes kept unread at open). */
     void rescale (double ratio);
 
     /** Send the current items to the engine. */
@@ -144,6 +149,7 @@ private:
         std::vector<SongTrackInfo> tracks;   // settings as they were when the step was recorded
         uint32_t arms;                       // restore only arms of tracks coming back
         int deletedTrack;                    // -1 when tracks were appended or unchanged
+        juce::Array<juce::var> kept;         // ProjectInfo::unloadedSongTakes (a deep copy)
     };
     Snapshot snapshot (int deletedTrack = -1);
     bool changesTracks (const Snapshot&) const;
@@ -208,6 +214,9 @@ namespace SongIO
         (ProjectInfo::unloadedSongTakes) as they were. Returns void on a write error (`error` set). */
     juce::var save (const ProjectInfo&, const juce::File& audioDir, const juce::String& stamp, double sampleRate,
                     juce::Array<juce::File>& written, juce::StringArray& referenced, juce::String& error);
+    /** A take kept unread at open (ProjectInfo::unloadedSongTakes) that an item still plays:
+        save() writes it back and its file is kept. One without items leaves the project. */
+    bool keptInUse (const juce::var& kept);
     /** Load the song saved by save(); takes are resampled by `rate` / their saved rate. A take
         that cannot be read goes, with its items, into ProjectInfo::unloadedSongTakes. */
     void load (ProjectInfo&, const juce::var& song, const juce::File& folder, double rate, double savedRate,

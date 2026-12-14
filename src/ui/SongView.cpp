@@ -402,9 +402,7 @@ void SongView::deleteTrack (int lane)
         return;
     const juce::Component::SafePointer<SongView> safe (this);
     const auto name = song.trackName (lane);
-    int count = 0;
-    for (const auto& item : song.items())
-        count += item.track == lane ? 1 : 0;
+    const auto count = song.itemCount (lane);   // with the items of takes that could not be read
     if (count == 0)
     {
         song.removeTrack (lane);   // nothing on it: no question

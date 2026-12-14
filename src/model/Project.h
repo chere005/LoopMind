@@ -94,8 +94,10 @@ struct ProjectInfo
     std::vector<SongTrackInfo> songTracks;
     /** Multitrack takes of the loaded project whose audio could not be read (locked or
         cloud-only file, unreadable...): {"take": its saved entry, "items": the items playing
-        it}, positions at the load's sample rate. Saving writes them back as they were (and
-        never deletes their WAVs), like unloadedClips; they load once the file can be read. */
+        it}, positions at the device's current rate (SongModel::rescale follows a rate change).
+        Saving writes them back as they were (and never deletes their WAVs), like unloadedClips;
+        they load once the file can be read. The user's deletes apply to them like to live
+        items (SongModel::removeTrack, clear): a take left without items leaves the project. */
     juce::Array<juce::var> unloadedSongTakes;
 
     /** Clip entries of the loaded project whose audio could not be imported (locked or
