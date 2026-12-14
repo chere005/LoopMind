@@ -62,6 +62,15 @@ struct ProjectInfo
     /** A loop stack per cell (null: a plain loop). The cell's clip is the stack's mix; LoopStacks::service
         keeps this in step with the engine (copies follow the clip, an edit of the audio flattens it). */
     std::array<std::array<std::shared_ptr<LoopStack>, kMaxScenes>, kMaxTracks> loopStacks;
+    /** A grid move's source the engine has yet to clear (LoopStacks::dropLoop): it keeps its name
+        until LoopStacks::service sees it cleared, and keeps it for good when the engine kept it
+        (the move became a copy). `block`: TransportStatus::blocksProcessed when it was posted. Not saved. */
+    struct PendingMove
+    {
+        int track = 0, scene = 0;
+        uint32_t block = 0;
+    };
+    std::vector<PendingMove> pendingMoves;
     std::array<juce::String, kMixerBusCount> busNames;
     /** The looper's input chain (docs/INPUT-FX.md): the full track chain (MixerFx.h trackChain),
         fixed slots in a fixed order, switched on and off. The board's presets, switches, TAP

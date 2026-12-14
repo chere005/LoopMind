@@ -244,20 +244,15 @@ void GridComponent::dropClip (Cell from, Cell to, bool copy)
         return;
     }
 
-    const bool ok = copy ? engine.copyClip (from.track, from.scene, to.track, to.scene)
-                         : engine.moveClip (from.track, from.scene, to.track, to.scene);
-    if (! ok)
+    // an instrument loop dropped on an audio track is printed through its track's FX first
+    juce::String error, note;
+    if (! LoopStacks::dropLoop (engine, project, from.track, from.scene, to.track, to.scene, copy, error, &note))
     {
-        if (onError) onError ("Only a playing or stopped clip can be moved or copied.");
+        if (onError) onError (error);
         return;
     }
-
-    auto& names = project.clipNames;
-    names[(size_t) to.track][(size_t) to.scene] = names[(size_t) from.track][(size_t) from.scene];
-    if (! copy)
-        names[(size_t) from.track][(size_t) from.scene] = {};
-    // a loop stack follows its clip (LoopStacks::service gives the copy its own); what was here goes
-    project.loopStacks[(size_t) to.track][(size_t) to.scene] = nullptr;
+    if (note.isNotEmpty() && onError)
+        onError (note);   // a move that became a copy
     post (Command::Type::Select, to.track, to.scene);
     if (onProjectEdited) onProjectEdited();
 }
@@ -1616,12 +1611,17 @@ void GridComponent::startRemix (int t, int s)
 
 void GridComponent::serviceStacks()
 {
-    std::vector<std::pair<int, int>> flattened;
-    LoopStacks::service (engine, project, &flattened);
+    std::vector<std::pair<int, int>> flattened, keptMoves;
+    LoopStacks::service (engine, project, &flattened, &keptMoves);
     for (const auto& [t, s] : flattened)
         if (onError)
             onError (project.trackNames[(size_t) t] + " / " + project.sceneNames[(size_t) s]
                      + ": its audio was edited, so the stack is one loop now.");
+    for (const auto& [t, s] : keptMoves)
+        if (onError)
+            onError (project.trackNames[(size_t) t] + " / " + project.sceneNames[(size_t) s]
+                     + " was copied, not moved: it changed (an overdub, an undo or a remix) before the move"
+                       " reached it, so it stays here too.");
 
     std::set<const LoopStack*> live;
     for (int t = 0; t < numTracks; ++t)
