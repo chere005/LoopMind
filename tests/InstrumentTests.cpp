@@ -1246,6 +1246,320 @@ public:
 };
 
 //==============================================================================
+/** The Oxygen 49 MKV's Preset-mode presets: the keyboard's < > buttons change the preset and send
+    nothing, so LoopMind works out the map from what arrives. Replays the real captures
+    (tests/data/oxygen-mkv): map 0 measured 2026-12-05, map 1 (F1 / F2 = CC 33 / 34, B1 / B2 =
+    CC 49 / 50 momentary) measured 2026-12-14 on Sean's keyboard, where the buttons did nothing. */
+class OxygenPresetMapsTest : public juce::UnitTest
+{
+public:
+    OxygenPresetMapsTest() : juce::UnitTest ("OxygenPresetMaps", kCategory) {}
+
+    static constexpr uint32_t kOxygen = 49;
+
+    struct Captured
+    {
+        int ms = 0, port = 1, size = 3;
+        uint8_t bytes[3] {};
+        bool cc (int number) const noexcept { return (bytes[0] & 0xf0) == 0xb0 && bytes[1] == number; }
+    };
+
+    /** One message per line: ms, port name, status (hex, channel included), channel, data 1, data 2. */
+    static std::vector<Captured> capture (const char* name)
+    {
+        std::vector<Captured> out;
+        juce::StringArray lines;
+        lines.addLines (juce::File (LOOPMIND_SOURCE_DIR).getChildFile ("tests/data/oxygen-mkv").getChildFile (name).loadFileAsString());
+        for (const auto& line : lines)
+        {
+            const auto f = juce::StringArray::fromTokens (line, "\t", "");
+            if (line.startsWith ("#") || f.size() < 6 || f[0] == "ms")
+                continue;
+            Captured c;
+            c.ms = f[0].getIntValue();
+            c.port = KeyboardLayouts::portNumber (f[1]);
+            const auto status = f[2].getHexValue32();
+            c.bytes[0] = (uint8_t) status;
+            c.bytes[1] = (uint8_t) f[4].getIntValue();
+            c.bytes[2] = (uint8_t) f[5].getIntValue();
+            c.size = status >= 0xf0 ? 1 : ((status & 0xf0) == 0xc0 || (status & 0xf0) == 0xd0 ? 2 : 3);
+            out.push_back (c);
+        }
+        return out;
+    }
+
+    /** Records what the hub drives, per target. */
+    struct LogHost final : KeyboardHost
+    {
+        LogHost() { for (auto& t : values) t.fill (0.5f); }
+        int numTracks() const noexcept override { return 8; }
+        int selectedTrack() const noexcept override { return 0; }
+        Instrument* instrument (int) const noexcept override { return nullptr; }
+        uint32_t trackMidiInput (int) const noexcept override { return 0; }
+        float getValue (KeyTarget t, int p) const noexcept override { return values[(size_t) t][(size_t) p]; }
+        void setValue (KeyTarget t, int p, float v) noexcept override
+        {
+            values[(size_t) t][(size_t) p] = v;
+            writes.push_back ({ t, p });
+        }
+        void action (Action a) noexcept override { actions.push_back (a); }
+        void trackButton (int track, bool down) noexcept override { buttons.push_back (down ? track + 1 : -(track + 1)); }
+        bool requestPadsTrack() noexcept override { return false; }
+        void boardMidi (const uint8_t*, int) noexcept override { ++board; }
+        int writesTo (KeyTarget t, int p) const
+        {
+            return (int) std::count (writes.begin(), writes.end(), std::pair<KeyTarget, int> { t, p });
+        }
+
+        std::array<std::array<float, 16>, (size_t) KeyTarget::Count> values {};
+        std::vector<std::pair<KeyTarget, int>> writes;
+        std::vector<Action> actions;
+        std::vector<int> buttons;   // +track for a press, -track for a release (1-based)
+        int board = 0;
+    };
+
+    static void play (KeyboardHub& hub, KeyboardHost& host, const Captured& c)
+    {
+        hub.handle (host, kOxygen, c.bytes, c.size, c.port, (uint32_t) c.ms);
+    }
+
+    static void send (KeyboardHub& hub, KeyboardHost& host, uint8_t cc, uint8_t value, uint32_t ms = 0)
+    {
+        const uint8_t m[3] { 0xb0, cc, value };
+        hub.handle (host, kOxygen, m, 3, 1, ms);
+    }
+
+    static int control (const char* name) { return KeyboardLayouts::get (KeyboardLayouts::kOxygen49).find (name); }
+
+    void runTest() override
+    {
+        beginTest ("map 1 (2026-12-14 capture): faders wait for the map, B1 / B2 cycle tracks 1 / 2, the 1.5 s hold is one press");
+        {
+            const auto log = capture ("preset-map1-2026-12-14.tsv");
+            expectEquals ((int) log.size(), 429);
+            KeyboardHub hub;
+            LogHost host;
+            hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.process (host);
+            expectEquals (hub.getPreset(), -1, "a keyboard first seen: its map is not known");
+            for (const auto& c : log)
+            {
+                play (hub, host, c);
+                if (hub.getPreset() < 0)
+                {
+                    // CC 33 / 34 are map 0's K2 / K3 and map 1's F1 / F2: nothing until the map is known
+                    expect (host.writes.empty() && host.buttons.empty() && host.board == 0, "CC " + juce::String (c.bytes[1]) + " misread");
+                }
+            }
+            expectEquals (hub.getPreset(), 1);
+            expect (host.buttons == std::vector<int> { 1, -1, 2, -2, 1, -1 }, "B1 tap, B2 tap, B1 hold");
+            expect (host.actions.empty());
+            expectEquals (host.board, 0);
+
+            // now the map is known: the same fader sweeps are the track 1 / 2 volumes
+            int lastF1 = -1, lastF2 = -1;
+            for (const auto& c : log)
+                if (c.cc (33) || c.cc (34))
+                {
+                    play (hub, host, c);
+                    (c.cc (33) ? lastF1 : lastF2) = c.bytes[2];
+                }
+            expect (host.writesTo (KeyTarget::TrackVolume, 0) > 50 && host.writesTo (KeyTarget::TrackVolume, 1) > 50);
+            expectWithinAbsoluteError (host.values[(size_t) KeyTarget::TrackVolume][0], (float) lastF1 / 127.0f, 1.0e-6f);
+            expectWithinAbsoluteError (host.values[(size_t) KeyTarget::TrackVolume][1], (float) lastF2 / 127.0f, 1.0e-6f);
+            expectEquals ((int) host.writes.size(), host.writesTo (KeyTarget::TrackVolume, 0) + host.writesTo (KeyTarget::TrackVolume, 1));
+            expect (hub.getControl (control ("B1")).binding.number == 49, "the Keys view shows the active map");
+        }
+
+        beginTest ("map 0 (2026-12-05 capture): faders, value-encoded buttons, knobs and transport as before");
+        {
+            const auto log = capture ("preset-map0-2026-12-05.tsv");
+            KeyboardHub hub;
+            LogHost host;
+            hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.process (host);
+            for (const auto& c : log)
+            {
+                const auto before = host.writes.size();
+                play (hub, host, c);
+                if (c.cc (33) || c.cc (34))   // K2 / K3 here: the instrument's knobs, never a track volume
+                    for (auto i = before; i < host.writes.size(); ++i)
+                        expect (host.writes[i].first != KeyTarget::TrackVolume, "CC 33 / 34 misread as a fader");
+            }
+            expectEquals (hub.getPreset(), 0);
+            expect (host.buttons == std::vector<int> { 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8 }, "B1-B8");
+            expectEquals ((int) std::count (host.actions.begin(), host.actions.end(), Action::PlayStopAll), 2);   // B9, Play
+            expectEquals ((int) std::count (host.actions.begin(), host.actions.end(), Action::StopAll), 1);
+            expectEquals ((int) std::count (host.actions.begin(), host.actions.end(), Action::Cycle), 1);
+            for (int t = 0; t < 8; ++t)
+                expect (host.writesTo (KeyTarget::TrackVolume, t) > 0, "F" + juce::String (t + 1));
+            expect (host.writesTo (KeyTarget::MasterVolume, 0) > 0, "F9");
+            for (const auto* knob : { "K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8" })
+                expect (hub.getControlHits (control (knob)) > 0, knob);
+            expectEquals (host.board, 0);
+        }
+
+        beginTest ("overlap: CC 33 before the map is known does nothing; the first unique message decides; the other map's own messages switch back");
+        {
+            KeyboardHub hub;
+            LogHost host;
+            hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.process (host);
+            for (int v = 0; v <= 127; v += 7)
+                send (hub, host, 33, (uint8_t) v);
+            expect (host.writes.empty() && host.board == 0);
+            expectEquals (hub.getPreset(), -1);
+            send (hub, host, 49, 127);                 // map 1's B1
+            expectEquals (hub.getPreset(), 1);
+            send (hub, host, 49, 0);
+            expect (host.buttons == std::vector<int> { 1, -1 });
+            for (int v = 0; v <= 127; v += 7)
+                send (hub, host, 33, (uint8_t) v);
+            expect (host.writesTo (KeyTarget::TrackVolume, 0) > 0, "F1 in map 1");
+            // map 0's B1 (CC 15, value 0, sent on press and release): back to map 0, and it presses
+            host.buttons.clear();
+            send (hub, host, 15, 0, 1000);
+            expectEquals (hub.getPreset(), 0);
+            send (hub, host, 15, 0, 1100);
+            expect (host.buttons == std::vector<int> { 1, -1 });
+            const auto volumeWrites = host.writesTo (KeyTarget::TrackVolume, 0);
+            send (hub, host, 33, 10);                  // K2 now (no instrument: nothing)
+            expectEquals (host.writesTo (KeyTarget::TrackVolume, 0), volumeWrites);
+            // a map 0 fader first also decides
+            KeyboardHub other;
+            LogHost h2;
+            other.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            other.process (h2);
+            send (other, h2, 34, 64);
+            expectEquals (other.getPreset(), -1);
+            send (other, h2, 20, 64);
+            expectEquals (other.getPreset(), 0);
+            // a control only one map binds works before the map is known (map 0's K7: input monitor)
+            KeyboardHub third;
+            LogHost h3;
+            third.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            third.process (h3);
+            for (int v = 0; v <= 127; v += 7)
+                send (third, h3, 43, (uint8_t) v);
+            expect (h3.writesTo (KeyTarget::InputMonitor, 0) > 0);
+            expectEquals (third.getPreset(), -1);
+        }
+
+        beginTest ("the map found is saved with the keyboard; a map saved before (no preset) is read, and older versions read ours");
+        {
+            KeyboardHub hub;
+            LogHost host;
+            hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.process (host);
+            const auto before = hub.getConfigVersion();
+            send (hub, host, 50, 127);
+            expect (hub.getConfigVersion() != before, "a found map is saved");
+            const auto saved = hub.toVar();
+            expectEquals (saved.getProperty ("preset", "").toString(), juce::String ("b"));
+            expectEquals ((int) saved.getProperty ("mapVersion", 0), 2);
+            // "controls" stays map 0, as 4.0.2 wrote and reads it
+            bool b1Map0 = false;
+            for (const auto& entry : *saved.getProperty ("controls", {}).getArray())
+                if (entry.getProperty ("control", "").toString() == "B1")
+                    b1Map0 = (int) entry.getProperty ("number", -1) == 15 && (int) entry.getProperty ("value", -1) == 0;
+            expect (b1Map0);
+            KeyboardHub restored;
+            restored.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            restored.fromVar (saved);
+            expectEquals (restored.getPreset(), 1);
+            expectEquals ((int) restored.getControl (control ("F2")).binding.number, 34);
+            // Sean's 4.0.2 settings entry: no preset, no altControls
+            auto old = saved.clone();
+            old.getDynamicObject()->removeProperty ("preset");
+            old.getDynamicObject()->removeProperty ("altControls");
+            KeyboardHub fresh;
+            fresh.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            fresh.fromVar (old);
+            expectEquals (fresh.getPreset(), -1);
+            fresh.setPreset (1);
+            expectEquals ((int) fresh.getControl (control ("B2")).binding.number, 50);
+            fresh.setPreset (0);
+            expectEquals ((int) fresh.getControl (control ("B2")).binding.number, 15);
+        }
+
+        beginTest ("a preset's unmeasured controls are learned in the map the keyboard is on; the other map keeps its own");
+        {
+            KeyboardHub hub;
+            LogHost host;
+            hub.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.process (host);
+            send (hub, host, 49, 127);
+            send (hub, host, 49, 0);
+            expectEquals (hub.getPreset(), 1);
+            hub.beginControlLearn (control ("B3"));
+            send (hub, host, 51, 127);                 // a momentary button: press, release
+            send (hub, host, 51, 0);
+            const auto learned = hub.getControl (control ("B3")).binding;
+            expect (learned.type == KeyBinding::CC && learned.number == 51 && learned.value == KeyBinding::kAnyValue);
+            host.buttons.clear();
+            send (hub, host, 51, 127);
+            send (hub, host, 51, 0);
+            expect (host.buttons == std::vector<int> { 3, -3 });
+            hub.beginControlLearn (control ("F3"));
+            send (hub, host, 35, 40);
+            expectEquals ((int) hub.getControl (control ("F3")).binding.number, 35);
+            hub.setPreset (0);
+            expectEquals ((int) hub.getControl (control ("B3")).binding.number, 15);
+            expectEquals ((int) hub.getControl (control ("F3")).binding.number, 22);
+            KeyboardHub restored;
+            restored.attachDevice (kOxygen, KeyboardLayouts::kOxygen49);
+            hub.setPreset (1);
+            restored.fromVar (hub.toVar());
+            expectEquals ((int) restored.getControl (control ("B3")).binding.number, 51);
+        }
+
+        beginTest ("engine: the 2026-12-14 capture replayed in time, device-stamped: B1 records track 1, B2 track 2; the fader sweeps before it change nothing");
+        {
+            Rig rig (48000.0, 20.0, 0, 4);
+            rig.sizes = { 480 };
+            rig.engine->setPressMode (PressMode::Mute);
+            rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            rig.post (Command::Type::SetDeviceLatency, 0, 0, 480, 480.0, 480);
+            const auto id = midiDeviceId (MidiDevices::groupKey ("Oxygen 49 MKV"));
+            rig.engine->keyboardHub().attachDevice (id, KeyboardLayouts::kOxygen49);
+            rig.block (480);
+            const auto volume0 = rig.engine->trackParams (0).volume.load(), volume1 = rig.engine->trackParams (1).volume.load();
+            int at = 0;
+            bool b1Seen = false, b2Seen = false;
+            for (const auto& c : capture ("preset-map1-2026-12-14.tsv"))
+            {
+                if (c.ms > at)
+                    rig.run ((int64_t) (c.ms - at) * 48);
+                at = std::max (at, c.ms);
+                rig.engine->pushKeyboardMidi (id, c.bytes, c.size, c.port, juce::Time::getMillisecondCounterHiRes() * 0.001);
+                if (c.cc (49) && c.bytes[2] == 0 && ! b1Seen)
+                {
+                    b1Seen = true;
+                    rig.run (480);
+                    expect (rig.state (0, 0) == ClipState::Recording, "B1");
+                    expectEquals (rig.engine->transport().selectedTrack.load(), 0);
+                    expectEquals (rig.engine->trackParams (0).volume.load(), volume0, "F1's sweep before the map was known");
+                    expectEquals (rig.engine->trackParams (1).volume.load(), volume1, "F2's sweep before the map was known");
+                }
+                if (c.cc (50) && c.bytes[2] == 0 && ! b2Seen)
+                {
+                    b2Seen = true;
+                    rig.run (480);
+                    expect (rig.state (1, 0) == ClipState::Recording, "B2");
+                    expectEquals (rig.engine->transport().selectedTrack.load(), 1);
+                }
+            }
+            rig.run (48000);
+            expect (b1Seen && b2Seen);
+            expect (rig.state (1, 0) == ClipState::Recording, "B1's hold never touched track 2");
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+    }
+};
+
+OxygenPresetMapsTest oxygenPresetMapsTest;
+
+//==============================================================================
 /** Arturia KeyStep 37 mk2 and the original KeyStep: port names, CC banks, MMC SysEx, strips, tap / hold. */
 class KeyStepMapsTest : public juce::UnitTest
 {

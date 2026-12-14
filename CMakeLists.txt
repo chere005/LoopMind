@@ -405,6 +405,7 @@ if(LOOPMIND_BUILD_TESTS)
         InstrumentVoices
         KeyboardRouting
         OxygenMkvMap
+        OxygenPresetMaps
         KeyStepMaps
         InstrumentTrack
         MidiDeviceGroups

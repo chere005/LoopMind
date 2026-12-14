@@ -147,16 +147,44 @@ KeyboardLayout makeOxygen49()
     for (int i = 0; i < 8; ++i)
         b.addValueButton (buttons[i], KeyTarget::Action, (int) Action::CycleTrack1 + i, buttonCC[i], buttonValue[i], true);
     b.addValueButton (buttons[8], KeyTarget::Action, (int) Action::PlayStopAll, buttonCC[8], buttonValue[8], true);
+    // The second preset map, measured 2026-12-14 on the same keyboard after its Preset-mode preset
+    // changed (< > select presets and send nothing): F1 = CC 33, F2 = CC 34 (0-127), B1 = CC 49,
+    // B2 = CC 50 (momentary: 127 on press, 0 on release), channel 1, main port. The rest of that
+    // preset is unmeasured and M-Audio's user guide (v1.2) publishes no per-preset CC tables, so
+    // nothing else is bound in it: learn them in the Keys view. The faders and fader buttons tell the
+    // two maps apart; CC 33 / 34 (map 1's F1 / F2, map 0's K2 / K3) wait until the map is known.
+    l.hasAltMap = true;
+    const auto alt = [&l] (const char* name, int cc)
+    {
+        auto& c = l.controls[(size_t) l.find (name)];
+        c.altBinding.type = KeyBinding::CC;
+        c.altBinding.number = (uint8_t) cc;
+    };
+    alt ("F1", 33);
+    alt ("F2", 34);
+    alt ("B1", 49);
+    alt ("B2", 50);
+    for (int c = 0; c < l.numControls; ++c)
+    {
+        auto& control = l.controls[(size_t) c];
+        control.identifiesMap = control.kind == KeyControlKind::Fader || control.underFaders;
+    }
     b.addDawNote ("Loop", KeyTarget::PadBankNext, 0, 86);
     b.addDawNote ("Stop", KeyTarget::Action, (int) Action::StopAll, 93);
     b.addDawNote ("Play", KeyTarget::Action, (int) Action::PlayStopAll, 94);
     b.addDawNote ("Rec", KeyTarget::Action, (int) Action::Cycle, 95);
+    for (const auto* transport : { "Loop", "Stop", "Play", "Rec" })   // the DAW port is the same in both maps
+        l.controls[(size_t) l.find (transport)].altBinding = l.controls[(size_t) l.find (transport)].defaults.binding;
     // pads on channel 1, velocity sensitive: bank 1 top row 40-43, bottom row 36-39; bank 2
     // top 48-51, bottom 44-47. The same notes as keys: see KeyboardLayout::padsShareKeys.
     b.padList (1, { 40, 41, 42, 43, 36, 37, 38, 39, 48, 49, 50, 51, 44, 45, 46, 47 }, 8);
     l.padsShareKeys = true;
     l.padsTopRowFirst = true;
     l.notes = "Preset mode (DAW light off). Press B1-B8 to cycle a track, hold for 600 ms to undo. "
+              "Two of the Oxygen's presets are known and told apart by the first fader or fader button "
+              "you touch: the measured map (faders CC 20-30, buttons CC 15 / 24) and a second preset of "
+              "which only F1 / F2 (CC 33 / 34) and B1 / B2 (CC 49 / 50) are measured; learn its other "
+              "controls here. The transport (DAW port) is assumed the same in both. "
               "The pads share channel 1 with the keys, so they play the keys' "
               "instrument until you turn pad mode on (pads menu): keys 36-51 then play the pads too.";
     return l;

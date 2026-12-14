@@ -187,7 +187,15 @@ public:
     /** Bumps when the configuration changed (save settings, refresh the UI). */
     uint32_t getConfigVersion() const noexcept { return configVersion.load(); }
 
-    /** A profile's layout and map: { layout, controls: [...], pads: {...} }. */
+    /** Which factory map (preset) of a layout with two (KeyboardLayout::hasAltMap) the keyboard is on:
+        -1 not known yet, 0 or 1. Found from the first fader or fader-button message that only one map
+        sends, found again when the other map's own messages arrive, and saved with the profile.
+        getControl / setControl / learning work on the active map (map 0 while it is not known). */
+    int getPreset (int profile = 0) const noexcept;
+    void setPreset (int preset, int profile = 0) noexcept;
+
+    /** A profile's layout and map: { layout, controls: [...], pads: {...} }; with a second map also
+        { preset: "a" | "b", altControls: [...] } (older versions read "controls" and ignore the rest). */
     juce::var toVar (int profile = 0) const;
     void fromVar (const juce::var&, int profile = 0);
 
@@ -211,7 +219,13 @@ private:
         std::atomic<int> layout { 0 };
         uint32_t attachOrder = 0;   // message thread
 
-        std::array<std::atomic<uint64_t>, kMaxKeyControls> controls {};
+        using ControlMap = std::array<std::atomic<uint64_t>, kMaxKeyControls>;
+        ControlMap controls {};      // map 0 (the layout's defaults, as learned)
+        ControlMap altControls {};   // map 1 (KeyboardLayout::hasAltMap: the altBindings, as learned)
+        /** Which map the hardware is on: -1 not known yet, 0 or 1 (a layout without a second map: 0). */
+        std::atomic<int> preset { 0 };
+        ControlMap& active() noexcept { return preset.load (std::memory_order_relaxed) == 1 ? altControls : controls; }
+        const ControlMap& active() const noexcept { return preset.load (std::memory_order_relaxed) == 1 ? altControls : controls; }
         std::array<std::atomic<int8_t>, 128> padOfNote {};
         std::array<std::atomic<int>, kMaxPads> padNotes {};
         std::atomic<int> padChannel { 10 }, padCount { 8 };
@@ -242,6 +256,8 @@ private:
     const Profile* get (int profile) const noexcept;
     Profile* get (int profile) noexcept;
     void applyLayout (Profile&, int layout) noexcept;
+    static juce::var controlsToVar (const KeyboardLayout&, const Profile::ControlMap&);
+    static void controlsFromVar (const KeyboardLayout&, const juce::var& controls, Profile::ControlMap&, bool stale, bool alt);
     void updateFocus (const KeyboardHost&) noexcept;
     bool applyControls (KeyboardHost&, Profile&, int status, int channel, int number, int value,
                         uint8_t port, uint32_t timeMs) noexcept;

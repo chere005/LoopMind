@@ -92,9 +92,14 @@ void KeyboardHub::applyLayout (Profile& p, int layout) noexcept
     const auto& l = KeyboardLayouts::get (layout);
     for (int c = 0; c < kMaxKeyControls; ++c)
     {
-        p.controls[(size_t) c].store (pack (c < l.numControls ? l.controls[(size_t) c].defaults : KeyControlConfig {}));
+        const auto defaults = c < l.numControls ? l.controls[(size_t) c].defaults : KeyControlConfig {};
+        auto alt = defaults;
+        alt.binding = l.hasAltMap && c < l.numControls ? l.controls[(size_t) c].altBinding : KeyBinding {};
+        p.controls[(size_t) c].store (pack (defaults));
+        p.altControls[(size_t) c].store (pack (alt));
         p.controlValues[(size_t) c].store (-1);
     }
+    p.preset.store (l.hasAltMap ? -1 : 0);
     p.takeoverReset.store (true);
     p.learnControl.store (-1);
     p.padLearnWanted.store (0);
@@ -363,7 +368,7 @@ void KeyboardHub::updateFocus (const KeyboardHost& host) noexcept
     {
         for (auto& p : profiles)
             for (int c = 0; c < kMaxKeyControls; ++c)
-                if (unpack (p.controls[(size_t) c].load (std::memory_order_relaxed)).target == KeyTarget::Macro)
+                if (unpack (p.active()[(size_t) c].load (std::memory_order_relaxed)).target == KeyTarget::Macro)
                     p.takeover[(size_t) c].reset();
         focusPublished.store (focus, std::memory_order_relaxed);
     }
@@ -418,25 +423,29 @@ void KeyboardHub::handle (KeyboardHost& host, uint32_t device, const uint8_t* da
                 b.number = (uint8_t) d1;
                 b.port = portClass;
                 // a (CC, value) button learns the value too, and swallows its doubled message
-                const bool valueButton = layout.controls[(size_t) lc].defaults.binding.value != KeyBinding::kAnyValue;
+                // (in the map the keyboard is on: a preset's own buttons may be plain momentary ones)
+                const auto& learnedDefault = pr.preset.load (std::memory_order_relaxed) == 1 ? layout.controls[(size_t) lc].altBinding
+                                                                                            : layout.controls[(size_t) lc].defaults.binding;
+                const bool valueButton = learnedDefault.value != KeyBinding::kAnyValue;
                 if (valueButton && b.type == KeyBinding::CC)
                 {
                     b.value = (uint8_t) d2;
                     pr.awaitingRelease[(size_t) lc] = true;
                     pr.pressMs[(size_t) lc] = timeMs;
                 }
+                auto& map = pr.active();
                 for (int c = 0; c < kMaxKeyControls; ++c)
                 {
-                    auto k = unpack (pr.controls[(size_t) c].load());
+                    auto k = unpack (map[(size_t) c].load());
                     if (c != lc && k.binding == b)
                     {
                         k.binding = {};
-                        pr.controls[(size_t) c].store (pack (k));
+                        map[(size_t) c].store (pack (k));
                     }
                 }
-                auto k = unpack (pr.controls[(size_t) lc].load());
+                auto k = unpack (map[(size_t) lc].load());
                 k.binding = b;
-                pr.controls[(size_t) lc].store (pack (k));
+                map[(size_t) lc].store (pack (k));
                 pr.takeover[(size_t) lc].reset();
                 pr.learnControl.store (-1);
                 configVersion.fetch_add (1);
@@ -661,18 +670,19 @@ void KeyboardHub::handleMmc (KeyboardHost& host, uint32_t device, int command, i
         KeyBinding b;
         b.type = KeyBinding::Mmc;
         b.number = (uint8_t) command;
+        auto& map = pr.active();
         for (int c = 0; c < kMaxKeyControls; ++c)
         {
-            auto k = unpack (pr.controls[(size_t) c].load());
+            auto k = unpack (map[(size_t) c].load());
             if (c != lc && k.binding == b)
             {
                 k.binding = {};
-                pr.controls[(size_t) c].store (pack (k));
+                map[(size_t) c].store (pack (k));
             }
         }
-        auto k = unpack (pr.controls[(size_t) lc].load());
+        auto k = unpack (map[(size_t) lc].load());
         k.binding = b;
-        pr.controls[(size_t) lc].store (pack (k));
+        map[(size_t) lc].store (pack (k));
         pr.takeover[(size_t) lc].reset();
         pr.learnControl.store (-1);
         configVersion.fetch_add (1);
@@ -686,17 +696,58 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
 {
     const auto& layout = KeyboardLayouts::get (pr.layout.load (std::memory_order_relaxed));
     const auto type = status == 0xb0 ? KeyBinding::CC : (status == 0xf0 ? KeyBinding::Mmc : KeyBinding::Note);
+    const auto matches = [&] (const KeyBinding& b)
+    {
+        return b.type == type && b.port == port
+            && (type == KeyBinding::Mmc ? canonicalMmc (b.number) == canonicalMmc (number) : b.number == number)
+            && (b.channel == 0 || b.channel == channel)
+            && (b.value == KeyBinding::kAnyValue || b.value == value);
+    };
+    const auto bindingOf = [] (const Profile::ControlMap& map, int c) { return unpack (map[(size_t) c].load (std::memory_order_relaxed)).binding; };
+
+    // A layout with two factory maps (presets): the map is the one this message belongs to when it is
+    // a fader or fader button of one map and nothing in the other. Until the map is known, a message
+    // that means different things in the two (the Oxygen's CC 33: K2 or F1) does nothing; one that only
+    // one map binds does what it does there.
+    bool bothMapsOnly = false;
+    int unknownUses = 0;
+    if (layout.hasAltMap)
+    {
+        bool in[2] {}, identifies[2] {};
+        for (int c = 0; c < layout.numControls; ++c)
+            for (int m = 0; m < 2; ++m)
+                if (matches (bindingOf (m == 0 ? pr.controls : pr.altControls, c)))
+                {
+                    in[m] = true;
+                    identifies[m] = identifies[m] || layout.controls[(size_t) c].identifiesMap;
+                }
+        for (int m = 0; m < 2; ++m)
+            if (const auto was = pr.preset.load (std::memory_order_relaxed); identifies[m] && ! in[1 - m] && was != m)
+            {
+                pr.preset.store (m, std::memory_order_relaxed);
+                if (was >= 0)
+                {
+                    pr.awaitingRelease.fill (false);   // the other map's half-pairs mean nothing now
+                    pr.takeoverReset.store (true);     // its faders' pickups too
+                }
+                configVersion.fetch_add (1);           // remembered with the profile
+            }
+        if (pr.preset.load (std::memory_order_relaxed) < 0)
+        {
+            if (in[1] && ! in[0])
+                unknownUses = 1;         // only map 1 knows it: what it does there
+            else if (in[0] && in[1])
+                bothMapsOnly = true;     // both know it: act only where they agree (the DAW-port transport)
+        }
+    }
+    const auto& map = unknownUses == 1 ? pr.altControls : pr.active();
     bool consumed = false;
     for (int c = 0; c < layout.numControls; ++c)
     {
-        const auto k = unpack (pr.controls[(size_t) c].load (std::memory_order_relaxed));
-        if (k.binding.type != type || k.binding.port != port
-             || (type == KeyBinding::Mmc ? canonicalMmc (k.binding.number) != canonicalMmc (number) : k.binding.number != number)
-             || (k.binding.channel != 0 && k.binding.channel != channel))
+        const auto k = unpack (map[(size_t) c].load (std::memory_order_relaxed));
+        if (! matches (k.binding) || (bothMapsOnly && ! matches (bindingOf (pr.altControls, c))))
             continue;
         const bool valueButton = k.binding.value != KeyBinding::kAnyValue;
-        if (valueButton && k.binding.value != value)
-            continue;
         consumed = true;
         const auto kind = layout.controls[(size_t) c].kind;
         const bool trackButton = kind == KeyControlKind::Button && k.target == KeyTarget::Action
@@ -790,13 +841,13 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
             }
         }
     }
-    return consumed;
+    return consumed || bothMapsOnly;   // a control either way: never the board's
 }
 
 KeyControlConfig KeyboardHub::getControl (int c, int profile) const noexcept
 {
     const auto* p = get (profile);
-    return p != nullptr && c >= 0 && c < kMaxKeyControls ? unpack (p->controls[(size_t) c].load()) : KeyControlConfig {};
+    return p != nullptr && c >= 0 && c < kMaxKeyControls ? unpack (p->active()[(size_t) c].load()) : KeyControlConfig {};
 }
 
 void KeyboardHub::setControl (int c, const KeyControlConfig& k, int profile) noexcept
@@ -804,7 +855,7 @@ void KeyboardHub::setControl (int c, const KeyControlConfig& k, int profile) noe
     auto* p = get (profile);
     if (p == nullptr || c < 0 || c >= kMaxKeyControls)
         return;
-    p->controls[(size_t) c].store (pack (k));
+    p->active()[(size_t) c].store (pack (k));
     p->takeoverReset.store (true);
     configVersion.fetch_add (1);
 }
@@ -813,9 +864,28 @@ void KeyboardHub::resetControls (int profile) noexcept
 {
     if (auto* p = get (profile))
     {
+        const auto preset = p->preset.load();
         applyLayout (*p, p->layout.load());
+        if (KeyboardLayouts::get (p->layout.load()).hasAltMap)
+            p->preset.store (preset);   // the keyboard is still on the map it was on
         configVersion.fetch_add (1);
     }
+}
+
+int KeyboardHub::getPreset (int profile) const noexcept
+{
+    const auto* p = get (profile);
+    return p != nullptr ? p->preset.load() : 0;
+}
+
+void KeyboardHub::setPreset (int preset, int profile) noexcept
+{
+    auto* p = get (profile);
+    if (p == nullptr || ! KeyboardLayouts::get (p->layout.load()).hasAltMap)
+        return;
+    p->preset.store (std::clamp (preset, -1, 1));
+    p->takeoverReset.store (true);
+    configVersion.fetch_add (1);
 }
 
 int KeyboardHub::getPadChannel (int profile) const noexcept { const auto* p = get (profile); return p != nullptr ? p->padChannel.load() : 10; }
@@ -928,10 +998,34 @@ juce::var KeyboardHub::toVar (int profile) const
     auto* root = new juce::DynamicObject();
     root->setProperty ("layout", juce::String (layout.id));
     root->setProperty ("mapVersion", layout.mapVersion);
+    const auto* p = get (profile);
+    if (p == nullptr)
+        return juce::var (root);
+    root->setProperty ("controls", controlsToVar (layout, p->controls));
+    if (layout.hasAltMap)
+    {
+        // the second factory map and which one the keyboard is on (older versions ignore both)
+        if (const auto preset = p->preset.load(); preset >= 0)
+            root->setProperty ("preset", preset == 1 ? "b" : "a");
+        root->setProperty ("altControls", controlsToVar (layout, p->altControls));
+    }
+    auto* pads = new juce::DynamicObject();
+    pads->setProperty ("channel", getPadChannel (profile));
+    juce::Array<juce::var> notes;
+    for (int i = 0; i < getPadCount (profile); ++i)
+        notes.add (getPadNote (i, profile));
+    pads->setProperty ("notes", notes);
+    pads->setProperty ("active", arePadsActive (profile));
+    root->setProperty ("pads", juce::var (pads));
+    return juce::var (root);
+}
+
+juce::var KeyboardHub::controlsToVar (const KeyboardLayout& layout, const Profile::ControlMap& map)
+{
     juce::Array<juce::var> list;
     for (int c = 0; c < layout.numControls; ++c)
     {
-        const auto k = getControl (c, profile);
+        const auto k = unpack (map[(size_t) c].load());
         auto* o = new juce::DynamicObject();
         o->setProperty ("control", juce::String (layout.controls[(size_t) c].name));
         o->setProperty ("target", keyTargetId (k.target));
@@ -948,16 +1042,7 @@ juce::var KeyboardHub::toVar (int profile) const
             o->setProperty ("port", "daw");
         list.add (juce::var (o));
     }
-    root->setProperty ("controls", list);
-    auto* pads = new juce::DynamicObject();
-    pads->setProperty ("channel", getPadChannel (profile));
-    juce::Array<juce::var> notes;
-    for (int i = 0; i < getPadCount (profile); ++i)
-        notes.add (getPadNote (i, profile));
-    pads->setProperty ("notes", notes);
-    pads->setProperty ("active", arePadsActive (profile));
-    root->setProperty ("pads", juce::var (pads));
-    return juce::var (root);
+    return list;
 }
 
 void KeyboardHub::fromVar (const juce::var& v, int profile)
@@ -972,7 +1057,33 @@ void KeyboardHub::fromVar (const juce::var& v, int profile)
     // a map saved for an older default map (the Oxygen's MK IV guess) keeps what each control
     // does, but its MIDI bindings and pads give way to the new defaults
     const bool stale = (int) v.getProperty ("mapVersion", 1) < layout.mapVersion;
-    if (const auto* list = v.getProperty ("controls", {}).getArray())
+    controlsFromVar (layout, v.getProperty ("controls", {}), p->controls, stale, false);
+    if (layout.hasAltMap)
+    {
+        controlsFromVar (layout, v.getProperty ("altControls", {}), p->altControls, stale, true);
+        const auto preset = v.getProperty ("preset", "").toString();
+        p->preset.store (preset == "b" ? 1 : (preset == "a" ? 0 : -1));   // none saved: found again from what arrives
+    }
+    const auto pads = v.getProperty ("pads", {});
+    if (const auto* notes = pads.getProperty ("notes", {}).getArray(); notes != nullptr && ! stale)
+    {
+        std::array<int, kMaxPads> n {};
+        int count = 0;
+        for (const auto& note : *notes)
+            if (count < kMaxPads)
+                n[(size_t) count++] = (int) note;
+        setPads ((int) pads.getProperty ("channel", 10), n.data(), count, profile);
+        if (pads.hasProperty ("active"))
+            p->padsActive.store ((bool) pads.getProperty ("active", true));
+    }
+    p->takeoverReset.store (true);
+    configVersion.fetch_add (1);
+}
+
+void KeyboardHub::controlsFromVar (const KeyboardLayout& layout, const juce::var& controls, Profile::ControlMap& map,
+                                   bool stale, bool alt)
+{
+    if (const auto* list = controls.getArray())
         for (const auto& entry : *list)
         {
             const auto c = layout.find (entry.getProperty ("control", "").toString().toRawUTF8());
@@ -1006,22 +1117,8 @@ void KeyboardHub::fromVar (const juce::var& v, int profile)
                                                           : KeyBinding::kAnyValue;
             k.binding.port = entry.getProperty ("port", "").toString() == "daw" ? KeyBinding::DawPort : KeyBinding::MainPort;
             if (stale)
-                k.binding = layout.controls[(size_t) c].defaults.binding;
-            p->controls[(size_t) c].store (pack (k));
+                k.binding = alt ? layout.controls[(size_t) c].altBinding : layout.controls[(size_t) c].defaults.binding;
+            map[(size_t) c].store (pack (k));
         }
-    const auto pads = v.getProperty ("pads", {});
-    if (const auto* notes = pads.getProperty ("notes", {}).getArray(); notes != nullptr && ! stale)
-    {
-        std::array<int, kMaxPads> n {};
-        int count = 0;
-        for (const auto& note : *notes)
-            if (count < kMaxPads)
-                n[(size_t) count++] = (int) note;
-        setPads ((int) pads.getProperty ("channel", 10), n.data(), count, profile);
-        if (pads.hasProperty ("active"))
-            p->padsActive.store ((bool) pads.getProperty ("active", true));
-    }
-    p->takeoverReset.store (true);
-    configVersion.fetch_add (1);
 }
 } // namespace lm

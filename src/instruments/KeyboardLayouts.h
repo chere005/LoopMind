@@ -69,6 +69,12 @@ struct KeyLayoutControl
         action, a hold fires Undo at the threshold and the release then does nothing. */
     bool tapHold = false;
     bool neverSustain = false;  // learning never takes CC 64 (sustain stays the instrument's)
+    /** The control's MIDI binding in the layout's second factory map (KeyboardLayout::hasAltMap); type
+        None where that map is not known. Same target as `defaults`. */
+    KeyBinding altBinding {};
+    /** A message bound to this control in one map and to nothing in the other tells KeyboardHub which
+        map the hardware is on (faders and fader buttons; never knobs, whose other-map CCs are unknown). */
+    bool identifiesMap = false;
 };
 
 /** One controller model: its controls in drawing order (faders, knobs, encoders, buttons),
@@ -99,6 +105,9 @@ struct KeyboardLayout
     /** Bumped when the default map changes: a saved map of an older version keeps its
         targets but takes the new default MIDI bindings and pads. */
     int mapVersion = 1;
+    /** The hardware has two factory maps (presets) that LoopMind knows: map 0 = `defaults`, map 1 =
+        each control's `altBinding`. KeyboardHub works out which one is active from what arrives. */
+    bool hasAltMap = false;
     const char* notes = "";   // shown in the Keys view (what is a guess, what to set on the hardware)
 
     int find (const char* controlName) const noexcept;

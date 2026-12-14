@@ -620,7 +620,11 @@ A monitored instrument is scaled by its track's volume and pan in `renderTrack` 
   port number: a layout's DAW port (Oxygen MKV: MIDIIN2, Mackie transport notes) only
   drives controls bound to that port and never reaches an instrument; other extra ports are
   ignored. Buttons may be bound by (CC, value) (the Oxygen MKV fader buttons); their doubled
-  press / release message is paired into one press. Pads that share the keys' channel and
+  press / release message is paired into one press. A layout may carry a second factory map
+  (the Oxygen MKV's other measured Preset-mode preset: F1 / F2 = CC 33 / 34, B1 / B2 = CC 49 / 50
+  momentary); the hub picks the map from the first fader or fader-button message only one map
+  sends, waits on messages the two maps read differently (CC 33 / 34), saves the map found
+  ("preset", "altControls") and learns into the active map. Pads that share the keys' channel and
   notes (Oxygen MKV) start as keys until pad mode is turned on (the pads menu, or a pad
   learn). A saved map older than its layout's `mapVersion` keeps its targets and takes the
   new default bindings and pads.
