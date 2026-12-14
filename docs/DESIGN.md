@@ -366,6 +366,11 @@ expression pedal in the board's jack).
     saved with the project as the track's optional `audioFxBeforeInstrument`), else the default
     sound (the saved default, else "Clean"): never an instrument's FX, and never an empty chain. An instrument track is
     never the target either: it keeps its own FX.
+  - The stash (`AudioFxStash`) keeps the track chain, each scene's own chain, the user plugins
+    and the MON the track had (unset when another track on its input held it). "Back to an audio
+    input" restores them; a track with no stash (created as an instrument track, or from a
+    project saved before 4.0.1) gets the sound a + Track would get (`wantsAudioSound`), never the
+    instrument's FX.
   - An effect switch toggles the bypass of that effect instance in the live chain on the
     audio thread (settings kept; `MixerFxStack::toggleEffect (type, instance)`). Every
     track carries the whole fixed track chain (FX_DESIGN.md "Track chain"), so nothing is
@@ -590,7 +595,7 @@ The cell menu's **Copy loop** keeps an independent copy of the loop (its audio, 
 
 ## Monitoring (one track per input)
 
-`Engine::setTrackMonitor` / `setSongTrackMonitor` (a track's MON on turns it off on every other track with the same `inputChannel` and `stereoInput`; instrument tracks never conflict), `setTrackInput` (the input menus: a free input starts monitoring, a monitored one is not taken over) and `enforceMonitorRule` (called by `service()` and at the end of a project load: the selected track keeps an input, else the lowest track). `service()` also moves MON to a newly selected track from the track that holds its input. The audio thread's `computeMonitorOwners` stays as the safety net (each channel is heard once). UI and board code never store the flag directly (a test greps for it).
+`Engine::setTrackMonitor` / `setSongTrackMonitor` (a track's MON on turns it off on every other track with the same `inputChannel` and `stereoInput`; instrument tracks never conflict), `setTrackInput` (the input menus: a free input starts monitoring, a monitored one is not taken over) and `enforceMonitorRule` (called by `service()` and at the end of a project load: the selected track keeps an input, else the lowest track). `service()` also moves MON to a newly selected track from the track that holds its input. The audio thread's `computeMonitorOwners` stays as the safety net (each channel is heard once). When the track holding an input's MON stops recording it (-Track, or it becomes an instrument track), `Engine::monitorSuccessor` hands MON to a track that stays on that input (the selected one, else the lowest). Back to an audio input: off stays off when the player had it off; else the selected track takes the input back, any other follows `setTrackInput`. UI and board code never store the flag directly (a test greps for it).
 
 A monitored instrument is scaled by its track's volume and pan in `renderTrack` (smoothed, up to +12 dB; mute and solo still affect only the loops); the guitar's live input is not. Presets carry `trimDb`, applied before the instrument's output knee, so a velocity-100 triad lands near the monitored guitar (the pianos are peak-limited and stay a few dB under). The master level uses the track law (`VolumeLaw`, 0 dB in the middle, +12 dB at the top) in the transport bar's OUT slider, the mixer's Master strip, fader 9, and the project file.
 

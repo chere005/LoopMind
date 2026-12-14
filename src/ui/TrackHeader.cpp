@@ -344,12 +344,7 @@ void TrackHeader::chooseInstrument (int preset)
         refreshInputSelection();
         return;
     }
-    if (preset == InstrumentTracks::kNoInstrument)
-    {
-        // The slot preserved the input route. Respect any other track now monitoring it.
-        const auto& route = params();
-        engine.setTrackInput (track, route.inputChannel.load(), route.stereoInput.load());
-    }
+    // back to an audio input: chooseSlot has set its MON (never one the player had off)
     refresh();
     if (onEdited) onEdited();
     if (preset >= 0)

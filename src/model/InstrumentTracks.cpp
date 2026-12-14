@@ -135,7 +135,7 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
         const auto& stashed = info.audioFxBeforeInstrument[(size_t) track];
         if (stashed && stashed->monitor && ! *stashed->monitor)
             engine.setTrackMonitor (track, false);
-        else if (stashed && stashed->monitor && engine.transport().selectedTrack.load() == track)
+        else if (engine.transport().selectedTrack.load() == track)
             engine.setTrackMonitor (track, true);
         else
             engine.setTrackInput (track, params.inputChannel.load(), params.stereoInput.load());
@@ -190,7 +190,18 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
         for (int scene = 0; scene < kMaxScenes; ++scene)
             if (info.sceneTrackFx[(size_t) track][(size_t) scene])
                 stash.scenes[(size_t) scene] = ProjectIO::liveTrackFx (engine, info, track, scene);
-        stash.monitor = params.monitor.load();
+        // its MON: on, or off by the player. Off because another track on its input holds it (the
+        // rule's doing, not the player's) is not kept: going back, the track follows the rule
+        bool heldElsewhere = false;
+        for (int t = 0, n = engine.transport().numTracks.load(); t < n && ! heldElsewhere; ++t)
+        {
+            const auto& other = engine.trackParams (t);
+            heldElsewhere = t != track && engine.getTrackInstrument (t) == nullptr && other.monitor.load()
+                            && other.inputChannel.load() == params.inputChannel.load()
+                            && other.stereoInput.load() == params.stereoInput.load();
+        }
+        if (params.monitor.load() || ! heldElsewhere)
+            stash.monitor = params.monitor.load();
         // and its user plugins (a plugin amp), as a preset keeps them: they stay on the track,
         // the copy is what a + Track beside it gets and what "Back to an audio input" restores
         if (const auto& hooks = FxPresets::pluginHooks(); hooks.capture)

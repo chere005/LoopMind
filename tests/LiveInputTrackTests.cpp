@@ -925,6 +925,22 @@ public:
             expectEquals (monitors (s.rig, 2), juce::String ("11"), "nobody monitors input 2");
         }
 
+        beginTest ("a MON the rule turned off is not kept as the player's: the track selected going back is heard");
+        {
+            Stage s (2);
+            auto& engine = *s.rig.engine;
+            select (s.rig, s.controller, 1);
+            expectEquals (monitors (s.rig, 2), juce::String ("01"), "track 2 took the shared input");
+            InstrumentTracks::chooseSlot (engine, s.project, 0, InstrumentPresets::indexOf ("grand"));
+            expect (! s.project.audioFxBeforeInstrument[0]->monitor.has_value(), "off by the rule, not the player");
+            select (s.rig, s.controller, 0);
+            expect (InstrumentTracks::chooseSlot (engine, s.project, 0, InstrumentTracks::kNoInstrument));
+            s.rig.block (64);
+            s.controller.update();
+            expectEquals (monitors (s.rig, 2), juce::String ("10"), "the selected live track is heard");
+            expectEquals (s.live(), 0);
+        }
+
         beginTest ("the MON before the instrument is saved with the stash");
         {
             const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
@@ -986,6 +1002,7 @@ public:
                 expect (s.fx (1) == factoryStack ("Crunch"));
                 expectEquals (s.controller.soundName (1, 0), juce::String ("Crunch"));
                 expect (s.project.trackFx[0] == factoryStack ("Crunch"), "the guitar track keeps its sound");
+                expectEquals (monitors (s.rig, 2), juce::String ("01"), "the selected live track is the one heard");
             }
             {
                 // the only track, an instrument track of a project saved before 4.0.1 (no stash): the default sound

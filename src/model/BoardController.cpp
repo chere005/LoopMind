@@ -780,7 +780,8 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
     // (InstrumentTracks::chooseSlot left it with no FX): it gets what a + Track would get now.
     // The sound of the audio track the board was on, else (the board was on this track or on
     // another instrument track) that track's audio FX from before, else the default sound.
-    for (int t = 0; t < kMaxTracks; ++t)
+    // Not before the engine has judged a new project (the word may be the old project's).
+    for (int t = 0; t < kMaxTracks && ! awaitingBlocks; ++t)
         if (std::exchange (project.wantsAudioSound[(size_t) t], false) && engine.getTrackInstrument (t) == nullptr)
         {
             const auto from = lastLive >= 0 && lastLive < kMaxTracks ? lastLive : live;
