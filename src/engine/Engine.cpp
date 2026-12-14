@@ -5206,9 +5206,10 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         }
 
     // An instrument taken out while its track records: what is being recorded (a take, an
-    // overdub, the end of either) takes the instrument's fade-out, not a cut.
+    // overdub, the end of either) takes the instrument's fade-out, not a cut. A take started
+    // after it was taken out records the input only.
     bool fadeRecorded = false;
-    if (fadeL != nullptr && instrument == nullptr)
+    if (fadeL != nullptr && instrument == nullptr && fadeIntoCapture[index])
     {
         for (int s = 0; s < kMaxScenes && ! fadeRecorded; ++s)
             fadeRecorded = capturing (slot (t, s));
@@ -6871,6 +6872,10 @@ void Engine::process (const float* const* inputs, int numInputs,
                         break;
                 }
             fadingInstrument[t][k] = seenInstrument[t];
+            // (what records it now takes its fade-out; a take that starts after this does not)
+            fadeIntoCapture[t] = false;
+            for (int s = 0; s < kMaxScenes && ! fadeIntoCapture[t]; ++s)
+                fadeIntoCapture[t] = capturing (slot ((int) t, s));
             instrumentFadeLeft[t][k] = instrumentFadeTotal;
             fadingPublished[t][k].store (seenInstrument[t], std::memory_order_release);
         }

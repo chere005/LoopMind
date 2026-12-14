@@ -1363,6 +1363,7 @@ private:
     std::array<std::array<Instrument*, kInstrumentFades>, kMaxTracks> fadingInstrument {};
     std::array<std::array<std::atomic<const InputProcessor*>, kInstrumentFades>, kMaxTracks> fadingPublished {};   // not freed while set
     std::array<std::array<int, kInstrumentFades>, kMaxTracks> instrumentFadeLeft {};
+    std::array<bool, kMaxTracks> fadeIntoCapture {};   // the track recorded the instrument as it was taken out
     int instrumentFadeTotal = 480;
     std::array<Ramp, kMaxTracks> instrumentOnGain = [] { std::array<Ramp, kMaxTracks> a {}; for (auto& r : a) r.current = 1.0f; return a; }();
     std::array<const Instrument*, kMaxTracks> noteOnsOf {};
