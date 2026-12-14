@@ -546,7 +546,10 @@ edited in the mixer and captured by FX automation like the others.
 - Each cell shows state colour, a progress ring/bar of the playhead, and a
   mini waveform. Click = the one-switch cycle; right-click menu = clear, duplicate,
   halve/double length, rename, export WAV, Copy loop / Paste loop.
-- Drag a clip to another cell = move; Alt/Option-drag = copy. Drop WAV/AIFF files
+- Drag a clip to another cell = move; Alt/Option-drag = copy. A move never loses a loop:
+  the source is cleared (and loses its name) only once the copy is in and only if it did not
+  change meanwhile; otherwise, and for a loop stack that would land on an audio track as one
+  printed loop, the move becomes a copy and the status line says so. Drop WAV/AIFF files
   from the OS onto a cell to import. Drag a scene header onto a cell = a loop stack
   (below).
 - Transport bar: play/stop, tempo, time sig, metronome, count-in, quantize,

@@ -100,8 +100,12 @@ namespace LoopStacks
     /** Message thread, every UI tick (and after loads in tests): binds posted mixes, lets copies of a
         stack's clip (copy, move, duplicate) take a copy of the stack, drops a stack whose clip was
         cleared, and flattens one whose audio was changed (overdub, region fix, double / halve): it
-        stays as a plain loop. `flattened` (optional) gets those cells. */
-    void service (const Engine&, ProjectInfo&, std::vector<std::pair<int, int>>* flattened = nullptr);
+        stays as a plain loop. `flattened` (optional) gets those cells. It also settles grid moves
+        (ProjectInfo::pendingMoves): a source the engine cleared loses its name; one the engine kept
+        (it changed before the clear reached it) keeps it, and goes in `keptMoves` (optional): that
+        move became a copy. */
+    void service (const Engine&, ProjectInfo&, std::vector<std::pair<int, int>>* flattened = nullptr,
+                  std::vector<std::pair<int, int>>* keptMoves = nullptr);
 
     // ---- Copy loop / Paste loop
     struct Clipboard
@@ -131,9 +135,12 @@ namespace LoopStacks
         a copy or a move. An instrument loop that plays through its track's FX, dropped on an audio
         track, is printed through them first (as pasteLoop does), so it keeps its sound. A move clears
         the source only after the copy is installed, and only if it is still what was copied
-        (Engine::clearMovedClip). The name goes with it; a stack follows its clip (service). */
+        (Engine::clearMovedClip); its name leaves the source once the engine has cleared it (service).
+        A stack follows its clip (service). A move never loses stack members: a stack that would
+        land as one printed loop, or one not bound to its clip yet, is copied and stays where it
+        was. `note` (optional) gets what the user should know when a move became a copy. */
     bool dropLoop (Engine&, ProjectInfo&, int fromTrack, int fromScene, int toTrack, int toScene, bool copy,
-                   juce::String& error);
+                   juce::String& error, juce::String* note = nullptr);
 
     // ---- project file
     /** The "stack" value of a saved clip; member WAVs are written next to the clips. */

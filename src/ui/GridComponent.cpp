@@ -245,12 +245,14 @@ void GridComponent::dropClip (Cell from, Cell to, bool copy)
     }
 
     // an instrument loop dropped on an audio track is printed through its track's FX first
-    juce::String error;
-    if (! LoopStacks::dropLoop (engine, project, from.track, from.scene, to.track, to.scene, copy, error))
+    juce::String error, note;
+    if (! LoopStacks::dropLoop (engine, project, from.track, from.scene, to.track, to.scene, copy, error, &note))
     {
         if (onError) onError (error);
         return;
     }
+    if (note.isNotEmpty() && onError)
+        onError (note);   // a move that became a copy
     post (Command::Type::Select, to.track, to.scene);
     if (onProjectEdited) onProjectEdited();
 }
@@ -1609,12 +1611,17 @@ void GridComponent::startRemix (int t, int s)
 
 void GridComponent::serviceStacks()
 {
-    std::vector<std::pair<int, int>> flattened;
-    LoopStacks::service (engine, project, &flattened);
+    std::vector<std::pair<int, int>> flattened, keptMoves;
+    LoopStacks::service (engine, project, &flattened, &keptMoves);
     for (const auto& [t, s] : flattened)
         if (onError)
             onError (project.trackNames[(size_t) t] + " / " + project.sceneNames[(size_t) s]
                      + ": its audio was edited, so the stack is one loop now.");
+    for (const auto& [t, s] : keptMoves)
+        if (onError)
+            onError (project.trackNames[(size_t) t] + " / " + project.sceneNames[(size_t) s]
+                     + " was copied, not moved: it changed (an overdub, an undo or a remix) before the move"
+                       " reached it, so it stays here too.");
 
     std::set<const LoopStack*> live;
     for (int t = 0; t < numTracks; ++t)

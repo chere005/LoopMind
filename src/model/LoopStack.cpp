@@ -330,9 +330,29 @@ bool remixNow (Engine& engine, ProjectInfo& info, int track, int scene)
     return installRemix (engine, info, track, scene, stack, stack->revision, l, r);
 }
 
-void service (const Engine& engine, ProjectInfo& info, std::vector<std::pair<int, int>>* flattened)
+void service (const Engine& engine, ProjectInfo& info, std::vector<std::pair<int, int>>* flattened,
+              std::vector<std::pair<int, int>>* keptMoves)
 {
     const auto blocks = engine.transport().blocksProcessed.load();
+
+    // 0. a grid move's source: its name goes once the engine has cleared it. One still there when
+    //    the clear has surely been handled was kept (it changed first): the move became a copy.
+    std::erase_if (info.pendingMoves, [&] (const ProjectInfo::PendingMove& m)
+    {
+        if (m.track < 0 || m.track >= kMaxTracks || m.scene < 0 || m.scene >= kMaxScenes)
+            return true;
+        if (engine.slotStatus (m.track, m.scene).getState() == ClipState::Empty)
+        {
+            info.clipNames[(size_t) m.track][(size_t) m.scene] = {};
+            return true;
+        }
+        if (blocks - m.block < kPendingBlocks)
+            return false;
+        if (keptMoves != nullptr)
+            keptMoves->push_back ({ m.track, m.scene });
+        return true;
+    });
+
     std::map<uint32_t, std::shared_ptr<LoopStack>> byTag;
 
     // 1. each stack against its slot
@@ -440,9 +460,10 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
 
 namespace
 {
-/** pasteLoop; `posted` gets the installed clip's audio (a drag's move clears its source after it). */
+/** pasteLoop; `posted` gets the installed clip's audio (a drag's move clears its source after it),
+    `notDone` ends an error ("not pasted", "not moved", "not copied"). */
 bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, int scene, juce::String& error,
-            const ClipBuffer** posted)
+            const ClipBuffer** posted, const char* notDone)
 {
     if (c.empty())
     {
@@ -483,7 +504,7 @@ bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, in
         ProjectMigration::render (bakes, notes);
         if (! bakes.front().done || printed.empty() || (int64_t) printed[0].size() < c.length)
         {
-            error = "Could not print the instrument track's effects into the loop - not pasted."
+            error = "Could not print the instrument track's effects into the loop - " + juce::String (notDone) + "."
                     + (notes.isEmpty() ? juce::String() : " " + notes.joinIntoString (" "));
             return false;
         }
@@ -495,7 +516,7 @@ bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, in
     if (! engine.installClip (track, scene, ptrs, (int) audio.size(), c.length, c.exactLength, c.layers, motion,
                               c.printedFx || print, tag, posted))
     {
-        error = "Not enough memory (or the engine is busy) - not pasted.";
+        error = "Not enough memory (or the engine is busy) - " + juce::String (notDone) + ".";
         return false;
     }
     info.clipNames[(size_t) track][(size_t) scene] = c.name;
@@ -515,11 +536,13 @@ bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, in
 
 bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, int scene, juce::String& error)
 {
-    return paste (engine, info, c, track, scene, error, nullptr);
+    return paste (engine, info, c, track, scene, error, nullptr, "not pasted");
 }
 
-bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int tsc, bool copy, juce::String& error)
+bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int tsc, bool copy, juce::String& error,
+               juce::String* note)
 {
+    const char* notDone = copy ? "not copied" : "not moved";
     const auto& ts = engine.transport();
     const auto cell = [&ts] (int t, int s)
     { return t >= 0 && t < ts.numTracks.load() && s >= 0 && s < ts.numScenes.load(); };
@@ -543,32 +566,57 @@ bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int ts
         return false;
     }
     const ClipBuffer* posted = nullptr;
-    if (engine.replaysTrackFx (ft, *snap.audio) && engine.getTrackInstrument (tt) == nullptr)
+    const bool print = engine.replaysTrackFx (ft, *snap.audio) && engine.getTrackInstrument (tt) == nullptr;
+    // a stack's members are only carried by service, to a copy of the clip its stack is bound to
+    const auto* stack = find (info, ft, fs);
+    const bool bound = stack != nullptr && stack->tag != 0 && stack->tag == snap.audio->stackTag;
+    const auto cellName = [&info] (int t, int s)
+    {
+        const auto& scene = info.sceneNames[(size_t) s];
+        return trackName (info, t) + " / " + (scene.isNotEmpty() ? scene : "Scene " + juce::String (s + 1));
+    };
+    if (print)
     {
         // an instrument loop dropped on an audio track, where audio is final: printed through its
         // track's FX first, as Paste does, so it keeps its sound (paste names it, drops a stack)
         Clipboard c;
-        if (! copyLoop (engine, info, ft, fs, c, error) || ! paste (engine, info, c, tt, tsc, error, &posted))
+        if (! copyLoop (engine, info, ft, fs, c, error) || ! paste (engine, info, c, tt, tsc, error, &posted, notDone))
             return false;
     }
     else
     {
         if (! engine.copyClip (ft, fs, tt, tsc, &posted))
         {
-            error = "Only a playing or stopped clip can be moved or copied.";
+            error = "Not enough memory (or the engine is busy) - " + juce::String (notDone) + ".";
             return false;
         }
         info.clipNames[(size_t) tt][(size_t) tsc] = info.clipNames[(size_t) ft][(size_t) fs];
         // a loop stack follows its clip (service gives the copy its own); what was here goes
         info.loopStacks[(size_t) tt][(size_t) tsc] = nullptr;
     }
-    if (! copy)
+    if (copy)
+        return true;
+
+    // A move never loses stack members: printed, the stack lands as one loop; not yet bound to
+    // its clip, service could not carry it. Either way the source stays: the move is a copy.
+    if (stack != nullptr && (print || ! bound))
     {
-        // the source goes after the copy is in (commands keep their order), and only if it is
-        // still what was copied: a move never loses a loop
-        engine.clearMovedClip (ft, fs, snap.audio, version, tt, tsc, posted);
-        info.clipNames[(size_t) ft][(size_t) fs] = {};
+        if (note != nullptr)
+            *note = print ? cellName (ft, fs) + " is a loop stack: it was copied to the audio track as one loop, printed"
+                            " through its track's effects, and the stack stays where it was (not moved)."
+                          : cellName (ft, fs) + " was copied, not moved: its loop stack was still being set up."
+                            " Drag it again to move it.";
+        return true;
     }
+    // the source goes after the copy is in (commands keep their order), and only if it is still
+    // what was copied; its name goes once it has (service)
+    if (! engine.clearMovedClip (ft, fs, snap.audio, version, tt, tsc, posted))
+    {
+        if (note != nullptr)
+            *note = cellName (ft, fs) + " was copied, not moved: the engine was busy. It is still here too.";
+        return true;
+    }
+    info.pendingMoves.push_back ({ ft, fs, engine.transport().blocksProcessed.load() });
     return true;
 }
 

@@ -46,7 +46,7 @@ struct StackRig
     void settle (int64_t samples = 960)
     {
         r.run (samples);
-        LoopStacks::service (e(), info, &flattened);
+        LoopStacks::service (e(), info, &flattened, &keptMoves);
     }
 
     void launch (int scene)
@@ -85,7 +85,7 @@ struct StackRig
 
     Rig r;
     ProjectInfo info;
-    std::vector<std::pair<int, int>> flattened;
+    std::vector<std::pair<int, int>> flattened, keptMoves;
 };
 
 juce::File tempProject (const juce::String& name)
@@ -669,6 +669,146 @@ public:
             s.settle();
             expect (s.r.state (0, 0) == ClipState::Empty, "moved");
             expect (s.r.state (3, 3) != ClipState::Empty);
+        }
+
+        beginTest ("a moved loop's name leaves its cell only once the engine has cleared it; a move kept as a copy keeps it");
+        {
+            StackRig s;
+            auto& e = s.e();
+            putMono (s.r, 0, 0, 3000, [] (int64_t) { return 0.1f; });
+            s.launch (0);
+            s.info.clipNames[0][0] = "Riff";
+            juce::String error;
+
+            // an overdub reaches the engine before the move's clear: the source stays, and so does its name
+            s.r.post (Command::Type::Overdub, 0, 0);
+            juce::String note;
+            expect (LoopStacks::dropLoop (e, s.info, 0, 0, 1, 1, false, error, &note), error);
+            expect (note.isEmpty(), "nothing to say yet: the engine decides");
+            s.settle (256);
+            expect (s.r.state (0, 0) == ClipState::Overdubbing, "the source was kept");
+            expect (s.r.state (1, 1) != ClipState::Empty, "the copy is in");
+            expectEquals (s.info.clipNames[0][0], juce::String ("Riff"), "the kept source keeps its name");
+            expectEquals (s.info.clipNames[1][1], juce::String ("Riff"));
+            expect (s.keptMoves.empty(), "not settled yet");
+            s.settle (1920);
+            expectEquals (s.info.clipNames[0][0], juce::String ("Riff"), "and still has it once the move is settled");
+            expect (s.keptMoves.size() == 1 && s.keptMoves[0] == std::make_pair (0, 0), "the user is told it was a copy");
+            expect (s.info.pendingMoves.empty());
+            s.keptMoves.clear();
+            s.r.post (Command::Type::Overdub, 0, 0);
+            s.settle (9600);
+            expect (s.r.state (0, 0) == ClipState::Playing);
+
+            // a move the engine carries out: named until it is cleared, then the name has moved
+            expect (LoopStacks::dropLoop (e, s.info, 0, 0, 2, 2, false, error, &note), error);
+            expect (note.isEmpty());
+            expectEquals (s.info.clipNames[0][0], juce::String ("Riff"), "still there until the engine clears it");
+            s.settle();
+            expect (s.r.state (0, 0) == ClipState::Empty, "moved");
+            expect (s.info.clipNames[0][0].isEmpty(), "its name went with it");
+            expectEquals (s.info.clipNames[2][2], juce::String ("Riff"));
+            s.settle (1920);
+            expect (s.keptMoves.empty() && s.info.pendingMoves.empty(), "a real move is not reported as a copy");
+        }
+
+        beginTest ("a loop stack moved from an instrument track to an audio track keeps its members (the move becomes a copy)");
+        {
+            StackRig s;
+            auto& e = s.e();
+            e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
+            ProjectIO::installTrackChains (e, s.info);
+            s.r.block (64);
+            // a stack on instrument track 1 whose mix plays through the track's replay rack (not printed)
+            auto st = std::make_shared<LoopStack>();
+            st->length = 3000;
+            st->exactLength = 3000.0;
+            st->sourceScene = 0;
+            for (const float level : { 0.06f, 0.04f })
+            {
+                LoopStackMember m;
+                m.name = "Member";
+                m.sourceTrack = 1;
+                m.length = 3000;
+                m.exactLength = 3000.0;
+                m.audio = std::make_shared<std::vector<std::vector<float>>> (1, std::vector<float> (3000, level));
+                st->members.push_back (std::move (m));
+            }
+            std::vector<float> left, right;
+            LoopStacks::renderMix (*st, left, right);
+            const auto tag = LoopStacks::newTag();
+            const float* ptrs[] { left.data(), right.data() };
+            expect (e.installClip (0, 0, ptrs, 2, 3000, 3000.0, 1, nullptr, false, tag));
+            st->tag = tag;
+            s.info.loopStacks[0][0] = st;
+            s.info.clipNames[0][0] = "Stack";
+            s.settle();
+            expect (s.stack (0, 0) == st.get(), "a live stack");
+            ClipSnapshot snap;
+            expect (e.readClip (0, 0, snap) && snap.audio != nullptr && e.replaysTrackFx (0, *snap.audio));
+
+            juce::String error, note;
+            expect (LoopStacks::dropLoop (e, s.info, 0, 0, 2, 1, false, error, &note), error);
+            expect (note.contains ("loop stack") && note.contains ("not moved"), note);
+            for (int i = 0; i < 4; ++i)
+                s.settle();
+            expect (s.r.state (0, 0) != ClipState::Empty, "the stack stays where it was");
+            expect (s.stack (0, 0) != nullptr && s.stack (0, 0)->members.size() == 2, "with its members");
+            expectEquals (s.info.clipNames[0][0], juce::String ("Stack"));
+            expect (e.readClip (2, 1, snap) && snap.audio != nullptr && snap.audio->printedFx, "the audio track has it printed");
+            expect (s.stack (2, 1) == nullptr, "as one loop");
+            expectWithinAbsoluteError (s.clip (2, 1, 0)[1500], 0.1f, 5.0e-3f);
+            expectEquals (s.info.clipNames[2][1], juce::String ("Stack"));
+        }
+
+        beginTest ("a loop stack moved before its mix was bound to it is not lost");
+        {
+            StackRig s;
+            auto& e = s.e();
+            putMono (s.r, 0, 0, 2000, [] (int64_t) { return 0.2f; });
+            putMono (s.r, 1, 0, 2000, [] (int64_t) { return 0.1f; });
+            juce::String error;
+            expect (LoopStacks::dropScene (e, s.info, 0, 0, 1, error), error);
+            s.r.block (64);   // the mix is in the slot, the model has not seen it yet (no UI tick)
+            expect (s.stack (0, 1) != nullptr && s.stack (0, 1)->tag == 0);
+            juce::String note;
+            expect (LoopStacks::dropLoop (e, s.info, 0, 1, 3, 3, false, error, &note), error);
+            for (int i = 0; i < 4; ++i)
+                s.settle();
+            const auto* kept = s.stack (0, 1) != nullptr ? s.stack (0, 1) : s.stack (3, 3);
+            expect (kept != nullptr && kept->members.size() == 2, "the stack and its members are still there");
+            expect (s.r.state (0, 1) != ClipState::Empty && note.contains ("not moved"), "kept as a copy, and said so");
+
+            // bound, the same move carries the stack across
+            expect (LoopStacks::dropLoop (e, s.info, 0, 1, 2, 3, false, error, &note), error);
+            s.settle();
+            s.settle();
+            expect (s.r.state (0, 1) == ClipState::Empty && s.stack (0, 1) == nullptr, "moved");
+            expect (s.stack (2, 3) != nullptr && s.stack (2, 3)->members.size() == 2, "with its members");
+        }
+
+        beginTest ("a drag the engine cannot take says it was not moved or copied (not 'pasted')");
+        {
+            StackRig s;
+            auto& e = s.e();
+            e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
+            ProjectIO::installTrackChains (e, s.info);
+            s.r.block (64);
+            std::vector<float> data (3000, 0.1f);
+            const float* ptrs[] { data.data() };
+            e.installClip (0, 0, ptrs, 1, 3000, 3000.0, 1);
+            s.settle();
+            s.info.clipNames[0][0] = "Keys";
+            Command none;
+            while (e.post (none)) {}   // the engine's queue is full
+            juce::String error;
+            expect (! LoopStacks::dropLoop (e, s.info, 0, 0, 2, 0, false, error));
+            expect (error.contains ("not moved") && ! error.contains ("paste"), error);
+            expect (! LoopStacks::dropLoop (e, s.info, 0, 0, 2, 0, true, error));
+            expect (error.contains ("not copied") && ! error.contains ("paste"), error);
+            s.settle();
+            expect (s.r.state (0, 0) != ClipState::Empty && s.r.state (2, 0) == ClipState::Empty, "nothing changed");
+            expectEquals (s.info.clipNames[0][0], juce::String ("Keys"));
         }
 
         beginTest ("a stack copies as a stack with its own members' settings; paste replaces, a recording slot refuses");
