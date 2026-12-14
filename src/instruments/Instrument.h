@@ -14,9 +14,11 @@ enum class InstrumentEngine : uint8_t { Piano, FmKeys, Organ, Synth, Pads };
 
 constexpr int kInstrumentMacros = 5;
 /** Notes that can sound at once (per instrument track). A voice stolen at the limit fades
-    out over a few milliseconds on one of the spare voices, so stealing never clicks. */
+    out over a few milliseconds on one of the spare voices, so stealing never clicks. A
+    struck chord can steal and re-strike a voice per key at once: the spares cover two
+    hands of both, so no fading voice is ever cut to make room. */
 constexpr int kInstrumentVoiceLimit = 16;
-constexpr int kInstrumentVoiceSlots = kInstrumentVoiceLimit + 4;
+constexpr int kInstrumentVoiceSlots = kInstrumentVoiceLimit + 20;
 
 struct InstrumentPresetInfo
 {
@@ -60,8 +62,16 @@ public:
     void process (float* const* channels, int numChannels, int numSamples) noexcept override;
 
     /** Audio thread. Note on/off, CC1 (mod wheel), CC64 (sustain), CC120/123 (all off),
-        pitch bend (+-2 semitones). Omni: the channel is ignored. */
+        pitch bend (+-2 semitones). Omni: the channel is ignored. A key struck again before
+        its note-off (two sources on one pitch) is counted: only the last note-off releases
+        it, so an earlier note-off never cuts the newer note. CC120 fades every voice out
+        over a few milliseconds (allSoundOff), it never cuts one. */
     virtual void handleMidi (const uint8_t* data, int size) noexcept;
+
+    /** Note-ons the keyboard sent this instrument (KeyboardHub; audio thread). The engine
+        reads it to tell a new note from the ringing of notes already played. */
+    uint32_t noteOnCount() const noexcept { return noteOns; }
+    void countNoteOn() noexcept { ++noteOns; }
 
     /** A hosted plugin instrument (src/plugins/PluginInstrument): it takes the raw MIDI, has
         its own name and maps the five macros onto its first parameters. */
@@ -86,8 +96,11 @@ public:
 
     /** Voices that are sounding and not being faded out by a steal (audio thread / tests). */
     virtual int activeVoices() const noexcept = 0;
-    /** Silences everything at once (audio thread). */
+    /** Silences everything at once (audio thread): prepare() and the NaN guard only. Played
+        sound ends through allSoundOff(), which fades. */
     virtual void panic() noexcept = 0;
+    /** All sound off without a click: every voice fades out over a few milliseconds. */
+    virtual void allSoundOff() noexcept { panic(); }
 
     bool isSustainDown() const noexcept { return sustainDown; }
 
@@ -106,8 +119,13 @@ protected:
     float modWheel = 0.0f;      // 0..1
     bool sustainDown = false;
 
+    /** Forget every key's strike count (panic / all notes off). */
+    void clearKeys() noexcept { keyDepth.fill (0); }
+
 private:
     std::array<std::atomic<float>, kInstrumentMacros> macros;
+    std::array<uint8_t, 128> keyDepth {};   // note-ons of a key not yet matched by a note-off
+    uint32_t noteOns = 0;
 };
 
 /** The sound pad `pad` (0-based) plays in a pads preset ("Kick", "Cm"...), else "". */

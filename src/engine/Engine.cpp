@@ -33,12 +33,21 @@ namespace
         occupied. Silent start: the overshoot fills it, crossfades into the take over
         `seamFade` where it reaches the take, or fades out over `tailFade` where it ends first.
         Occupied start: the overshoot only crossfades out across the loop seam over
-        `boundaryFade`; the rest is dropped (the take already holds that part of the loop). */
+        `boundaryFade`; the rest is dropped (the take already holds that part of the loop).
+        `additive`: the overshoot is only the instrument ringing on (no new note after the loop
+        end): it is added to the clip start as it is, and the instrument tail recorded after it
+        continues it seamlessly (its end was faded on the audio thread). */
     void foldOvershoot (float* dst, const float* over, int64_t len, int64_t overLen, int64_t seam,
-                        int64_t seamFade, int64_t tailFade, int64_t boundaryFade) noexcept
+                        int64_t seamFade, int64_t tailFade, int64_t boundaryFade, bool additive = false) noexcept
     {
         if (len <= 0 || overLen <= 0)
             return;
+        if (additive)
+        {
+            for (int64_t w = 0; w < std::min (overLen, len); ++w)
+                dst[w] += over[w];
+            return;
+        }
         const bool silentStart = seam >= std::max<int64_t> (1, seamFade);
         const auto start = silentStart ? std::min (seam, len) : (int64_t) 0;
         const auto fill = std::min (overLen, start);
@@ -271,6 +280,40 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     monitorStep = (float) (1.0 / (kMonitorFadeSeconds * sampleRate));     // ~8 ms linear crossfade
     muteStep = (float) (1.0 / (kMuteFadeSeconds * sampleRate));           // 10 ms linear mute fade
     tentativeMutes.fill ({});
+
+    // instrument tracks: click-free loop edges, instrument fades and tails (allocated here)
+    declickSamples = std::max (1, (int) std::lround (kLoopDeclickSeconds * sampleRate));
+    declickStep = 1.0f / (float) declickSamples;
+    instrumentFadeTotal = std::max (1, (int) std::lround (kInstrumentFadeSeconds * sampleRate));
+    tailQuietSamples = std::max<int64_t> (1, std::llround (kTailQuietSeconds * sampleRate));
+    tailMaxSamples = std::max<int64_t> (1, std::llround (kTailMaxSeconds * sampleRate));
+    const auto ringSize = (size_t) std::max (1L, std::lround (kTailReleaseSeconds * sampleRate));
+    for (auto& ring : tailRings)
+    {
+        ring.index.assign (ringSize, -1);
+        ring.left.assign (ringSize, 0.0f);
+        ring.right.assign (ringSize, 0.0f);
+        ring.head = ring.count = 0;
+        ring.owner = nullptr;
+        ring.audio = nullptr;
+    }
+    for (auto& row : loopTraces)
+        row.fill ({});
+    for (auto& row : loopTails)
+        row.fill ({});
+    for (auto& envelope : loopEnvelope)
+        envelope.current = 0.0f;
+    loopFading.fill (false);
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        seenInstrument[(size_t) t] = fadingInstrument[(size_t) t] = nullptr;
+        fadingPublished[(size_t) t].store (nullptr);
+        instrumentFadeLeft[(size_t) t] = 0;
+        instrumentOnGain[(size_t) t].current = tracks[(size_t) t].instrumentOn.load() ? 1.0f : 0.0f;
+        noteOnsOf[(size_t) t] = nullptr;
+        noteOnsSeen[(size_t) t] = 0;
+        lastNoteOnPos[(size_t) t] = std::numeric_limits<int64_t>::min() / 4;
+    }
     metronome.prepare (sampleRate);
     ticksPerSecond = (double) juce::Time::getHighResolutionTicksPerSecond();
     load.overloads.store (0);
@@ -866,9 +909,10 @@ void Engine::serviceRetired()
 
     const auto done = transportStatus.blocksProcessed.load (std::memory_order_acquire);
     const auto live = audioRunning.load();
+    const auto playedTo = publishedClock.load (std::memory_order_acquire);
     for (auto it = pendingFree.begin(); it != pendingFree.end();)
     {
-        if (! live || (int32_t) (done - it->block) >= 1)
+        if (! live || ((int32_t) (done - it->block) >= 1 && playedTo >= it->untilClock))
         {
             delete it->buffer;
             it = pendingFree.erase (it);
@@ -880,9 +924,17 @@ void Engine::serviceRetired()
     }
 
     // retired FX chains: free once the audio thread has started a block after the swap
+    const auto fading = [this] (const InputProcessor* chain)
+    {
+        for (const auto& f : fadingPublished)
+            if (f.load (std::memory_order_acquire) == chain)
+                return true;
+        return false;
+    };
     for (auto it = retiredChains.begin(); it != retiredChains.end();)
     {
-        if (! live || (int32_t) (done - it->afterBlock) >= 0)
+        // a replaced instrument still fading out (kInstrumentFadeSeconds) stays until it is silent
+        if (! live || ((int32_t) (done - it->afterBlock) >= 0 && ! fading (it->chain.get())))
             it = retiredChains.erase (it);
         else
             ++it;
@@ -1022,11 +1074,11 @@ void Engine::serviceWrap()
         {
             const auto* a = it->audio->channel (c);
             std::memcpy (na->channel (c), a, sizeof (float) * (size_t) len);
-            foldOvershoot (na->channel (c), a + len, len, over, it->seam, seamFade, tailFade, boundaryFade);
+            foldOvershoot (na->channel (c), a + len, len, over, it->seam, seamFade, tailFade, boundaryFade, it->additive);
             if (u != nullptr && u->capacity >= len && c < u->numChannels)
             {
                 std::memcpy (nu->channel (c), u->channel (c), sizeof (float) * (size_t) len);
-                foldOvershoot (nu->channel (c), a + len, len, over, it->seam, seamFade, tailFade, boundaryFade);
+                foldOvershoot (nu->channel (c), a + len, len, over, it->seam, seamFade, tailFade, boundaryFade, it->additive);
             }
         }
 
@@ -1472,9 +1524,11 @@ bool Engine::anyClips() const noexcept
 
 void Engine::retire (ClipBuffer* b) noexcept
 {
-    // stamped with the block that retires it: freed once that block has published
+    // stamped with the block that retires it: freed once that block has published, and once
+    // a loop tail (kLoopDeclickSeconds) that may still read it has played out
     if (b != nullptr)
-        garbage.push ({ b, transportStatus.blocksProcessed.load (std::memory_order_relaxed) });
+        garbage.push ({ b, transportStatus.blocksProcessed.load (std::memory_order_relaxed),
+                        clock + declickSamples + kChunk });
         // if this ever fails the buffer leaks rather than freeing on the audio thread
 }
 
@@ -1830,8 +1884,13 @@ void Engine::startRecord (int t, int s) noexcept
     c.anchor = anchor;
     c.phase = mode == LoopMode::Free ? (double) anchor : gridPhase (pos);
     c.wrapPending = false;
+    c.wrapDeferred = false;
+    c.wrapAdditive = false;
     c.wrapLen = 0;
     c.wrapSeam = 0;
+    c.fromInstrument = liveInstrument (t) != nullptr;
+    c.tailFrom = c.tailEnd = 0;
+    c.tailDecided = c.tailLayer = c.dubSmooth = false;
     c.length = 0;
     c.exactLen = 0.0;
     c.channels = std::min (stereo ? 2 : 1, c.audio->numChannels);
@@ -1911,7 +1970,20 @@ void Engine::requestEndRecord (int t, int s, bool stopAfter) noexcept
             // the latency tail still lands in [length, length + over); folded in once it has
             c.wrapLen = over;
             c.wrapSeam = std::clamp<int64_t> (pressedAt - c.anchor, 0, c.length);
-            requestWrap (t, s);
+            if (c.fromInstrument && liveInstrument (t) != nullptr && over < c.length)
+            {
+                // An instrument rings on past the loop end: unless a new note was struck there,
+                // the overshoot is the start of the take's tail (decided once it has all arrived)
+                armTail (c, t, c.recEnd, c.recLatency, false);
+                c.tailNotesFrom = c.anchor + c.length + c.recLatency;
+                c.tailMax = std::max<int64_t> (0, std::min (c.tailMax, c.length - over - 1));
+                c.wrapPending = true;
+                c.wrapDeferred = true;
+            }
+            else
+            {
+                requestWrap (t, s);
+            }
         }
         if (stopAfter)
             stopClip (c);
@@ -1998,6 +2070,10 @@ void Engine::endRecord (int t, int s, int64_t len, double exact) noexcept
     c.pendingAuto = false;
     ++c.gen;
     ++c.contentVersion;
+    // an instrument's take closing on its own end records what still rings into the loop start
+    // (an overshoot close arms it in requestEndRecord, a capacity cut has no tail)
+    if (c.fromInstrument && liveInstrument (t) != nullptr && std::abs ((pos - c.anchor) - c.length) <= 1)
+        armTail (c, t, c.recEnd, c.recLatency, false);
 
     if (mode == LoopMode::Free)
     {
@@ -2080,7 +2156,9 @@ void Engine::startOverdub (Slot& c) noexcept
 
     if (c.dubEnd > pos && c.dubEnd != kForever)
     {
-        // previous layer's latency tail still open: continue that layer
+        // previous layer's latency tail still open: continue that layer (its tail never starts)
+        if (c.tailLayer)
+            endTail (c, pos, false);
         c.dubEnd = kForever;
         return;
     }
@@ -2089,6 +2167,22 @@ void Engine::startOverdub (Slot& c) noexcept
     c.dubStart = pos + lat;
     c.dubEnd = kForever;
     c.dubLatency = lat;
+    // An instrument tail still recording runs up to the overdub's first sample: the overdub
+    // goes on recording the same sound, so it needs no fade-in there.
+    c.dubSmooth = c.tailOpen() && c.tailDecided && c.tailEnd > pos && c.tailFrom <= c.dubStart;
+    if (c.tailOpen())
+    {
+        if (c.dubSmooth)
+        {
+            c.tailEnd = std::min (c.tailEnd, c.dubStart);
+            if (! c.wrapDeferred)
+                endTail (c, c.tailEnd, false);
+        }
+        else
+        {
+            endTail (c, pos, true);
+        }
+    }
     c.layerWritten = 0;
     c.layerStartIdx = 0;
     c.canUndo = false;
@@ -2100,7 +2194,13 @@ void Engine::endOverdub (Slot& c) noexcept
     cancelTentativeDub (c);
     c.state = ClipState::Playing;
     if (c.dubEnd == kForever)
+    {
         c.dubEnd = pos + c.dubLatency;
+        // what the instrument still sounds goes on into the loop, as part of this layer
+        const auto t = trackOfSlot (c);
+        if (t >= 0 && liveInstrument (t) != nullptr && ! c.wrapDeferred)
+            armTail (c, t, c.dubEnd, c.dubLatency, true);
+    }
     ++c.contentVersion;
 }
 
@@ -2111,6 +2211,8 @@ void Engine::stopClip (Slot& c) noexcept
     if (c.state == ClipState::Playing)
         c.state = ClipState::Stopped;
     c.pending = Pending::None;
+    if (c.tailOpen())
+        endTail (c, pos, true);
 }
 
 void Engine::takeScene (int s) noexcept
@@ -2261,6 +2363,8 @@ void Engine::undoLayer (int t, int s, bool redo) noexcept
          || c.wrapPending)
         return;
 
+    if (c.tailOpen())
+        endTail (c, pos, true);
     if (c.state == ClipState::Overdubbing)
         c.state = ClipState::Playing;
     c.dubEnd = std::min (c.dubEnd, pos);
@@ -2417,7 +2521,7 @@ void Engine::installUndo (const Command& cmd) noexcept
         return;
     }
 
-    const bool capturing = running && (c.recEnd > pos || c.dubEnd > pos);
+    const bool capturing = this->capturing (c);
     if (c.gen != cmd.gen || capturing)
     {
         // something was written after the copy was made: build it again
@@ -2465,6 +2569,7 @@ void Engine::requestWrap (int t, int s) noexcept
     req.over = c.wrapLen;
     req.seam = c.wrapSeam;
     req.channels = c.channels;
+    req.additive = c.wrapAdditive;
     c.wrapPending = c.wrapLen > 0 && c.audio != nullptr && wrapRequests.push (req);
     if (! c.wrapPending)
         c.wrapLen = 0;   // queue full: the clip simply ends at its boundary
@@ -2480,7 +2585,7 @@ void Engine::installWrap (const Command& cmd) noexcept
         return;
     }
 
-    const bool capturing = running && (c.recEnd > pos || c.dubEnd > pos);
+    const bool capturing = this->capturing (c);
     if (c.gen != cmd.gen || capturing || garbage.getFreeSpace() < 4)
     {
         // something was written after the copy was made: build it again
@@ -2495,14 +2600,132 @@ void Engine::installWrap (const Command& cmd) noexcept
     c.audio = cmd.a;
     c.undo = cmd.b;
     c.wrapPending = false;
+    c.wrapAdditive = false;
     c.wrapLen = 0;
     ++c.gen;
     ++c.contentVersion;
 }
 
+//==============================================================================
+// Instrument tails (kTailReleaseSeconds): what an instrument still sounds when a take or an
+// overdub ends is recorded on, added at its loop index, until a new note, silence or a stop.
+
+void Engine::armTail (Slot& c, int t, int64_t from, int64_t tailLatency, bool layer) noexcept
+{
+    auto* instrument = liveInstrument (t);
+    if (instrument == nullptr || c.audio == nullptr || c.length <= 1)
+        return;
+    c.tailFrom = from;
+    c.tailEnd = kForever;
+    c.tailLatency = tailLatency;
+    c.tailLayer = layer;
+    c.tailDecided = false;
+    c.tailNotesFrom = from;
+    c.tailWritten = 0;
+    c.tailQuiet = 0;
+    c.tailMax = std::min (c.length - 1, tailMaxSamples);
+    c.tailInstrument = instrument;
+    auto& ring = tailRings[(size_t) t];
+    ring.owner = &c;
+    ring.audio = c.audio;
+    ring.head = ring.count = 0;
+}
+
+void Engine::decideTail (Slot& c, int t, int s, const Instrument* instrument) noexcept
+{
+    // Every note-on up to the end of this chunk has been dispatched: a note struck at or after
+    // tailNotesFrom is not part of the take, so its sound must not be folded into the loop.
+    const bool newNote = instrument == nullptr || instrument != c.tailInstrument
+                         || lastNoteOnPos[(size_t) t] >= c.tailNotesFrom;
+    if (c.wrapDeferred)
+    {
+        c.wrapDeferred = false;
+        c.wrapAdditive = ! newNote;
+        requestWrap (t, s);
+    }
+    const bool keep = c.tailOpen() && ! c.tailDecided && ! newNote && running && ! stopping
+                      && (c.state == ClipState::Playing || c.state == ClipState::Overdubbing)
+                      && ! (c.state == ClipState::Overdubbing && c.dubStart <= c.tailFrom);
+    if (keep)
+    {
+        c.tailDecided = true;
+        c.tailNotes = instrument->noteOnCount();
+        return;
+    }
+    // no tail: an overshoot that is added as it is still fades out at its end
+    if (c.tailOpen())
+        c.tailEnd = c.tailFrom;
+    endTail (c, c.tailFrom, c.wrapAdditive && c.wrapPending);
+}
+
+void Engine::endTail (Slot& c, int64_t at, bool fade) noexcept
+{
+    if (c.tailOpen())
+        c.tailEnd = std::clamp (at, c.tailFrom, c.tailEnd);
+    const auto t = trackOfSlot (c);
+    if (t < 0)
+        return;
+    auto& ring = tailRings[(size_t) t];
+    if (ring.owner != &c || c.wrapDeferred)
+        return;   // nothing written, or an overshoot that is still to be decided keeps its record
+    const auto size = (int) ring.index.size();
+    if (fade && ring.count > 0 && size > 0 && c.audio != nullptr && c.audio == ring.audio)
+    {
+        // Fade the end of what was added (newest first): the loop then runs on from its own
+        // audio exactly where the tail stopped. Only audio behind the playhead changes.
+        float* a0 = c.audio->channel (0);
+        float* a1 = c.channels > 1 && c.audio->numChannels > 1 ? c.audio->channel (1) : nullptr;
+        for (int j = 0; j < ring.count; ++j)
+        {
+            const auto k = (ring.head - 1 - j + 2 * size) % size;
+            const auto index = ring.index[(size_t) k];
+            if (index < 0 || index >= c.audio->capacity)
+                continue;
+            const auto x = (float) j / (float) ring.count;
+            const auto keep = x * x * (3.0f - 2.0f * x);
+            a0[index] -= ring.left[(size_t) k] * (1.0f - keep);
+            if (a1 != nullptr)
+                a1[index] -= ring.right[(size_t) k] * (1.0f - keep);
+        }
+        ++c.gen;
+    }
+    ring.owner = nullptr;
+    ring.head = ring.count = 0;
+}
+
+void Engine::pushTail (int t, const Slot& c, int64_t index, float l, float r) noexcept
+{
+    auto& ring = tailRings[(size_t) t];
+    const auto size = (int) ring.index.size();
+    if (ring.owner != &c || ring.audio != c.audio || size == 0)
+        return;
+    ring.index[(size_t) ring.head] = index;
+    ring.left[(size_t) ring.head] = l;
+    ring.right[(size_t) ring.head] = r;
+    ring.head = (ring.head + 1) % size;
+    ring.count = std::min (ring.count + 1, size);
+}
+
+bool Engine::trackFading (int t) const noexcept
+{
+    const auto index = (size_t) t;
+    if (fadingInstrument[index] != nullptr)
+        return true;
+    for (const auto& tail : loopTails[index])
+        if (tail.left > 0)
+            return true;
+    for (const auto& trace : loopTraces[index])
+        if (trace.audio != nullptr && trace.declick)
+            return true;
+    // a removed instrument track's live sound rides its monitor fade down
+    return liveInstrument (t) != nullptr && (monLSm[index].current > 0.0f || monRSm[index].current > 0.0f);
+}
+
 void Engine::clearSlot (int t, int s) noexcept
 {
     cancelTentativeDub (slot (t, s));
+    if (tailRings[(size_t) t].owner == &slot (t, s))
+        tailRings[(size_t) t].owner = nullptr;   // the tail goes with the clip
     if (trackMix[(size_t) t].replayScene == s)
         selectReplayScene (t, -1);
     auto& c = slot (t, s);
@@ -2531,6 +2754,8 @@ void Engine::halve (Slot& c) noexcept
     if ((c.state != ClipState::Playing && c.state != ClipState::Stopped) || c.length < 2 || c.undoPending != 0
          || c.wrapPending)
         return;
+    if (c.tailOpen())
+        endTail (c, pos, true);
     c.exactLen = c.exactLen / 2.0;
     c.length = std::clamp<int64_t> ((int64_t) std::llround (c.exactLen), 1, c.length);
     if (std::abs (c.exactLen - (double) c.length) >= 1.0)
@@ -2547,7 +2772,7 @@ void Engine::install (const Command& cmd) noexcept
     // never replace a take that is being recorded or overdubbed
     const bool capturing = c.state == ClipState::Recording || c.state == ClipState::ArmedRecord
                             || c.state == ClipState::Overdubbing
-                            || (running && (c.recEnd > pos || c.dubEnd > pos));
+                            || this->capturing (c);
     if (capturing)
     {
         retire (cmd.a);
@@ -2557,6 +2782,8 @@ void Engine::install (const Command& cmd) noexcept
 
     retire (c.audio);
     retire (c.undo);
+    if (tailRings[(size_t) cmd.track].owner == &c)
+        tailRings[(size_t) cmd.track].owner = nullptr;
     const auto g = c.gen;
     const auto v = c.contentVersion;
     c = Slot {};
@@ -2590,7 +2817,7 @@ void Engine::install (const Command& cmd) noexcept
 void Engine::swapBuffers (const Command& cmd) noexcept
 {
     auto& c = slot (cmd.track, cmd.scene);
-    const bool capturing = running && (c.recEnd > pos || c.dubEnd > pos);
+    const bool capturing = this->capturing (c);
     const bool ok = c.audio == cmd.expected && c.gen == cmd.gen
                      && (c.state == ClipState::Playing || c.state == ClipState::Stopped)
                      && ! capturing && c.undoPending == 0 && ! c.wrapPending && garbage.getFreeSpace() >= 2
@@ -2625,7 +2852,7 @@ void Engine::swapBuffers (const Command& cmd) noexcept
 void Engine::fadeSwap (const Command& cmd) noexcept
 {
     auto& c = slot (cmd.track, cmd.scene);
-    const bool capturing = running && (c.recEnd > pos || c.dubEnd > pos);
+    const bool capturing = this->capturing (c);
     const bool ok = c.audio == cmd.expected && c.gen == cmd.gen && c.length == cmd.i64 && c.layerWritten == 0
                      && (c.state == ClipState::Playing || c.state == ClipState::Stopped)
                      && ! capturing && c.undoPending == 0 && ! c.wrapPending && garbage.getFreeSpace() >= 4
@@ -4330,15 +4557,57 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const auto stereoIn = instrument != nullptr || tp.stereoInput.load (std::memory_order_relaxed);
     const float* inL = inPtr (inCh);
     const float* inR = stereoIn ? inPtr (inCh + 1) : nullptr;
+    // A replaced or removed instrument fades out over kInstrumentFadeSeconds (never cut).
+    const float* fadeL = nullptr;
+    const float* fadeR = nullptr;
+    if (auto* fading = fadingInstrument[index]; fading != nullptr)
+    {
+        float* out[] { scratchFading[0].data(), scratchFading[1].data() };
+        fading->process (out, 2, n);
+        auto& left = instrumentFadeLeft[index];
+        for (int i = 0; i < n; ++i)
+        {
+            const auto g = left > 0 ? (float) left-- / (float) (instrumentFadeTotal + 1) : 0.0f;
+            out[0][i] *= g;
+            out[1][i] *= g;
+        }
+        fadeL = out[0];
+        fadeR = out[1];
+        if (left <= 0)
+        {
+            fadingInstrument[index] = nullptr;
+            fadingPublished[index].store (nullptr, std::memory_order_release);
+        }
+    }
     if (instrument != nullptr)
     {
+        // a note-on reached it since the last chunk: it sounds from this chunk's first sample
+        if (const auto ons = instrument->noteOnCount(); instrument != noteOnsOf[index] || ons != noteOnsSeen[index])
+        {
+            lastNoteOnPos[index] = pos;
+            noteOnsOf[index] = instrument;
+            noteOnsSeen[index] = ons;
+        }
         // the instrument renders straight into the track input (stereo), then the same
         // trim / record / monitor / FX path as an audio input
         float* rendered[] { scratchInstrument[0].data(), scratchInstrument[1].data() };
         instrument->process (rendered, 2, n);
-        if (! tp.instrumentOn.load (std::memory_order_relaxed))
-            for (auto* channel : rendered)
-                std::fill (channel, channel + n, 0.0f);   // the slot is off: silent, voices kept
+        // the slot's On switch: silent, voices kept, ramped over kLoopDeclickSeconds
+        auto& on = instrumentOnGain[index];
+        const auto onTarget = tp.instrumentOn.load (std::memory_order_relaxed) ? 1.0f : 0.0f;
+        if (on.current != 1.0f || onTarget != 1.0f)
+            for (int i = 0; i < n; ++i)
+            {
+                const auto g = on.next (onTarget, declickStep);
+                rendered[0][i] *= g;
+                rendered[1][i] *= g;
+            }
+        if (fadeL != nullptr)
+            for (int i = 0; i < n; ++i)
+            {
+                rendered[0][i] += fadeL[i];
+                rendered[1][i] += fadeR[i];
+            }
         inL = rendered[0];
         inR = rendered[1];
     }
@@ -4369,6 +4638,11 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         const auto r = stereoIn && inR != nullptr ? inR[readOff + i] * gain : 0.0f;
         x0[i] = l * (pedalL ? pedal[i] : 1.0f);
         x1[i] = stereoIn ? r * (pedalR ? pedal[i] : 1.0f) : x0[i];
+        if (fadeL != nullptr && instrument == nullptr)
+        {
+            x0[i] += stereoIn ? fadeL[i] : 0.5f * (fadeL[i] + fadeR[i]);
+            x1[i] = stereoIn ? x1[i] + fadeR[i] : x0[i];
+        }
         if (gateKey != nullptr)
             gateKey[i] = std::max (std::abs (l), std::abs (r));
         inputPeak.observe (x0[i], x1[i]);
@@ -4381,6 +4655,54 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     std::fill (b1, b1 + n, 0.0f);
     int playingScene = -1;
     int playingCount = 0;
+    bool fadingIn = false;
+
+    // Click-free loop edges on instrument tracks (kLoopDeclickSeconds). A slot that played last
+    // chunk and does not continue seamlessly now (stopped, cleared, a scene switch, undo, an
+    // installed fold or compaction, a re-anchor) fades out from where it would have gone on,
+    // while what plays now fades in: a crossfade, never a jump.
+    const bool instrumentTrack = instrument != nullptr;
+    auto& tails = loopTails[index];
+    for (int s = 0; s < kMaxScenes; ++s)
+    {
+        auto& c = slot (t, s);
+        auto& trace = loopTraces[index][(size_t) s];
+        const bool playNow = running && ! stopping && s < numScenes && c.audio != nullptr && c.length > 0
+                             && (c.state == ClipState::Playing || c.state == ClipState::Overdubbing);
+        bool continues = false;
+        if (playNow && trace.audio != nullptr && (c.audio == trace.audio || c.regionFadeFrom == trace.audio))
+        {
+            int64_t first = 0;
+            if (c.exactLen > 0.0 && c.fractional())
+            {
+                LoopCursor probe;
+                initCursor (c, pos, probe);
+                first = cursorIndex (c, probe, pos);
+            }
+            else
+            {
+                first = wrapIndex (pos - c.anchor, c.length);
+            }
+            auto d = std::abs (first - trace.next) % c.length;
+            d = std::min (d, c.length - d);
+            continues = d <= 1;   // a fractional loop may step two samples at its seam
+        }
+        if (trace.audio != nullptr && ! continues)
+        {
+            if (trace.declick && trace.length > 0)
+            {
+                auto* tail = &tails[0];
+                for (auto& candidate : tails)
+                    if (candidate.left < tail->left)
+                        tail = &candidate;   // a free one, else the one nearest its end
+                *tail = { trace.audio, trace.channels, s, declickSamples, trace.length,
+                          trace.next % trace.length, trace.gain * trace.fadeIn };
+            }
+            trace.audio = nullptr;
+        }
+        if (playNow && trace.audio == nullptr)
+            trace.fadeIn = instrumentTrack || c.fromInstrument ? 0.0f : 1.0f;
+    }
 
     if (running)
     {
@@ -4411,6 +4733,17 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                 c.regionFadeLeft = 0;   // stopped (or a stale fade): the replaced audio is gone soon
                 c.regionFadeFrom = nullptr;
             }
+
+            // instrument tail: decided once every note-on before its first sample is known, then
+            // ended by a new note (it sounds from this chunk's first sample) or a stop
+            if ((c.wrapDeferred || (c.tailOpen() && ! c.tailDecided)) && c.tailFrom <= pos + n)
+                decideTail (c, t, s, instrument);
+            if (c.tailOpen() && c.tailDecided && c.tailEnd > pos
+                 && (! playing || instrument == nullptr || instrument != c.tailInstrument
+                     || instrument->noteOnCount() != c.tailNotes))
+                endTail (c, std::max (pos, c.tailFrom), true);
+            const bool tailOn = playing && c.tailOpen() && c.tailDecided && c.tailEnd > pos && c.tailFrom < pos + n;
+
             if (! playing && ! rec && ! dub)
                 continue;
 
@@ -4423,14 +4756,20 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             const auto recLimit = c.length > 0 ? std::min (c.length + (c.wrapPending ? c.wrapLen : 0), c.audio->capacity)
                                                : c.audio->capacity;
             const bool fractional = c.length > 0 && c.exactLen > 0.0 && c.fractional();
-            LoopCursor playCur, dubCur;
+            LoopCursor playCur, dubCur, tailCur;
             if (fractional)
             {
                 initCursor (c, pos, playCur);
                 initCursor (c, pos - c.dubLatency, dubCur);
+                if (tailOn)
+                    initCursor (c, pos - c.tailLatency, tailCur);
             }
             bool wrote = false;
             auto averageLevel = c.averageLevel();
+            auto& trace = loopTraces[index][(size_t) s];
+            auto fadeIn = trace.fadeIn;
+            int64_t lastIdx = -1;
+            const bool dubFades = instrumentTrack && ! c.dubSmooth;
 
             for (int i = 0; i < n; ++i)
             {
@@ -4456,8 +4795,11 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                         if (--c.regionFadeLeft == 0)
                             c.regionFadeFrom = nullptr;
                     }
-                    b0[i] += v0 * gain;
-                    b1[i] += v1 * gain;
+                    if (fadeIn < 1.0f)
+                        fadeIn = std::min (1.0f, fadeIn + declickStep);
+                    b0[i] += v0 * gain * fadeIn;
+                    b1[i] += v1 * gain * fadeIn;
+                    lastIdx = idx;
                 }
 
                 if (rec && p >= c.recStart && p < c.recEnd)
@@ -4465,8 +4807,15 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                     const auto w = p - c.recLatency - c.anchor;
                     if (w >= 0 && w < recLimit)
                     {
-                        a0[w] = x0[i];
-                        if (a1 != nullptr) a1[w] = x1[i];
+                        // an instrument take fades in: a note already sounding at the press
+                        // starts the loop's audio smoothly, never on a jump
+                        auto g = 1.0f;
+                        if (c.fromInstrument && p - c.recStart < declickSamples)
+                            g = (float) (p - c.recStart + 1) / (float) (declickSamples + 1);
+                        a0[w] = x0[i] * g;
+                        if (a1 != nullptr) a1[w] = x1[i] * g;
+                        if (c.wrapDeferred && c.length > 0 && w >= c.length)
+                            pushTail (t, c, w, x0[i] * g, x1[i] * g);   // the overshoot may become the tail
                         wrote = true;
                     }
                 }
@@ -4497,34 +4846,122 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                         if (u1 != nullptr) u1[w] = a1[w];
                         ++c.layerWritten;
                     }
-                    a0[w] = a0[w] * fb[i] + x0[i];
-                    if (a1 != nullptr) a1[w] = a1[w] * fb[i] + x1[i];
+                    // an instrument overdub fades in (unless it continues a tail)
+                    auto g = 1.0f;
+                    if (dubFades && p - c.dubStart < declickSamples)
+                        g = (float) (p - c.dubStart + 1) / (float) (declickSamples + 1);
+                    a0[w] = a0[w] * fb[i] + x0[i] * g;
+                    if (a1 != nullptr) a1[w] = a1[w] * fb[i] + x1[i] * g;
                     wrote = true;
                     c.canUndo = u0 != nullptr;
                     c.canRedo = false;
                 }
+                else if (tailOn && p >= c.tailFrom && p < c.tailEnd)
+                {
+                    // the instrument rings on into the loop start, added at its loop index
+                    const auto w = fractional ? cursorIndex (c, tailCur, p - c.tailLatency)
+                                              : wrapIndex (p - c.tailLatency - c.anchor, c.length);
+                    if (c.tailLayer && c.layerWritten < c.length)
+                    {
+                        if (u0 != nullptr) u0[w] = a0[w];   // part of the overdub's layer (undo)
+                        if (u1 != nullptr) u1[w] = a1[w];
+                        ++c.layerWritten;
+                    }
+                    a0[w] += x0[i];
+                    if (a1 != nullptr) a1[w] += x1[i];
+                    pushTail (t, c, w, x0[i], x1[i]);
+                    wrote = true;
+                    const auto level = std::max (std::abs (x0[i]), std::abs (x1[i]));
+                    c.tailQuiet = level < kTailSilence ? c.tailQuiet + 1 : 0;
+                    if (++c.tailWritten >= c.tailMax || c.tailQuiet >= tailQuietSamples)
+                        endTail (c, p + 1, true);
+                }
             }
 
+            if (playing)
+            {
+                trace.audio = c.audio;
+                trace.channels = std::min (c.channels, c.audio->numChannels);
+                trace.length = c.length;
+                trace.next = lastIdx + 1 >= c.length ? 0 : lastIdx + 1;
+                trace.gain = c.playbackGain.current;
+                trace.fadeIn = fadeIn;
+                trace.declick = instrumentTrack || c.fromInstrument;
+                fadingIn = fadingIn || fadeIn < 1.0f;
+            }
             if (wrote)
                 ++c.gen;
         }
     }
 
-    // 3. Apply the independent playback rack before mixing in live monitoring.
-    //    (Song items play on the SONG tracks: renderSongTrack.)
-    const auto* playing = playingScene >= 0 ? slot (t, playingScene).audio : nullptr;
-    const bool appliesReplay = replayFx && playing != nullptr && ! playing->legacyPrintedFx;
+    // Loops that stopped or jumped fade out (kLoopDeclickSeconds), whether or not the
+    // transport still runs.
+    int tailScene = -1;
+    const ClipBuffer* tailAudio = nullptr;
+    bool tailsSounding = false;
+    for (auto& tail : tails)
+    {
+        if (tail.left <= 0)
+            continue;
+        if (! tailsSounding && playingScene < 0)
+            std::fill (scratchReplayPhase.begin(), scratchReplayPhase.begin() + n, 0);
+        tailsSounding = true;
+        tailScene = tail.scene;
+        tailAudio = tail.audio;
+        const float* a0 = tail.audio->channel (0);
+        const float* a1 = tail.channels > 1 ? tail.audio->channel (1) : a0;
+        for (int i = 0; i < n && tail.left > 0; ++i)
+        {
+            const auto g = tail.gain * (float) tail.left / (float) (declickSamples + 1);
+            if (playingScene < 0)
+                scratchReplayPhase[(size_t) i] = tail.index;
+            b0[i] += a0[tail.index] * g;
+            b1[i] += a1[tail.index] * g;
+            if (++tail.index >= tail.length)
+                tail.index = 0;
+            --tail.left;
+        }
+    }
+    loopFading[index] = tailsSounding || fadingIn;
+
+    // 3. Apply the independent playback rack before mixing in live monitoring (a fading loop
+    //    keeps its scene's rack while it fades). (Song items play on the SONG tracks: renderSongTrack.)
+    const auto replayScene = playingScene >= 0 ? playingScene : tailScene;
+    const auto* playing = playingScene >= 0 ? slot (t, playingScene).audio : tailAudio;
+    const bool appliesReplay = replayFx && replayScene >= 0 && playing != nullptr && ! playing->legacyPrintedFx;
     if (appliesReplay)
     {
-        selectReplayScene (t, playingScene);
-        const auto* motion = replayChanges ? &playing->fxAutomation : nullptr;
-        if (! renderFrozenReplay (t, playingScene, playingCount, motion, b0, b1, n))
-            renderReplayFx (t, playingScene, motion, b0, b1, n);
+        selectReplayScene (t, replayScene);
+        const auto* motion = replayChanges && playingScene >= 0 ? &playing->fxAutomation : nullptr;
+        if (! renderFrozenReplay (t, replayScene, playingCount, motion, b0, b1, n))
+            renderReplayFx (t, replayScene, motion, b0, b1, n);
     }
     else
     {
         selectReplayScene (t, -1);
         dropFreeze (t);
+    }
+
+    // The loop bus of an instrument track (after its rack) rises and falls with its loops, so a
+    // rack's own tail (a reverb) ends with them instead of on a jump when they stop.
+    {
+        auto& envelope = loopEnvelope[index];
+        const auto target = playingScene >= 0 ? 1.0f : 0.0f;
+        const bool declick = instrumentTrack || tailsSounding || fadeL != nullptr
+                             || (playingScene >= 0 && slot (t, playingScene).fromInstrument);
+        if (declick && (envelope.current != 1.0f || target != 1.0f))
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const auto g = envelope.next (target, declickStep);
+                b0[i] *= g;
+                b1[i] *= g;
+            }
+        }
+        else if (! declick)
+        {
+            envelope.current = target;
+        }
     }
 
     // 4. Mix loops at the track's volume/pan/mute/solo and input at the monitor level.
@@ -5705,8 +6142,14 @@ void Engine::render (int offset, int numSamples) noexcept
         groupHasSignal.fill (false);
         prepareLoopMix (anySolo);
         computeMonitorOwners();
-        for (int t = 0; t < numTracks; ++t)
-            renderTrack (t, off, n);
+        // a removed track renders on while its loops and instrument fade out (kLoopDeclickSeconds)
+        int renderedTracks = numTracks;
+        for (int t = numTracks; t < kMaxTracks; ++t)
+            if (trackFading (t))
+                renderedTracks = t + 1;
+        for (int t = 0; t < renderedTracks; ++t)
+            if (t < numTracks || trackFading (t))
+                renderTrack (t, off, n);
         {
             const auto songCount = numSongTracksValue.load (std::memory_order_relaxed);
             for (int st = 0; st < songCount; ++st)
@@ -5774,6 +6217,25 @@ void Engine::process (const float* const* inputs, int numInputs,
     snapshotChains (outputChains);
     snapshotChains (instrumentSlots);
     snapshotChains (songInstruments);
+    for (size_t t = 0; t < instrumentSlots.size(); ++t)
+    {
+        // A replaced or removed instrument fades out (kInstrumentFadeSeconds): it stays alive
+        // (serviceRetired) while fadingPublished names it. After a device stop it may be gone.
+        auto* now = static_cast<Instrument*> (instrumentSlots[t].active);
+        if (! wasRunning)
+        {
+            fadingInstrument[t] = nullptr;
+            instrumentFadeLeft[t] = 0;
+            fadingPublished[t].store (nullptr, std::memory_order_release);
+        }
+        else if (now != seenInstrument[t] && seenInstrument[t] != nullptr)
+        {
+            fadingInstrument[t] = seenInstrument[t];
+            instrumentFadeLeft[t] = instrumentFadeTotal;
+            fadingPublished[t].store (seenInstrument[t], std::memory_order_release);
+        }
+        seenInstrument[t] = now;
+    }
     snapshotChains (trackInserts);
     snapshotChains (replayInserts);
     snapshotChains (busInserts);
@@ -5989,7 +6451,7 @@ void Engine::publish() noexcept
             st.hasFxAutomation.store (c.length > 0 && c.audio != nullptr && c.audio->fxAutomation.count > 0, rl);
             st.canUndo.store (c.canUndo, rl);
             st.canRedo.store (c.canRedo, rl);
-            st.capturing.store (running && (c.recEnd > pos || c.dubEnd > pos), rl);
+            st.capturing.store (capturing (c), rl);
             st.waitingForBuffers.store (c.state == ClipState::ArmedRecord && c.needsBuffers, rl);
             st.undoPending.store (c.undoPending != 0, rl);
             st.wrapPending.store (c.wrapPending, rl);
@@ -6070,6 +6532,7 @@ void Engine::publish() noexcept
     ts.regionSession.store (region.active ? region.session : 0, rl);
     ts.regionUndone.store (region.undone, rl);
     ts.regionRejects.store (regionRejectCount, rl);
+    publishedClock.store (clock, std::memory_order_relaxed);
     ts.blocksProcessed.fetch_add (1, std::memory_order_release);
 }
 
@@ -6081,7 +6544,7 @@ void Engine::publish() noexcept
 //==============================================================================
 bool Engine::regionEditable (const Slot& c) const noexcept
 {
-    const bool capturing = running && (c.recEnd > pos || c.dubEnd > pos);
+    const bool capturing = this->capturing (c);
     return (c.state == ClipState::Playing || c.state == ClipState::Stopped) && ! capturing
             && c.undoPending == 0 && ! c.wrapPending && c.audio != nullptr && c.length > 0;
 }
@@ -6094,7 +6557,7 @@ void Engine::retireAfterRegionFade (ClipBuffer* b) noexcept
     if (b == nullptr)
         return;
     const auto fade = (uint32_t) std::ceil (kRegionFadeSeconds * sampleRate) + (uint32_t) maxBlock + 2u;
-    garbage.push ({ b, transportStatus.blocksProcessed.load (std::memory_order_relaxed) + fade });
+    garbage.push ({ b, transportStatus.blocksProcessed.load (std::memory_order_relaxed) + fade, 0 });
 }
 
 void Engine::startRegionFade (Slot& c) noexcept

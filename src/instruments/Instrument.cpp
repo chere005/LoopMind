@@ -105,14 +105,26 @@ void Instrument::handleMidi (const uint8_t* data, int size) noexcept
     switch (status)
     {
         case 0x90:
-            if (size < 3) return;
-            if (d2 > 0) noteOn (d1, (float) d2 / 127.0f);
-            else noteOff (d1);
-            break;
         case 0x80:
-            if (size < 2) return;
-            noteOff (d1);
+        {
+            if (size < (status == 0x90 ? 3 : 2)) return;
+            auto& depth = keyDepth[(size_t) d1];
+            if (status == 0x90 && d2 > 0)
+            {
+                depth = (uint8_t) std::min (255, depth + 1);
+                noteOn (d1, (float) d2 / 127.0f);
+            }
+            else if (depth > 1)
+            {
+                --depth;   // the key was struck again meanwhile: that newer note keeps sounding
+            }
+            else
+            {
+                depth = 0;
+                noteOff (d1);
+            }
             break;
+        }
         case 0xb0:
             if (size < 3) return;
             if (d1 == 1)
@@ -133,8 +145,9 @@ void Instrument::handleMidi (const uint8_t* data, int size) noexcept
                     sustainDown = false;
                     sustainChanged (false);
                 }
+                clearKeys();
                 if (d1 == 120)
-                    panic();
+                    allSoundOff();
                 else
                     for (int n = 0; n < 128; ++n)
                         noteOff (n);
@@ -184,6 +197,7 @@ void Instrument::process (float* const* channels, int numChannels, int numSample
             sum += std::abs (l[i]) + std::abs (r[i]);
         if (! std::isfinite (sum))
         {
+            clearKeys();
             panic();
             std::fill (l, l + n, 0.0f);
             std::fill (r, r + n, 0.0f);

@@ -16,6 +16,8 @@ struct ConcertGrand
     virtual void mix (float* left, float* right, int frames, float bend, float resonance) noexcept = 0;
     virtual int count() const noexcept = 0;
     virtual void reset() noexcept = 0;
+    /** Every voice fades out over a few milliseconds (all sound off without a click). */
+    virtual void fadeAll() noexcept = 0;
 
     /** Offline renderers can run faster than the sample loader. Never call on the audio thread. */
     static bool waitForTails();

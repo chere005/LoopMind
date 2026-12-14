@@ -279,8 +279,14 @@ struct GrandVoice : VoiceBase
                 // block a callback or restart a tail halfway through a note.
                 if (! tailReady && pos > kHead - 2400)
                     damper = std::min (damper, (float) std::max (0.0, (kHead - pos) / 2400.0));
-                if (damper > 0.0f && p + 2.0 < (double) wave.size())
-                    addFrame (wave, p, level * damper * steal, left[i], right[i]);
+                // The resident tail ends at 17 s: a string still sounding there fades out
+                // over its last 0.1 s instead of stopping on a non-zero sample.
+                const auto remain = (double) wave.size() - 2.0 - p;
+                if (damper > 0.0f && remain > 0.0)
+                {
+                    const auto end = pos < kHead ? 1.0f : (float) std::min (1.0, remain / (0.1 * kRate));
+                    addFrame (wave, p, level * damper * steal * end, left[i], right[i]);
+                }
                 else
                     damper = 0.0f;
             }
@@ -326,6 +332,7 @@ public:
     }
     int count() const noexcept override { return voices.countSounding(); }
     void reset() noexcept override { for (auto& v : voices.voices) v.stop(); }
+    void fadeAll() noexcept override { voices.fadeAll(); }
     void mix (float* left, float* right, int n, float bend, float res) noexcept override
     {
         const double ratio = std::exp2 (bend / 12.0);

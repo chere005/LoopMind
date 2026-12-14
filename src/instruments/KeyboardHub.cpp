@@ -327,10 +327,15 @@ uint16_t KeyboardHub::deviceTracks (const KeyboardHost& host, uint32_t device) c
 
 void KeyboardHub::sendToMask (KeyboardHost& host, uint16_t mask, const uint8_t* data, int size) noexcept
 {
+    const bool noteOn = size >= 3 && (data[0] & 0xf0) == 0x90 && data[2] != 0;
     for (int t = 0; mask != 0 && t < kMaxTracks; ++t, mask >>= 1)
         if ((mask & 1u) != 0)
             if (auto* inst = host.instrument (t))
+            {
+                if (noteOn)
+                    inst->countNoteOn();
                 inst->handleMidi (data, size);
+            }
 }
 
 

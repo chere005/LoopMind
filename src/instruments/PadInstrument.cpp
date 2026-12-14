@@ -138,7 +138,8 @@ public:
     }
 
     int activeVoices() const noexcept override { return pool.countSounding(); }
-    void panic() noexcept override { pool.killAll(); reverb.reset(); }
+    void panic() noexcept override { clearKeys(); pool.killAll(); reverb.reset(); }
+    void allSoundOff() noexcept override { pool.fadeAll(); }
 
     int activePresetIndex() const noexcept override { return current.load(); }
     bool selectVariant (int index) noexcept override
