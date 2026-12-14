@@ -15,7 +15,7 @@ Approved on 2026-12-04.
   - Cells have rounded corners and a state tint and border. Each shows a state label, layer count, mini waveform in the track colour, length (bars), and a progress ring. While recording, the ring is a live position counter.
   - The footswitch target cell has a white outline plus glow.
 - Right inspector: the selected track's FX chain, one card per block. Each card shows a tag, name, detail, arc knobs and a latency readout, with the total at the top. This panel is a placeholder until the FX phase.
-- The **board strip** names the live track and sound. The diagram shows each switch's current action and hold. Presses flash and the pedal shows its position. Under **LoopMind ▸ Board**, choose **Auto**, **Always show it** or **Hidden**. Auto hides the strip in Arrange, when Pedalboard is visible, or when Loops and Multitrack share the screen with another pane.
+- The **board strip** names the Input FX input and sound. The diagram shows each switch's current action and hold. Presses flash and the pedal shows its position. Under **LoopMind ▸ Board**, choose **Auto**, **Always show it** or **Hidden**. Auto hides the strip in Arrange, when Pedalboard is visible, or when Loops and Multitrack share the screen with another pane.
 - **LM logo** (todo): design a LoopMind "LM" logo mark. Use it as the app icon (Windows `.ico` and macOS `.icns` through `juce_add_gui_app` `ICON_BIG`/`ICON_SMALL`), next to the top-bar wordmark, and on an About screen. The mockup's loop-ring glyph is a placeholder.
 - Everything stays readable from about 2 m: large cells and high contrast. Repaint at 30–60 Hz from the engine snapshot only; the UI never touches the audio thread.
 
@@ -33,7 +33,7 @@ LOOPER with the Loops transport target (for the Multitrack target see [Multitrac
 | FUNCTION 1 | add a live empty track (records nothing) | undo the live track's last layer |
 | FUNCTION 2 | switch to PEDALBOARD | switch scene timing between loop end and immediate |
 | TAP | stop all / play all (on the release) | tuner |
-| Pedal | input volume (VOL) or the live track's wah (WAH) | – |
+| Pedal | input volume (VOL) or the Input FX wah (WAH) | – |
 | Toe switch | pedal wah ↔ volume | – |
 | PEDAL 2 | live track volume | – |
 
@@ -57,7 +57,7 @@ Each preset hold names its preset ("hold: Clean"; an empty slot on the page read
 - **Screen.** Click **FBV Looper** or **FBV Pedals** in the top bar, press **Tab** or tap **FUNCTION 2** to switch board modes. Open the Pedalboard pane with **F7**. It mirrors the thirteen footswitches in three rows (back BANK ▲ / FUNCTION 1 / FUNCTION 2 and the live track and preset where the display is; middle BANK ▼ / STOMP / MODULATION / DELAY / REVERB; front A / B / C / D / TAP), each with its name badge, sticker (GAIN, WHAMMY, LOOPER, DLY TIME, TREM, CHORUS, DELAY, REVERB, AUTO FUNK, PHASER, COMP, DRIVE 2, DRIVE 1), LED, hold and the effect's key knobs; the pedal at the right with VOL / WAH, "→ GAIN" (the target) and its value. Effects on no switch (Wah, Amp, Cab, EQs, Room, plugins) sit in a compact rack strip below, still clickable and with knobs. Click a switch to do what pressing it does; click its name badge to choose what it does (an effect, a plugin insert, a pedal target or nothing); a rack effect's "+" badge puts it on a switch; buttons at the bottom set LOOPER's quick switches. The footer strip uses the same stickers ("AUTO FUNK ON", "PEDAL → GAIN", the pedal "→ GAIN 18.0 dB"). The mode and assignments persist; 1.1.0 settings move to this layout once (switches on the 1.1.0 defaults take the new ones, edited ones stay).
 
 - A press fires on the press edge. A hold fires at 600 ms (the LoopMind preset sets every switch to momentary). A hold on A–D that follows a press which started an overdub first takes that overdub back, so the hold undoes the layer before it.
-- A track that becomes live with no FX of its own copies the previous live track's FX, so a second track keeps the same sound. Applying a preset never interrupts other tracks.
+- The looper has one sound, the Input FX: every track on its input records it, and a recorded loop keeps the sound it was recorded with. Applying a preset never changes a loop.
 - App open: track 1 is live with the factory "Clean" preset (new project), monitoring on.
 - An FBV that sends messages no mapping knows shows a status-bar hint ("FBV is not on the LoopMind preset — load LoopMind.fbv in FBV Control"); nothing opens by itself.
 - The MIDI learn panel stays available as an optional override: it shows each switch's built-in CC, and any switch can be re-learned or given another action.

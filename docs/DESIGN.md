@@ -216,23 +216,14 @@ expression pedal in the board's jack).
   on the live track in PEDALBOARD (`Cycle`, below). The screen's **LOOPER |
   PEDALBOARD** switch in the top bar and the Tab key set the same engine mode; the
   message thread follows the engine each timer tick, so the board and the screen stay in
-  sync. The mode is saved in the settings (`"boardMode": "looper" | "pedalboard"`). The
-  **live track** is the live input track: the one whose FX you hear on the input and
-  record through. One rule, `Engine::liveInputTrack()` (audio thread; published as
-  `TransportStatus::liveTrack`, read by `BoardController::liveTrack()` and so by every view):
-    1. the selected track, when it records an audio input (no instrument in its slot);
-    2. else (an instrument track is selected) an audio track whose MON is on: the one that
-       was live last if it is among them, else the lowest (several inputs can be monitored
-       at once);
-    3. else the audio track that was live last, else the lowest audio track;
-    4. else (the project has instrument tracks only) the selected instrument track: the
-       board then works on that track's own FX.
-  So an instrument track is never the board's target while an audio-input track exists:
-  with the piano selected, the "LIVE: Track N" headline, preset recalls and steps, effect
-  and plugin switches, TAP delay, the wah / whammy / GAIN / DLY TIME pedal and the tuner all
-  stay on the guitar's track. Loop and mixer actions are not board-FX actions and stay on
-  the selected track (`Cycle`, `Undo`, `UndoLive`, `StopTrack`, the track fader pedals, the
-  volume pedal's swell of the selected track's input or instrument). Every mapping entry keeps one press and one hold action per mode
+  sync. The mode is saved in the settings (`"boardMode": "looper" | "pedalboard"`).
+  **The board's sound actions have one target: the input chain** ("Input FX and track FX"
+  below): the "INPUT FX · sound" headline, preset recalls and steps, effect and plugin
+  switches, TAP delay, the VOL / wah / whammy / GAIN / DLY TIME pedal and the tuner. No track
+  is ever the target, whatever is selected (5.0; before, a "live input track" was). Where this
+  section still says "the live track" for a sound action, read the input chain. Loop and mixer
+  actions stay on the selected track (`Cycle`, `Undo`, `UndoLive`, `StopTrack`, the track
+  fader pedals). Every mapping entry keeps one press and one hold action per mode
   (`target` / `loopHold`, `fxTarget` / `fxHold`).
 
   LOOPER:
@@ -356,39 +347,28 @@ expression pedal in the board's jack).
     track adds tracks). Empty → record; recording → close loop and play; playing →
     mute; muted → unmute (press mode OVERDUB: playing → overdub; overdubbing → play,
     keep the layer). Every press makes that track live.
-  - When an audio track becomes live with no FX stack of its own and no finished loop, it
-    gets a copy of the previous live track's stack and of its user plugins
-    (`BoardController`, message thread, using `ProjectIO::liveTrackFx` and
-    `FxPresets::pluginHooks`): a second track keeps the same sound and preset. The source is
-    always an audio-input track. When there was none (the board sat on an instrument track),
-    the new track gets the audio FX that instrument track had before it became one
-    (`ProjectInfo::audioFxBeforeInstrument`: the chain as it played, live settings included,
-    saved with the project as the track's optional `audioFxBeforeInstrument`), else the default
-    sound (the saved default, else "Clean"): never an instrument's FX, and never an empty chain. An instrument track is
-    never the target either: it keeps its own FX.
-  - The stash (`AudioFxStash`) keeps the track chain, each scene's own chain, the user plugins
-    and the MON the track had (unset when another track on its input held it). "Back to an audio
-    input" restores them; a track with no stash (created as an instrument track, or from a
-    project saved before 4.0.1) gets the sound a + Track would get (`wantsAudioSound`), never the
-    instrument's FX.
-  - An effect switch toggles the bypass of that effect instance in the live chain on the
-    audio thread (settings kept; `MixerFxStack::toggleEffect (type, instance)`). Every
-    track carries the whole fixed track chain (FX_DESIGN.md "Track chain"), so nothing is
-    ever inserted; a track with no live chain yet is switched by the message thread
+  - A new, selected or removed track never changes a sound: nothing is copied between tracks
+    (the 4.x carry-over, `audioFxBeforeInstrument` and `wantsAudioSound` are gone). A track
+    given an instrument gets the instrument's chain; "Back to an audio input" clears that
+    chain and the track's plugins, and the track records its input again.
+  - An effect switch toggles the bypass of that effect instance in the input chain on the
+    audio thread (settings kept; `MixerFxStack::toggleEffect (type, instance)`). The chain
+    is the whole fixed track chain (FX_DESIGN.md "Track chain"), so nothing is
+    ever inserted; with no chain installed yet the message thread switches it
     (`BoardController::switchEffect`). Drive 1 / Drive 2 are `driveInstance (0/1)`: Drive 26 dB / 32 dB,
     tone 3.6 kHz, levels −14.6 / −15.2 dB, measured on a DI guitar (DriveLevels):
     each alone ≈ unity (0 dB) against bypass and matched, both on ≈ +1.5 dB over one
     (the Tube Screamer model passes the lows clean, so the second stage adds level). The mixer labels them "Drive 1" / "Drive 2". The footer
     strip shows each switch's meaning in the current mode (stompboxes: name and ON / OFF).
-  - FUNCTION 1 in LOOPER: add a track (`AddTrack`): a new empty track, live, monitoring,
-    the remembered input, the previous live input track's chain (copied by `BoardController`);
+  - FUNCTION 1 in LOOPER: add a track (`AddTrack`): a new empty track, selected, monitoring,
+    on the remembered input (the board input, so it records the input chain);
     nothing records, the transport is untouched; at 16 tracks a status message. The Loops
     pane's **+ Track** button posts the same action, and an empty track switch (B / C / D or
     an FCB switch past the last track, `Engine::cycleTrack`) sends the same `AddTrack`
     request (`instance` 1: it records at once), so every new audio track is selected, has its
     MON switched on through `setTrackMonitor` (also when no track held its input, e.g.
-    beside an instrument track) and gets the live input track's sound. Hold =
-    undo the live track's last layer (redo stays on Ctrl+Y / Ctrl+Shift+Z).
+    beside an instrument track). The input chain's sound is not touched. Hold =
+    undo the selected track's last layer (redo stays on Ctrl+Y / Ctrl+Shift+Z).
   - The optional learned action `ToggleSwitchMode` still switches A–D modes (`Engine::BoardSwitches`, one lock-free word; restored from and saved to
     the settings): TRACKS = the track cycle on tracks 4·page+1..4; SCENES = launch scene
     4·page+1..4 at the playing scene's loop end (`launchScene`), an empty scene becomes
@@ -435,11 +415,12 @@ expression pedal in the board's jack).
     `Engine::fcbPages()`, apart from A-D's.
   - **Pedal** (`Continuous::LivePedal`, CC34 / CC35). The FBV's toe switch makes the
     pedal send CC34 (WAH) or CC35 (VOL); the CC that arrives sets the mode.
-    - VOL (CC35; power-up default): an input volume pedal on the live track's input
-      channel(s), applied in `renderTrack` before recording and before the FX: heel
+    - VOL (CC35; power-up default): an input volume pedal on the board input, applied in
+      `renderBoardInput` after the board trim and before the input chain: heel
       silent, toe unity, audio taper (`VolumeLaw::pedalToGain`, v²), smoothed per sample
-      (~10 ms one-pole). Every track recording that input hears the swell.
-    - WAH (CC34): engages the live track's wah (un-bypasses it and sets its position); a
+      (~10 ms one-pole). Every track recording the board input records the swell. It does
+      not scale an instrument track or another input (5.0).
+    - WAH (CC34): engages the input chain's wah (un-bypasses it and sets its position); a
       stack without a wah gets one inserted at the start of the chain (message thread).
       A CC35 arriving bypasses it again (unless the wah latch holds it).
     - The toe switch (CC33, `TogglePedalMode`) is only a hint: ignored within 300 ms of
@@ -454,8 +435,8 @@ expression pedal in the board's jack).
     - The footer shows "→ VOL n %", "→ WAH n %", "→ WHAMMY n %", "→ GAIN x dB" or
       "→ DLY TIME n ms"; the stomp switches their stickers ("AUTO FUNK ON", "PEDAL → GAIN").
   - PEDAL 2 (CC36): live track output (loop) volume.
-  - App open: track 1 is live with the factory "Clean" preset when the project is new,
-    input monitoring on.
+  - App open: the input chain plays the saved default sound, else the factory "Clean"
+    preset; track 1 monitors and records it.
 - **Hold-to-undo after a press that started an overdub.** A press acts on the press
   edge, so A on a playing loop starts an overdub at once; its copy-on-write would
   overwrite the undo copy of the layer the hold wants to undo. While that hold is still
@@ -476,18 +457,44 @@ expression pedal in the board's jack).
   connection status in the transport bar and settings.
 - Selected slot is highlighted on screen so the player sees what the feet target.
 
-## Track FX
+## Input FX and track FX
 
-The recorder writes the input before effects. Live monitoring follows the selected
-scene's stack and uses a separate processor from loop playback. Each playing loop
-follows its own scene's stack. The mixer and track header can bypass these paths
-independently. A scene can use the shared track stack or define its own.
+Full note: docs/INPUT-FX.md.
 
-On a new take, Capture FX changes saves timing and effect settings alongside the
-loop WAV. The loop can replay that motion through its own processor. Changing the
-audio sample rate rescales effect event positions along with the recording.
+**The looper has one effects chain: the input chain** (`Engine::setInputChain`, a
+`MixerFxStack` holding the whole fixed track chain, plus `setInputInserts` for its user
+plugins). It sits on the board input (`Engine::setBoardInput`, a channel or a stereo pair)
+and before the looper, like a pedalboard into a hardware looper:
+board input → board trim → VOL pedal → chain and plugins → the tracks.
+`renderBoardInput` runs it once per chunk, before the tracks. Every audio track whose input
+is exactly the board input takes that output as its input: it monitors it and records it, so
+**loops record wet** and nothing done to the chain later changes a recorded loop. An audio
+track on another input records and monitors that input dry. Audio tracks have no chain, no
+replay rack and no plugins of their own; their clips are `printedFx`.
 
-**Frozen replay** (src/engine/EngineFreeze.cpp, `EngineConfig::freezeReplay`). A replay rack
+Everything the FBV and the on-screen board do (presets, effect and plugin switches, TAP
+delay, the pedal's VOL / WAH / WHAMMY / GAIN / DLY TIME, the tuner) acts on the input chain
+and never on a track. Selecting, adding or removing a track never changes a sound.
+
+Record compensation of a board track adds the chain's and its plugins' latency
+(`recordLatencyFor`, `boardLatencySamples`), so a wet take lands on the loop grid where the
+dry one did. A board take is stereo (a mono guitar keeps a stereo chorus or reverb).
+
+**An instrument track keeps FX of its own** (`setTrackChain`, `setTrackInserts`): its
+recorder writes the instrument before effects, live monitoring and loop playback use separate
+processors, and Live FX / Replay FX / Capture FX changes / Replay captured moves work as
+before, for that track only. On a new take, Capture FX changes saves timing and effect
+settings alongside the loop WAV; the loop replays that motion through its own processor.
+Changing the audio sample rate rescales effect event positions along with the recording.
+
+**Multitrack lanes are unchanged**: per-track chain and plugins (docs/SONG-TRACKS.md).
+
+**Scenes have no chains of their own** any more (4.x `sceneFx`). A project that had them has
+those loops printed on migration.
+
+**Frozen replay** (src/engine/EngineFreeze.cpp, `EngineConfig::freezeReplay`), instrument
+tracks only. A replay rack
+
 costs as much as the live chain (NAM included), so a settled loop plays a wet render of
 itself instead. Once a playing loop's key has been still for 300 ms, the message thread copies
 the dry loop and hands it to a low-priority worker. The key is the clip buffer, its edit
@@ -561,7 +568,7 @@ edited in the mixer and captured by FX automation like the others.
 - Startup passes that XML to `AudioDeviceManager::initialise`, which reopens exactly
   that rate, buffer and input mask.
 - Remembered input: new tracks start on `lastTrackInput` whenever the device has it
-  enabled, else the live input track's, else the first enabled input (never a disabled one).
+  enabled, else the board input, else the first enabled input (never a disabled one).
   When the device opens or changes, unused tracks follow it, and so do the app-open
   project's tracks with no clips until an input is picked or a project is opened.
 
@@ -571,7 +578,7 @@ edited in the mixer and captured by FX automation like the others.
 
 - Length = the scene's longest loop (its exact period is kept); a shorter loop is added again every `exactLength` samples. Free mode: the new scene is given the original's L and BPM back with `SetSceneLoop` (install alone would set L to the merged clip's length).
 - Level and pan: each loop is scaled by its track's level and balance relative to the target track's (the first track with a loop), because the clip plays on that track and its fader and pan apply again. A target whose fader or pan is below 0.05 (about -26 dB on a side) cannot be divided out: in place it goes back to 0 dB, centre; a duplicate lets the level through as it is. A muted target (or one a solo silences) is unmuted (and soloed when a solo is active) in place, so the merged loop is heard; the duplicate only says so.
-- Replay effects: every loop is printed through its own replay stack (what the SONG view prints for a dragged-in loop) and the result is installed with `legacyPrintedFx`, the flag an older printed take carries, so the target track's replay rack is skipped for it. The alternative, printing the target dry and leaving its rack on, would run that rack over a mix of the other tracks. Overdubs on the merged clip are heard without replay effects, as on any printed take.
+- Replay effects: every loop is printed through its own replay stack (what the SONG view prints for a dragged-in loop) and the result is installed with `printedFx`, the flag an older printed take carries, so the target track's replay rack is skipped for it. The alternative, printing the target dry and leaving its rack on, would run that rack over a mix of the other tracks. Overdubs on the merged clip are heard without replay effects, as on any printed take.
 - Not undoable: LoopMind has no scene-level undo (Clear scene and clip moves are not undoable either) and a clip's undo buffer holds overdub layers only; the in-place merge asks first and the duplicate keeps the original.
 
 ## Loop stacks
@@ -582,7 +589,7 @@ A loop stack is a scene folded into one loop cell, the LOOPER's form of the SONG
 
 - **Making one.** Drag a scene header (not an empty scene) and drop it on a cell. Leaving the grid still drags it into SONG. Dropped on a cell in the scene's own column, the scene collapses in place after a confirmation: its loops become the stack's members and leave their tracks. Dropped elsewhere, the stack is a copy and the scene stays as it is: an empty cell takes it, an occupied one asks "Replace clip?" (the grid's rule for every drop), a recording one refuses. `LoopStacks::prepareDrop` / `renderDrop` (import thread) / `commitDrop`, like SceneMerge.
 - **Members and levels.** `SceneMerge::prepare` with `Options { targetTrack = the drop's track, keepSilent }`: every loop of the scene, printed through its track's replay effects for that scene (`SceneMerge::printSource`, layers averaged), with its track's fader and pan. A loop that was muted or silenced by a solo comes in muted. The mix is SceneMerge's (the same `addRepeating`, the same gains against the target's fader and pan when the stack is made: `refLeft` / `refRight`), so a stack and "Duplicate scene as one loop" of the same scene are equal sample for sample (test `LoopStackDrop`). The length is the longest member; shorter ones repeat on their own period. In place, the target's fader / mute follow SceneMerge's in-place rules and the stack keeps playing if the scene was.
-- **The cell.** The clip is the mix, installed with `legacyPrintedFx` (the target's replay rack does not run again) and `ClipBuffer::stackTag`. To the engine it is one loop: launch, stop, mute, the press cycle, FBV and keys, scene follow, Merge scene, Duplicate scene as one loop, drag into SONG (it arrives as one item, its mix), the target track's fader, pan, output and live effects. The cell shows a stack mark (three tiles, the member count, a triangle) and each member's waveform as a strip in its source track's colour.
+- **The cell.** The clip is the mix, installed with `printedFx` (the target's replay rack does not run again) and `ClipBuffer::stackTag`. To the engine it is one loop: launch, stop, mute, the press cycle, FBV and keys, scene follow, Merge scene, Duplicate scene as one loop, drag into SONG (it arrives as one item, its mix), the target track's fader, pan, output and live effects. The cell shows a stack mark (three tiles, the member count, a triangle) and each member's waveform as a strip in its source track's colour.
 - **Expanding.** Click the mark (or the menu's Expand stack) to open a drawer under the cell, one row per member: source track name and colour, volume (the track fader law), pan and M, the SONG stack's member controls. The row grows by the drawer; the view state is not saved.
 - **A member edit.** `LoopStacks::setMember` bumps the stack's revision. The grid renders the new mix on its import thread (`renderMix`, the members' audio is shared and never changes) and `Engine::fadeSwapClip` installs it: a `FadeSwap` command swaps the clip's buffers in place (state, anchor and phase unchanged) and crossfades from the old buffer over 10 ms with the loop-region fade (`startRegionFade`, `retireAfterRegionFade`). Nothing is mixed live on the audio thread and it allocates nothing. One render per stack at a time; a refused swap (the clip changed meanwhile) renders again.
 - **Following the clip.** `LoopStacks::service` (each UI tick) binds a posted mix once the slot shows its tag, gives a copy of a stack's clip (Alt-drag, move, Duplicate, Duplicate scene, compaction) its own copy of the stack, and drops the stack of a cleared or replaced cell. An edit of the audio (overdub, Fix loop region, Halve / Double length, an undo) or a device rate change makes it a plain loop, with a status message.
@@ -631,9 +638,11 @@ A monitored instrument is scaled by its track's volume and pan in `renderTrack` 
 
 User VST3 (Windows, macOS) and AU (macOS) effects and instruments, hosted in src/plugins
 (details: docs/FX_DESIGN.md "Third-party plugin hosting"). The engine only knows
-`FxInserts` (src/engine/FxInserts.h): per track a live and a replay insert set run at three
+`FxInserts` (src/engine/FxInserts.h): the input chain has one insert set and an instrument
+track a live and a replay set, run at three
 points of the fixed chain (pre-amp, post-cab, end); buses and outputs run theirs after
-their stack. Sets are swapped like chains, the replay set's latency joins the track's record
+their stack. Sets are swapped like chains, the input set's latency (and an instrument track's
+replay set's) joins the record
 compensation, and a plugin instrument is just another `Instrument` in the track's
 instrument slot, played through `KeyboardHub` like the built-in ones. Scanning runs in a
 child process (`--plugin-scan`); crashes and hangs are blacklisted.
@@ -642,6 +651,17 @@ child process (`--plugin-scan`); crashes and hangs are blacklisted.
 
 Project = folder: `project.loopmind` (JSON) + `audio/*.wav` (32-bit float).
 Settings (audio device, MIDI mappings, calibration) in the user app-data folder.
+
+Format 2 (5.0, `"format": "LoopMind2"`): the input chain is the root key `inputFx`
+(`fx`, `plugins`, `input`, `trim`); only instrument tracks save `fx` / `plugins`; clips of
+audio tracks are `printedFx`. LoopMind 4.x refuses such a file ("Not a LoopMind project")
+instead of loading it without its effects, and 5.0 refuses a format newer than its own.
+A format 1 project is migrated on load (`ProjectMigration`): each dry loop is rendered once
+through the chain it played through (scene chain, plugins and captured moves included; the
+4.x frozen-replay render) and replaced in memory; the input chain starts from track 1's
+sound. Nothing on disk changes until the first save, which first copies the old
+`project.loopmind` and the audio it names into `backup-before-5.0/`. Details:
+docs/INPUT-FX.md.
 
 ## Later (not v0)
 
