@@ -154,6 +154,8 @@ KeyboardLayout makeOxygen49()
     // nothing else is bound in it: learn them in the Keys view. The faders and fader buttons tell the
     // two maps apart; CC 33 / 34 (map 1's F1 / F2, map 0's K2 / K3) wait until the map is known.
     l.hasAltMap = true;
+    l.mapNames = { "full map (Dec 5 preset)", "Dec 14 preset (F1-F2, B1-B2 known)" };
+    l.presetHint = "press < or > on the keyboard";
     const auto alt = [&l] (const char* name, int cc)
     {
         auto& c = l.controls[(size_t) l.find (name)];
@@ -183,8 +185,8 @@ KeyboardLayout makeOxygen49()
     l.notes = "Preset mode (DAW light off). Press B1-B8 to cycle a track, hold for 600 ms to undo. "
               "Two of the Oxygen's presets are known and told apart by the first fader or fader button "
               "you touch: the measured map (faders CC 20-30, buttons CC 15 / 24) and a second preset of "
-              "which only F1 / F2 (CC 33 / 34) and B1 / B2 (CC 49 / 50) are measured; learn its other "
-              "controls here. The transport (DAW port) is assumed the same in both. "
+              "which only F1 / F2 (CC 33 / 34) and B1 / B2 (CC 49 / 50) are measured. For any other preset, "
+              "use Learn this keyboard (Pads & mapping): it is told apart the same way. The transport (DAW port) is assumed the same in both. "
               "The pads share channel 1 with the keys, so they play the keys' "
               "instrument until you turn pad mode on (pads menu): keys 36-51 then play the pads too.";
     return l;

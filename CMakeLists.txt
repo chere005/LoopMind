@@ -406,6 +406,7 @@ if(LOOPMIND_BUILD_TESTS)
         KeyboardRouting
         OxygenMkvMap
         OxygenPresetMaps
+        KeyboardLearn
         KeyStepMaps
         InstrumentTrack
         MidiDeviceGroups
@@ -469,6 +470,11 @@ if(LOOPMIND_BUILD_TESTS)
         add_test(NAME WindowsAddTrackRoutes COMMAND LoopMind --snapshot
             "${CMAKE_CURRENT_BINARY_DIR}/add-track-routes.png" --panel add-track-routes --compact)
         set_tests_properties(WindowsAddTrackRoutes PROPERTIES TIMEOUT 60)
+        # the Keys view's map status (not recognised, then the Oxygen's full map) and a "Learn this
+        # keyboard" step, checked in the app itself
+        add_test(NAME WindowsKeysLearnSnapshot COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/keys-oxygen-learn.png" --panel keys-oxygen-learn)
+        set_tests_properties(WindowsKeysLearnSnapshot PROPERTIES TIMEOUT 30)
         # an opened loop stack's drawer lies inside the visible grid at the compact size (the app checks its own layout)
         foreach(panel IN ITEMS loop-stack-two loop-stack)
             add_test(NAME WindowsCompactDrawer-${panel} COMMAND LoopMind --snapshot

@@ -636,7 +636,7 @@ void KeysDiagram::paintControl (juce::Graphics& g, int c, double now, float unit
         }
         drawCaption();
     }
-    if (c == hub.getControlLearn (profile))
+    if (c == hub.getControlLearn (profile) || c == hub.getMapLearnControl (profile))
     {
         g.setColour (Palette::overdubbing.withAlpha (0.5f + 0.5f * std::sin ((float) now * 0.01f)));
         g.drawRoundedRectangle (r.expanded (2.0f), 5.0f, 2.5f);
@@ -1084,6 +1084,32 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
         }
     };
     diagram.onEdited = [this] { if (onEdited) onEdited(); };
+
+    // "Learn this keyboard": one control at a time, saved as a map of this keyboard
+    learnPrompt.setFont (uiFont (Type::body, true));
+    learnPrompt.setColour (juce::Label::textColourId, Palette::accent);
+    learnPrompt.setMinimumHorizontalScale (Type::minimumScale);
+    addChildComponent (learnPrompt);
+    learnKeyboard.setTooltip ("Step through this keyboard's faders and buttons (then knobs) and keep what they send "
+                              "as a map: LoopMind then knows this preset by itself");
+    learnKeyboard.onClick = [this] { startMapLearn(); };
+    addChildComponent (learnKeyboard);
+    learnBack.setTooltip ("Learn the previous control again");
+    learnSkip.setTooltip ("This keyboard has no such control (or it should keep what it had)");
+    learnSave.setTooltip ("Keep what was learned as a map of this keyboard");
+    learnCancel.setTooltip ("Stop without changing anything");
+    learnBack.onClick = [this] { engine.keyboardHub().mapLearnBack(); timerCallback(); };
+    learnSkip.onClick = [this] { engine.keyboardHub().mapLearnSkip(); timerCallback(); };
+    learnCancel.onClick = [this] { engine.keyboardHub().cancelMapLearn(); timerCallback(); };
+    learnSave.onClick = [this]
+    {
+        if (engine.keyboardHub().finishMapLearn() >= 0 && onEdited)
+            onEdited();
+        timerCallback();
+    };
+    for (auto* b : { &learnBack, &learnSkip, &learnSave, &learnCancel })
+        addChildComponent (b);
+
     // a pane: the app keeps the keyboard focus (Space, Esc, the board keys work over it)
     setWantsKeyboardFocus (false);
     for (auto* c : getChildren())
@@ -1093,10 +1119,23 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
 
 int KeysOverlay::padsTrack() const { return findPadsTrack (engine); }
 
+void KeysOverlay::startMapLearn()
+{
+    auto& hub = engine.keyboardHub();
+    if (! hub.beginMapLearn (diagram.getProfile()))
+        status.setText (hub.getMapCount (diagram.getProfile()) >= KeyboardHub::kMaxKeyMaps
+                            ? "Every map slot is in use: forget a learned map first (Pads & mapping)"
+                            : "This keyboard layout has no controls to learn",
+                        juce::dontSendNotification);
+    timerCallback();
+}
+
 void KeysOverlay::showToolsMenu()
 {
+    auto& hub = engine.keyboardHub();
+    const auto profile = diagram.getProfile();
     const bool hasPads = padsTrack() >= 0;
-    const bool padLayout = engine.keyboardHub().layoutOf (diagram.getProfile()).hasPads();
+    const bool padLayout = hub.layoutOf (profile).hasPads();
     juce::PopupMenu menu;
     menu.addSectionHeader ("Pads");
     menu.addItem (1, "Previous pad sounds (kits, bass notes, chord stabs)", hasPads && padLayout);
@@ -1105,11 +1144,37 @@ void KeysOverlay::showToolsMenu()
     menu.addItem (4, "New pads track", ! hasPads);
     menu.addSectionHeader ("Mapping");
     menu.addItem (5, "Default mapping (this keyboard layout's own assignments)");
-    const juce::Component::SafePointer<KeysOverlay> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (tools), [safe] (int result)
+    menu.addItem (6, "Learn this keyboard (its faders and buttons, one at a time)");
+    // the keyboard's maps (presets): found from what arrives, or picked here
+    const auto maps = hub.getMapCount (profile), factory = hub.getFactoryMapCount (profile), preset = hub.getPreset (profile);
+    if (maps > 1)
     {
-        if (safe == nullptr || result <= 0 || result > 5)
+        juce::PopupMenu which, forget;
+        which.addItem (199, "Find it from what the keyboard sends", true, preset < 0);
+        for (int m = 0; m < maps; ++m)
+            which.addItem (200 + m, hub.getMapName (m, profile), true, m == preset);
+        menu.addSubMenu ("Keyboard preset", which);
+        for (int m = factory; m < maps; ++m)
+            forget.addItem (300 + m, hub.getMapName (m, profile));
+        menu.addSubMenu ("Forget a learned map", forget, maps > factory);
+    }
+    const juce::Component::SafePointer<KeysOverlay> safe (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (tools), [safe, profile] (int result)
+    {
+        if (safe == nullptr || result <= 0)
             return;
+        auto& h = safe->engine.keyboardHub();
+        if (result == 6)
+            safe->startMapLearn();
+        else if (result >= 199 && result < 200 + KeyboardHub::kMaxKeyMaps)
+            h.setPreset (result - 200, profile);   // 199: -1, found again
+        else if (result >= 300 && result < 300 + KeyboardHub::kMaxKeyMaps)
+            h.removeLearnedMap (result - 300, profile);
+        if (result > 5)
+        {
+            if (result != 6 && safe->onEdited) safe->onEdited();
+            return;
+        }
         juce::TextButton* actions[] { &safe->prevBank, &safe->nextBank, &safe->learnPads, &safe->addPads, &safe->defaults };
         if (auto& action = actions[result - 1]->onClick)
             action();
@@ -1178,8 +1243,21 @@ void KeysOverlay::resized()
         picker.setBounds (r.removeFromTop (menu ? picker.compactHeight() : preferred));
         r.removeFromTop (4);
     }
+    if (learnShown)
+    {
+        // the learn step: what to do now, then Back / Skip / Save map / Cancel
+        auto row = r.removeFromTop (tight ? 26 : 32);
+        for (auto* b : { &learnCancel, &learnSave, &learnSkip, &learnBack })
+            b->setBounds (row.removeFromRight (b == &learnSave ? 92 : 70).reduced (2, tight ? 1 : 3));
+        learnPrompt.setFont (uiFont (tight ? Type::body : Type::label, true));
+        learnPrompt.setBounds (row);
+    }
     status.setFont (uiFont (tight ? Type::small : Type::body));
-    status.setBounds (r.removeFromTop (toSong ? juce::jlimit (38, 128, r.getHeight() / 3) : (tight ? 18 : 22)));
+    auto statusRow = r.removeFromTop (toSong ? juce::jlimit (38, 128, r.getHeight() / 3) : (tight ? 18 : 22));
+    learnKeyboard.setVisible (offerLearn && ! learnShown && ! toSong);
+    if (learnKeyboard.isVisible())
+        learnKeyboard.setBounds (statusRow.removeFromRight (tight ? 130 : 150).reduced (2, 0));
+    status.setBounds (statusRow);
     r.removeFromTop (2);
     diagram.setBounds (r);
 }
@@ -1311,16 +1389,49 @@ void KeysOverlay::timerCallback()
     heading.setText (devices.empty() || heading.getWidth() < 220 ? juce::String ("MIDI") : "MIDI  -  " + deviceName, juce::dontSendNotification);
 
     const auto& layout = hub.layoutOf (p);
+    // "Learn this keyboard" and which map (preset) the keyboard is on
+    const bool mapLearning = hub.isMapLearning (p);
+    const auto mapText = hub.mapStatus (p);
+    const bool unknownMap = mapText.isNotEmpty() && ! hub.isMapRecognised (p);
+    if (mapLearning != learnShown || (unknownMap && ! mapLearning) != offerLearn)
+    {
+        learnShown = mapLearning;
+        offerLearn = unknownMap && ! mapLearning;
+        for (auto* c : std::initializer_list<juce::Component*> { &learnPrompt, &learnBack, &learnSkip, &learnSave, &learnCancel })
+            c->setVisible (mapLearning);
+        resized();
+    }
+    if (mapLearning)
+    {
+        const auto step = hub.getMapLearnStep(), steps = hub.getMapLearnStepCount();
+        learnPrompt.setText (hub.mapLearnPrompt(), juce::dontSendNotification);
+        learnBack.setEnabled (step > 0);
+        learnSkip.setEnabled (step < steps);
+        bool any = false;
+        for (int s = 0; s < steps; ++s)
+            any = any || hub.getMapLearnCapture (s).type != KeyBinding::None;
+        learnSave.setEnabled (any);
+    }
+    status.setColour (juce::Label::textColourId, unknownMap && ! mapLearning ? Palette::overdubbing : Palette::textDim);
+
     juce::String text;
     if (songDestination.isVisible())
     {
         text = sounds.joinIntoString (juce::String::fromUTF8 ("   \xc2\xb7   "));
         if (devices.empty()) text << "  /  No keyboard connected";
     }
+    else if (mapLearning)
+    {
+        const auto check = hub.mapLearnCheck();
+        text = check.isNotEmpty() ? "Got " + check + ".  Faders, knobs and buttons do nothing else until you save or cancel."
+                                  : "Waiting for the keyboard (Skip a control it does not have). Faders, knobs and buttons do nothing else until you save or cancel.";
+    }
     else if (const auto learning = hub.getControlLearn (p); learning >= 0 && learning < layout.numControls)
         text = "Move or press " + juce::String (layout.controls[(size_t) learning].name) + " on the keyboard...";
     else if (hub.isPadLearning (p))
         text = "Hit the pads in order: " + juce::String (hub.getPadLearnProgress (p)) + " learned";
+    else if (unknownMap && ! devices.empty())
+        text = mapText;
     else if (controls.isVisible() && ! controls.getToggleState())
     {
         const auto track = InstrumentTracks::keysTrack (engine);
@@ -1332,11 +1443,14 @@ void KeysOverlay::timerCallback()
             text << "  /  Choose an instrument";
         if (devices.empty())
             text << "  /  No keyboard connected";
+        else if (mapText.isNotEmpty())
+            text << "  /  " << mapText;
     }
     else if (devices.empty())
         text = "Plug in a USB MIDI keyboard: it is enabled automatically. Click a control to change it.";
     else
-        text = "Click a control to assign it or learn it. Faders pick up the current level before they move it. "
+        text = (mapText.isNotEmpty() ? mapText + ".  " : juce::String())
+               + "Click a control to assign it or learn it. Faders pick up the current level before they move it. "
                + juce::String (layout.notes);
     status.setText (text, juce::dontSendNotification);
     status.setTooltip (text);

@@ -108,6 +108,11 @@ struct KeyboardLayout
     /** The hardware has two factory maps (presets) that LoopMind knows: map 0 = `defaults`, map 1 =
         each control's `altBinding`. KeyboardHub works out which one is active from what arrives. */
     bool hasAltMap = false;
+    /** What the Keys view calls the factory maps ("full map (Dec 5 preset)"); used once a learned map
+        is added or the layout has two. */
+    std::array<const char*, 2> mapNames { "factory map", "second factory map" };
+    /** How the player changes the hardware's preset ("press < or > on the keyboard"). */
+    const char* presetHint = "switch the keyboard's preset";
     const char* notes = "";   // shown in the Keys view (what is a guess, what to set on the hardware)
 
     int find (const char* controlName) const noexcept;

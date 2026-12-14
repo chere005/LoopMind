@@ -624,7 +624,13 @@ A monitored instrument is scaled by its track's volume and pan in `renderTrack` 
   (the Oxygen MKV's other measured Preset-mode preset: F1 / F2 = CC 33 / 34, B1 / B2 = CC 49 / 50
   momentary); the hub picks the map from the first fader or fader-button message only one map
   sends, waits on messages the two maps read differently (CC 33 / 34), saves the map found
-  ("preset", "altControls") and learns into the active map. Pads that share the keys' channel and
+  ("preset", "altControls") and learns into the active map. "Learn this keyboard" (Keys view,
+  Pads & mapping) steps through the faders and fader buttons, then optionally the knobs and other
+  main-port buttons, taking the first fitting message per control (momentary press / release, or
+  one CC with a value per button); it saves a learned map per device ("learnedMaps", up to
+  `KeyboardHub::kMaxKeyMaps` maps in all), found from what arrives by the same unique-message rule.
+  With more than one map the Keys view shows which one is active (and the main window, briefly, when
+  it changes); a control message no map knows marks the preset as not recognised. Pads that share the keys' channel and
   notes (Oxygen MKV) start as keys until pad mode is turned on (the pads menu, or a pad
   learn). A saved map older than its layout's `mapVersion` keeps its targets and takes the
   new default bindings and pads.
