@@ -20,6 +20,7 @@
 #include "../model/FxPresets.h"
 #include "../model/Project.h"
 #include "../model/SongModel.h"
+#include "../audio/AudioReconnect.h"
 #include "../audio/AudioSetup.h"
 #include "../update/AppUpdates.h"
 
@@ -207,6 +208,7 @@ private:
     // opens or changes, until an input is picked or a project is opened
     bool freshTracksFollowInput = true;
     std::unique_ptr<audio::DeviceStateSaver> deviceSaver;   // debounced save of every device change
+    std::unique_ptr<audio::AudioReconnect> reconnect;       // reopens the chosen interface after a drop
     bool settingsSaveFailed = false;
     int pendingMixerTrack = -1;   // a duplicated track to select once the engine added it
     int gridTracks = 0;

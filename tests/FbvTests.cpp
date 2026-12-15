@@ -69,7 +69,7 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("momentary press fires at the edge and its hold drops the unfinished take of the original scene at 600 ms");
+        beginTest ("momentary press fires at the edge and its hold drops the unfinished take of the original scene at 1000 ms (a press that started a recording)");
         {
             Rig rig (1000, 4);
             rig.sizes = { 13, 101, 33 };
@@ -85,13 +85,87 @@ public:
             expectEquals ((int) engine.fbv().presses (BoardSlot::A), 1);
 
             rig.post (Command::Type::Select, 1, 1);
-            rig.run (613 - rig.clock - 1);
+            rig.run (613 - rig.clock + 50);
+            expect (rig.state (0, 0) == ClipState::Recording, "600 ms is no hold for a press that started a take");
+            rig.run (1013 - rig.clock - 1);
             expect (rig.state (0, 0) == ClipState::Recording);
             rig.block (1);
             expect (rig.state (0, 0) == ClipState::Empty);
             expectEquals (engine.transport().selectedScene.load(), 1);
             ccAt (rig, 20, 0);
             expect (! engine.fbv().pressed (BoardSlot::A));
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("only a press that starts a recording holds 1000 ms: an armed take too; closing a take, a keyboard track button on a loop: 600 ms");
+        {
+            Rig rig (1000, 4);
+            auto& engine = *rig.engine;
+            bindBoard (engine, BoardSlot::A, 20);
+            bindBoard (engine, BoardSlot::B, 21);
+            rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            rig.block (1);
+
+            // A records; a later A closes the take: that press is no recording start, its hold is 600 ms
+            ccAt (rig, 20, 127);
+            ccAt (rig, 20, 0);
+            rig.run (1500);
+            ccAt (rig, 20, 127);
+            const auto closedAt = rig.clock;
+            expect (rig.state (0, 0) == ClipState::Playing);
+            rig.run (closedAt + 590 - rig.clock);
+            expect (rig.state (0, 0) == ClipState::Playing);
+            rig.run (closedAt + 610 - rig.clock);
+            expect (rig.state (0, 0) == ClipState::Empty, "the hold of a closing press: 600 ms");
+            ccAt (rig, 20, 0);
+
+            // with a loop playing (scene loop set), B on an empty slot arms until the loop's end:
+            // still a recording start, and the take starts where it always did
+            ccAt (rig, 20, 127);
+            ccAt (rig, 20, 0);
+            rig.run (400);
+            ccAt (rig, 20, 127);
+            ccAt (rig, 20, 0);
+            rig.run (100);
+            expect (rig.state (0, 0) == ClipState::Playing);
+            const auto loop = rig.length (0, 0);
+            ccAt (rig, 21, 127);
+            const auto armedAt = rig.clock;
+            expect (rig.state (1, 0) == ClipState::ArmedRecord || rig.state (1, 0) == ClipState::Recording);
+            rig.run (armedAt + 700 - rig.clock);
+            expect (rig.state (1, 0) != ClipState::Empty, "600 ms is no hold for a press that armed a take");
+            rig.run (armedAt + 1010 - rig.clock);
+            expect (rig.state (1, 0) == ClipState::Empty, "the hold drops the armed take at 1000 ms");
+            ccAt (rig, 21, 0);
+            expect (rig.state (0, 0) == ClipState::Playing && rig.length (0, 0) == loop);
+
+            // the keyboard's (or computer keyboard's) track button: 1000 ms on an empty track, 600 ms on a loop
+            Command button;
+            button.type = Command::Type::TrackButton;
+            button.track = 2;
+            button.flag = true;
+            engine.post (button);
+            rig.block (1);
+            const auto keyAt = rig.clock;
+            expect (rig.state (2, 0) == ClipState::ArmedRecord || rig.state (2, 0) == ClipState::Recording);
+            rig.run (keyAt + 700 - rig.clock);
+            expect (rig.state (2, 0) != ClipState::Empty);
+            rig.run (keyAt + 1010 - rig.clock);
+            expect (rig.state (2, 0) == ClipState::Empty);
+            button.flag = false;
+            engine.post (button);
+            rig.block (1);
+
+            button.track = 0;   // the playing loop on track 1: MUTE press mode mutes it; a hold clears it at 600 ms
+            button.flag = true;
+            engine.post (button);
+            rig.block (1);
+            const auto loopKeyAt = rig.clock;
+            rig.run (loopKeyAt + 610 - rig.clock);
+            expect (rig.state (0, 0) == ClipState::Empty, "the hold of a press on a loop: 600 ms");
+            button.flag = false;
+            engine.post (button);
+            rig.block (1);
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
@@ -207,7 +281,7 @@ public:
             expectEquals ((int) function2.binding.number, 21);
             const auto generic = restored.findTargetEntry (Target::action (Action::StopAll));
             expect (generic >= 0 && restored.getEntry (generic).valid);
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-9");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-10");
 
             // loopmind-2 settings: switches still on the former built-in FUNCTION / BANK actions
             // move through the one-mode layout to the two-mode one; an edited one is kept
@@ -226,7 +300,7 @@ public:
             expect (entry (BoardSlot::Function2).holdFor (BoardMode::Loop) == Action::ToggleSceneSwitch);   // through the old default to the loopmind-9 one
             expect (entry (BoardSlot::Function2).holdFor (BoardMode::Pedalboard) == Action::Cycle);
             expect (entry (BoardSlot::BankUp).target == Target::action (Action::PageSwitchesUp));
-            expect (entry (BoardSlot::BankUp).holdFor (BoardMode::Loop) == Action::Count);
+            expect (entry (BoardSlot::BankUp).holdFor (BoardMode::Loop) == Action::ToggleSceneSwitch);   // loopmind-10: hold = the scene switch
             expect (entry (BoardSlot::BankUp).targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
             expect (entry (BoardSlot::BankUp).holdFor (BoardMode::Pedalboard) == Action::NextPreset);
             expect (entry (BoardSlot::BankDown).target == Target::action (Action::StopAll));
@@ -244,9 +318,9 @@ public:
             expect (entry (BoardSlot::A).target == Target::action (Action::StopAll));
             expect (entry (BoardSlot::A).targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
             expect (entry (BoardSlot::BankDown).target == Target::action (Action::PageSwitchesDown));
-            expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::TogglePressMode);   // loopmind-6: hold = MUTE / OVERDUB
+            expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::Redo);   // through MUTE / OVERDUB (loopmind-6) to redo (loopmind-10)
             expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Pedalboard) == Action::PrevPreset);
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-9");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-10");
 
             // loopmind-4 (LoopMind 1.1.0): learned switches still on the first PEDALBOARD layout's
             // press and hold (FUNCTION 1 records, HOLD FUNCTION 2 stops all, TAP delay time) take the
@@ -268,7 +342,7 @@ public:
             expect (entry (BoardSlot::Tap).targetFor (BoardMode::Pedalboard) == Target::action (Action::StompSwitch));
             expect (entry (BoardSlot::Tap).holdFor (BoardMode::Pedalboard) == Action::ShowTuner);
             expect (entry (BoardSlot::A).targetFor (BoardMode::Pedalboard) == Target::action (Action::StopAll));   // edited: kept
-            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-9");
+            expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-10");
 
             // loopmind-4 (1.1.0) and loopmind-5 (Logic layout): BANK DOWN on its built-in page-down
             // tap gains the press-mode hold; an edited BANK DOWN keeps its own (no) hold
@@ -277,9 +351,9 @@ public:
                 const juce::String head = juce::String (R"({"profile":")") + profile + R"(","entries":[)";
                 restored.fromVar (juce::JSON::parse (head
                     + R"({"board":"bankDown","target":"pageSwitchesDown","fxTarget":"stompSwitch","loopHold":"","fxHold":"prevPreset","valid":true,"type":1,"channel":1,"number":47,"trigger":"press"}]})"));
-                expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::TogglePressMode, profile);
+                expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::Redo, profile);   // the press-mode hold, then redo
                 expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Pedalboard) == Action::PrevPreset, profile);
-                expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-9");
+                expect (restored.toVar().getProperty ("profile", {}).toString() == "loopmind-10");
                 restored.fromVar (juce::JSON::parse (head
                     + R"({"board":"bankDown","target":"stopAll","fxTarget":"stompSwitch","loopHold":"","fxHold":"prevPreset","valid":true,"type":1,"channel":1,"number":47,"trigger":"press"}]})"));
                 expect (entry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::Count, profile);
@@ -630,8 +704,10 @@ public:
             expect (tapWaitsForRelease (Action::PagePreset1) && tapWaitsForRelease (Action::PagePreset4));
             expect (defaultBoardTarget (BoardSlot::BankUp, BoardMode::Loop) == Target::action (Action::PageSwitchesUp));
             expect (defaultBoardTarget (BoardSlot::BankDown, BoardMode::Loop) == Target::action (Action::PageSwitchesDown));
-            expect (defaultBoardHold (BoardSlot::BankUp, BoardMode::Loop) == Action::Count);
-            expect (defaultBoardHold (BoardSlot::BankDown, BoardMode::Loop) == Action::TogglePressMode);
+            // 5.1.0: HOLD BANK UP = the scene switch (as HOLD FUNCTION 2), HOLD BANK DOWN = redo
+            expect (defaultBoardHold (BoardSlot::BankUp, BoardMode::Loop) == Action::ToggleSceneSwitch);
+            expect (defaultBoardHold (BoardSlot::BankDown, BoardMode::Loop) == Action::Redo);
+            expect (tapWaitsForRelease (Action::ToggleSceneSwitch) && tapWaitsForRelease (Action::Redo));   // a hold never pages too
             expect (defaultBoardTarget (BoardSlot::Function1, BoardMode::Loop) == Target::action (Action::AddTrack));
             expect (defaultBoardHold (BoardSlot::Function1, BoardMode::Loop) == Action::Undo);
             expect (defaultBoardTarget (BoardSlot::Function2, BoardMode::Loop) == Target::action (Action::ToggleBoardMode));
@@ -1148,7 +1224,7 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("LOOPER: tap BANK pages A-D by four and clamps; A then acts on track 5; holding BANK UP stays on tracks");
+        beginTest ("LOOPER: tap BANK pages A-D by four on the release and clamps; A then acts on track 5; a BANK hold never pages");
         {
             Rig rig (1000, 4, 0, 4);
             auto& engine = *rig.engine;
@@ -1165,7 +1241,7 @@ public:
                 return Engine::switchPage (engine.boardSwitches(), ts.numTracks.load(), ts.numScenes.load());
             };
             ccAt (rig, 22, 127);
-            expectEquals (page(), 1);   // no hold: pages immediately
+            expectEquals (page(), 0);   // BANK UP has a hold (the scene switch): the tap waits for the release
             ccAt (rig, 22, 0);
             expectEquals (page(), 1);   // tracks 5-8 (4 tracks: 5-8 are the empty switches that add one)
             expectEquals (engine.transport().boardBank.load(), 0);   // no FX bank moves
@@ -1188,28 +1264,93 @@ public:
             expectEquals (page(), 0);
             expectEquals (engine.transport().boardBank.load(), 0);
 
-            hold (22);   // pages once, never turns A-D into scene switches
+            // HOLD BANK UP: the scene switch flips (at loop end <-> immediately), no paging, A-D stay on tracks
+            expect (engine.sceneSwitch() == SceneSwitch::LoopEnd);
+            ccAt (rig, 22, 127);
+            rig.run (650);
+            expect (engine.sceneSwitch() == SceneSwitch::Immediate);   // at 600 ms, while held
+            ccAt (rig, 22, 0);
+            expectEquals (page(), 0);   // the hold fired: the tap does not page
             expect (! engine.boardSwitches().scenes);
+            hold (22);
+            expect (engine.sceneSwitch() == SceneSwitch::LoopEnd);
+            expectEquals (page(), 0);
+            press (rig, 22);
             expectEquals (page(), 1);
             press (rig, 27);   // REVERB stays scene 4 on any track page
             expectEquals (engine.transport().selectedScene.load(), 3);
             expectEquals (page(), 1);
-            // HOLD BANK DOWN: the track press MUTE <-> OVERDUB, without paging
-            engine.setPressMode (PressMode::Mute);
-            press (rig, 22);
-            expectEquals (page(), 1);
-            ccAt (rig, 23, 127);
-            rig.run (650);
-            expect (engine.pressMode() == PressMode::Overdub);
-            ccAt (rig, 23, 0);
-            expectEquals (page(), 1);   // the hold fired: the tap does not page
+
+            // HOLD BANK DOWN: redo (nothing to redo here), without paging; the press mode stays
+            const auto pressMode = engine.pressMode();
             hold (23);
-            expect (engine.pressMode() == PressMode::Mute);
+            expectEquals (page(), 1);   // the hold fired: the tap does not page
+            expect (engine.pressMode() == pressMode);
+            expect (engine.sceneSwitch() == SceneSwitch::LoopEnd);
             expect (! engine.boardSwitches().scenes);
-            expectEquals (page(), 1);
             press (rig, 23);            // a tap still pages down
             expectEquals (page(), 0);
-            expect (engine.pressMode() == PressMode::Mute);
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("LOOPER: HOLD BANK DOWN redoes the layer a hold undid (FUNCTION 1 or A), on the selected track; a second hold has nothing left");
+        {
+            Rig rig (1000, 4, 0, 2);
+            auto& engine = *rig.engine;
+            rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            const auto hold = [&rig] (int cc)
+            {
+                ccAt (rig, cc, 127);
+                rig.run (650);
+                ccAt (rig, cc, 0);
+                rig.run (10);
+            };
+            const auto page = [&engine]
+            {
+                const auto& ts = engine.transport();
+                return Engine::switchPage (engine.boardSwitches(), ts.numTracks.load(), ts.numScenes.load());
+            };
+            engine.setPressMode (PressMode::Overdub);
+            for (const auto track : { 0, 1 })
+            {
+                const auto cc = 28 + track;   // A / B
+                press (rig, cc);              // record a 400-sample loop
+                rig.run (400);
+                press (rig, cc);
+                expect (rig.state (track, 0) == ClipState::Playing);
+                press (rig, cc);              // overdub one whole layer and keep it
+                rig.run (500);
+                press (rig, cc);
+                rig.run (10);
+                expectEquals (rig.slot (track, 0).layerCount.load(), 2);
+            }
+            const auto layered = rig.copyClip (0, 0);
+
+            // A is live (B played last): HOLD A undoes track 1's layer (and makes it live); HOLD BANK DOWN brings it back
+            hold (28);
+            expectEquals (rig.slot (0, 0).layerCount.load(), 1);
+            expectEquals (engine.transport().selectedTrack.load(), 0);
+            const auto undone = rig.copyClip (0, 0);
+            expect (undone != layered);
+            hold (23);
+            expectEquals (rig.slot (0, 0).layerCount.load(), 2);
+            expect (rig.copyClip (0, 0) == layered, "the redone loop is the layered one, sample for sample");
+            expectEquals (rig.slot (1, 0).layerCount.load(), 2);   // track 2 untouched
+            expectEquals (page(), 0);                              // no paging
+            hold (23);   // nothing left to redo: unchanged
+            expectEquals (rig.slot (0, 0).layerCount.load(), 2);
+            expect (rig.copyClip (0, 0) == layered);
+
+            // HOLD FUNCTION 1 (undo on the selected track), then HOLD BANK DOWN
+            hold (20);
+            expectEquals (rig.slot (0, 0).layerCount.load(), 1);
+            expect (rig.copyClip (0, 0) == undone);
+            expectEquals (engine.transport().numTracks.load(), 2);   // FUNCTION 1's tap (add a track) did not fire
+            hold (23);
+            expectEquals (rig.slot (0, 0).layerCount.load(), 2);
+            expect (rig.copyClip (0, 0) == layered);
+            expectEquals (page(), 0);
+            expect (rig.state (0, 0) == ClipState::Playing && rig.state (1, 0) == ClipState::Playing);
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
@@ -2339,7 +2480,7 @@ public:
             expectEquals ((int) entry (BoardSlot::A).binding.number, 51);
             expect (entry (BoardSlot::A).fxHold == Action::Count);   // loopmind-9: A-D have no PEDALBOARD hold
             expect (entry (BoardSlot::B).fxHold == Action::Undo);
-            expect (entry (BoardSlot::BankUp).loopHold == Action::Count);
+            expect (entry (BoardSlot::BankUp).loopHold == Action::ToggleSceneSwitch);   // the A-D mode hold goes (loopmind-8); the scene switch comes (loopmind-10)
             mapping.setHold (mapping.findBoardEntry (BoardSlot::A), Action::PagePreset1, BoardMode::Pedalboard);
             mapping.fromVar (mapping.toVar());
             expect (entry (BoardSlot::A).fxHold == Action::PagePreset1);   // set in loopmind-9: kept
@@ -2368,14 +2509,63 @@ public:
             expect (entry (BoardSlot::Delay).fxHold == Action::PagePreset3);
             expectEquals ((int) entry (BoardSlot::Stomp).binding.number, 54);
 
-            // saved as loopmind-9, a hold the player removes stays removed
+            // saved as loopmind-10, a hold the player removes stays removed
             mapping.setHold (mapping.findBoardEntry (BoardSlot::Stomp), Action::Count, BoardMode::Loop);
             const auto saved = mapping.toVar();
-            expectEquals (saved.getProperty ("profile", {}).toString(), juce::String ("loopmind-9"));
+            expectEquals (saved.getProperty ("profile", {}).toString(), juce::String ("loopmind-10"));
             mapping.fromVar (saved);
             expect (entry (BoardSlot::Stomp).loopHold == Action::Count);
             expect (entry (BoardSlot::Stomp).fxHold == Action::PagePreset1);
             expect (entry (BoardSlot::A).fxHold == Action::Count);
+        }
+
+        beginTest ("loopmind-9 -> 10: LOOPER HOLD BANK DOWN = redo, HOLD BANK UP = the scene switch; edited switches stay");
+        {
+            MidiMapping mapping;
+            const auto entry = [&] (BoardSlot slot) { return mapping.getEntry (mapping.findBoardEntry (slot)); };
+            const auto load = [&mapping] (const char* bankUp, const char* bankDown)
+            {
+                mapping.fromVar (juce::JSON::parse (juce::String (R"({"profile":"loopmind-9","entries":[)")
+                    + R"({"board":"bankUp",)" + bankUp + R"(,"fxTarget":"stompSwitch","fxHold":"nextPreset","valid":true,"type":1,"channel":1,"number":60},)"
+                    + R"({"board":"bankDown",)" + bankDown + R"(,"fxTarget":"stompSwitch","fxHold":"prevPreset","valid":true,"type":1,"channel":1,"number":61}]})"));
+            };
+
+            // still on the 5.0.0 defaults (page up with no hold, page down with the press-mode hold): the new holds
+            load (R"("target":"pageSwitchesUp","loopHold":"")", R"("target":"pageSwitchesDown","loopHold":"togglePressMode")");
+            expect (entry (BoardSlot::BankUp).target == Target::action (Action::PageSwitchesUp));
+            expect (entry (BoardSlot::BankUp).loopHold == Action::ToggleSceneSwitch);
+            expect (entry (BoardSlot::BankDown).target == Target::action (Action::PageSwitchesDown));
+            expect (entry (BoardSlot::BankDown).loopHold == Action::Redo);
+            expect (entry (BoardSlot::BankUp).fxHold == Action::NextPreset);    // PEDALBOARD: untouched
+            expect (entry (BoardSlot::BankDown).fxHold == Action::PrevPreset);
+            expectEquals ((int) entry (BoardSlot::BankUp).binding.number, 60);  // learned CCs: kept
+            expectEquals ((int) entry (BoardSlot::BankDown).binding.number, 61);
+
+            // edited holds stay
+            load (R"("target":"pageSwitchesUp","loopHold":"undo")", R"("target":"pageSwitchesDown","loopHold":"stopAll")");
+            expect (entry (BoardSlot::BankUp).loopHold == Action::Undo);
+            expect (entry (BoardSlot::BankDown).loopHold == Action::StopAll);
+            // an edited tap keeps its (no) hold, and its press-mode hold
+            load (R"("target":"stopAll","loopHold":"")", R"("target":"nextScene","loopHold":"togglePressMode")");
+            expect (entry (BoardSlot::BankUp).target == Target::action (Action::StopAll));
+            expect (entry (BoardSlot::BankUp).loopHold == Action::Count);
+            expect (entry (BoardSlot::BankDown).loopHold == Action::TogglePressMode);
+
+            // saved as loopmind-10: a hold the player removes or sets back stays as it is
+            load (R"("target":"pageSwitchesUp","loopHold":"")", R"("target":"pageSwitchesDown","loopHold":"togglePressMode")");
+            mapping.setHold (mapping.findBoardEntry (BoardSlot::BankUp), Action::Count, BoardMode::Loop);
+            mapping.setHold (mapping.findBoardEntry (BoardSlot::BankDown), Action::TogglePressMode, BoardMode::Loop);
+            const auto saved = mapping.toVar();
+            expectEquals (saved.getProperty ("profile", {}).toString(), juce::String ("loopmind-10"));
+            mapping.fromVar (saved);
+            expect (entry (BoardSlot::BankUp).loopHold == Action::Count);
+            expect (entry (BoardSlot::BankDown).loopHold == Action::TogglePressMode);
+
+            // the built-in profile (nothing learned) has the new holds
+            MidiMapping fresh;
+            expect (fresh.factoryEntry (BoardSlot::BankUp).holdFor (BoardMode::Loop) == Action::ToggleSceneSwitch);
+            expect (fresh.factoryEntry (BoardSlot::BankDown).holdFor (BoardMode::Loop) == Action::Redo);
+            expect (fresh.factoryEntry (BoardSlot::BankDown).holdFor (BoardMode::Pedalboard) == Action::PrevPreset);
         }
 
         beginTest ("1.7.0 settings: LOOPER switches still on Drive 1 / Drive 2 / Delay / Reverb become scene switches, edited ones stay");
@@ -2414,11 +2604,11 @@ public:
             file.deleteFile();
             expect (restored.boardStomps == table);
 
-            // a 1.7.0 mapping (profile loopmind-6; saved now as loopmind-9) loads unchanged: its STOMP entry is the switch's assignment
+            // a 1.7.0 mapping (profile loopmind-6; saved now as loopmind-10) loads unchanged: its STOMP entry is the switch's assignment
             MidiMapping mapping;
             mapping.bind (Target::action (Action::StompSwitch), { MidiBinding::Type::CC, 1, 60, TriggerMode::Press }, BoardSlot::Stomp);
             auto mappingVar = mapping.toVar();
-            expectEquals (mappingVar.getProperty ("profile", {}).toString(), juce::String ("loopmind-9"));
+            expectEquals (mappingVar.getProperty ("profile", {}).toString(), juce::String ("loopmind-10"));
             MidiMapping loaded;
             loaded.fromVar (mappingVar);
             const auto entry = loaded.getEntry (loaded.findBoardEntry (BoardSlot::Stomp));

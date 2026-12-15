@@ -1906,5 +1906,32 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     created = target;
     return true;
 }
+
+bool takeKeysInstrument (Engine& engine, ProjectInfo& info, int source, int target)
+{
+    if (source < 0 || source >= kMaxTracks || target < 0 || target >= kMaxTracks || source == target
+        || engine.getTrackInstrument (source) == nullptr || engine.getTrackInstrument (target) != nullptr)
+        return false;
+    const auto& from = engine.trackParams (source);
+    auto& to = engine.trackParams (target);
+    const auto copy = [] (auto& destination, const auto& value) { destination.store (value.load()); };
+    copy (to.liveFx, from.liveFx);
+    copy (to.replayFx, from.replayFx);
+    copy (to.replayFxChanges, from.replayFxChanges);
+    copy (to.captureFxChanges, from.captureFxChanges);
+    copy (to.inputTrim, from.inputTrim);
+    to.monitor.store (true);   // a keys track is heard (as chooseSlot makes it)
+
+    const auto t = (size_t) target, s = (size_t) source;
+    info.trackNames[t] = InstrumentTracks::describe (engine, source);
+    info.clipNames[t] = {};
+    info.trackFx[t] = withLiveSettings (info.trackFx[s], engine.getTrackChain (source));
+    info.audioMonitorBeforeInstrument[t].reset();   // "None": the board input, by the selection rule
+    InstrumentTracks::copy (engine, info, source, target);
+    info.applyFxStack (engine, MixerStripKind::Track, target);
+    if (pluginHooks().copyTrack)
+        pluginHooks().copyTrack (source, target);
+    return true;
+}
 } // namespace ProjectIO
 } // namespace lm

@@ -264,6 +264,14 @@ namespace ProjectIO
         exists once the engine applied the grid change (its next block). */
     bool duplicateTrack (Engine&, ProjectInfo&, int source, int& created, juce::String& error);
 
+    /** Message thread. `target`, a track a keyboard just added (Engine::UiRequest::keysTrack),
+        becomes an instrument track playing what the keys play on `source`: the same instrument
+        (preset, macros, slot switch, MIDI input), its FX and plugins and their switches, named after
+        the instrument. Its levels and routing stay its own, and "None" returns it to its board
+        input. False when
+        `source` plays no instrument any more or `target` already has one. */
+    bool takeKeysInstrument (Engine&, ProjectInfo&, int source, int target);
+
     /** Message thread. Sets the record input of tracks firstTrack..kMaxTracks-1, the ones
         not in use yet, so a track added later (+Track, the board's B/C/D) starts on it. */
     void setNewTrackInput (Engine&, int firstTrack, TrackInput);

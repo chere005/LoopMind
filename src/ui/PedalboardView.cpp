@@ -862,7 +862,8 @@ void PedalboardView::showHelp()
                                           "\xe2\x80\xa2 Hold STOMP, MODULATION, DELAY or REVERB (in both modes) for presets 1-4 of the current page; "
                                           "a tap then acts when you lift your foot.\n"
                                           "\xe2\x80\xa2 In LOOPER, STOMP, MODULATION, DELAY and REVERB select scenes 1-4. "
-                                          "A-D control tracks. TAP stops / plays all; hold FUNCTION 2 to switch scenes at loop end or immediately. "
+                                          "A-D control tracks. TAP stops / plays all; hold FUNCTION 2 or BANK \xe2\x96\xb2 to switch scenes at loop end or immediately; "
+                                          "hold BANK \xe2\x96\xbc to redo the layer an undo took. "
                                           "The arrows below the board change the preset page.\n"
                                           "\xe2\x80\xa2 LOOPER switches (top right): what STOMP, MODULATION, DELAY and REVERB do in LOOPER mode."))
                                       .withButton ("OK")

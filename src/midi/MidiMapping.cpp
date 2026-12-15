@@ -418,7 +418,13 @@ bool MidiMapping::isMapped (const uint8_t* data, int size) const noexcept
     return slot != BoardSlot::None && factoryEntry (slot).valid;
 }
 
-static constexpr const char* kProfileId = "loopmind-9";
+static constexpr const char* kProfileId = "loopmind-10";
+// loopmind-9 and older (LoopMind 5.0.0 and before): LOOPER's HOLD BANK DOWN switched the track
+// press between MUTE and OVERDUB (TogglePressMode) and BANK UP had no LOOPER hold. A BANK DOWN
+// still on that built-in pair (page-down tap, press-mode hold) takes HOLD redo; a BANK UP still on
+// its page-up tap with no hold takes HOLD the scene switch (ToggleSceneSwitch, as HOLD FUNCTION 2).
+// An edited tap or hold stays.
+static constexpr const char* kBeforeBankHoldsProfileId = "loopmind-9";
 // loopmind-8 and older (LoopMind 3.7.0 and before): HOLD PEDALBOARD A-D recalled preset 1-4 of
 // the page (PagePreset1-4) and STOMP-REVERB had no hold. The preset holds move to STOMP-REVERB in
 // both modes: an A-D PEDALBOARD hold still on its built-in preset goes (A-D switch on the press
@@ -590,7 +596,8 @@ void MidiMapping::fromVar (const juce::var& v)
     const bool beforeSwitchModes = ! legacy && (beforePedalFix || profile == kBeforeSwitchModesProfileId);
     const bool beforeTwoModes = ! legacy && (beforeSwitchModes || profile == kBeforeTwoModesProfileId);
     const bool beforeLogicLayout = ! legacy && ! beforeTwoModes && profile == kBeforeLogicLayoutProfileId;
-    const bool beforePresetHolds = ! legacy && profile != kProfileId;
+    const bool beforeBankHolds = ! legacy && profile != kProfileId;
+    const bool beforePresetHolds = beforeBankHolds && profile != kBeforeBankHoldsProfileId;
     const bool beforeSceneButtons = beforePresetHolds && profile != kBeforePresetHoldsProfileId;
     const bool beforeSceneSwitchTap = beforeSceneButtons && profile != kBeforeSceneButtonsProfileId;
     const bool beforePressMode = beforeLogicLayout || (! legacy && ! beforeTwoModes && profile == kBeforePressModeProfileId);
@@ -731,6 +738,14 @@ void MidiMapping::fromVar (const juce::var& v)
             e.target = defaultBoardTarget (BoardSlot::Tap, BoardMode::Loop);
         if (beforePresetHolds && e.boardSlot == BoardSlot::Function2 && e.loopHold == Action::PlayStopAll)
             e.loopHold = defaultBoardHold (BoardSlot::Function2, BoardMode::Loop);
+
+        // loopmind-10: LOOPER HOLD BANK DOWN = redo, HOLD BANK UP = the scene switch (built-in pairs only)
+        if (beforeBankHolds && e.boardSlot == BoardSlot::BankDown && e.loopHold == Action::TogglePressMode
+            && e.target == Target::action (Action::PageSwitchesDown))
+            e.loopHold = defaultBoardHold (BoardSlot::BankDown, BoardMode::Loop);
+        if (beforeBankHolds && e.boardSlot == BoardSlot::BankUp && e.loopHold == Action::Count
+            && e.target == Target::action (Action::PageSwitchesUp))
+            e.loopHold = defaultBoardHold (BoardSlot::BankUp, BoardMode::Loop);
 
         setEntry (idx++, e);
     }

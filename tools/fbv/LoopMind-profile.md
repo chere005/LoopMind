@@ -24,8 +24,8 @@ The pedals send their position as the CC value, Min 0 (heel) to Max 127 (toe).
 |---|---|---|---|---|---|---|---|---|
 | FUNCTION1 | MIDI CC | 20 | 1 | 1 | Momentary | 0 | 127 | Add a track in LOOPER, aim Whammy in PEDALBOARD. Hold to undo. |
 | FUNCTION2 | MIDI CC | 21 | 1 | 1 | Momentary | 0 | 127 | Tap to change modes. Hold to stop or play all in LOOPER, or cycle the live track in PEDALBOARD. |
-| BANK UP | MIDI CC | 22 | 1 | 1 | Momentary | 0 | 127 | Next track page in LOOPER. In PEDALBOARD tap for Gain or hold for the next preset. |
-| BANK DOWN | MIDI CC | 23 | 1 | 1 | Momentary | 0 | 127 | Previous track page in LOOPER, hold for Mute / Overdub. In PEDALBOARD tap for Delay Time or hold for the previous preset. |
+| BANK UP | MIDI CC | 22 | 1 | 1 | Momentary | 0 | 127 | Next track page in LOOPER, hold to switch scenes at loop end / immediately. In PEDALBOARD tap for Gain or hold for the next preset. |
+| BANK DOWN | MIDI CC | 23 | 1 | 1 | Momentary | 0 | 127 | Previous track page in LOOPER, hold to redo the last undone layer. In PEDALBOARD tap for Delay Time or hold for the previous preset. |
 | STOMP | MIDI CC | 24 | 1 | 1 | Momentary | 0 | 127 | Scene 1 in LOOPER, Tremolo in PEDALBOARD |
 | MODULATION | MIDI CC | 25 | 1 | 1 | Momentary | 0 | 127 | Scene 2 in LOOPER, Chorus in PEDALBOARD |
 | DELAY | MIDI CC | 26 | 1 | 1 | Momentary | 0 | 127 | Scene 3 in LOOPER, Delay in PEDALBOARD |

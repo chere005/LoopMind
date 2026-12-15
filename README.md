@@ -62,8 +62,8 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | LatencyCompensation | recordings shifted by input + output latency + calibration |
 | InputFxHook | the looper's one input chain: loops on the board input are recorded through it (stereo, latency-compensated on the loop grid) and play as recorded whatever the chain does afterwards; tracks on other inputs record dry; an audio track never runs a chain of its own; an instrument track keeps its own Live FX / Replay FX and recorded effect changes; the input is monitored once |
 | MidiLearnCC | learned CC fires at the exact sample; momentary vs toggle detection; toggle = one stomp per action; continuous pedal smoothing; toe switch; direct track cycle; learn exclusions; FBV defaults |
-| FbvPerformance | sample-accurate holds, a user-mapped mode switch preserves audio and triggers each mode's mappings (A in PEDALBOARD switches its stompbox, HOLD FUNCTION 2 closes the loop), a switch with a hold taps on release (and not after its hold), tuner input and monitor mute, mapping migration (loopmind-2 and loopmind-3 entries still on a former built-in action move to the two-mode layout, loopmind-4 entries on the 1.1.0 PEDALBOARD actions to the Logic layout, a loopmind-4 or loopmind-5 BANK ▼ on its built-in tap gains the MUTE / OVERDUB hold, loopmind-8 holds and LOOPER TAP / FUNCTION 2 move to the loopmind-9 defaults, edited ones are kept); duplicate-port filtering; momentary press/release; MMC switches; no wizard on first run (status hint only); closing the learn-all run early |
-| FbvOneMode | built-in LoopMind profile maps CC20–36 with no saved mappings and yields to learned bindings; both modes' default layouts; A cycles rec/play/mute/unmute (MUTE, never overdubbing) and rec/play/overdub/play (OVERDUB); holding A undoes (taking back its press's mute or overdub) then clears; LOOPER TAP stops / plays all on release (its hold the tuner); hold BANK ▼ toggles MUTE / OVERDUB without paging; the press mode and mute timing persist in the settings; a new or newly selected track changes no sound (it records the same input chain); a preset recall changes the input chain whatever track is selected and never a recorded loop; FUNCTION 2 tap switches LOOPER / PEDALBOARD on release and its LOOPER hold toggles the scene switch; FUNCTION 1 adds a selected, monitored empty track that records the same input chain (the sound unchanged) and records nothing, says so at 16 tracks, and its hold undoes; STOMP through REVERB launch scenes 1–4, BANK pages the tracks, and A–D stay on tracks. The pedal through `Engine::pushMidi`: VOL scales the recorded input (heel silent, toe unity, audio taper), WAH switches the chain's wah on and CC35 off, the toe switch never double-toggles, PEDAL 2 is loop volume; pre-fix learned pedal overrides dropped; append-only ids |
+| FbvPerformance | sample-accurate holds, a user-mapped mode switch preserves audio and triggers each mode's mappings (A in PEDALBOARD switches its stompbox, HOLD FUNCTION 2 closes the loop), a switch with a hold taps on release (and not after its hold), tuner input and monitor mute, mapping migration (loopmind-2 and loopmind-3 entries still on a former built-in action move to the two-mode layout, loopmind-4 entries on the 1.1.0 PEDALBOARD actions to the Logic layout, a loopmind-4 or loopmind-5 BANK ▼ on its built-in tap gains the MUTE / OVERDUB hold (redo from loopmind-10), loopmind-9 BANK ▼ / ▲ on their built-in tap and hold take HOLD redo / the scene switch, edited ones stay, loopmind-8 holds and LOOPER TAP / FUNCTION 2 move to the loopmind-9 defaults, edited ones are kept); duplicate-port filtering; momentary press/release; MMC switches; no wizard on first run (status hint only); closing the learn-all run early |
+| FbvOneMode | built-in LoopMind profile maps CC20–36 with no saved mappings and yields to learned bindings; both modes' default layouts; A cycles rec/play/mute/unmute (MUTE, never overdubbing) and rec/play/overdub/play (OVERDUB); holding A undoes (taking back its press's mute or overdub) then clears; LOOPER TAP stops / plays all on release (its hold the tuner); tap BANK pages on the release; hold BANK ▲ flips the scene switch and hold BANK ▼ redoes the layer a hold of A or FUNCTION 1 undid (sample for sample), neither pages; the press mode and mute timing persist in the settings; a new or newly selected track changes no sound (it records the same input chain); a preset recall changes the input chain whatever track is selected and never a recorded loop; FUNCTION 2 tap switches LOOPER / PEDALBOARD on release and its LOOPER hold toggles the scene switch; FUNCTION 1 adds a selected, monitored empty track that records the same input chain (the sound unchanged) and records nothing, says so at 16 tracks, and its hold undoes; STOMP through REVERB launch scenes 1–4, BANK pages the tracks, and A–D stay on tracks. The pedal through `Engine::pushMidi`: VOL scales the recorded input (heel silent, toe unity, audio taper), WAH switches the chain's wah on and CC35 off, the toe switch never double-toggles, PEDAL 2 is loop volume; pre-fix learned pedal overrides dropped; append-only ids |
 | Fcb1010Profile | the built-in FCB1010 profile: Program Change 0–9 and CC 27 / 7 on channel 2 only, learned bindings (and a moved target) replace it and round-trip through the settings, learning accepts Program Change from any port; switches 1–4 run the FBV A–D track cycle on tracks 1–4 then 5–8 (same states as an FBV press, a switch past the last track adds it, press mode MUTE mutes); switches 6–9 launch scenes 1–4 / 5–8 at loop end or at once, an empty scene is selected; switches 5 / 10 flip the FCB's own pages (independent of A–D, named in the status bar, saved and clamped in the settings); pedal A is the selected track's fader (heel silent, 64 about 0 dB, 127 +12 dB, only that track), pedal B the master with the same law, in LOOPER and PEDALBOARD; FBV HOLD FUNCTION 2 in LOOPER toggles the scene switch (saved), TAP's hold is still the tuner, PEDALBOARD TAP unchanged; older TAP and FUNCTION 2 defaults migrate, edited ones stay; no callback allocations |
 | FbvTwoModes | PEDALBOARD (Logic layout): each of the twelve switches' default, the stompboxes toggle on the Input FX in place (STOMP–REVERB and TAP on release, A–D on the press; hold STOMP–REVERB for presets 1–4 of the page, in LOOPER too, without launching a scene; TAP's hold the tuner), a switch assigned the Wah latches it, one assigned nothing does nothing, Plugin 1 with no plugin says so; HOLD FUNCTION 2 records / closes / mutes (MUTE) or overdubs (OVERDUB) the selected track through the shared press cycle exactly 600 ms after the press (the loop is press to press), HOLD FUNCTION 1 undoes then clears without aiming the Whammy, tap FUNCTION 2 returns to LOOPER; pedal targets: GAIN sets Drive 1's drive 0–36 dB in the WAH position (VOL stays volume, the wah out), DLY TIME sets the delay time 100–800 ms, WHAMMY and WAH turn each other off, GAIN leaves an on Whammy where it is, pressing a target again releases it back to the wah, the screen aims like the switch; hold BANK ▲ / ▼ steps the Input FX preset and wraps without aiming; LOOPER's four scene switches and one reassigned to an effect; the board mode and every switch's effect persist in the settings; 1.1.0 settings: switches on the 1.1.0 defaults take the Logic layout, edited ones stay; no callback allocations |
 | LooperPresets | STOMP–REVERB preset holds (PEDALBOARD and LOOPER), factory and saved presets, empty slots, custom switches and migration from older layouts |
@@ -71,7 +71,7 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | PedalboardPresets | Pedalboard plugin: a preset saved by the app's code loads in the plugin and exports back as identical JSON (fx, board, name); plugin state text round trip, the app reads it as a preset; export lists in the app's folder; a reordered chain, the app's FBV mapping and user plugins survive; garbage is refused |
 | PedalboardLive | Pedalboard plugin: the first instance is live and a new one is not; Live button moves it and the direct port answers only the live one; host MIDI at a non-live instance plays it and makes it live (a note does not); closing the live one hands live to the most recent; every instance keeps its own sound |
 | PedalboardRealtime | Pedalboard plugin: processing with host MIDI, switches, pedal moves and commands, and a chain swapped in while playing, allocate nothing; the pedal moves the volume, the latched wah and the GAIN target |
-| InputChain | the looper's input chain and the tracks around it: + Track (the Loops pane's button, FUNCTION 1) and an empty track switch add a selected, monitored audio track that records the input chain and change no sound, preset position or plugin; with any track selected (an instrument track, a track on another input, nothing monitored) preset recalls / steps / page presets, effect switches, the screen's stomps and knobs and the wah land on the input chain and leave an instrument's FX alone; a loop keeps the sound it was recorded with through preset changes, switches and added tracks (same samples, same output); -Track, converting a track to an instrument and back, and a new project never move or rebuild the chain; an audio track has no chain or plugins of its own; the MON rules (one track per input is heard, a MON the player had off stays off, saved with the project and read from 4.0 projects); no callback allocations |
+| InputChain | the looper's input chain and the tracks around it: + Track (the Loops pane's button, FUNCTION 1) and an empty track switch add a selected, monitored audio track that records the input chain and change no sound, preset position or plugin; a keyboard's track button (Oxygen, computer keyboard 1–8) or KeyStep next-track past the last track adds an instrument track with the keys' instrument, macros and FX, whose take is the instrument's from the press (no guitar in it), and a plain audio track when the keys have no instrument; with any track selected (an instrument track, a track on another input, nothing monitored) preset recalls / steps / page presets, effect switches, the screen's stomps and knobs and the wah land on the input chain and leave an instrument's FX alone; a loop keeps the sound it was recorded with through preset changes, switches and added tracks (same samples, same output); -Track, converting a track to an instrument and back, and a new project never move or rebuild the chain; an audio track has no chain or plugins of its own; the MON rules (one track per input is heard, a MON the player had off stays off, saved with the project and read from 4.0 projects); no callback allocations |
 | ProjectMigration | a LoopMind 4 project: which loops are rendered (track chain, a scene's own chain, plugins, recorded effect changes; not a dry track, Replay FX off, an already printed loop or an instrument track), each dry loop rendered once and compared sample for sample with LoopMind 4's replay rack written out in the test (and within -60 dB of it run in 64-sample blocks), layers and level kept, the input chain takes the sound and trim of track 1 when it records an audio input, else of the lowest audio track that monitors, else of the lowest audio track, opening changes nothing on disk, the first save keeps the LoopMind 4 project file and dry audio byte for byte in `backup-before-5.0` (a folder of that name already there is left alone), no second backup, the saved project reopens without rendering again, the backup opens to the same loops; projects with no loops and projects of instrument tracks; a newer format is refused before the session is touched |
 | PluginMigration | a LoopMind 4 track's plugins: its dry loops are rendered through plugin instances of their own with their saved state, a plugin that is not installed is reported and passed through, and the plugins move to the input chain |
 | PedalboardLayout | checks all thirteen switches, display, pedal and rack fit the full pane and the compact Studio pane without overlap |
@@ -102,7 +102,8 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | CopyLoop | Copy / Paste loop: independent audio with its length, exact period, layers and name, played through the destination track; a stack pastes as its own stack; paste replaces, a recording slot refuses |
 | MasterVolume | master level round trip (engine, transport OUT, mixer Master, fader 9, project file, up to +12 dB) |
 | SceneLoops | each scene's first loop sets its own length and BPM; the click follows the active scene; launching a scene waits for the playing scene's boundary; scene loops save, and older projects take each scene's shortest clip |
-| DeviceSettings | every device change (inputs, rate, buffer) saves once it settles; a restart restores exactly that rate, buffer and input mask; a change made by the driver is saved too; a fallback device never replaces the chosen one |
+| DeviceSettings | every device change (inputs, rate, buffer) saves once it settles; a restart restores exactly that rate, buffer and input mask; a change made by the driver is saved too; a fallback device never replaces the chosen one; what opened at start is saved (a driver at 44.1 kHz when 48 kHz was saved) |
+| AudioReconnect | simulated interface drops: no retries while healthy; an unplugged ASIO unit (failed driver reset), a failed reset with the unit there, and a stalled driver reopen with the exact rate, buffer and channels that ran; long absences retry on a slow pace (an endpoint returning tries at once; a 3 s absent open holds the thread about 3 % of the time); Audio Settings pauses it, a pick there wins and a failed pick leaves the former interface closed; a Windows Audio fallback is never saved; failed retries do not rewrite the settings; clips wait for the interface before converting to a fallback's rate |
 | AkCabs | every bundled AK-SPKRS IR loads at 44.1/48/96 kHz, finite, at most 2048 taps, no pre-delay, normalised; 0 latency and allocation-free crossfaded switching; presets using them round-trip through preset and project files; old cabinet ids still load; a second cab in an old project is reported |
 
 | UpdateVersion | plain x.y.z parsing and numeric comparison; only strictly newer versions count |
@@ -179,8 +180,23 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
    **Audio Inputs**.
 4. Every change in Audio Settings (driver, device, sample rate, buffer, enabled
    inputs and outputs) is saved a moment after you make it, including changes made in
-   the driver's own control panel, and the next start opens exactly that setup.
-5. **Calibration offset**: if overdubs land slightly early or late against what you
+   the driver's own control panel, and the next start opens exactly that setup. What
+   actually opened at start is saved too (a driver that runs 44.1 kHz when 48 kHz was
+   asked for stays at 44.1 kHz on the next start).
+5. **A lost interface reconnects.** When the chosen interface drops off (USB unplugged, a
+   driver reset that fails, a driver that stops delivering audio), the status bar says
+   "Audio interface lost" and LoopMind reopens that interface, and only it, with the same
+   driver, sample rate, buffer and channels it ran with, as soon as it is back ("Audio
+   interface back"). Meanwhile a Windows Audio fallback may play; it is never saved as your
+   choice. An interface missing at app start connects when it is plugged in. Nothing is
+   reopened while Audio Settings is open, a device you pick there wins, and if your pick
+   fails to open the one you left stays closed. While it is away, an ASIO unit is retried
+   every 2 s for a minute, then every 15 s; when its Windows endpoints vanished with it,
+   their return reconnects at once and blind retries come every 5 minutes; a driver whose
+   open stalls (an absent ASIO unit can hold LoopMind for seconds) waits 30 times as long
+   as the open took. Clips are not converted to a fallback's sample rate for the first
+   30 s: an interface that comes back at the clips' rate needs no conversion at all.
+6. **Calibration offset**: if overdubs land slightly early or late against what you
    heard, nudge the calibration (ms) in Settings. Positive shifts recordings earlier.
 
 The low-latency profile tries a 16-frame buffer when the driver offers it, with
@@ -268,15 +284,21 @@ named layouts stay in place when you switch. LoopMind remembers the board mode.
 
 | Control | Press | Hold (600 ms) |
 |---|---|---|
-| A, B, C, D in **TRACKS** (power-up) | Tracks 1–4 (or the page's four) of the scene: empty → record; recording → close loop and play; playing → mute; muted → unmute (in phase; press mode OVERDUB: playing → overdub, overdubbing → play); stopped → play, in sync on the launch quantisation. The pressed track becomes live. A switch past the last track adds it and records. | Undo that track's last layer; with one layer left, clear it |
+| A, B, C, D in **TRACKS** (power-up) | Tracks 1–4 (or the page's four) of the scene: empty → record; recording → close loop and play; playing → mute; muted → unmute (in phase; press mode OVERDUB: playing → overdub, overdubbing → play); stopped → play, in sync on the launch quantisation. The pressed track becomes live. A switch past the last track adds it and records. | Undo that track's last layer; with one layer left, clear it. After a press that started a recording, hold 1 s to drop that take |
 | STOMP / MODULATION / DELAY / REVERB | Launch scenes 1 / 2 / 3 / 4, or select an empty scene for recording, when you lift your foot. These stay on scenes 1–4 when you page tracks. | Recall presets 1 / 2 / 3 / 4 of the current page on the Input FX (no scene launches) |
-| BANK ▲ / BANK ▼ | Page the tracks on A–D by four | BANK ▼ switches MUTE / OVERDUB |
+| BANK ▲ / BANK ▼ | Page the tracks on A–D by four (when you lift your foot) | BANK ▲: scene switch **At loop end** ↔ **Immediately** (as HOLD FUNCTION 2). BANK ▼: redo the layer an undo took on the selected track. A hold never pages |
 | FUNCTION 1 | Add a track: a new empty track is selected and monitored on the Input FX input. The sound does not change: it is the Input FX, whatever track is selected. Records nothing, the transport keeps going. At 16 tracks the status bar says so | Undo the last layer on the selected track |
 | FUNCTION 2 | Switch to PEDALBOARD (when you lift your foot) | Scene switch: **At loop end** ↔ **Immediately** (the same setting as the scene menu and Settings; kept across restarts). The status bar says which is on ("Scenes: at loop end") |
 | TAP | Stop all / play all. Acts when you lift your foot | Tuner (press TAP again to close it) |
 | Pedal | VOL mode (power-up): input volume. WAH mode: the Input FX wah. A Whammy that is on takes the pedal in either mode | |
 | Toe switch | Flips VOL / WAH (the pedal's own CC 34 / 35 decides; the switch never flips twice) | |
 | PEDAL 2 | Selected track loop volume | |
+
+A press that starts a recording (an empty slot, recording at once or armed for the loop end; a
+Multitrack punch-in) gets a longer hold: its undo comes 1 s after the press, not 600 ms, so you can
+stay on the switch a moment after stamping the take in. The take still starts on the press. Every
+other hold stays at 600 ms, including the hold after the press that closes a take or starts an
+overdub. The keyboard's track buttons and the computer keyboard's 1–8 work the same way.
 
 **PEDALBOARD** is laid out like a Logic Pro pedalboard on the same Shortboard (the
 stickers in the table). Every switch but FUNCTION 2 is a stompbox on the Input FX or a
@@ -405,8 +427,9 @@ strip ("press to MUTE", "MUTED · press to UNMUTE") and the grid cell (MUTED) ar
 works as before (a muted track stays silent when soloed). **Settings → Mute/unmute timing**:
 Instant (default), Next beat or Next bar, quantises the change to the grid; a second press
 before it lands calls it off. Overdub stays on the clip's right-click menu (**Overdub
-(record another layer)...**), and the press mode switches between MUTE and OVERDUB with
-**hold BANK ▼** in LOOPER or **LoopMind ▸ Board**. The strip's headline shows the
+(record another layer)...**), and the press mode switches between MUTE and OVERDUB in
+**LoopMind ▸ Board** (or on any control you map to *Track press: mute / overdub* in the MIDI
+panel; hold BANK ▼ redoes since 5.1.0). The strip's headline shows the
 current press mode and LoopMind remembers it across restarts.
 Holding A still undoes: the mute its press made is taken back first.
 
@@ -566,7 +589,7 @@ Select **Input FX**, an instrument track, a Multitrack track, a group bus, or an
 
 Effect types: Gain, High-pass, Drive, Chorus, Delay, Reverb, Wah, Amp, Cab, Compressor, EQ, Room, **Phaser** (4 or 6 all-pass stages: rate, depth, feedback, stereo spread), **Tremolo** (rate, depth, sine to square, free or synced to the scene tempo in 1/2 to 1/16 notes, mono or stereo), **Auto-Funk** (an envelope filter: band or low-pass, sweeping up or down, with sensitivity, attack, release, range and resonance) and **Whammy** (a pitch shifter for the pedal). All of them add no latency except the Whammy's shifted signal.
 
-**Presets** in the Effects header sets the chain to a factory preset (Clean, Crunch, Lead, Ambient) or one of yours, and saves the current chain as a preset in `%APPDATA%\LoopMind\presets`. On the FBV, hold STOMP, MODULATION, DELAY or REVERB (either mode) to choose one of the four presets on the page or hold BANK ▲ / ▼ to step through the factory presets and then yours. A preset saved before the fixed chain is mapped onto it; what has no slot is left out and named. Projects that used a removed factory preset (Funk, Blues, Modern High Gain, Slapback, Acoustic-ish, Bass-ish) still open with their sound: the project stores the effects themselves.
+**Presets** in the Effects header sets the chain to a factory preset (Clean, Crunch, Lead, Ambient) or one of yours, and saves the current chain as a preset in `%APPDATA%\LoopMind\presets`. On the FBV, hold STOMP, MODULATION, DELAY or REVERB (either mode) to choose one of the four presets on the page or hold BANK ▲ / ▼ in PEDALBOARD to step through the factory presets and then yours. A preset saved before the fixed chain is mapped onto it; what has no slot is left out and named. Projects that used a removed factory preset (Funk, Blues, Modern High Gain, Slapback, Acoustic-ish, Bass-ish) still open with their sound: the project stores the effects themselves.
 
 **Duplicate Track** (in the Effects panel, or right-click a track header, or MIDI-learn "Duplicate selected track") adds a track with the same input, routing, levels and monitoring and no clips. A looper audio track has no sound of its own, so its duplicate records what it records (the Input FX, or its own input as it comes in); an instrument track's duplicate gets its instrument and its FX.
 
@@ -637,11 +660,17 @@ for the MIDI collection buffer and audio output latency.
 In Loops mode, the keyboard **pads** play their own pads track (Keys view: **New pads track**), whatever
 track the keys play; switch the pad sounds from the keyboard or the Keys view.
 
+A new track started from the keyboard (a track button past the last track, such as the Oxygen's B1–B8,
+the computer keyboard's 1–8, or the KeyStep's next-track tap) is an instrument track with the
+instrument the keys play: the same sound, knob settings, FX and plugins. It records from the press,
+like any new track. With no instrument track for the keys, it is a plain audio track. The FBV's
+switches and **+ Track** always add an audio track that records the input chain.
+
 **Keys** (under Panes or F8) shows the connected keyboard drawn as it looks, with what
 every fader, knob, encoder, button and pad does and their live values. Click any control to
 assign it or **Learn** it. Layouts: **Oxygen 49** (MKV in Preset mode: faders 1-8 track
 volumes, fader 9 master, knobs 1-5 the instrument's knobs, press B1–B8 to cycle tracks 1–8,
-hold for 600 ms to undo the last layer or clear the only layer, button 9 play / stop all,
+hold for 600 ms to undo the last layer or clear the only layer (1 s after a press that started a recording), button 9 play / stop all,
 transport Stop / Play / Record, Loop = next pad sounds;
 its pads send the keys' own channel 1 notes, so they play as keys until **Pad mode** is
 turned on in the Keys view's pads menu, which makes notes 36-51 play the pads), **MiniLab 37**
@@ -723,7 +752,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 |---|---|
 | Space | Cycle the selected loop in Loops mode, or play / stop in Multitrack mode |
 | R | In Multitrack mode, start or stop recording all armed tracks, or the selected track if none are armed |
-| 1–8 | Press to record / play / mute (or overdub) on track N in the selected scene. Hold 600 ms to undo that track's last layer or clear its only layer. |
+| 1–8 | Press to record / play / mute (or overdub) on track N in the selected scene. Hold 600 ms to undo that track's last layer or clear its only layer (1 s after a press that started a recording). |
 | S | Stop the selected Loops track, or split at the playhead in the Multitrack pane |
 | Esc | Close the tuner or board if open. Otherwise stop the song in Multitrack mode or all loops in Loops mode |
 | Ctrl+C / Ctrl+V (Cmd on macOS) | Copy the selected loop / paste it on the selected cell (Loops) |

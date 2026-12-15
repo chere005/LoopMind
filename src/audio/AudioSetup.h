@@ -28,7 +28,10 @@ std::unique_ptr<juce::XmlElement> deviceStateToSave (juce::AudioDeviceManager&);
 
 /** Debounced save of every audio-device change (type, device, rate, buffer, enabled channels):
     each change message from the device manager marks the state dirty, and the save callback runs
-    once the changes settle (or on flush()). */
+    once the changes settle (or on flush()). The state found at construction is saved the same
+    way: the device opened at app start before any listener existed, and JUCE drops a change
+    message nobody listens to. A settled change whose device state equals the last one saved
+    saves nothing. */
 class DeviceStateSaver final : private juce::ChangeListener, private juce::Timer
 {
 public:
@@ -46,6 +49,7 @@ private:
     juce::AudioDeviceManager& manager;
     std::function<void()> save;
     int settleMs;
-    bool pending = false;
+    bool pending = false, savedOnce = false;
+    juce::String lastSaved;   // deviceStateToSave as last saved: an unchanged state is not saved again
 };
 } // namespace lm::audio

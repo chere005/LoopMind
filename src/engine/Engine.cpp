@@ -836,8 +836,13 @@ void Engine::KeysHost::setValue (KeyTarget target, int param, float v) noexcept
 }
 void Engine::KeysHost::action (Action a) noexcept
 {
-    if (a < Action::Count)
-        e.doAction (a);
+    if (a >= Action::Count)
+        return;
+    // a track this adds (a track button past the last track, NextTrackOrNew) takes the keys' instrument
+    const auto before = e.keysSource;
+    e.keysSource = e.keysInstrumentTrack();
+    e.doAction (a);
+    e.keysSource = before;
 }
 bool Engine::KeysHost::requestPadsTrack() noexcept
 {
@@ -3312,6 +3317,7 @@ void Engine::resetAll() noexcept
     activeScene = 0;
     discardRegion();
     printWhenDry.fill (false);
+    keysWaitUntil.fill (-1);
 }
 
 void Engine::markTrackPrinted (int t) noexcept
@@ -3376,6 +3382,7 @@ void Engine::onBoardInput (int first, int end) noexcept
         // input it read before it was removed (an empty switch records from that render on)
         trackSource[(size_t) t].kind = InputSource::Kind::None;
         printWhenDry[(size_t) t] = false;   // (a MarkPrinted for the loops it had before is void)
+        keysWaitUntil[(size_t) t] = -1;
     }
 }
 
@@ -3402,6 +3409,11 @@ void Engine::cycleTrack (int t) noexcept
             request.bank = boardBank;
             request.instance = 1;
             request.done = true;
+            // a keyboard's track button: the track takes the keys' instrument (silent until it is
+            // there; the take starts at the press all the same)
+            request.keysTrack = keysSource;
+            if (keysSource >= 0)
+                keysWaitUntil[(size_t) t] = clock + (int64_t) std::llround (kKeysInstrumentWaitSeconds * sampleRate);
             uiRequests.push (request);
         }
         cycle (t, selScene);
@@ -3409,6 +3421,7 @@ void Engine::cycleTrack (int t) noexcept
 }
 
 static_assert (KeyboardHub::kHoldMs == (uint32_t) (Engine::kHoldSeconds * 1000.0), "keyboard buttons hold as long as the FBV's");
+static_assert (Engine::kRecordHoldSeconds > Engine::kHoldSeconds, "a press that starts a recording waits longer for its hold");
 
 void Engine::addTrack() noexcept
 {
@@ -3425,6 +3438,10 @@ void Engine::addTrack() noexcept
         onBoardInput (numTracks, numTracks + 1);
         selTrack = numTracks++;
         request.done = true;
+        // added from a keyboard (NextTrackOrNew, a learned + Track): the keys' instrument
+        request.keysTrack = keysSource;
+        if (keysSource >= 0)
+            keysWaitUntil[(size_t) selTrack] = clock + (int64_t) std::llround (kKeysInstrumentWaitSeconds * sampleRate);
     }
     request.track = selTrack;
     uiRequests.push (request);
@@ -4056,10 +4073,76 @@ void Engine::trackButton (int track, bool down) noexcept
     }
     if (button.at != kForever) return;
     button = { clock + (int64_t) std::llround (kHoldSeconds * sampleRate), selScene, appMode() == AppMode::Song };
+    const auto before = track < numTracks ? slot (track, selScene).state : ClipState::Empty;
     if (button.song)
+    {
         songPadEvents.push ({ SongPadEvent::Kind::Press, track });
+    }
     else
+    {
+        // a keyboard's track button (or the computer keyboard's 1-8): a track it adds takes the
+        // keys' instrument
+        keysSource = keysInstrumentTrack();
         watchTrackPress (track, [this, track] { cycleTrack (track); });
+        keysSource = -1;
+    }
+    // a press that started a recording undoes on a longer hold (the take starts on the press all the same)
+    if (pressStartedRecording (track, button.scene, before, button.song))
+        button.at = recordHoldAt();
+}
+
+bool Engine::pressStartedRecording (int track, int scene, ClipState before, bool song) const noexcept
+{
+    if (song)
+    {
+        // the message thread punches in on this press unless a take runs (then it punches out)
+        const auto take = songRecordStatus();
+        return ! take.active && ! take.requested;
+    }
+    if (track < 0 || track >= numTracks || scene < 0 || scene >= numScenes)
+        return false;
+    const auto now = slots[(size_t) track][(size_t) scene].state;
+    return before == ClipState::Empty && (now == ClipState::ArmedRecord || now == ClipState::Recording);
+}
+
+int Engine::keysInstrumentTrack() const noexcept
+{
+    // the track the keys play (the selected instrument track, kept while an audio track is selected)
+    const auto focus = keyboard.getFocusTrack();
+    return focus >= 0 && focus < numTracks && liveInstrument (focus) != nullptr ? focus : -1;
+}
+
+void Engine::adoptKeysInstrument (int t) noexcept
+{
+    // The keys' instrument reached a track a keyboard added. A take it started meanwhile (it read
+    // silence) becomes that instrument's take, as if the instrument had been there at the press:
+    // the same start, the instrument's latency, stereo, not printed (its FX replay on it).
+    const auto index = (size_t) t;
+    for (int s = 0; s < numScenes; ++s)
+    {
+        auto& c = slot (t, s);
+        if (c.state != ClipState::Recording || c.audio == nullptr || c.fromInstrument || c.recEnd != kForever)
+            continue;
+        // (what it wrote so far is the silence it read, into a buffer that starts silent on both
+        // channels: nothing to clear)
+        const auto lat = recordLatencyFor (t);
+        const auto pressedAt = c.recStart - c.recLatency;
+        c.recStart = pressedAt + lat;
+        c.recLatency = lat;
+        c.fireAt = c.anchor + std::max<int64_t> (1, c.audio->capacity - lat);
+        c.fromInstrument = true;
+        c.channels = std::min (2, c.audio->numChannels);
+        c.audio->printedFx = false;
+        if (c.undo != nullptr)
+            c.undo->printedFx = false;
+        c.capturingFx = tracks[index].captureFxChanges.load (std::memory_order_relaxed);
+        if (c.capturingFx)
+        {
+            c.audio->fxAutomation.count = 0;
+            const bool liveFx = tracks[index].liveFx.load (std::memory_order_relaxed);
+            captureTrackFx (c, 0, liveFx ? trackFxState (t) : FxState {});
+        }
+    }
 }
 
 void Engine::handleMidi (const uint8_t* data, int size) noexcept
@@ -4243,6 +4326,9 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             const bool watch = ! songPads && holdTrack >= 0 && holdTrack < numTracks && hit.mapping.supportsHold();
             if (slot != BoardSlot::None)
                 switchTrack[(size_t) slot] = holdTrack;
+            const auto pressScene = selScene;
+            const auto before = holdTrack >= 0 && holdTrack < numTracks ? this->slot (holdTrack, pressScene).state : ClipState::Empty;
+            const bool songTake = songPads && pressStartedRecording (-1, 0, ClipState::Empty, true);
             const auto press = [&]
             {
                 if (songPads)
@@ -4256,6 +4342,11 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             };
             if (watch) watchTrackPress (holdTrack, press);
             else press();
+            // a press that started a recording (an empty slot: a take; SONG: a punch-in) undoes on a
+            // longer hold; its take started on the press all the same
+            if (slot != BoardSlot::None && holdTrack >= 0
+                && (songPads ? songTake : pressStartedRecording (holdTrack, pressScene, before, false)))
+                fbvPerformance.delayHold (slot, recordHoldAt());
         }
     }
 }
@@ -4443,7 +4534,10 @@ void Engine::handleCommand (const Command& c) noexcept
             const auto before = numTracks;
             numTracks = std::clamp (c.track, 1, kMaxTracks);
             for (int t = std::min (before, numTracks); t < kMaxTracks; ++t)
+            {
                 printWhenDry[(size_t) t] = false;
+                keysWaitUntil[(size_t) t] = -1;
+            }
             numScenes = std::clamp (c.scene, 1, kMaxScenes);
             for (int t = 0; t < kMaxTracks; ++t)
                 for (int s = 0; s < kMaxScenes; ++s)
@@ -5238,6 +5332,20 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const auto targetR = mix.audible ? vol * std::min (1.0f, 1.0f + pan) : 0.0f;
 
     auto* const liveNow = liveInstrument (t);
+    // a track a keyboard added: silent until the keys' instrument is in (its take becomes the
+    // instrument's), or until the wait runs out (it reads its board input after all)
+    if (auto& wait = keysWaitUntil[index]; wait >= 0)
+    {
+        if (liveNow != nullptr)
+        {
+            wait = -1;
+            adoptKeysInstrument (t);
+        }
+        else if (clock >= wait)
+        {
+            wait = -1;
+        }
+    }
     // What the track reads: its instrument, the input chain's output (its input is the board
     // input: the one the chain is on, or the one it is still fading out of) or a device input.
     // A change is taken at silence: the old input fades out, the new one fades in.
@@ -5245,6 +5353,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     auto& sourceGain = trackSourceGain[index];
     const TrackInput own { tp.inputChannel.load (std::memory_order_relaxed), tp.stereoInput.load (std::memory_order_relaxed) };
     const auto wanted = liveNow != nullptr ? InputSource { InputSource::Kind::Keys, -1, true }
+                        : keysWaitUntil[index] >= 0 ? InputSource {}   // (None: silence, and the instrument comes in at once)
                         : own == boardInput() || (boardPathValid && own == boardPath.input) ? InputSource { InputSource::Kind::Board, -1, false }
                         : InputSource { InputSource::Kind::Direct, own.channel, own.stereo };
     if (! (wanted == source))

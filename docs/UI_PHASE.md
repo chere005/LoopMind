@@ -29,7 +29,7 @@ LOOPER with the Loops transport target (for the Multitrack target see [Multitrac
 |---|---|---|
 | A–D | Record, close or mute the track on the current page. In Overdub mode a press on a playing loop starts an overdub. | Undo the last layer, or clear the only layer |
 | STOMP / MODULATION / DELAY / REVERB | Launch scenes 1–4 at loop end or immediately, on the release. Selecting an empty scene keeps the current one playing until you arm a track. | presets 1–4 of the current page |
-| BANK ▲ / ▼ | Page A–D by four tracks | BANK ▼ toggles Mute / Overdub |
+| BANK ▲ / ▼ | Page A–D by four tracks | BANK ▲ switches scenes at loop end / immediately; BANK ▼ redoes the last undone layer |
 | FUNCTION 1 | add a live empty track (records nothing) | undo the live track's last layer |
 | FUNCTION 2 | switch to PEDALBOARD | switch scene timing between loop end and immediate |
 | TAP | stop all / play all (on the release) | tuner |
@@ -56,7 +56,7 @@ Each preset hold names its preset ("hold: Clean"; an empty slot on the page read
 
 - **Screen.** Click **FBV Looper** or **FBV Pedals** in the top bar, press **Tab** or tap **FUNCTION 2** to switch board modes. Open the Pedalboard pane with **F7**. It mirrors the thirteen footswitches in three rows (back BANK ▲ / FUNCTION 1 / FUNCTION 2 and the live track and preset where the display is; middle BANK ▼ / STOMP / MODULATION / DELAY / REVERB; front A / B / C / D / TAP), each with its name badge, sticker (GAIN, WHAMMY, LOOPER, DLY TIME, TREM, CHORUS, DELAY, REVERB, AUTO FUNK, PHASER, COMP, DRIVE 2, DRIVE 1), LED, hold and the effect's key knobs; the pedal at the right with VOL / WAH, "→ GAIN" (the target) and its value. Effects on no switch (Wah, Amp, Cab, EQs, Room, plugins) sit in a compact rack strip below, still clickable and with knobs. Click a switch to do what pressing it does; click its name badge to choose what it does (an effect, a plugin insert, a pedal target or nothing); a rack effect's "+" badge puts it on a switch; buttons at the bottom set LOOPER's quick switches. The footer strip uses the same stickers ("AUTO FUNK ON", "PEDAL → GAIN", the pedal "→ GAIN 18.0 dB"). The mode and assignments persist; 1.1.0 settings move to this layout once (switches on the 1.1.0 defaults take the new ones, edited ones stay).
 
-- A press fires on the press edge. A hold fires at 600 ms (the LoopMind preset sets every switch to momentary). A hold on A–D that follows a press which started an overdub first takes that overdub back, so the hold undoes the layer before it.
+- A press fires on the press edge. A hold fires at 600 ms (the LoopMind preset sets every switch to momentary); after a press that started a recording, the undo hold fires at 1 s. A hold on A–D that follows a press which started an overdub first takes that overdub back, so the hold undoes the layer before it.
 - The looper has one sound, the Input FX: every track on its input records it, and a recorded loop keeps the sound it was recorded with. Applying a preset never changes a loop.
 - App open: track 1 is live with the factory "Clean" preset (new project), monitoring on.
 - An FBV that sends messages no mapping knows shows a status-bar hint ("FBV is not on the LoopMind preset — load LoopMind.fbv in FBV Control"); nothing opens by itself.

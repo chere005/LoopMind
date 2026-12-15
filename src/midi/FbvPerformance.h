@@ -65,6 +65,17 @@ public:
         return true;
     }
 
+    /** The pending hold of `slot` fires no earlier than `deadline` (a press that started a
+        recording: Engine::kRecordHoldSeconds). Nothing when no hold is pending. */
+    void delayHold (BoardSlot slot, int64_t deadline) noexcept
+    {
+        if (slot == BoardSlot::None)
+            return;
+        auto& held = buttons[(size_t) slot].held;
+        if (held.action != Action::Count && held.deadline != noDeadline)
+            held.deadline = std::max (held.deadline, deadline);
+    }
+
     /** Returns the tap that waited for this release (Action::Count: none, or its hold fired). */
     Action release (BoardSlot slot, MidiBinding binding) noexcept
     {

@@ -394,6 +394,11 @@ DeviceStateSaver::DeviceStateSaver (juce::AudioDeviceManager& dm, std::function<
     : manager (dm), save (std::move (onSave)), settleMs (settle)
 {
     manager.addChangeListener (this);
+    // the device was opened before anything listened (AudioDeviceManager drops change messages
+    // that have no listener yet): save what actually opened, which can differ from the saved
+    // state (a driver that refused the saved rate), once it settles
+    pending = true;
+    startTimer (settleMs);
 }
 
 DeviceStateSaver::~DeviceStateSaver()
@@ -408,6 +413,14 @@ void DeviceStateSaver::flush()
     if (! pending)
         return;
     pending = false;
+    // a change that leaves the state to save as it was (a reconnect attempt that failed again,
+    // every few seconds while an interface is away) writes nothing
+    const auto state = deviceStateToSave (manager);
+    const auto text = state != nullptr ? state->toString() : juce::String();
+    if (savedOnce && text == lastSaved)
+        return;
+    savedOnce = true;
+    lastSaved = text;
     if (save)
         save();
 }

@@ -58,8 +58,9 @@ while playing. Clip editing and arrangement come later.
   | Stopped | `requestPlay` (launch quantisation, in sync); unmutes the track when it starts | `requestPlay` |
   | Playing, stop pending | cancel the stop | cancel the stop |
 
-  `Engine::pressMode()` (atomic): `Action::TogglePressMode` (LOOPER hold BANK ▼) and the
-  board strip's **Press: MUTE | OVERDUB** switch flip it; `AppSettings::pressMode` keeps it.
+  `Engine::pressMode()` (atomic): **LoopMind ▸ Board** (`BoardStrip::boardMenu`, MUTE / OVERDUB)
+  sets it and `Action::TogglePressMode` (learnable; LOOPER hold BANK ▼ until 5.1.0) flips it;
+  `AppSettings::pressMode` keeps it.
   `MuteTiming` (settings: Instant / Next beat / Next bar) schedules a press's mute at
   `TempoGrid::ceilToGrid (pos, beat or bar)` (`muteAt`, applied on its sample in
   `renderTrack`; a second press before it cancels; Stop all cancels). Overdub is reached
@@ -211,7 +212,7 @@ expression pedal in the board's jack).
   described under the pedal below.
 - **Two board modes, LOOPER and PEDALBOARD** (`BoardMode::Loop` / `BoardMode::Pedalboard`,
   `FbvPerformance::mode`). Tap FUNCTION 2 (`ToggleBoardMode`) to switch, in both modes;
-  hold FUNCTION 2 (600 ms) toggles the scene switch in LOOPER (`ToggleSceneSwitch`; TAP stops /
+  hold FUNCTION 2 or BANK ▲ (600 ms) toggles the scene switch in LOOPER (`ToggleSceneSwitch`; TAP stops /
   plays all there) and records
   on the live track in PEDALBOARD (`Cycle`, below). The screen's **LOOPER |
   PEDALBOARD** switch in the top bar and the Tab key set the same engine mode; the
@@ -232,7 +233,7 @@ expression pedal in the board's jack).
   |---|---|---|
   | A–D | track 4·page+1..4: rec / close / mute / unmute (OVERDUB: overdub / play) | undo that track's last layer, then clear (TRACKS) |
   | STOMP / MOD / DELAY / REVERB | launch or select scenes 1–4 (`StompSwitch`, on the release) | recall presets 1–4 on the current page (`PagePreset1-4`) |
-  | BANK ▲ / ▼ | page A–D by four (`PageSwitchesUp/Down`) | BANK ▼ switches press mode MUTE ↔ OVERDUB (`TogglePressMode`) |
+  | BANK ▲ / ▼ | page A–D by four (`PageSwitchesUp/Down`, on the release) | BANK ▲: scenes switch immediately or at loop end (`ToggleSceneSwitch`, as FUNCTION 2); BANK ▼: redo the selected track's layer (`Redo`, `Engine::undoLayer (sel, sel, true)`). Neither pages (5.1.0) |
   | FUNCTION 1 | add a track (`AddTrack`) | undo the live track's last layer |
   | FUNCTION 2 | switch to PEDALBOARD (on the release) | scenes switch immediately or at loop end (`ToggleSceneSwitch`) |
   | TAP | stop all / play all (`PlayStopAll`, on the release) | tuner |
@@ -329,7 +330,10 @@ expression pedal in the board's jack).
   - The FX banks of earlier versions (`RecallPreset1-4`, `Prev/NextPresetBank`, the
     engine's `boardBank`) stay inside the engine for user mappings only; no built-in
     switch reaches them.
-  - **Mapping migration**: the settings profile is "loopmind-9" (3.8.0). From "loopmind-8" and
+  - **Mapping migration**: the settings profile is "loopmind-10" (5.1.0). From "loopmind-9" and
+    older: a LOOPER BANK ▼ still on its built-in pair (`PageSwitchesDown` tap, `TogglePressMode`
+    hold) takes HOLD `Redo`; a LOOPER BANK ▲ still on `PageSwitchesUp` with no hold takes HOLD
+    `ToggleSceneSwitch`. An edited tap or hold stays; a learned CC stays. "loopmind-9" (3.8.0): from "loopmind-8" and
     older: a PEDALBOARD A–D hold still on its own `PagePreset` (the loopmind-8 default) is
     dropped; a STOMP–REVERB entry whose press in a mode is still `StompSwitch` and whose hold
     there is none gains `PagePreset1-4`; a LOOPER TAP still on `ToggleSceneSwitch` becomes
@@ -342,7 +346,7 @@ expression pedal in the board's jack).
     `UndoLive`, FUNCTION 2 hold `PlayStopAll`, TAP `TapDelay`) take the Logic layout's;
     edited ones are kept.
     A "loopmind-4" or "loopmind-5" BANK ▼ still on its built-in page-down tap with no
-    LOOPER hold gains `TogglePressMode`; an edited one keeps its own.
+    LOOPER hold gains `TogglePressMode` (then `Redo` by the loopmind-10 rule); an edited one keeps its own.
   - A, B, C, D in TRACKS: tracks 4·page+1..4 of the scene (pressing one past the last
     track adds tracks). Empty → record; recording → close loop and play; playing →
     mute; muted → unmute (press mode OVERDUB: playing → overdub; overdubbing → play,
@@ -360,6 +364,18 @@ expression pedal in the board's jack).
     each alone ≈ unity (0 dB) against bypass and matched, both on ≈ +1.5 dB over one
     (the Tube Screamer model passes the lows clean, so the second stage adds level). The mixer labels them "Drive 1" / "Drive 2". The footer
     strip shows each switch's meaning in the current mode (stompboxes: name and ON / OFF).
+  - A track a keyboard adds (`Engine::trackButton`: a keyboard's track button or the computer
+    keyboard's 1–8 past the last track; `KeysHost::action`: NextTrackOrNew, a learned + Track)
+    takes the keys' instrument: the engine marks the `AddTrack` request with `keysTrack`, the
+    track the keys play (`KeyboardHub` focus, when it holds an instrument), and the message
+    thread (`BoardController`) gives the new track a copy (`ProjectIO::takeKeysInstrument`:
+    instrument, macros, slot switch, MIDI input, FX with their live settings, plugins, the FX
+    switches). Until the copy is in (`keysWaitUntil`, at most `kKeysInstrumentWaitSeconds`) the
+    track reads silence, never its board input; a take started at the press keeps its start
+    and becomes the instrument's take when the instrument arrives (`adoptKeysInstrument`:
+    instrument latency, stereo, not printed, FX capture). Notes played before it arrives (a
+    UI tick, ~30 ms) still sound on the keys' track and are not in the take. The FBV, the FCB
+    and + Track never do this.
   - FUNCTION 1 in LOOPER: add a track (`AddTrack`): a new empty track, selected, monitoring,
     on the board input (`Engine::addTrack` puts it there, whatever input it waited on: it records the input chain);
     nothing records, the transport is untouched; at 16 tracks a status message. The Loops
@@ -368,7 +384,11 @@ expression pedal in the board's jack).
     request (`instance` 1: it records at once), so every new audio track is selected, has its
     MON switched on through `setTrackMonitor` (also when no track held its input, e.g.
     beside an instrument track). The input chain's sound is not touched. Hold =
-    undo the selected track's last layer (redo stays on Ctrl+Y / Ctrl+Shift+Z).
+    undo the selected track's last layer (redo: HOLD BANK ▼, Ctrl+Y / Ctrl+Shift+Z). The A–D
+    hold undoes through `undoOrClear`, which first takes back the overdub or mute its own press
+    started (`restoreTentativeDub` / `restoreTentativeMute`, restoring `canRedo` as it was) and
+    then `undoLayer`: the press selected that track, so HOLD BANK ▼ redoes that very layer. A
+    one-layer clear is not an undo and has no redo.
   - The optional learned action `ToggleSwitchMode` still switches A–D modes (`Engine::BoardSwitches`, one lock-free word; restored from and saved to
     the settings): TRACKS = the track cycle on tracks 4·page+1..4; SCENES = launch scene
     4·page+1..4 at the playing scene's loop end (`launchScene`), an empty scene becomes
@@ -379,7 +399,7 @@ expression pedal in the board's jack).
   - A switch whose hold is neither an undo of its own press (A–D, which take back the
     mute or overdub their press started) nor the tuner (TAP) taps on release, only if its
     hold did not fire (`tapWaitsForRelease`): LOOPER's FUNCTION 1, FUNCTION 2 and
-    BANK ▼. A `StompSwitch` with any hold does too (STOMP–REVERB in both modes: a LOOPER scene
+    BANK ▲ / ▼ (so a BANK hold never pages). A `StompSwitch` with any hold does too (STOMP–REVERB in both modes: a LOOPER scene
     launches on the release through `launchScene`, with the scene switch timing as before;
     PEDALBOARD BANK ▲ / ▼, FUNCTION 1,
     TAP), and so does a `ToggleSceneSwitch` or `PlayStopAll` tap with a hold (LOOPER TAP).
@@ -447,6 +467,16 @@ expression pedal in the board's jack).
   In press mode MUTE the press mutes at once instead; the hold first puts the track's mute
   (and any pending grid change) back as it was before the press (`TentativeMute`), then
   undoes or clears as before. A release before 600 ms keeps the mute.
+- **A longer hold after a press that started a recording** (`Engine::kRecordHoldSeconds`,
+  1 s). The press still acts on its edge, so the take (or its arming) starts exactly where it
+  did; only the hold that would drop it moves: `pressStartedRecording` compares the slot the
+  hold undoes before and after the press (Empty → ArmedRecord / Recording; a SONG pad with no
+  take running: a punch-in), and the board path pushes the pending hold's deadline back
+  (`FbvPerformance::delayHold`), `Engine::trackButton` (the keyboard's track buttons, the
+  computer keyboard's 1–8) its own. Every other hold stays at `kHoldSeconds` (600 ms):
+  closing a take, a press on a loop (mute / overdub: their tentative saves are sized for
+  600 ms), the preset, tuner and scene holds, the KeyStep's tap-and-hold button (its tap
+  fires on the release, so it never starts a take under the hold).
 - **Learn (optional)**, MIDI panel "FBV Shortboard MkII" tab, drawn like the board:
   each switch shows its built-in CC and can be re-learned or reassigned; "Learn every
   switch..." walks through all controls (Back / Skip / Cancel; controls already mapped
@@ -569,7 +599,32 @@ edited in the mixer and captured by FX automation like the others.
   Control Panel button) was never saved and the next start reopened the old setup.
   A fallback device (the chosen one missing at startup) never replaces the choice.
 - Startup passes that XML to `AudioDeviceManager::initialise`, which reopens exactly
-  that rate, buffer and input mask.
+  that rate, buffer and input mask. The device opens before `DeviceStateSaver` exists and
+  JUCE drops a change message nobody listens to, so the saver starts dirty: what actually
+  opened (a driver that refused the saved rate) is saved once it settles (5.1.0). A settled
+  change whose `deviceStateToSave` text equals the last one saved writes nothing (a failed
+  reconnect attempt every few seconds would otherwise rewrite settings.json each time).
+- **Reconnect** (`audio::AudioReconnect`, 5.1.0; `MainComponent::timerCallback` ticks it,
+  message thread only). The target is JUCE's explicit choice (`createStateXml`). Healthy =
+  the chosen type and names run and the engine's `blocksProcessed` advances; no callbacks for
+  2 s while "running" (a dead driver object), a failed ASIO reset (not open, "playing") or a
+  fallback in its place = lost. A retry closes the dead object (or the fallback) and calls
+  `setAudioDeviceSetup (lastGood, false)`: the rate, buffer and masks that last ran (else the
+  saved state), never as an explicit choice, so neither a fallback nor a failure reaches the
+  settings; a failure restores the fallback. Nothing runs while Audio Settings is open
+  (`paused`) or another driver type is current; a new explicit choice restarts it for that
+  choice. A pick in Audio Settings that fails to open leaves no device while JUCE still names
+  the former choice: at the window's close the former one is not reopened (`standDown`)
+  until a choice runs or a new one is made. Pacing (`Timing`): an absent device its own type
+  no longer lists (Windows Audio) is not opened; the other types' endpoints that vanished with
+  it ("companions") stand in for it: while they are missing, blind retries every 5 min, and
+  any endpoint arriving (or the type listing it again) tries at once; without companions every
+  2 s for a minute, then every 15 s; an attempt that took t ms waits at least 30 t (an absent
+  ASIO unit's open can hold the message thread ~3 s: about 3 % of the time). Clip conversion
+  after a rate change (`audio::clipRateStep`) waits up to 30 s while the chosen interface is
+  lost, and a return at the clips' rate converts nothing (no 44.1 → 48 → 44.1 round trip).
+  Status: "Audio interface lost: … (playing through … meanwhile)", "Audio interface back: …";
+  the transport bar's latency text reads "Reconnecting …".
 - Remembered input: `lastTrackInput` is the board input after the last pick in an input menu.
   A fresh project's board input (app open, New project) is `lastTrackInput` whenever the device
   has it enabled, else the board input, else the first enabled input (never a disabled one).

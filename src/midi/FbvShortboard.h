@@ -38,7 +38,8 @@ constexpr int kNumBoardSlots = (int) BoardSlot::Count;
 
 /** The board's two modes, switched by a tap on FUNCTION 2 (or the screen's LOOPER |
     PEDALBOARD switch, Tab):
-      - Loop (LOOPER): A-D record / play / mute tracks, BANK pages A-D,
+      - Loop (LOOPER): A-D record / play / mute tracks (hold: undo), BANK pages A-D on the
+        release (hold BANK UP: the scene switch, hold BANK DOWN: redo the selected track's layer),
         TAP stops / plays all (on the release; hold: tuner), FUNCTION 2 switches to
         PEDALBOARD (hold: the scene switch, at loop end / immediately),
         STOMP / MODULATION / DELAY / REVERB launch scenes 1-4 (on the release; hold: preset
@@ -153,7 +154,8 @@ inline Action defaultBoardHold (BoardSlot slot, BoardMode mode) noexcept
     {
         if (slot == BoardSlot::Function2) return Action::ToggleSceneSwitch;   // LOOPER: scene switch at loop end / immediately
         if (slot == BoardSlot::Function1) return Action::Undo;
-        if (slot == BoardSlot::BankDown) return Action::TogglePressMode;
+        if (slot == BoardSlot::BankUp) return Action::ToggleSceneSwitch;   // 5.1.0: the scene switch, as HOLD FUNCTION 2
+        if (slot == BoardSlot::BankDown) return Action::Redo;              // 5.1.0: redo the selected track's layer
         if (slot >= BoardSlot::A && slot <= BoardSlot::D)
             return (Action) ((int) Action::UndoTrack1 + (int) slot - (int) BoardSlot::A);
         return Action::Count;
@@ -170,7 +172,8 @@ inline Action defaultBoardHold (BoardSlot slot, BoardMode mode) noexcept
 /** A switch whose hold is something other than taking its own press back (A-D in LOOPER:
     undo) or the tuner (TAP) fires its tap on release, and only if the hold did not fire:
     holding FUNCTION 1 (LOOPER) undoes without adding a track first, holding FUNCTION 2 flips the
-    scene switch (LOOPER) or records (PEDALBOARD) without switching the mode. A stompbox (or
+    scene switch (LOOPER) or records (PEDALBOARD) without switching the mode, holding LOOPER
+    BANK UP / DOWN flips the scene switch / redoes without paging A-D. A stompbox (or
     LOOPER TAP's stop / play all) with any hold waits
     for the release (Engine::handleMidi): holding a PEDALBOARD BANK switch steps the preset,
     FUNCTION 1 undoes and TAP opens the tuner without switching its effect. STOMP-REVERB

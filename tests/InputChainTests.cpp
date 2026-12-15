@@ -380,6 +380,128 @@ public:
             expectEquals (s.rig.callbackAllocations, 0LL);
         }
 
+        beginTest ("a keyboard's track button past the last track: an instrument track with the keys' instrument, macros and FX; its take is the instrument's from the press");
+        {
+            // Tine EP on track 1 (macro 1 turned, its delay on); the Oxygen's B2 adds track 2
+            Stage s;
+            auto& engine = *s.rig.engine;
+            const auto tine = InstrumentPresets::indexOf ("ep-tine");
+            InstrumentTracks::chooseSlot (engine, s.project, 0, tine);
+            s.settle();
+            engine.getTrackInstrument (0)->setMacro (0, 0.77f);
+            s.project.trackFx[0][(size_t) TrackSlot::Delay].bypassed = false;
+            s.project.applyFxStack (engine, MixerStripKind::Track, 0);
+            s.settle();
+            const auto keysFx = s.fx (0);
+            const auto sound = s.input();
+            const uint32_t oxygen = 77;
+            engine.keyboardHub().attachDevice (oxygen, KeyboardLayouts::kOxygen49);
+            s.rig.block (64);
+            const auto send = [&] (uint8_t status, uint8_t d1, uint8_t d2)
+            {
+                const uint8_t m[] { status, d1, d2 };
+                engine.pushKeyboardMidi (oxygen, m, 3);
+            };
+            const auto tapB2 = [&] { send (0xb0, 15, 14); s.rig.run (4608); send (0xb0, 15, 14); s.rig.run (4608); };
+
+            tapB2();
+            expectEquals (s.numTracks(), 2);
+            expectEquals (s.selected(), 1);
+            expect (s.rig.state (1, 0) == ClipState::Recording, "it records from the press, as before");
+            s.settle();   // the message thread takes the request
+            auto* copy = engine.getTrackInstrument (1);
+            expect (copy != nullptr, "an instrument track");
+            expect (copy != engine.getTrackInstrument (0), "with an instrument of its own");
+            if (copy != nullptr)
+            {
+                expectEquals (copy->getPresetIndex(), tine);
+                expectWithinAbsoluteError (copy->getMacro (0), 0.77f, 1.0e-6f);
+            }
+            expect (s.fx (1) == keysFx, "the keys' FX");
+            expect (! engine.recordsBoardInput (1), "it records the instrument, not the input chain");
+            expect (engine.trackParams (1).monitor.load());
+            expect (s.input() == sound, "the guitar's sound is untouched");
+            expectEquals (engine.keyboardHub().getFocusTrack(), 1, "the keys play the new track");
+            expect (s.messages.joinIntoString ("\n").contains ("Track 2 added"), s.messages.joinIntoString ("|"));
+
+            // a note on the keys, then B2 closes the take
+            s.rig.run (4800);
+            send (0x90, 60, 110);
+            s.rig.run (24000);
+            send (0x80, 60, 0);
+            s.rig.run (96000);   // (its release dies away before the close: no tail rings into the loop start)
+            tapB2();
+            s.rig.run (48000);
+            expect (s.rig.state (1, 0) == ClipState::Playing);
+            ClipSnapshot clip;
+            expect (engine.readClip (1, 0, clip) && clip.audio != nullptr);
+            if (clip.audio != nullptr)
+            {
+                expect (! clip.audio->printedFx, "an instrument take: its FX replay on it");
+                expectEquals (clip.channels, 2);
+            }
+            // the guitar (the rig's input) never reached it: silence up to the note, then the piano
+            const auto take = s.rig.copyClip (1, 0);
+            float before = 0.0f, after = 0.0f;
+            for (size_t i = 0; i < take.size(); ++i)
+                (i < 4800 ? before : after) = std::max (i < 4800 ? before : after, std::abs (take[i]));
+            expect (before < 1.0e-3f, "no guitar in the take: " + juce::String (before));
+            expect (after > 0.01f, juce::String (after));
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("keyboard NextTrackOrNew past a recorded last track: the new track plays the keys' instrument; with no keys instrument, a plain track");
+        {
+            Stage s;
+            auto& engine = *s.rig.engine;
+            // the computer keyboard's 2 (as MainComponent sends it), pressed and let go
+            const auto key2 = [&]
+            {
+                Command c;
+                c.type = Command::Type::TrackButton;
+                c.track = 1;
+                c.flag = true;
+                engine.post (c);
+                s.rig.run (4800);
+                c.flag = false;
+                engine.post (c);
+                s.rig.run (4800);
+                s.settle();
+            };
+            // no instrument anywhere: the keyboard's new track is an audio track on the board input
+            key2();
+            expectEquals (s.numTracks(), 2);
+            expect (s.rig.state (1, 0) == ClipState::Recording);
+            expect (engine.getTrackInstrument (1) == nullptr && engine.recordsBoardInput (1), "no keys instrument: a plain new track");
+            key2();   // closes the take: track 2 holds a loop
+            expect (s.rig.state (1, 0) != ClipState::Empty);
+
+            // track 2 becomes a keys track; NextTrackOrNew from the KeyStep's Hold tap adds track 3 with it
+            InstrumentTracks::chooseSlot (engine, s.project, 1, InstrumentPresets::indexOf ("grand"));
+            s.settle();
+            const uint32_t keyStep = 78;
+            engine.keyboardHub().attachDevice (keyStep, KeyboardLayouts::kKeyStep);
+            s.rig.block (64);
+            expectEquals (engine.keyboardHub().getFocusTrack(), 1);
+            const uint8_t press[] { 0xb0, 102, 127 }, release[] { 0xb0, 102, 0 };
+            engine.pushKeyboardMidi (keyStep, press, 3);
+            s.rig.run (64);
+            engine.pushKeyboardMidi (keyStep, release, 3);
+            s.rig.run (64);
+            s.settle();
+            expectEquals (s.numTracks(), 3);
+            expectEquals (s.selected(), 2);
+            expect (engine.getTrackInstrument (2) != nullptr
+                    && engine.getTrackInstrument (2)->getPresetIndex() == InstrumentPresets::indexOf ("grand"),
+                    "NextTrackOrNew from the keys: the keys' instrument");
+            expect (s.rig.state (2, 0) == ClipState::Empty, "nothing records");
+
+            // the board's + Track stays a plain audio track
+            act (s.rig, s.controller, Action::AddTrack);
+            expectEquals (s.numTracks(), 4);
+            expect (engine.getTrackInstrument (3) == nullptr && engine.recordsBoardInput (3));
+        }
+
         beginTest ("the input chain's user plugins stay where they are: no track route copies, moves or reloads them");
         {
             FakeRacks racks;

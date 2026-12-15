@@ -350,6 +350,7 @@ MainComponent::~MainComponent()
 {
     stopTimer();
     updates.reset();
+    reconnect.reset();
     deviceSaver.reset();
     saveSettings();
     if (settingsWindow != nullptr) delete settingsWindow.getComponent();
@@ -384,6 +385,14 @@ void MainComponent::initialiseAudio()
     deviceSaver = std::make_unique<audio::DeviceStateSaver> (deviceManager, [this] { saveSettings(); });
     deviceManager.addAudioCallback (this);
     updateChannelNames();
+
+    // the chosen interface (also one absent at app start) is reopened, with the setup it ran
+    // with, when it drops off and comes back; never while the player is in Audio Settings
+    audio::AudioReconnect::Hooks hooks;
+    hooks.heartbeat = [this] { return (uint64_t) engine.transport().blocksProcessed.load (std::memory_order_relaxed); };
+    hooks.paused = [this] { return settingsWindow != nullptr; };
+    hooks.message = [this] (const juce::String& m) { showError (m); };
+    reconnect = std::make_unique<audio::AudioReconnect> (deviceManager, std::move (hooks));
 }
 
 void MainComponent::chooseDefaultDevice()
@@ -576,6 +585,9 @@ void MainComponent::audioDeviceStopped()
 //==============================================================================
 juce::String MainComponent::latencyShort() const
 {
+    if (reconnect != nullptr)
+        if (const auto lost = reconnect->lostName(); lost.isNotEmpty())
+            return "Reconnecting " + lost;   // (a dead driver object still reports a rate)
     auto* d = deviceManager.getCurrentAudioDevice();
     if (d == nullptr || d->getCurrentSampleRate() <= 0)
         return "No audio device";
@@ -599,6 +611,14 @@ void MainComponent::convertClipsAfterRateChange()
         return;
 
     const auto from = pendingRateFrom;
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    const bool away = reconnect != nullptr && reconnect->status() == audio::AudioReconnect::Status::lost;
+    switch (audio::clipRateStep (from, engine.getSampleRate(), away, away ? reconnect->lostForMs (now) : 0.0))
+    {
+        case audio::ClipRateStep::wait:    return;   // a fallback at another rate: the interface may return at the clips' rate
+        case audio::ClipRateStep::nothing: pendingRateFrom = 0.0; return;   // back at the clips' rate before any conversion
+        case audio::ClipRateStep::convert: break;
+    }
     pendingRateFrom = 0.0;
     juce::String err;
     if (ProjectIO::resampleSession (engine, from, err))
@@ -622,6 +642,8 @@ void MainComponent::timerCallback()
     handleUiRequests();
     if (updates != nullptr)
         updates->tick();
+    if (reconnect != nullptr)
+        reconnect->tick (juce::Time::getMillisecondCounterHiRes());
 
     const auto latencyText = latencyShort();
 
@@ -643,7 +665,7 @@ void MainComponent::timerCallback()
     }
     if (const auto press = engine.pressMode(); ! snapshotMode && press != settings.pressMode)
     {
-        settings.pressMode = press;   // hold BANK DOWN or the board strip's Press switch
+        settings.pressMode = press;   // LoopMind > Board, or a control mapped to TogglePressMode
         saveSettings();
     }
     if (const auto switches = engine.boardSwitches();

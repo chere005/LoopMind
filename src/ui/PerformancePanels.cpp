@@ -17,7 +17,7 @@ BoardStrip::BoardStrip (Engine& e, const BoardController& c) : engine (e), contr
 
 juce::PopupMenu BoardStrip::boardMenu() const
 {
-    // the press mode (MUTE / OVERDUB, also hold BANK DOWN in LOOPER), the full-screen board,
+    // the press mode (MUTE / OVERDUB; also any control mapped to TogglePressMode), the full-screen board,
     // the tuner and the footer choice
     juce::PopupMenu menu;
     const bool mute = engine.pressMode() == PressMode::Mute;
@@ -31,7 +31,7 @@ juce::PopupMenu BoardStrip::boardMenu() const
     };
     menu.addItem (item (3, "Show the board full screen", "B"));
     menu.addItem (item (4, "Tuner", "hold TAP"));
-    menu.addSectionHeader ("A track press on a playing loop (hold BANK DOWN switches)");
+    menu.addSectionHeader ("A track press on a playing loop");
     menu.addItem (item (1, "MUTE: mute it, the next press unmutes it in phase", {}, mute));
     menu.addItem (item (2, "OVERDUB: overdub it, the next press plays it", {}, ! mute));
     menu.addSectionHeader ("Footer board");

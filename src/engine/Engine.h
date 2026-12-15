@@ -693,11 +693,22 @@ public:
         bool done = false;   // the engine already toggled it (status message only)
         bool bypassed = false; // insert it bypassed (TAP: set the delay time only)
         float value = -1.0f;   // first parameter for the insert (wah position, delay ms); < 0 = default
+        /** AddTrack from a keyboard (its track buttons, the computer keyboard's 1-8, NextTrackOrNew):
+            the track whose instrument the keys play. The new track becomes an instrument track
+            with that instrument (ProjectIO::takeKeysInstrument). -1: a plain new track. */
+        int keysTrack = -1;
     };
+    /** How long a track a keyboard added waits for the keys' instrument (silent) before it reads
+        its board input after all (the message thread never answered). */
+    static constexpr double kKeysInstrumentWaitSeconds = 2.0;
     bool popUiRequest (UiRequest& out) noexcept              { return uiRequests.pop (out); }
 
     /** A momentary board switch held this long fires its hold action. */
     static constexpr double kHoldSeconds = 0.6;
+    /** The hold-to-undo of a press that started a recording (a new take on an empty slot, armed
+        or at once; a Multitrack take) comes this long after the press instead: room to stay on
+        the switch a moment after stamping the take in. The take still starts on the press. */
+    static constexpr double kRecordHoldSeconds = 1.0;
     static constexpr double kToggleDetectSeconds = 1.5;
     /** After a held switch was learned as a toggle, its trailing release (<= 63) is ignored
         if it arrives within this time, so it cannot fire the action. */
@@ -801,9 +812,9 @@ public:
     }
 
     /** A track press on a playing loop: MUTE (default: mute / unmute the track, the loop keeps
-        running in phase) or OVERDUB (the 1.1.0 cycle). HOLD BANK DOWN in LOOPER
-        (Action::TogglePressMode) and the screen switch flip it; the message thread restores and
-        saves it. Any thread. */
+        running in phase) or OVERDUB (the 1.1.0 cycle). LoopMind > Board (the board menu) sets it;
+        Action::TogglePressMode (a learnable action; HOLD BANK DOWN's LOOPER default before 5.1.0)
+        flips it; the message thread restores and saves it. Any thread. */
     PressMode pressMode() const noexcept { return (PressMode) pressModeState.load (std::memory_order_relaxed); }
     void setPressMode (PressMode value) noexcept { pressModeState.store ((uint8_t) value, std::memory_order_relaxed); }
     /** When a press's mute / unmute lands (settings). Any thread. */
@@ -1405,6 +1416,18 @@ private:
     static constexpr int kInstrumentFades = 3;   // instruments replaced inside one fade-out, fading side by side
     std::array<Instrument*, kMaxTracks> seenInstrument {};
     std::array<bool, kMaxTracks> printWhenDry {};   // MarkPrinted waiting for the track's replay rack to fade out
+    // A track a keyboard added (its track button, NextTrackOrNew) takes the keys' instrument: the
+    // message thread installs a copy (UiRequest::keysTrack). Until it is there (or until this
+    // clock: kKeysInstrumentWaitSeconds) the track reads silence, never its board input, and a
+    // take it started becomes the instrument's take when the instrument arrives.
+    std::array<int64_t, kMaxTracks> keysWaitUntil = [] { std::array<int64_t, kMaxTracks> a {}; a.fill (-1); return a; }();
+    int keysSource = -1;   // while a keyboard's control acts: the track whose instrument a new track takes
+    int keysInstrumentTrack() const noexcept;
+    void adoptKeysInstrument (int track) noexcept;
+    /** Did a press start a recording on (track, scene)? `before`: the slot's state before it
+        (song: the press went to a Multitrack track; it starts a take when none runs). */
+    bool pressStartedRecording (int track, int scene, ClipState before, bool song) const noexcept;
+    int64_t recordHoldAt() const noexcept { return clock + (int64_t) std::llround (kRecordHoldSeconds * sampleRate); }
     std::array<std::array<Instrument*, kInstrumentFades>, kMaxTracks> fadingInstrument {};
     std::array<std::array<std::atomic<const InputProcessor*>, kInstrumentFades>, kMaxTracks> fadingPublished {};   // not freed while set
     std::array<std::array<int, kInstrumentFades>, kMaxTracks> instrumentFadeLeft {};

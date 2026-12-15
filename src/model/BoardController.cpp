@@ -525,7 +525,11 @@ bool BoardController::handle (const Engine::UiRequest& request)
         if (request.track >= 0 && request.track < kMaxTracks)
         {
             engine.setTrackMonitor (request.track, true);
-            status (trackLabel (request.track) + (request.instance == 1 ? " added" : " added (nothing recording)"));
+            // a keyboard added it: it plays the keys' instrument (a take it started records that)
+            juce::String text = trackLabel (request.track) + " added";
+            if (request.keysTrack >= 0 && ProjectIO::takeKeysInstrument (engine, project, request.keysTrack, request.track))
+                text << ": " << InstrumentTracks::describe (engine, request.track) << ", the keys' instrument";
+            status (text + (request.instance == 1 ? "" : " (nothing recording)"));
         }
         return true;
     }

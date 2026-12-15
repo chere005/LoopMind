@@ -184,6 +184,7 @@ target_sources(LoopMind PRIVATE
     src/ui/PluginWindows.cpp
     src/update/AppUpdates.cpp
     src/audio/AudioSetup.cpp
+    src/audio/AudioReconnect.cpp
     src/Main.cpp
     src/midi/MidiInputRouter.cpp
     src/ui/MainComponent.cpp
@@ -294,6 +295,7 @@ if(LOOPMIND_BUILD_TESTS)
         ${LOOPMIND_PLUGIN_SOURCES}
         ${LOOPMIND_STEM_SOURCES}
         src/audio/AudioSetup.cpp
+        src/audio/AudioReconnect.cpp
         plugins/stack/src/StackGroup.cpp
         plugins/pedalboard/src/PedalboardChain.cpp
         plugins/pedalboard/src/PedalboardState.cpp
@@ -407,6 +409,7 @@ if(LOOPMIND_BUILD_TESTS)
         BoardBanks
         SceneLoops
         DeviceSettings
+        AudioReconnect
         InstrumentSounds
         InstrumentVoices
         KeyboardRouting
