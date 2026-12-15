@@ -86,7 +86,9 @@ private:
     TrackInput newTrackInput() const;
     bool inputUsable (TrackInput) const;
     void applyDeviceInputs();
-    bool deviceInputsPending = false;   // a device change waits for pendingMixerTrack
+    bool deviceInputsPending = false;
+    juce::String deviceInputNote;   // the last device change's boardInputNote (repeated by a rate change's message)
+    juce::String deviceNoteSuffix() const;   // a device change waits for pendingMixerTrack
     void trackInputChosen (int channel, bool stereo);
     void showSettings();
     void showMidiPanel();

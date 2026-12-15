@@ -575,7 +575,7 @@ edited in the mixer and captured by FX automation like the others.
   has it enabled, else the board input, else the first enabled input (never a disabled one).
   New tracks start on the board input (INPUT-FX.md). When the device opens or changes, the
   app-open project's tracks with no clips follow the remembered input until an input is picked
-  or a project is opened; unused tracks wait on the board input. A board input the device
+  or a project is opened, unless the board input is missing or disabled on that device; unused tracks wait on the board input. A board input the device
   lacks or has disabled (at open or at a device change) is kept, like a fallback device never
   replaces the chosen one: nothing moves and the status line says so
   (`ProjectIO::boardInputNote`, INPUT-FX.md). A device change that arrives while a duplicate waits for its grid change is

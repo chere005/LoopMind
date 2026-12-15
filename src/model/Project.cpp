@@ -1798,7 +1798,10 @@ juce::String inputName (TrackInput input)
 juce::String applyDeviceTrackInput (Engine& engine, TrackInput input, bool freshTracksToo, const InputUsable& usable)
 {
     const auto count = engine.transport().numTracks.load();
-    if (freshTracksToo && input.valid())
+    // a board input this device lacks moves nothing, not even the app-open project's fresh tracks
+    // (they would record another input dry): the message says so
+    const bool boardUsable = ! usable || usable (engine.boardInput());
+    if (freshTracksToo && input.valid() && boardUsable)
     {
         // the app-open project before any input was picked: its tracks with no clips follow too
         for (int t = 0; t < count; ++t)

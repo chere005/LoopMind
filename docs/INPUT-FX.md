@@ -27,10 +27,12 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   the input menu of the mixer's Input FX strip (`Engine::moveBoardInput`: the tracks that record
   it come along, their MON unchanged); a track's input menu when that track was the last one
   on the board input (the board follows its only track); the device opening for a fresh project
-  (its tracks with no clips follow the remembered input, and the board with them). A board
-  input the device lacks or has disabled, at open or at a device change, moves nothing: the
+  (its tracks with no clips follow the remembered input, and the board with them, while the
+  board input is usable). A board input the device lacks or has disabled, at open or at a
+  device change, moves nothing, not even a fresh project's empty tracks: the
   board and every track keep their inputs, in the engine and in the file, and the open or
-  device message (`ProjectIO::boardInputNote`) names the missing input and says to plug the
+  device message (`ProjectIO::boardInputNote`, repeated in the sample rate message when the
+  same device change converted the clips) names the missing input and says to plug the
   interface back in or pick another input in the Input FX menu. Until then the chain, and every
   track on its input (+ Track's too), hears nothing; when the interface is back everything
   works as it was, with nothing to move back. Every move goes through `Engine::retargetBoardInput`: the

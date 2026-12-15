@@ -1338,6 +1338,41 @@ public:
             folder.deleteRecursively();
         }
 
+        beginTest ("the app-open project on a device without its board input: no fresh track follows another input, the player is told");
+        {
+            const TrackInput in34 { 2, true }, in1 { 0, false };
+            const auto reduced = [] (TrackInput input) { return input.channel + (input.stereo ? 1 : 0) < 2; };
+            for (const bool withLoop : { true, false })
+            {
+                Stage s (4);
+                auto& engine = *s.rig.engine;
+                ProjectIO::setNewTrackInput (engine, 0, in34);   // the app-open project on the interface's In 3/4
+                if (withLoop)
+                {
+                    std::vector<float> take (4800, 0.25f);
+                    const float* data[] { take.data() };
+                    expect (engine.installClip (0, 0, data, 1, (int64_t) take.size()));
+                }
+                s.settle();
+                // the interface is unplugged: the remembered input is skipped, In 1 (the built-in mic) is offered
+                const auto note = ProjectIO::applyDeviceTrackInput (engine, in1, true, reduced);
+                expect (note.contains ("In 3/4"), note);
+                expect (engine.boardInput() == in34, "the board stays on In 3/4");
+                for (int t = 0; t < 4; ++t)
+                    expect (onBoardInput (s.rig, t), "track " + juce::String (t + 1) + " stays on In 3/4, not on the built-in mic"
+                                                     + (withLoop ? " (track 1 has a loop)" : " (no clips)"));
+                expect (engine.trackParams (kMaxTracks - 1).inputChannel.load() == 2);
+            }
+            {
+                // the same app-open project when the device has the board input: the fresh tracks follow
+                Stage s (2);
+                auto& engine = *s.rig.engine;
+                ProjectIO::setNewTrackInput (engine, 0, in1);
+                expect (ProjectIO::applyDeviceTrackInput (engine, in34, true, [] (TrackInput) { return true; }).isEmpty());
+                expect (engine.boardInput() == in34 && onBoardInput (s.rig, 0) && onBoardInput (s.rig, 1));
+            }
+        }
+
         beginTest ("a device change puts an opened project's unused tracks on its board input, not the remembered input");
         {
             Stage s;

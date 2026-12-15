@@ -436,9 +436,9 @@ void MainComponent::updateChannelNames()
 void MainComponent::applyDeviceInputs()
 {
     // the app-open project's fresh tracks follow the remembered input on this device (track 1
-    // too when the device opens late); a board input this device lacks moves to a usable one and
-    // back when it returns (the project keeps its choice); tracks not in use wait on the board
-    // input. A duplicate waiting for its grid change keeps the input it copied: this waits for it
+    // too when the device opens late); a board input this device lacks or has disabled moves
+    // nothing and is reported (kept until a rate change's message, which repeats it); tracks
+    // not in use wait on the board input. A duplicate waiting for its grid change keeps the input it copied: this waits for it
     // (timerCallback runs it once pendingMixerTrack clears).
     if (snapshotMode)
         return;
@@ -450,6 +450,7 @@ void MainComponent::applyDeviceInputs()
     deviceInputsPending = false;
     const auto note = ProjectIO::applyDeviceTrackInput (engine, newTrackInput(), freshTracksFollowInput,
                                                         [this] (TrackInput input) { return inputUsable (input); });
+    deviceInputNote = note;
     if (note.isNotEmpty())
         showError (note);
 }
@@ -584,6 +585,13 @@ juce::String MainComponent::latencyShort() const
            + juce::String (d->getCurrentBufferSizeSamples()) + " @ " + juce::String (sr / 1000.0, 1) + " kHz";
 }
 
+juce::String MainComponent::deviceNoteSuffix() const
+{
+    // the device change that brought the new rate also lost the Input FX input: say both (an
+    // unplugged interface usually changes the rate too)
+    return deviceInputNote.isEmpty() ? juce::String() : " - " + deviceInputNote;
+}
+
 void MainComponent::convertClipsAfterRateChange()
 {
     const auto& ts = engine.transport();
@@ -597,10 +605,10 @@ void MainComponent::convertClipsAfterRateChange()
     {
         song.rescale (engine.getSampleRate() / from);
         showError ("Sample rate changed: clips converted from " + juce::String (from / 1000.0, 1) + " to "
-                   + juce::String (engine.getSampleRate() / 1000.0, 1) + " kHz");
+                   + juce::String (engine.getSampleRate() / 1000.0, 1) + " kHz" + deviceNoteSuffix());
     }
     else
-        showError ("Sample rate change: " + err);
+        showError ("Sample rate change: " + err + deviceNoteSuffix());
 }
 
 void MainComponent::timerCallback()
@@ -2547,7 +2555,9 @@ void MainComponent::openProjectFile (const juce::File& f)
     // An accepted manifest replaces the engine's tracks even if an audio file is
     // missing. Reset Song selection, arming and history in that case as well.
     auto loaded = std::make_unique<ProjectInfo>();
-    // a board input this device lacks or has disabled: the remembered input, else the first enabled one
+    // tracks beyond the project's count start on the remembered input (else the first enabled one)
+    // and end on its board input; a board input this device lacks or has disabled stays as the
+    // project has it and is reported in the open message (project.inputNote)
     const auto usable = [this] (TrackInput input) { return inputUsable (input); };
     const bool complete = ProjectIO::load (engine, *loaded, f.getParentDirectory(), err,
                                            settings.newTrackInput ({ -1, false }, usable), usable);

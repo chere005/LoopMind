@@ -271,7 +271,8 @@ namespace ProjectIO
     /** Message thread. The audio device opened or changed. While `freshTracksToo` (the app-open
         project, before any input was picked) the visible tracks with no clips follow `input` (the
         remembered one, or the first enabled input), and the board with them, so track 1 gets the
-        remembered input even when the device opens after startup. Tracks not in use then wait on
+        remembered input even when the device opens after startup; not while the board input is
+        missing or disabled on this device (nothing moves then). Tracks not in use then wait on
         the board input. Returns boardInputNote's message (empty when the board input is usable). */
     juce::String applyDeviceTrackInput (Engine&, TrackInput input, bool freshTracksToo, const InputUsable& usable = {});
     /** The board input is not `usable` on this device: the message saying so (it names the input,
