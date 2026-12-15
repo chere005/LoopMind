@@ -577,7 +577,10 @@ edited in the mixer and captured by FX automation like the others.
   app-open project's tracks with no clips follow the remembered input until an input is picked
   or a project is opened; a board input the device lacks or has disabled moves to the
   remembered input, else the first enabled one (`ProjectIO::keepBoardUsable`, also at open);
-  unused tracks wait on the board input.
+  unused tracks wait on the board input. Like a fallback device, that move never replaces the
+  project's choice: saves keep the chosen inputs and the device's return restores them
+  (INPUT-FX.md). A device change that arrives while a duplicate waits for its grid change is
+  applied once the duplicate is in (`MainComponent::applyDeviceInputs`).
 
 ## Merging a scene (SceneMerge)
 

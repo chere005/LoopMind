@@ -506,15 +506,15 @@ void Engine::chooseTrackInput (int track, int channel, bool stereo) noexcept
     setTrackInput (track, channel, stereo);
 }
 
-void Engine::retargetBoardInput (TrackInput next, int count) noexcept
+void Engine::retargetBoardInput (TrackInput next, int count, uint32_t stay) noexcept
 {
     if (! next.valid())
         return;
-    keysFollowBoard (next, count);
+    keysFollowBoard (next, count, stay);
     setBoardInput (next);
 }
 
-void Engine::keysFollowBoard (TrackInput next, int count) noexcept
+void Engine::keysFollowBoard (TrackInput next, int count, uint32_t stay) noexcept
 {
     // An instrument track that was on the board input (a guitar track given an instrument, or a
     // keys track added beside it) moves with the board, so "Back to an audio input" brings it
@@ -523,7 +523,7 @@ void Engine::keysFollowBoard (TrackInput next, int count) noexcept
     for (int t = 0, n = std::clamp (count < 0 ? transport().numTracks.load() : count, 0, kMaxTracks); t < n; ++t)
     {
         auto& params = tracks[(size_t) t];
-        if (getTrackInstrument (t) != nullptr
+        if (getTrackInstrument (t) != nullptr && ((stay >> t) & 1u) == 0
             && TrackInput { params.inputChannel.load(), params.stereoInput.load() } == board)
         {
             params.inputChannel.store (next.channel);
@@ -532,15 +532,15 @@ void Engine::keysFollowBoard (TrackInput next, int count) noexcept
     }
 }
 
-void Engine::moveBoardInput (TrackInput next, int tracksInUse) noexcept
+void Engine::moveBoardInput (TrackInput next, int tracksInUse, uint32_t stay) noexcept
 {
     if (! next.valid() || next == boardInput())
         return;
     const auto count = std::clamp (tracksInUse < 0 ? transport().numTracks.load() : tracksInUse, 0, kMaxTracks);
     std::array<bool, kMaxTracks> follows {};
     for (int t = 0; t < count; ++t)
-        follows[(size_t) t] = recordsBoardInput (t);
-    retargetBoardInput (next, count);
+        follows[(size_t) t] = recordsBoardInput (t) && ((stay >> t) & 1u) == 0;
+    retargetBoardInput (next, count, stay);
     for (int t = 0; t < count; ++t)
     {
         if (! follows[(size_t) t])

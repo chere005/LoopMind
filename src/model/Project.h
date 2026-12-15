@@ -6,6 +6,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <array>
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace lm
@@ -133,6 +134,20 @@ struct ProjectInfo
     /** Set by load: effects of an older project that had no slot in the track chain, and what
         opening a version 1 project changed (loops rendered through their track effects). */
     juce::StringArray fxNotes;
+
+    /** The board input the project chose is missing or disabled on this device, so the board was
+        moved to `fallback` (ProjectIO::keepBoardUsable). While the board is still on `fallback`,
+        saves write `chosen` for it and for every track on that input except those in `stayed`
+        (on it before the move: a microphone), and a device change that makes `chosen` usable
+        moves them back. A board input the user picks ends it (ProjectIO::inputPicked). */
+    struct BoardFallback
+    {
+        TrackInput chosen, fallback;
+        uint32_t stayed = 0;   // bit t: track t was on `fallback` before the move
+    };
+    std::optional<BoardFallback> boardFallback;
+    /** Set by load: what keepBoardUsable did to the board input, for the open message. */
+    juce::String inputNote;
 };
 
 /** A project folder contains project.loopmind (JSON) and 32-bit float WAVs under audio. */
@@ -269,10 +284,15 @@ namespace ProjectIO
         remembered one, or the first enabled input), and the board with them, so track 1 gets the
         remembered input even when the device opens after startup. A board input `usable` rejects
         moves to `input` (keepBoardUsable). Tracks not in use then wait on the board input. */
-    void applyDeviceTrackInput (Engine&, TrackInput input, bool freshTracksToo, const InputUsable& usable = {});
+    juce::String applyDeviceTrackInput (Engine&, ProjectInfo&, TrackInput input, bool freshTracksToo, const InputUsable& usable = {});
     /** Message thread. The board input is not `usable` on this device: it moves to `fallback` (when
         usable) with the first `tracksInUse` tracks that record it and the keys tracks on it. */
-    void keepBoardUsable (Engine&, TrackInput fallback, const InputUsable& usable, int tracksInUse);
+    juce::String keepBoardUsable (Engine&, ProjectInfo&, TrackInput fallback, const InputUsable& usable, int tracksInUse);
+    /** Message thread, after the user picked an input in any menu: a board input moved off the
+        fallback is the user's choice, and the project's fallback (ProjectInfo::boardFallback) ends. */
+    void inputPicked (const Engine&, ProjectInfo&);
+    /** "In 3/4", "In 1". */
+    juce::String inputName (TrackInput);
 
     /** User plugin slots (src/plugins/PluginRack) of a track, bus or output. The app installs
         these; projects store save()'s value as "plugins" (identity + base64 state) and hand

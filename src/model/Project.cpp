@@ -534,6 +534,8 @@ static std::unique_ptr<FxAutomation> rescaleFxAutomation (const FxAutomation& au
 }
 
 
+static TrackInput savedInput (const Engine&, const ProjectInfo&, int track);
+
 static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
 {
     const auto& tp = e.trackParams (t);
@@ -544,8 +546,9 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     o->setProperty ("mute", tp.mute.load());
     o->setProperty ("solo", tp.solo.load());
     o->setProperty ("monitor", tp.monitor.load());
-    o->setProperty ("inputChannel", tp.inputChannel.load());
-    o->setProperty ("stereoInput", tp.stereoInput.load());
+    const auto input = savedInput (e, info, t);   // the chosen one while a fallback plays
+    o->setProperty ("inputChannel", input.channel);
+    o->setProperty ("stereoInput", input.stereo);
     o->setProperty ("outputChannel", tp.outputChannel.load());
     o->setProperty ("inputTrim", tp.inputTrim.load());
     o->setProperty ("outputBus", tp.outputBus.load());
@@ -576,8 +579,9 @@ static juce::var inputFxToVar (const Engine& e, const ProjectInfo& info)
     if (const auto plugins = savedPlugins (MixerStripKind::Input, 0); plugins.isArray())
         o->setProperty ("plugins", plugins);
     auto* input = new juce::DynamicObject();
-    input->setProperty ("channel", e.boardInput().channel);
-    input->setProperty ("stereo", e.boardInput().stereo);
+    const auto board = savedInput (e, info, -1);   // the chosen one while a fallback plays
+    input->setProperty ("channel", board.channel);
+    input->setProperty ("stereo", board.stereo);
     o->setProperty ("input", juce::var (input));
     o->setProperty ("trim", e.getBoardTrim());
     return juce::var (o);
@@ -1278,7 +1282,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             pluginHooks().load (MixerStripKind::Input, 0, old.plugins);
     }
     // a board input this device lacks or has disabled: the fallback (with the tracks on it)
-    keepBoardUsable (engine, newTrackInput, usable, nt);
+    info.inputNote = keepBoardUsable (engine, info, newTrackInput, usable, nt);
     // the tracks beyond the project's count wait on its board input (+ Track puts them there too)
     setNewTrackInput (engine, nt, engine.boardInput());
     if (version1)
@@ -1778,17 +1782,70 @@ void setNewTrackInput (Engine& engine, int firstTrack, TrackInput input)
         engine.retargetBoardInput (input);   // every track moved: the input chain is on their input
 }
 
-void keepBoardUsable (Engine& engine, TrackInput fallback, const InputUsable& usable, int tracksInUse)
+juce::String keepBoardUsable (Engine& engine, ProjectInfo& info, TrackInput fallback, const InputUsable& usable, int tracksInUse)
 {
     // A board input this device lacks or has disabled would leave the chain, and every track
     // added on it, silent: the board moves to the fallback with the tracks that record it and
     // the keys tracks on it (a track on another input keeps it).
-    if (! usable || usable (engine.boardInput()) || ! fallback.valid() || ! usable (fallback))
-        return;
-    engine.moveBoardInput (fallback, tracksInUse);
+    if (! usable)
+        return {};
+    auto& moved = info.boardFallback;
+    inputPicked (engine, info);   // the board was moved off the fallback since: that is the choice
+    const auto count = std::clamp (tracksInUse, 0, kMaxTracks);
+    if (moved && usable (moved->chosen))
+    {
+        // the chosen input is back: the board, the tracks that went with it and the ones added
+        // on it meanwhile return; the tracks that were on the fallback input before stay there
+        const auto back = *moved;
+        moved.reset();
+        engine.moveBoardInput (back.chosen, count, back.stayed);
+        return "Input FX back on " + inputName (back.chosen);
+    }
+    const auto board = engine.boardInput();
+    if (usable (board) || ! fallback.valid() || ! usable (fallback) || fallback == board)
+        return {};
+    // The chosen board input is missing or disabled: the board and its tracks play on the
+    // fallback, and the project keeps its choice (saves write it; the device returning restores it).
+    ProjectInfo::BoardFallback next;
+    next.chosen = moved ? moved->chosen : board;
+    next.fallback = fallback;
+    next.stayed = moved ? moved->stayed : 0u;
+    for (int t = 0; t < count; ++t)
+    {
+        const auto& p = engine.trackParams (t);
+        if (TrackInput { p.inputChannel.load(), p.stereoInput.load() } == fallback)
+            next.stayed |= 1u << t;
+    }
+    engine.moveBoardInput (fallback, count, next.stayed);
+    moved = next;
+    return "Input FX moved from " + inputName (next.chosen) + " to " + inputName (fallback) + " ("
+           + inputName (next.chosen) + " is not available); the project keeps " + inputName (next.chosen);
 }
 
-void applyDeviceTrackInput (Engine& engine, TrackInput input, bool freshTracksToo, const InputUsable& usable)
+void inputPicked (const Engine& engine, ProjectInfo& info)
+{
+    if (info.boardFallback && ! (engine.boardInput() == info.boardFallback->fallback))
+        info.boardFallback.reset();
+}
+
+/** The input a save writes for the board (track < 0) or a track: the project's chosen board input
+    while the board plays on a fallback (ProjectInfo::boardFallback), else the live one. */
+static TrackInput savedInput (const Engine& engine, const ProjectInfo& info, int track)
+{
+    const auto live = track < 0 ? engine.boardInput()
+                                : TrackInput { engine.trackParams (track).inputChannel.load(), engine.trackParams (track).stereoInput.load() };
+    const auto& moved = info.boardFallback;
+    if (! moved || ! (engine.boardInput() == moved->fallback) || ! (live == moved->fallback))
+        return live;
+    return track >= 0 && ((moved->stayed >> track) & 1u) != 0 ? live : moved->chosen;
+}
+
+juce::String inputName (TrackInput input)
+{
+    return "In " + juce::String (input.channel + 1) + (input.stereo ? "/" + juce::String (input.channel + 2) : juce::String());
+}
+
+juce::String applyDeviceTrackInput (Engine& engine, ProjectInfo& info, TrackInput input, bool freshTracksToo, const InputUsable& usable)
 {
     const auto count = engine.transport().numTracks.load();
     if (freshTracksToo && input.valid())
@@ -1821,9 +1878,10 @@ void applyDeviceTrackInput (Engine& engine, TrackInput input, bool freshTracksTo
                 engine.retargetBoardInput (input, count);
         }
     }
-    keepBoardUsable (engine, input, usable, count);
+    const auto note = keepBoardUsable (engine, info, input, usable, count);
     // the tracks not in use wait on the board input, where + Track puts them
     setNewTrackInput (engine, count, engine.boardInput());
+    return note;
 }
 
 bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created, juce::String& error)

@@ -85,6 +85,8 @@ private:
     /** The input a new track starts on (remembered choice, else the board's, else In 1). */
     TrackInput newTrackInput() const;
     bool inputUsable (TrackInput) const;
+    void applyDeviceInputs();
+    bool deviceInputsPending = false;   // a device change waits for pendingMixerTrack
     void trackInputChosen (int channel, bool stereo);
     void showSettings();
     void showMidiPanel();

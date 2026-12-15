@@ -31,7 +31,12 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   input the device lacks or has disabled, at open or at a device change
   (`ProjectIO::keepBoardUsable`): it moves, with the tracks that record it, to the remembered
   input when the device has it, else the first enabled input, so the chain and every new track
-  are never on a dead input. Every move goes through `Engine::retargetBoardInput`: the
+  are never on a dead input. That move is a fallback, never the project's choice
+  (`ProjectInfo::boardFallback`): the open or device message says so, saves write the chosen
+  input for the board and for every track on the fallback input (tracks that were already on
+  that input, a microphone, keep theirs), and the device change that makes the chosen input
+  usable again moves them all back. An input the user picks for the board meanwhile ends the
+  fallback and is the choice. Every move goes through `Engine::retargetBoardInput`: the
   instrument tracks that were on it come along, so "Back to an audio input" returns to the
   chain.
 - **New tracks are on the board input.** + Track, FUNCTION 1, an empty track switch

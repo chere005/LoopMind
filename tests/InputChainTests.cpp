@@ -1309,7 +1309,7 @@ public:
                 s.makeInstrument (1);
                 engine.moveBoardInput ({ 1, false });
                 expect (onBoardInput (s.rig, 0) && engine.trackParams (1).inputChannel.load() == 1);
-                ProjectIO::applyDeviceTrackInput (engine, { 0, false }, false, noIn2);
+                ProjectIO::applyDeviceTrackInput (engine, s.project, { 0, false }, false, noIn2);
                 expect (engine.boardInput() == TrackInput { 0, false } && onBoardInput (s.rig, 0));
                 InstrumentTracks::chooseSlot (engine, s.project, 1, InstrumentTracks::kNoInstrument);
                 s.settle();
@@ -1324,10 +1324,104 @@ public:
             Stage s;
             auto& engine = *s.rig.engine;
             engine.moveBoardInput ({ 1, false });
-            ProjectIO::applyDeviceTrackInput (engine, { 2, false }, false, [] (TrackInput) { return true; });
+            ProjectIO::applyDeviceTrackInput (engine, s.project, { 2, false }, false, [] (TrackInput) { return true; });
             expect (engine.boardInput() == TrackInput { 1, false } && onBoardInput (s.rig, 0));
             for (const int t : { 1, kMaxTracks - 1 })
                 expectEquals (engine.trackParams (t).inputChannel.load(), 1);
+        }
+
+        beginTest ("a fallback board input never replaces the project's choice: saved as chosen, back when the device returns");
+        {
+            const TrackInput in34 { 2, true }, in2 { 1, false }, in1 { 0, false };
+            const auto reduced = [] (TrackInput input) { return input.channel + (input.stereo ? 1 : 0) < 2; };   // In 1, In 2 only
+            const auto full = [] (TrackInput input) { return input.channel + (input.stereo ? 1 : 0) < 8; };
+            const auto savedInput = [] (const juce::File& folder, int track)
+            {
+                const auto root = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+                const auto v = track < 0 ? root.getProperty ("inputFx", {}).getProperty ("input", {}) : root.getProperty ("tracks", {})[track];
+                return track < 0 ? TrackInput { (int) v.getProperty ("channel", -1), (bool) v.getProperty ("stereo", false) }
+                                 : TrackInput { (int) v.getProperty ("inputChannel", -1), (bool) v.getProperty ("stereoInput", false) };
+            };
+            const char* json = R"({
+                "format": "LoopMind2", "version": 2, "sampleRate": 48000.0, "numTracks": 3, "numScenes": 4,
+                "tracks": [ { "inputChannel": 2, "stereoInput": true }, { "inputChannel": 2, "stereoInput": true },
+                            { "inputChannel": 1, "stereoInput": false } ],
+                "inputFx": { "input": { "channel": 2, "stereo": true } }, "clips": [] })";
+            {
+                const auto folder = projectFolder ("LoopMindFallbackBoard", json);
+                juce::String error;
+                {
+                    // opened while the interface is missing: the board and the guitar tracks play on In 2
+                    Stage s;
+                    auto& engine = *s.rig.engine;
+                    expect (ProjectIO::load (engine, s.project, folder, error, in2, reduced), error);
+                    s.settle();
+                    expect (engine.boardInput() == in2 && onBoardInput (s.rig, 0) && onBoardInput (s.rig, 1));
+                    expect (s.project.inputNote.contains ("In 3/4") && s.project.inputNote.contains ("In 2"), s.project.inputNote);
+                    act (s.rig, s.controller, Action::AddTrack);   // a track added meanwhile records the board too
+                    expect (onBoardInput (s.rig, 3));
+                    expect (ProjectIO::save (engine, s.project, folder, error), error);
+                    expect (savedInput (folder, -1) == in34, "the file keeps the chosen board input");
+                    for (const int t : { 0, 1, 3 })
+                        expect (savedInput (folder, t) == in34, "track " + juce::String (t + 1) + " is saved on the chosen input");
+                    expect (savedInput (folder, 2) == in2, "the microphone that was on In 2 keeps In 2");
+
+                    // the interface comes back: everything returns to In 3/4
+                    const auto note = ProjectIO::applyDeviceTrackInput (engine, s.project, in1, false, full);
+                    expect (engine.boardInput() == in34, "the board is back on its chosen input");
+                    for (const int t : { 0, 1, 3 })
+                        expect (onBoardInput (s.rig, t), "track " + juce::String (t + 1) + " came back");
+                    expect (engine.trackParams (2).inputChannel.load() == 1 && ! engine.recordsBoardInput (2), "the microphone stays on In 2, dry");
+                    expect (note.contains ("In 3/4"), note);
+                    expect (! s.project.boardFallback.has_value());
+                }
+                {
+                    // the same file, reopened on the full device: as chosen
+                    Stage s;
+                    expect (ProjectIO::load (*s.rig.engine, s.project, folder, error, in1, full), error);
+                    s.settle();
+                    expect (s.rig.engine->boardInput() == in34 && s.project.inputNote.isEmpty());
+                }
+                {
+                    // the user picks the board input while the fallback is in effect: that pick is the choice
+                    Stage s;
+                    auto& engine = *s.rig.engine;
+                    expect (ProjectIO::load (engine, s.project, folder, error, in2, reduced), error);
+                    s.settle();
+                    engine.moveBoardInput (in1);   // the Input FX strip's input menu
+                    ProjectIO::inputPicked (engine, s.project);
+                    expect (ProjectIO::save (engine, s.project, folder, error), error);
+                    expect (savedInput (folder, -1) == in1, "the picked input is saved");
+                    expect (savedInput (folder, 0) == in1);
+                    ProjectIO::applyDeviceTrackInput (engine, s.project, in1, false, full);
+                    expect (engine.boardInput() == in1 && onBoardInput (s.rig, 0), "the device returning does not undo the pick");
+                }
+                folder.deleteRecursively();
+            }
+        }
+
+        beginTest ("a MarkPrinted still waiting is dropped when its track is removed or added again");
+        {
+            for (const bool readd : { false, true })
+            {
+                Stage s (2);
+                auto& engine = *s.rig.engine;
+                s.makeInstrument (1);
+                std::vector<float> keys (4800, 0.25f);
+                const float* data[] { keys.data() };
+                expect (engine.installClip (1, 0, data, 1, (int64_t) keys.size()));
+                s.settle();
+                s.rig.post (Command::Type::Launch, 1, 0);
+                s.settle (4);
+                // None and -Track (and + Track again) before the engine's next block: the rack is still up
+                InstrumentTracks::chooseSlot (engine, s.project, 1, InstrumentTracks::kNoInstrument);
+                s.rig.post (Command::Type::SetGridSize, 1, engine.transport().numScenes.load());
+                s.controller.lastTrackRemoved (1);
+                if (readd)
+                    expect (engine.postAction (Action::AddTrack));
+                s.rig.block (16);
+                expect (! engine.printPendingForTest (1), readd ? "re-added: nothing waits for its old loops" : "removed: nothing waits");
+            }
         }
     }
 };

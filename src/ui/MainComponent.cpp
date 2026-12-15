@@ -429,13 +429,29 @@ void MainComponent::updateChannelNames()
     songView.setChannelNames (ins, outs, activeInputs);
     deviceInputNames = ins;
     deviceActiveInputs = activeInputs;
-    // the app-open project's fresh tracks follow the remembered input on this device (track 1
-    // too when the device opens late); a board input this device lacks moves to it; tracks not in
-    // use wait on the board input (a duplicate waiting for its grid change keeps the input it copied)
-    if (! snapshotMode && pendingMixerTrack < 0)
-        ProjectIO::applyDeviceTrackInput (engine, newTrackInput(), freshTracksFollowInput,
-                                          [this] (TrackInput input) { return inputUsable (input); });
+    applyDeviceInputs();
     applyDeviceMetronomeRoutes();
+}
+
+void MainComponent::applyDeviceInputs()
+{
+    // the app-open project's fresh tracks follow the remembered input on this device (track 1
+    // too when the device opens late); a board input this device lacks moves to a usable one and
+    // back when it returns (the project keeps its choice); tracks not in use wait on the board
+    // input. A duplicate waiting for its grid change keeps the input it copied: this waits for it
+    // (timerCallback runs it once pendingMixerTrack clears).
+    if (snapshotMode)
+        return;
+    if (pendingMixerTrack >= 0)
+    {
+        deviceInputsPending = true;
+        return;
+    }
+    deviceInputsPending = false;
+    const auto note = ProjectIO::applyDeviceTrackInput (engine, project, newTrackInput(), freshTracksFollowInput,
+                                                        [this] (TrackInput input) { return inputUsable (input); });
+    if (note.isNotEmpty())
+        showError (note);
 }
 
 bool MainComponent::inputUsable (TrackInput input) const
@@ -460,6 +476,7 @@ void MainComponent::trackInputChosen (int channel, bool stereo)
     // board's only track) changes it; a microphone picked on a second track does not. The tracks
     // not in use stay on the board input.
     settings.lastTrackInput = engine.boardInput();
+    ProjectIO::inputPicked (engine, project);   // a board input picked while a fallback plays is the choice
     freshTracksFollowInput = false;
     if (pendingMixerTrack < 0)
         ProjectIO::setNewTrackInput (engine, engine.transport().numTracks.load(), engine.boardInput());
@@ -1151,6 +1168,8 @@ void MainComponent::handleUiRequests()
         selectMixerTrack (pendingMixerTrack);
         pendingMixerTrack = -1;
     }
+    if (deviceInputsPending && pendingMixerTrack < 0)
+        applyDeviceInputs();   // a device change that came while a duplicate was pending
 }
 
 void MainComponent::createPadsTrack (bool canCreate)
@@ -2556,6 +2575,8 @@ void MainComponent::openProjectFile (const juce::File& f)
         message << " - " << err;
     if (! project.fxNotes.isEmpty())
         message << " - " << project.fxNotes.joinIntoString ("; ");
+    if (project.inputNote.isNotEmpty())
+        message << " - " << project.inputNote;
     showError (message);
 }
 
