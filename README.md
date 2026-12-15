@@ -103,9 +103,10 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | MasterVolume | master level round trip (engine, transport OUT, mixer Master, fader 9, project file, up to +12 dB) |
 | SceneLoops | each scene's first loop sets its own length and BPM; the click follows the active scene; launching a scene waits for the playing scene's boundary; scene loops save, and older projects take each scene's shortest clip |
 | DeviceSettings | every device change (inputs, rate, buffer) saves once it settles; a restart restores exactly that rate, buffer and input mask; a change made by the driver is saved too; a fallback device never replaces the chosen one; what opened at start is saved (a driver at 44.1 kHz when 48 kHz was saved) |
-| AudioReconnect | simulated interface drops: no retries while healthy; an unplugged ASIO unit (failed driver reset), a failed reset with the unit there, and a stalled driver reopen with the exact rate, buffer and channels that ran; long absences retry on a slow pace (an endpoint returning tries at once; a 3 s absent open holds the thread about 3 % of the time); Audio Settings pauses it, a pick there wins and a failed pick leaves the former interface closed; a Windows Audio fallback is never saved; failed retries do not rewrite the settings; an interface that opens silent is not back and is retried on the same pace; a split setup's restart is no loss; the unplugged one of two devices is named |
+| AudioReconnect | simulated interface drops: no retries while healthy; an unplugged ASIO unit (failed driver reset), a failed reset with the unit there, and a stalled driver reopen with the exact rate, buffer and channels that ran; long absences retry on a slow pace (an endpoint returning tries at once; a 3 s absent open holds the thread about 3 % of the time); Audio Settings pauses it, a pick there wins and a failed pick leaves the former interface closed; a Windows Audio fallback is never saved; the only interface of its type unplugged, when JUCE moves to another driver type, is lost and comes back, and the type change is never saved; a type the player picked is left alone; failed retries do not rewrite the settings; an interface that opens silent is not back and is retried on the same pace; a split setup's restart is no loss; the unplugged one of two devices is named |
 | MidiInputPorts | 5.0's saved device state gives up its MIDI inputs (enabled ones kept, turned-off ones stay off); with a MIDI input open (a CoreMIDI port of the test's own; skipped on Windows) an unplugged interface, or one missing at launch, stays the saved choice and reconnects; notes arrive, off and on are remembered |
-| ClipRateChange | a clip that arrives while a fallback runs at another rate is converted with the others when the interface returns; a change is taken once, after the stop; a new or opened project is not converted |
+| ClipRateChange | a clip that arrives while a fallback runs at another rate is converted with the others when the interface returns; with a device that opens silent: a save is complete at the clips' rate, an import ends at the right rate whichever device follows, and a press records nothing until the conversion; a save right after it waits for the converted clips; a loop copied at another rate is refused and copied song items are rescaled; a new or opened project is not converted |
+| MidiRescanPlan | a wanted MIDI port that failed to open is tried again when the device list changes and not at every scan; one turned off stays closed |
 | DeviceStatus | the lost message keeps the missing input's note and the clip conversion; "back" carries no old note |
 | AkCabs | every bundled AK-SPKRS IR loads at 44.1/48/96 kHz, finite, at most 2048 taps, no pre-delay, normalised; 0 latency and allocation-free crossfaded switching; presets using them round-trip through preset and project files; old cabinet ids still load; a second cab in an old project is reported |
 
@@ -190,8 +191,8 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
    driver reset that fails, a driver that stops delivering audio), the status bar says
    "Audio interface lost" and LoopMind reopens that interface, and only it, with the same
    driver, sample rate, buffer and channels it ran with, as soon as it is back ("Audio
-   interface back"). Meanwhile the computer's own device may play as a fallback; it is never saved as your
-   choice. An interface missing at app start connects when it is plugged in. Nothing is
+   interface back"). Meanwhile the computer's own device may play as a fallback; it does not become your
+   choice unless you pick it, or change its sample rate, buffer or low-latency profile, in Audio Settings. An interface missing at app start connects when it is plugged in. Nothing is
    reopened while Audio Settings is open, a device you pick there wins, and if your pick
    fails to open the one you left stays closed. While it is away, an ASIO unit is retried
    every 2 s for a minute, then every 15 s; when its Windows endpoints vanished with it,
@@ -202,6 +203,8 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
    that is gone. If a fallback runs at another sample rate, the clips are converted to it at
    once, and converted back when the interface returns. That loses the clips' undo layer, the
    Multitrack's undo history and the separate parts of loop stacks (the stack still plays);
+   a loop copied before it has to be copied again. If that device opens but delivers no audio,
+   the clips stay at their old rate until audio runs: save and import work, recording waits;
    the project on disk is unchanged until you save. With two interfaces of the same model,
    plugging in or removing one can rename the other: pick yours again in Audio Settings.
 6. **Calibration offset**: if overdubs land slightly early or late against what you
@@ -671,7 +674,7 @@ track the keys play; switch the pad sounds from the keyboard or the Keys view.
 A new track started from the keyboard (a track button past the last track, such as the Oxygen's B1–B8,
 the computer keyboard's 1–8, or the KeyStep's next-track tap) is an instrument track with the
 instrument the keys play: the same sound, knob settings, FX and plugins. If the keys' track was set to
-one keyboard, that setting moves to the new track, so only the new one sounds. It records from the press,
+one keyboard, that setting moves to the new track, so only the new one sounds. If you remove the new track, choose the keyboard again as the old track's MIDI input. It records from the press,
 like any new track. With no instrument track for the keys, it is a plain audio track. The FBV's
 switches and **+ Track** always add an audio track that records the input chain.
 

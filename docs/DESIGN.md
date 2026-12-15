@@ -372,7 +372,8 @@ expression pedal in the board's jack).
     instrument, macros, slot switch, FX with their live settings, plugins, the FX
     switches). A MIDI input the keys' track is bound to moves to the new track: a keyboard plays
     every track bound to it (`KeyboardHub::deviceTracks`), so a copied binding would sound both.
-    Another track bound to the same keyboard (a layer) keeps its binding. Until the copy is in (`keysWaitUntil`, at most `kKeysInstrumentWaitSeconds`) the
+    Another track bound to the same keyboard (a layer) keeps its binding. Removing the new track
+    drops the binding with it (`lastTrackRemoved`); it does not return to the old track. Until the copy is in (`keysWaitUntil`, at most `kKeysInstrumentWaitSeconds`) the
     track reads silence, never its board input; a take started at the press keeps its start
     and becomes the instrument's take when the instrument arrives (`adoptKeysInstrument`:
     instrument latency, stereo, not printed, FX capture). Notes played before it arrives (a
@@ -599,7 +600,9 @@ edited in the mixer and captured by FX automation like the others.
   JUCE only refreshes its own XML when a setup is applied as an explicit choice, so a
   rate or buffer changed in the driver's control panel (an ASIO reset, the selector's
   Control Panel button) was never saved and the next start reopened the old setup.
-  A fallback device (the chosen one missing at startup) never replaces the choice.
+  A fallback device (the chosen one missing at startup) does not replace the choice by running.
+  It does when the player picks it, or applies a rate, buffer or the low-latency profile to it in
+  Audio Settings: JUCE makes every setup applied there the explicit choice.
 - Startup passes that XML to `AudioDeviceManager::initialise`, which reopens exactly
   that rate, buffer and input mask. The device opens before `DeviceStateSaver` exists and
   JUCE drops a change message nobody listens to, so the saver starts dirty: what actually
@@ -614,11 +617,14 @@ edited in the mixer and captured by FX automation like the others.
   and output devices: JUCE's combined device closes and restarts about 100 ms later on a rate,
   buffer or device event. A retry closes the dead object (or the fallback) and calls
   `setAudioDeviceSetup (lastGood, false)`: the rate, buffer and masks that last ran (else the
-  saved state), never as an explicit choice, so neither a fallback nor a failure reaches the
-  settings; a failure restores the fallback. An open that succeeds is not "back" yet: it stays
+  saved state), never as an explicit choice, so neither the fallback JUCE opened nor a failure reaches
+  the settings; a failure restores the fallback. An open that succeeds is not "back" yet: it stays
   lost until a callback arrives, has 2 s for that, and a silent one is retried on the pacing
   below (no fallback plays meanwhile). Nothing runs while Audio Settings is open
-  (`paused`) or another driver type is current; a new explicit choice restarts it for that
+  (`paused`), or once another driver type was picked there or a device of one runs. A type that
+  lists no device at all (the interface was the PC's only Windows Audio endpoint) makes JUCE move
+  to a type that lists something, ASIO for example; with nothing running there it is a loss, and
+  the attempt first moves back with `setCurrentAudioDeviceType (type, false)`. A new explicit choice restarts it for that
   choice. A pick in Audio Settings that fails to open leaves no device while JUCE still names
   the former choice: at the window's close the former one is not reopened (`standDown`)
   until a choice runs or a new one is made. Pacing (`Timing`): an absent device its own type
@@ -640,13 +646,23 @@ edited in the mixer and captured by FX automation like the others.
   input opened. For the same reason the saved device state holds no `MIDIINPUT`:
   `AppSettings::load` takes the ones 5.0 wrote out of it (JUCE would reopen them on that manager
   at start and after an unplug) and adds a name its own lists (`midiInputs`, `knownMidiInputs`)
-  never saw to the wanted ones.
+  never saw to the wanted ones. A wanted port that is listed but failed to open is tried again at
+  each change of the MIDI device list (`planMidiRescan`), not at every scan.
 - **Clips at another rate.** A device at another sample rate (a fallback too) stops the transport
   and converts every clip and Multitrack take as soon as the stop has applied
-  (`audio::ClipRateChange`, `ProjectIO::resampleSession`, `SongModel::rescale`). It does not wait
-  for a lost interface: clips recorded, imported or opened meanwhile are at the new rate, and one
-  "rate of the clips" would no longer be true. New project and Open clear a pending conversion.
-  A brief dropout to a fallback at another rate therefore converts there and back. Beyond two
+  (`audio::ClipRateChange`, `ProjectIO::convertClips`, `SongModel::rescale`). It does not wait
+  for a lost interface: what is recorded then is at the new rate. New project and Open clear a
+  pending conversion.
+- **A device that opens silent** applies no engine command, so the conversion stays pending. Until
+  it has run, `Engine::clipRate()` (not `getSampleRate()`) is the rate of every clip, take and loop
+  length: save, export, imports, drops and stem splits use it, so a save is complete and an import
+  is converted with the rest. The engine stops any start while it is pending (a press queued in
+  the silence would record at the device's rate). The conversion also waits until installed clips
+  are in their slots, and a save until the converted ones are (`loadPending`). An import, drop or
+  stem split that was running across the conversion is refused. A copied loop keeps its rate and is
+  refused at another one (`LoopStacks::Clipboard`); copied song items are rescaled at the paste
+  (`SongClipboard`).
+- **What a conversion costs.** A brief dropout to a fallback at another rate converts there and back. Beyond two
   resamplings (a lower rate also drops what lies above its half; Multitrack takes are
   interpolated linearly) that loses: the undo / redo layer of every Looper clip, the members of a
   loop stack (it stays as one printed loop), the Multitrack's undo history, and the take that was
