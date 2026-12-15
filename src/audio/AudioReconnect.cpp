@@ -125,6 +125,7 @@ bool AudioReconnect::attempt()
     auto* current = manager.getCurrentAudioDevice();
     const bool fallbackRunning = current != nullptr && ! runsChosen (current) && current->isOpen();
     const auto before = manager.getAudioDeviceSetup();
+    const auto typeBefore = manager.getCurrentAudioDeviceType();
 
     juce::AudioDeviceManager::AudioDeviceSetup setup;
     if (lastGood)
@@ -145,7 +146,11 @@ bool AudioReconnect::attempt()
     {
         manager.closeAudioDevice();
         if (fallbackRunning)
+        {
+            if (typeBefore != target.type)
+                manager.setCurrentAudioDeviceType (typeBefore, false);
             manager.setAudioDeviceSetup (before, false);   // keep what was playing meanwhile
+        }
     }
     manager.sendChangeMessage();   // channel names, routes and the saved state follow
     return ok;
@@ -211,9 +216,10 @@ void AudioReconnect::tick (double nowMs)
         downSince = nowMs;
 
     // Another driver type is current: the player's, or JUCE's own move when the chosen type lists
-    // no device at all any more (the interface was the only one). That one is a loss
+    // no device at all any more (the interface was the only one). That one is a loss, also while
+    // a device of the other type plays
     const bool otherType = manager.getCurrentAudioDeviceType() != target.type;
-    if (! target.any() || (otherType && (typePicked || (device != nullptr && device->isOpen() && device->isPlaying()))))
+    if (! target.any() || (otherType && typePicked))
     {
         state = Status::idle;
         return;

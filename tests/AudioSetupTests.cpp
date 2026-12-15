@@ -859,7 +859,7 @@ public:
             }
         }
 
-        beginTest ("another type picked in Audio Settings, or a device of one that plays, is left alone");
+        beginTest ("another type picked in Audio Settings is left alone; a device of one that JUCE moved to by itself plays only meanwhile");
         {
             {
                 FakeDriver fake;
@@ -890,7 +890,22 @@ public:
                 rig.run (5000.0);
                 auto* d = rig.manager.getCurrentAudioDevice();
                 expect (d != nullptr && d->isPlaying() && d->getName() == kOtherDriver);
-                expect (rig.keeper->status() == Status::idle && rig.keeper->attempts() == 0);
+                expect (rig.keeper->status() == Status::lost && rig.keeper->attempts() == 0, "lost, and nothing to open yet");
+                expectEquals (rig.count ("lost"), 1);
+                expect (rig.said ("playing through"));
+                expectEquals (rig.savedDevice(), juce::String (kScarlett));
+
+                fake.scarlettPresent = true;
+                fake.failOpens = 2;   // JUCE's type switch and the first attempt fail: the other device goes on playing
+                rig.manager.fakeType().announce();
+                rig.run (1000.0);
+                d = rig.manager.getCurrentAudioDevice();
+                expect (rig.keeper->attempts() > 0);
+                expect (d != nullptr && d->isPlaying() && d->getName() == kOtherDriver, "the fallback plays again after a failed attempt");
+                expectEquals (rig.savedDevice(), juce::String (kScarlett));
+                rig.run (4000.0);
+                expect (rig.scarlettRuns() && rig.keeper->status() == Status::healthy);
+                expectEquals (rig.count ("back"), 1);
                 expectEquals (rig.savedDevice(), juce::String (kScarlett));
             }
         }

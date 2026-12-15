@@ -621,9 +621,9 @@ edited in the mixer and captured by FX automation like the others.
   the settings; a failure restores the fallback. An open that succeeds is not "back" yet: it stays
   lost until a callback arrives, has 2 s for that, and a silent one is retried on the pacing
   below (no fallback plays meanwhile). Nothing runs while Audio Settings is open
-  (`paused`), or once another driver type was picked there or a device of one runs. A type that
+  (`paused`), or once another driver type was picked there. A type that
   lists no device at all (the interface was the PC's only Windows Audio endpoint) makes JUCE move
-  to a type that lists something, ASIO for example; with nothing running there it is a loss, and
+  to a type that lists something, ASIO for example; that is a loss, also while a device of that type plays, and
   the attempt first moves back with `setCurrentAudioDeviceType (type, false)`. A new explicit choice restarts it for that
   choice. A pick in Audio Settings that fails to open leaves no device while JUCE still names
   the former choice: at the window's close the former one is not reopened (`standDown`)

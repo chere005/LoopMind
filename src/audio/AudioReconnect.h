@@ -18,9 +18,9 @@ namespace lm::audio
       fallback nor a failed state reaches the saved settings (see deviceStateToSave).
     - A deliberate choice wins: another device, or none, becomes the new target at once; nothing
       is reopened while `paused` (Audio Settings or a driver control panel is open), and nothing
-      while the player switched to another driver type or a device of one runs. When the chosen
-      type lists no device at all JUCE moves to another type by itself: that is a loss, and the
-      attempt moves back first.
+      while the player switched to another driver type. When the chosen type lists no device at
+      all JUCE moves to another type by itself: that is a loss, also while a device of that type
+      plays, and the attempt moves back first.
     - Cheap first: an absent device that its own type no longer lists is not opened. ASIO lists
       a driver from the registry even while its unit is unplugged, and opening it then can block
       the message thread for seconds, so the endpoints of the other device types that vanished
