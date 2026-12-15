@@ -2,8 +2,7 @@
 
 namespace lm
 {
-MidiInputRouter::MidiInputRouter (juce::AudioDeviceManager& dm, Engine& e)
-    : deviceManager (dm), engine (e)
+MidiInputRouter::MidiInputRouter (Engine& e) : engine (e)
 {
 }
 
@@ -11,7 +10,7 @@ MidiInputRouter::~MidiInputRouter()
 {
     stopTimer();
     listConnection = {};
-    deviceManager.removeMidiInputDeviceCallback ({}, this);
+    midiPorts.removeMidiInputDeviceCallback ({}, this);
 }
 
 void MidiInputRouter::start (const juce::StringArray& wantedNames, bool enableAllIfEmpty,
@@ -38,7 +37,7 @@ void MidiInputRouter::start (const juce::StringArray& wantedNames, bool enableAl
             wanted.addIfNotAlreadyThere (d.name);
 
     // an empty identifier = receive from every enabled device
-    deviceManager.addMidiInputDeviceCallback ({}, this);
+    midiPorts.addMidiInputDeviceCallback ({}, this);
 
     // the OS reports removals and arrivals: a quick replug between two polls is still seen
     // as "gone, then back", so the dead handle gets reopened
@@ -152,33 +151,33 @@ void MidiInputRouter::rescan()
 
     std::vector<MidiDeviceSeen> now;
     for (const auto& d : devices)
-        now.push_back ({ d.name, d.identifier, deviceManager.isMidiInputDeviceEnabled (d.identifier) });
+        now.push_back ({ d.name, d.identifier, midiPorts.isMidiInputDeviceEnabled (d.identifier) });
 
     const auto plan = planMidiRescan (now, lastScan, hadScan, wanted, forceReopen);
     forceReopen = false;
 
     bool statusChanged = false;
     for (const auto& id : plan.disable)
-        if (deviceManager.isMidiInputDeviceEnabled (id))
+        if (midiPorts.isMidiInputDeviceEnabled (id))
         {
-            deviceManager.setMidiInputDeviceEnabled (id, false);
+            midiPorts.setMidiInputDeviceEnabled (id, false);
             statusChanged = true;
         }
     for (const auto& id : plan.reopen)
     {
-        deviceManager.setMidiInputDeviceEnabled (id, false);
-        deviceManager.setMidiInputDeviceEnabled (id, true);
+        midiPorts.setMidiInputDeviceEnabled (id, false);
+        midiPorts.setMidiInputDeviceEnabled (id, true);
         statusChanged = true;
     }
     for (const auto& id : plan.enable)
     {
-        deviceManager.setMidiInputDeviceEnabled (id, true);
+        midiPorts.setMidiInputDeviceEnabled (id, true);
         statusChanged = true;
     }
 
     // remember the state after our own changes, so they are not mistaken for the user's
     for (auto& d : now)
-        d.enabled = deviceManager.isMidiInputDeviceEnabled (d.identifier);
+        d.enabled = midiPorts.isMidiInputDeviceEnabled (d.identifier);
 
     if (now.size() != lastScan.size())
         statusChanged = true;
@@ -209,7 +208,7 @@ void MidiInputRouter::updateStatus (const juce::Array<juce::MidiDeviceInfo>& dev
             if (d.name == name)
             {
                 st.present = true;
-                st.enabled = st.enabled || deviceManager.isMidiInputDeviceEnabled (d.identifier);
+                st.enabled = st.enabled || midiPorts.isMidiInputDeviceEnabled (d.identifier);
             }
         cachedStatus.push_back (st);
     }
@@ -248,7 +247,7 @@ void MidiInputRouter::setGroupEnabled (const juce::String& groupKey, bool enable
             continue;
         if (enabled) wanted.addIfNotAlreadyThere (d.name);
         else wanted.removeString (d.name);
-        deviceManager.setMidiInputDeviceEnabled (d.identifier, enabled);
+        midiPorts.setMidiInputDeviceEnabled (d.identifier, enabled);
     }
     if (! enabled)
         for (int i = wanted.size(); --i >= 0;)

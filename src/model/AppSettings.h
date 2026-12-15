@@ -22,7 +22,7 @@ struct AppSettings
 {
     using MetronomeRoutes = std::array<MetronomeRoute, kMetronomeRouteCount>;
 
-    juce::String audioDeviceState;      // AudioDeviceManager::createStateXml() as text
+    juce::String audioDeviceState;      // audio::deviceStateToSave as text: audio only, no MIDI inputs
     double calibrationMs = 0.0;
     double maxClipSeconds = 120.0;
     double feedback = 1.0;
@@ -81,6 +81,10 @@ struct AppSettings
     void setMetronomeRoute (int index, MetronomeRoute);
 
 private:
+    /** LoopMind up to 5.0 kept the enabled MIDI inputs in the device state too, where JUCE would
+        open them through the audio device manager again (see MidiInputRouter): they move out. */
+    void takeMidiInputsFromDeviceState();
+
     std::map<juce::String, MetronomeRoutes> otherMetronomeRoutes;
 };
 } // namespace lm

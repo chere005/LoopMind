@@ -28,6 +28,11 @@ namespace lm::audio
       (Timing). A pick in Audio Settings that fails to open leaves no device: the former choice
       is not reopened then (JUCE still names it as the explicit choice).
 
+    - Lost means it: separate input and output devices are one combined device in JUCE, which
+      closes and restarts about 100 ms later on a rate, buffer or device event, so not running
+      counts after `downMs`. And back means heard: a reopened interface stays lost until its
+      callbacks arrive; one that opens but stays silent is retried on the same pacing.
+
     Driven by tick() from a message-thread timer; never touches the audio thread. */
 class AudioReconnect
 {
@@ -53,6 +58,7 @@ public:
     {
         double checkMs = 250.0;          // tick() looks this often (it may be called more often)
         double stallMs = 2000.0;         // no callbacks this long while "running": dead
+        double downMs = 500.0;           // not running this long: lost (a restart is shorter)
         double retryMs = 2000.0;         // between reopen attempts, the first minute
         double quickPhaseMs = 60000.0;   // ... after that:
         double slowRetryMs = 15000.0;    // between attempts of a long absence with nothing to watch
@@ -74,12 +80,11 @@ public:
     void tick (double nowMs);
 
     Status status() const noexcept { return state; }
-    /** The interface being waited for (empty unless lost). */
-    juce::String lostName() const { return state == Status::lost ? target.name() : juce::String(); }
+    /** The interface being waited for (empty unless lost): with separate input and output devices,
+        the one its type no longer lists. */
+    juce::String lostName() const { return state == Status::lost ? lostDevice : juce::String(); }
     /** Reopen attempts made (each one opened the device). */
     int attempts() const noexcept { return attemptCount; }
-    /** How long the chosen interface has been lost (0 unless lost). */
-    double lostForMs (double nowMs) const noexcept { return state == Status::lost ? nowMs - lostAt : 0.0; }
 
     struct Choice
     {
@@ -98,7 +103,9 @@ private:
     bool runsChosen (juce::AudioIODevice*) const;
     bool listedInOwnType() const;
     juce::StringArray otherEndpoints() const;
-    void becomeLost (double nowMs, juce::AudioIODevice* current);
+    /** The device of the choice that its type no longer lists, when it is exactly one of two. */
+    juce::String missingDevice() const;
+    void becomeLost (double nowMs, double since, juce::AudioIODevice* current);
     bool attempt();
     void announce (const juce::String&) const;
 
@@ -110,8 +117,11 @@ private:
     Choice target;
     bool everHealthy = false, firstCheck = true;
     double nextCheck = 0.0, nextAttempt = 0.0;
-    uint64_t lastBeat = 0;
+    uint64_t lastBeat = 0, firstBeat = 0;   // firstBeat: the count when it started running or was lost
     double lastBeatAt = 0.0;
+    bool wasRunning = false;
+    std::optional<double> downSince;        // seen not running since then
+    juce::String lostDevice;
     int attemptCount = 0;
     std::optional<juce::AudioDeviceManager::AudioDeviceSetup> lastGood;
     juce::StringArray healthyEndpoints, recentEndpoints, companions, endpointsBefore;
@@ -121,14 +131,4 @@ private:
     // the player just left, so it is not reopened until a choice opens (or a new one is made)
     bool wasPaused = false, runningAtPause = false, standDown = false;
 };
-
-/** After the device's sample rate changed (MainComponent::convertClipsAfterRateChange): convert
-    the clips to the device rate, wait, or nothing to do. While the chosen interface is away and
-    a fallback runs at another rate, the conversion waits up to `graceMs`: the interface usually
-    returns at the clips' rate, and converting to the fallback's rate and back would resample
-    every clip twice. A longer absence converts (the transport was stopped at the change). */
-enum class ClipRateStep { nothing, wait, convert };
-constexpr double kClipRateGraceMs = 30000.0;
-ClipRateStep clipRateStep (double clipRate, double deviceRate, bool chosenAway, double awayMs,
-                           double graceMs = kClipRateGraceMs) noexcept;
 } // namespace lm::audio

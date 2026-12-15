@@ -296,6 +296,8 @@ if(LOOPMIND_BUILD_TESTS)
         ${LOOPMIND_STEM_SOURCES}
         src/audio/AudioSetup.cpp
         src/audio/AudioReconnect.cpp
+        src/midi/MidiInputRouter.cpp
+        tests/VirtualMidiPort.cpp
         plugins/stack/src/StackGroup.cpp
         plugins/pedalboard/src/PedalboardChain.cpp
         plugins/pedalboard/src/PedalboardState.cpp
@@ -410,6 +412,9 @@ if(LOOPMIND_BUILD_TESTS)
         SceneLoops
         DeviceSettings
         AudioReconnect
+        MidiInputPorts
+        ClipRateChange
+        DeviceStatus
         InstrumentSounds
         InstrumentVoices
         KeyboardRouting

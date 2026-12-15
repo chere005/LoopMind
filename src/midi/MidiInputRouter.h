@@ -33,7 +33,7 @@ class MidiInputRouter : private juce::MidiInputCallback,
                         private juce::Timer
 {
 public:
-    MidiInputRouter (juce::AudioDeviceManager& dm, Engine& e);
+    explicit MidiInputRouter (Engine& e);
     ~MidiInputRouter() override;
 
     /** Start routing. `wantedNames` from settings; if `enableAllIfEmpty`, every device
@@ -78,7 +78,10 @@ private:
     void timerCallback() override;
     void rescan();
 
-    juce::AudioDeviceManager& deviceManager;
+    /** MIDI inputs only: it never opens an audio device. Not the app's audio device manager:
+        JUCE rewrites that one's "explicit choice" from whatever runs each time it opens or
+        closes a MIDI input, so a fallback would become the chosen interface and be saved. */
+    juce::AudioDeviceManager midiPorts;
     Engine& engine;
     juce::StringArray wanted;                // device names
     juce::StringArray known;                 // every port name seen (hot-plug: new = enable)

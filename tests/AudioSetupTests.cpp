@@ -1,6 +1,13 @@
 #include "audio/AudioReconnect.h"
 #include "audio/AudioSetup.h"
+#include "audio/ClipRateChange.h"
+#include "audio/DeviceStatus.h"
+#include "TestRig.h"
+#include "VirtualMidiPort.h"
 #include "engine/Types.h"
+#include "midi/MidiInputRouter.h"
+#include "model/AppSettings.h"
+#include "model/Project.h"
 
 #include <juce_events/juce_events.h>
 #include <vector>
@@ -39,9 +46,12 @@ struct FakeDriver
     int failOpens = 0;                // the next opens fail although the unit is there
     int scarlettOpens = 0;
     uint64_t callbacks = 0;           // audio callbacks delivered (the engine's block counter)
+    double presentOpenMs = 0.0;       // how long an open of the present unit holds the thread
     double absentOpenMs = 0.0;        // how long an open of the absent unit holds the thread
     double clockMs = 0.0;             // the reconnect's clock: a slow open advances it
     bool failOthers = false;          // opening the built-in microphone / speakers fails
+    bool silent = false;              // a device opened now is "playing" but delivers no callbacks
+    bool microphonePresent = true;    // the separate input device of a split setup
 };
 
 class FakeDevice final : public juce::AudioIODevice
@@ -73,6 +83,9 @@ public:
     {
         if (! (inputOnScarlett || outputOnScarlett) && fake.failOthers)
             return "The fixture refused this device";
+        if (! inputOnScarlett && ! fake.microphonePresent)
+            return "No such microphone";
+        dead = fake.silent;
         if (inputOnScarlett || outputOnScarlett)
         {
             ++fake.scarlettOpens;
@@ -81,6 +94,7 @@ public:
                 fake.clockMs += fake.absentOpenMs;
                 return "No such device";
             }
+            fake.clockMs += fake.presentOpenMs;
             if (fake.failOpens > 0)
             {
                 --fake.failOpens;
@@ -143,6 +157,15 @@ public:
             ++fake.callbacks;
     }
 
+    /** JUCE's combined device (separate input and output) on a rate, buffer or device event: it
+        closes at once and restarts about 100 ms later (AudioIODeviceCombiner::restartAsync). */
+    void combinerCloses() { pendingCallback = callback; close(); }
+    void combinerRestarts()
+    {
+        if (open (juce::BigInteger (inputs), juce::BigInteger (outputs), sampleRate, buffer).isEmpty())
+            start (pendingCallback);
+    }
+
     /** What JUCE's ASIO device does 500 ms after a driver reset request: close, reopen with the
         same setup and restart the old callback even when the reopen failed (not open, "playing"). */
     void driverReset()
@@ -180,6 +203,7 @@ private:
     int buffer = 512;
     bool opened = false;
     juce::AudioIODeviceCallback* callback = nullptr;
+    juce::AudioIODeviceCallback* pendingCallback = nullptr;
 };
 
 class FakeDeviceType final : public juce::AudioIODeviceType
@@ -190,9 +214,12 @@ public:
     void scanForDevices() override {}
     juce::StringArray getDeviceNames (bool input) const override
     {
-        if (! fake.scarlettPresent && ! fake.listsAbsent)
-            return { input ? kMicrophone : kSpeakers };
-        return { input ? kMicrophone : kSpeakers, kScarlett };
+        juce::StringArray names;
+        if (! input || fake.microphonePresent)
+            names.add (input ? kMicrophone : kSpeakers);
+        if (fake.scarlettPresent || fake.listsAbsent)
+            names.add (kScarlett);
+        return names;
     }
     /** The type's own device-change notification (WASAPI's, or ASIO's after a reset). */
     void announce() { callDeviceChangeListeners(); }
@@ -679,6 +706,18 @@ public:
             }
         }
 
+        /** A microphone and an interface's outputs, picked by the player as separate devices. */
+        void openSplit()
+        {
+            Setup setup;
+            setup.inputDeviceName = kMicrophone;
+            setup.outputDeviceName = kScarlett;
+            setup.sampleRate = 48000.0;
+            setup.bufferSize = 64;
+            manager.initialise (8, 8, nullptr, false);
+            manager.setAudioDeviceSetup (setup, true);
+        }
+
         /** The unit leaves the USB bus; the ASIO driver asks for a reset, which fails. */
         void unplugAsio()
         {
@@ -692,6 +731,14 @@ public:
         {
             auto* d = manager.getCurrentAudioDevice();
             return d != nullptr && d->isOpen() && d->isPlaying() && d->getName() == kScarlett;
+        }
+
+        int count (const juce::String& part) const
+        {
+            int n = 0;
+            for (const auto& m : messages)
+                n += m.contains (part) ? 1 : 0;
+            return n;
         }
 
         bool said (const juce::String& part) const
@@ -827,7 +874,7 @@ public:
             rig.manager.fakeDevice()->driverReset();
             rig.manager.fakeType().announce();
             expect (! rig.manager.getCurrentAudioDevice()->isOpen());
-            rig.run (1500.0);
+            rig.run (2000.0);
             expect (rig.keeper->status() == Status::healthy);
             expectEquals (rig.keeper->attempts(), 1);
             expectSameSetup (rig, 48000.0, 32);
@@ -1063,39 +1110,475 @@ public:
             expect (rig.scarlettRuns());
         }
 
-        beginTest ("clips wait while a fallback runs at another rate, and are not converted when the interface returns at theirs");
+        beginTest ("an interface that reopens but stays silent is not back: no announcements, paced retries");
         {
-            using lm::audio::ClipRateStep;
-            using lm::audio::clipRateStep;
-            expect (clipRateStep (44100.0, 48000.0, true, 1000.0) == ClipRateStep::wait);       // the Scarlett just dropped
-            expect (clipRateStep (44100.0, 44100.0, false, 0.0) == ClipRateStep::nothing);      // back at 44.1: no conversion at all
-            expect (clipRateStep (44100.0, 48000.0, true, lm::audio::kClipRateGraceMs) == ClipRateStep::convert);   // a long absence
-            expect (clipRateStep (44100.0, 48000.0, false, 0.0) == ClipRateStep::convert);      // the player's own choice
-            expect (clipRateStep (0.0, 48000.0, false, 0.0) == ClipRateStep::nothing);
-
-            // the reconnect says how long the chosen interface has been away
             FakeDriver fake;
-            fake.listsAbsent = false;   // Windows Audio: JUCE opens the default device meanwhile
             Rig rig (fake);
-            expect (rig.manager.openChosen (44100.0, 32).isEmpty());
+            expect (rig.manager.openChosen().isEmpty());
             rig.keep();
             rig.run (2000.0);
-            fake.scarlettPresent = false;
-            rig.manager.fakeType().announce();
-            rig.run (5000.0);
+            fake.silent = true;                    // every open from now on succeeds and delivers nothing
+            rig.manager.fakeDevice()->dead = true;
+            rig.run (10.0 * 60000.0);
             expect (rig.keeper->status() == Status::lost);
-            const auto away = rig.keeper->lostForMs (rig.now);
-            expect (away > 4000.0 && away < 6000.0, juce::String (away));
-            expect (clipRateStep (44100.0, rig.manager.getCurrentAudioDevice()->getCurrentSampleRate(), true, away)
-                    != ClipRateStep::convert);
-            fake.scarlettPresent = true;
-            rig.manager.fakeType().announce();
-            rig.run (500.0);
-            expectEquals (rig.manager.getCurrentAudioDevice()->getCurrentSampleRate(), 44100.0);
-            expectEquals (rig.keeper->lostForMs (rig.now), 0.0);
+            expectEquals (rig.count ("lost"), 1);
+            expectEquals (rig.count ("back"), 0, "nothing arrived: it is not back");
+            // a minute of quick retries, then one every 15 s
+            const auto attempts = rig.keeper->attempts();
+            expect (attempts >= 50 && attempts <= 70, juce::String (attempts));
+
+            fake.silent = false;
+            rig.run (16000.0);
+            expect (rig.keeper->status() == Status::healthy);
+            expectEquals (rig.count ("back"), 1);
+            expectSameSetup (rig, 48000.0, 32);
+            const auto after = rig.keeper->attempts();
+            rig.run (60000.0);
+            expectEquals (rig.keeper->attempts(), after);
+        }
+
+        beginTest ("opening Audio Settings while a stalled interface is lost does not bring it back");
+        {
+            FakeDriver fake;
+            Rig rig (fake);
+            expect (rig.manager.openChosen().isEmpty());
+            rig.keep();
+            rig.run (2000.0);
+            rig.manager.fakeDevice()->dead = true;
+            for (int i = 0; i < 100 && rig.keeper->status() != Status::lost; ++i)
+                rig.run (33.0);
+            expect (rig.keeper->status() == Status::lost);
+            rig.paused = true;
+            rig.run (5000.0);
+            expectEquals (rig.count ("back"), 0);
+            expect (rig.keeper->status() == Status::lost);
+            rig.paused = false;
+            rig.run (4000.0);
+            expectEquals (rig.count ("back"), 1);
+            expectEquals (rig.count ("lost"), 1);
+        }
+
+        beginTest ("a silent interface whose open holds the message thread keeps the slow-open backoff");
+        {
+            FakeDriver fake;
+            Rig rig (fake);
+            expect (rig.manager.openChosen().isEmpty());
+            rig.keep();
+            rig.run (2000.0);
+            fake.silent = true;
+            fake.presentOpenMs = 3000.0;
+            rig.manager.fakeDevice()->dead = true;
+            const auto start = rig.now;
+            rig.run (30 * 60 * 1000.0);
+            const auto share = rig.blockedMs / (rig.now - start);
+            expect (share < 0.04, "blocked " + juce::String (share * 100.0, 1) + " % of the time");
+            expectEquals (rig.count ("back"), 0);
+
+            // and it has the time its open took to prove itself: the first callbacks count
+            fake.silent = false;
+            rig.run (100000.0);
+            expect (rig.keeper->status() == Status::healthy);
+            expectEquals (rig.count ("back"), 1);
+        }
+
+        beginTest ("separate input and output devices restarting (JUCE's combined device, about 100 ms) are not a loss");
+        {
+            FakeDriver fake;
+            Rig rig (fake);
+            rig.openSplit();
+            rig.keep();
+            rig.run (2000.0);
+            for (int i = 0; i < 20; ++i)   // whatever the phase of the check
+            {
+                auto* device = rig.manager.fakeDevice();
+                device->combinerCloses();
+                rig.run (300.0 + i);
+                device->combinerRestarts();
+                rig.run (1000.0);
+                expect (rig.manager.fakeDevice() == device);
+            }
+            expectEquals (rig.keeper->attempts(), 0);
+            expect (rig.messages.isEmpty(), rig.messages.joinIntoString (" | "));
+            expect (rig.keeper->status() == Status::healthy);
+
+            rig.manager.fakeDevice()->combinerCloses();   // it never restarts: a loss
+            rig.run (900.0);
+            expect (rig.keeper->status() == Status::lost);
+        }
+
+        beginTest ("unplugging one of two devices names that one");
+        {
+            for (const auto microphone : { true, false })
+            {
+                FakeDriver fake;
+                fake.listsAbsent = false;
+                Rig rig (fake);
+                rig.openSplit();
+                rig.keep();
+                rig.run (2000.0);
+                (microphone ? fake.microphonePresent : fake.scarlettPresent) = false;
+                rig.manager.fakeDevice()->close();
+                rig.run (3000.0);
+                const juce::String gone = microphone ? kMicrophone : kScarlett;
+                expect (rig.keeper->status() == Status::lost);
+                expect (rig.keeper->lostName() == gone, rig.keeper->lostName());
+                expect (rig.said ("Audio interface lost: " + gone), rig.messages.joinIntoString (" | "));
+                fake.microphonePresent = fake.scarlettPresent = true;
+                rig.run (3000.0);
+                expect (rig.keeper->status() == Status::healthy);
+                expect (rig.said ("Audio interface back: " + gone), rig.messages.joinIntoString (" | "));
+            }
         }
     }
 };
 
 AudioReconnectTest audioReconnectTest;
+
+/** The MIDI inputs stay out of the audio device's choice: JUCE writes its "explicit choice" anew
+    from whatever runs whenever its AudioDeviceManager opens or closes a MIDI input. */
+class MidiInputPortsTest final : public juce::UnitTest
+{
+public:
+    MidiInputPortsTest() : juce::UnitTest ("MidiInputPorts", "Audio") {}
+
+    static constexpr auto kKeys = "LoopMind Test Keys";
+
+    static juce::MidiDeviceInfo keysPort()
+    {
+        for (const auto& d : juce::MidiInput::getAvailableDevices())
+            if (d.name == kKeys)
+                return d;
+        return {};
+    }
+    /** Every input of this machine counts as seen and unwanted: only the test's port is opened. */
+    static juce::StringArray everyPort()
+    {
+        juce::StringArray names;
+        for (const auto& d : juce::MidiInput::getAvailableDevices())
+            names.add (d.name);
+        return names;
+    }
+
+    struct Player
+    {
+        explicit Player (FakeDriver& f) : fake (f), manager (f) {}
+        void keep()
+        {
+            lm::audio::AudioReconnect::Hooks hooks;
+            hooks.heartbeat = [this] { return fake.callbacks; };
+            keeper = std::make_unique<lm::audio::AudioReconnect> (manager, std::move (hooks));
+        }
+        void run (double ms)
+        {
+            for (const auto end = now + ms; now < end;)
+            {
+                now += 33.0;
+                if (auto* d = manager.fakeDevice())
+                    d->pump();
+                keeper->tick (now);
+                manager.dispatchPendingMessages();
+            }
+        }
+        juce::String saved()
+        {
+            const auto xml = lm::audio::deviceStateToSave (manager);
+            return xml != nullptr ? xml->getStringAttribute ("audioOutputDeviceName") : juce::String();
+        }
+        bool scarlettRuns()
+        {
+            auto* d = manager.getCurrentAudioDevice();
+            return d != nullptr && d->isOpen() && d->getName() == kScarlett;
+        }
+        FakeDriver& fake;
+        FakeManager manager;
+        std::unique_ptr<lm::audio::AudioReconnect> keeper;
+        double now = 1000.0;
+    };
+
+    /** settings.json as LoopMind 5.0 wrote it: the device state lists the enabled MIDI inputs. */
+    static juce::String stateOf5 (const juce::MidiDeviceInfo& port)
+    {
+        juce::XmlElement xml ("DEVICESETUP");
+        xml.setAttribute ("deviceType", kDeviceType);
+        xml.setAttribute ("audioOutputDeviceName", kScarlett);
+        xml.setAttribute ("audioInputDeviceName", kScarlett);
+        xml.setAttribute ("audioDeviceRate", 48000.0);
+        xml.setAttribute ("audioDeviceBufferSize", 32);
+        xml.setAttribute ("audioDeviceInChans", "1111111111");
+        xml.setAttribute ("audioDeviceOutChans", "1001");
+        auto* child = xml.createNewChildElement ("MIDIINPUT");
+        child->setAttribute ("name", port.name);
+        child->setAttribute ("identifier", port.identifier);
+        return xml.toString();
+    }
+
+    /** Through a settings file, as the app starts. */
+    static lm::AppSettings reload (const lm::AppSettings& settings)
+    {
+        juce::TemporaryFile file (".json");
+        settings.save (file.getFile());
+        lm::AppSettings loaded;
+        loaded.load (file.getFile());
+        return loaded;
+    }
+
+    void runTest() override
+    {
+        juce::ScopedJuceInitialiser_GUI events;
+
+        beginTest ("settings of 5.0: the MIDI inputs leave the audio state; an enabled one is kept, one turned off stays off");
+        {
+            lm::AppSettings old;
+            old.audioDeviceState = stateOf5 ({ "Keys A", "id-a" });
+            auto loaded = reload (old);   // before LoopMind listed its MIDI inputs itself
+            expect (loaded.wantedMidiInputs == juce::StringArray ("Keys A"));
+            const auto xml = juce::parseXML (loaded.audioDeviceState);
+            expect (xml != nullptr && xml->getChildByName ("MIDIINPUT") == nullptr);
+            expect (xml != nullptr && xml->getStringAttribute ("audioOutputDeviceName") == kScarlett
+                    && xml->getIntAttribute ("audioDeviceBufferSize") == 32);
+
+            old.knownMidiInputs = { "Keys A", "Keys B" };
+            old.wantedMidiInputs = { "Keys B" };   // Keys A was turned off while it was unplugged
+            loaded = reload (old);
+            expect (loaded.wantedMidiInputs == juce::StringArray ("Keys B"));
+
+            old.wantedMidiInputs = { "Keys B", "Keys A" };
+            loaded = reload (reload (old));
+            expect (loaded.wantedMidiInputs == old.wantedMidiInputs);
+        }
+
+        const auto port = lmtest::VirtualMidiPort::create (kKeys);
+        if (port != nullptr && keysPort().identifier.isEmpty())
+            port->settle();   // JUCE listed the inputs before this one existed
+        if (port != nullptr)
+            port->hide();
+        if (port == nullptr || keysPort().identifier.isEmpty())
+        {
+            logMessage ("(no MIDI port to test with on this system: the tests with an open MIDI input are skipped)");
+            return;
+        }
+
+        beginTest ("unplugging the interface with a MIDI input enabled: the fallback is not the choice, the interface returns");
+        {
+            for (const auto fromSettings : { false, true })   // enabled this session, or in 5.0's saved state
+            {
+                FakeDriver fake;
+                fake.listsAbsent = false;
+                Player p (fake);
+                lm::AppSettings settings;
+                settings.audioDeviceState = stateOf5 (fromSettings ? keysPort() : juce::MidiDeviceInfo ("Absent Keys", "absent"));
+                settings.knownMidiInputs = everyPort();
+                settings.wantedMidiInputs = { kKeys };
+                settings = reload (settings);
+                const auto xml = juce::parseXML (settings.audioDeviceState);
+                expect (p.manager.initialise (lm::kMaxDeviceChannels, 8, xml.get(), true).isEmpty());
+                lmtest::Rig rig;
+                lm::MidiInputRouter router (*rig.engine);
+                router.start (settings.wantedMidiInputs, false, settings.knownMidiInputs);
+                expect (router.getConnectedNames() == juce::StringArray (kKeys));
+                p.keep();
+                p.run (2000.0);
+
+                fake.scarlettPresent = false;
+                p.manager.fakeType().announce();
+                expect (p.manager.getCurrentAudioDevice() != nullptr && ! p.scarlettRuns(), "JUCE plays the default device");
+                p.run (3000.0);
+                expectEquals (p.saved(), juce::String (kScarlett), "the fallback is never saved");
+                expect (p.keeper->lostName() == kScarlett);
+                expect (router.getConnectedNames() == juce::StringArray (kKeys), "the MIDI input stays open");
+
+                fake.scarlettPresent = true;
+                p.manager.fakeType().announce();
+                p.run (2000.0);
+                expect (p.scarlettRuns());
+                expectEquals (p.saved(), juce::String (kScarlett));
+            }
+        }
+
+        beginTest ("the interface missing at launch with a MIDI input enabled: still the choice, it connects when plugged in");
+        {
+            FakeDriver fake;
+            fake.listsAbsent = false;
+            fake.scarlettPresent = false;
+            Player p (fake);
+            lm::AppSettings settings;
+            settings.audioDeviceState = stateOf5 (keysPort());
+            settings.knownMidiInputs = everyPort();
+            settings.wantedMidiInputs = { kKeys };
+            settings = reload (settings);
+            const auto xml = juce::parseXML (settings.audioDeviceState);
+            p.manager.initialise (lm::kMaxDeviceChannels, 8, xml.get(), true);
+            lmtest::Rig rig;
+            lm::MidiInputRouter router (*rig.engine);
+            router.start (settings.wantedMidiInputs, false, settings.knownMidiInputs);
+            p.keep();
+            p.run (3000.0);
+            expectEquals (p.saved(), juce::String (kScarlett));
+            expect (p.keeper->lostName() == kScarlett);
+            fake.scarlettPresent = true;
+            p.manager.fakeType().announce();
+            p.run (2000.0);
+            expect (p.scarlettRuns());
+        }
+
+        beginTest ("the MIDI input plays, is turned off and on, and both are remembered");
+        {
+            FakeDriver fake;
+            Player p (fake);
+            expect (p.manager.openChosen().isEmpty());
+            lmtest::Rig rig;
+            lm::MidiInputRouter router (*rig.engine);
+            int saves = 0;
+            router.onWantedChanged = [&saves] { ++saves; };
+            router.start ({ kKeys }, false, everyPort());
+            const auto id = lm::midiDeviceId (lm::MidiDevices::groupKey (kKeys));
+            rig.engine->keyboardHub().attachDevice (id, lm::KeyboardLayouts::kGeneric);
+            auto* instrument = new lmtest::SignalInstrument (0.0f);
+            rig.engine->setTrackInstrument (0, std::unique_ptr<lm::Instrument> (instrument));
+            rig.run (4096);
+            const auto notes = [&] { return instrument->noteOnCount(); };
+            const auto strike = [&]
+            {
+                const uint8_t on[] { 0x90, 60, 100 }, off[] { 0x80, 60, 0 };
+                const auto before = notes();
+                port->send (on, 3);
+                for (int i = 0; i < 100 && notes() == before; ++i)
+                {
+                    juce::Thread::sleep (5);
+                    rig.block (64);
+                }
+                port->send (off, 3);
+                return notes() != before;
+            };
+            expect (strike(), "a note reaches the engine");
+
+            const auto group = lm::MidiDevices::groupKey (kKeys);
+            router.setGroupEnabled (group, false);
+            expect (! router.getWantedNames().contains (kKeys) && router.getConnectedNames().isEmpty());
+            expect (! strike(), "turned off");
+            router.setGroupEnabled (group, true);
+            expect (router.getWantedNames().contains (kKeys));
+            expect (strike(), "turned on again");
+            expect (saves >= 2);
+        }
+    }
+};
+
+MidiInputPortsTest midiInputPortsTest;
+
+/** A device at another sample rate converts the clips (MainComponent::convertClipsAfterRateChange). */
+class ClipRateChangeTest final : public juce::UnitTest
+{
+public:
+    ClipRateChangeTest() : juce::UnitTest ("ClipRateChange", "Audio") {}
+
+    void runTest() override
+    {
+        beginTest ("a clip that arrives while a fallback runs at another rate is converted with the others when the interface returns");
+        {
+            lmtest::Rig rig (44100.0);
+            auto& engine = *rig.engine;
+            const std::vector<float> second (48000, 0.25f);
+            const auto install = [&] (int track, int length)
+            {
+                const float* data[] { second.data() };
+                expect (engine.installClip (track, 0, data, 1, length));
+                rig.run (256);
+            };
+            const auto seconds = [&] (int track) { return (double) rig.length (track, 0) / engine.getSampleRate(); };
+            lm::audio::ClipRateChange change;
+            const auto blocks = [&] { return engine.transport().blocksProcessed.load(); };
+            const auto device = [&] (double rate)   // as MainComponent::audioDeviceAboutToStart
+            {
+                const auto old = engine.getSampleRate();
+                engine.prepare (rate, 4096, rig.numIn, rig.numOut);
+                rig.post (lm::Command::Type::StopAll);
+                change.changed (old, blocks());
+            };
+            const auto tick = [&]                   // as MainComponent::convertClipsAfterRateChange
+            {
+                rig.run (512);
+                juce::String err;
+                const auto& ts = engine.transport();
+                if (const auto from = change.take (engine.getSampleRate(), blocks(), ts.running.load() || ts.stopping.load()))
+                    expect (lm::ProjectIO::resampleSession (engine, *from, err), err);
+                rig.run (512);
+            };
+            install (0, 44100);
+            device (48000.0);      // unplugged: the fallback runs at 48 kHz
+            tick();
+            install (1, 48000);    // a one-second loop imported meanwhile
+            tick();
+            expectWithinAbsoluteError (seconds (0), 1.0, 1.0e-4, "converted to the fallback's rate at once");
+            expectWithinAbsoluteError (seconds (1), 1.0, 1.0e-4);
+            device (44100.0);      // back
+            tick();
+            expectWithinAbsoluteError (seconds (0), 1.0, 1.0e-4);
+            expectWithinAbsoluteError (seconds (1), 1.0, 1.0e-4);
+        }
+
+        beginTest ("a rate change is taken once, after the stop applied; a new or opened project is not converted");
+        {
+            lm::audio::ClipRateChange change;
+            expect (! change.take (48000.0, 100, false));
+            change.changed (44100.0, 10);
+            expect (! change.take (48000.0, 11, false), "the stop may not have applied yet");
+            expect (! change.take (48000.0, 20, true), "the transport still runs");
+            change.changed (48000.0, 20);   // 96 kHz before any conversion: the clips are at 44.1 kHz
+            expect (change.take (96000.0, 22, false) == std::optional<double> (44100.0));
+            expect (! change.pending() && ! change.take (96000.0, 30, false));
+
+            change.changed (44100.0, 40);
+            change.changed (48000.0, 41);   // back at the clips' rate within two callbacks
+            expect (! change.take (44100.0, 50, false));
+            expect (! change.pending());
+
+            change.changed (44100.0, 60);
+            change.clear();                 // New project, or one opened (at the device's rate)
+            expect (! change.take (48000.0, 70, false));
+        }
+    }
+};
+
+ClipRateChangeTest clipRateChangeTest;
+
+/** The status line of a device change (lm::audio::DeviceStatus). */
+class DeviceStatusTest final : public juce::UnitTest
+{
+public:
+    DeviceStatusTest() : juce::UnitTest ("DeviceStatus", "Audio") {}
+
+    void runTest() override
+    {
+        beginTest ("the lost message keeps the missing input's note, and \"back\" carries none from before");
+        {
+            juce::String note, line;
+            double now = 0.0;
+            lm::audio::DeviceStatus status ({ [&] { return note; }, [&] (const juce::String& m) { line = m; }, [&] { return now; } });
+            const juce::String missing ("The Input FX input (In 3) is not available on this device");
+
+            note = missing;                 // the fallback has one input
+            status.deviceChanged();
+            expect (line == missing);
+            now += 100.0;
+            status.clipRate ("Sample rate changed");
+            now += 500.0;
+            status.reconnect ("Audio interface lost: X");
+            expect (line.contains ("lost: X") && line.contains (missing) && line.contains ("Sample rate changed"), line);
+            now += 100.0;
+            status.deviceChanged();         // a late change message repeats the note
+            expect (line.contains ("lost: X") && line.contains (missing), line);
+
+            now += 60000.0;
+            note = {};                      // the interface is back: its inputs are there
+            status.reconnect ("Audio interface back: X");
+            expect (line == "Audio interface back: X", line);
+            line = {};
+            status.deviceChanged();
+            expect (line.isEmpty(), "nothing to say");
+        }
+    }
+};
+
+DeviceStatusTest deviceStatusTest;
 } // namespace

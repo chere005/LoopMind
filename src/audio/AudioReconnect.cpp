@@ -1,7 +1,6 @@
 #include "AudioReconnect.h"
 
 #include <algorithm>
-#include <cmath>
 
 namespace lm::audio
 {
@@ -15,15 +14,6 @@ AudioReconnect::AudioReconnect (juce::AudioDeviceManager& dm, Hooks h, Timing t)
 {
     if (! hooks.clock)
         hooks.clock = [] { return juce::Time::getMillisecondCounterHiRes(); };
-}
-
-ClipRateStep clipRateStep (double clipRate, double deviceRate, bool chosenAway, double awayMs, double graceMs) noexcept
-{
-    if (clipRate <= 0.0 || deviceRate <= 0.0 || std::abs (clipRate - deviceRate) < 0.5)
-        return ClipRateStep::nothing;   // (back at the clips' rate: nothing was converted)
-    if (chosenAway && awayMs < graceMs)
-        return ClipRateStep::wait;
-    return ClipRateStep::convert;
 }
 
 AudioReconnect::Choice AudioReconnect::choiceOf (const juce::XmlElement* xml)
@@ -74,6 +64,21 @@ bool AudioReconnect::listedInOwnType() const
     return false;
 }
 
+juce::String AudioReconnect::missingDevice() const
+{
+    if (target.input.isEmpty() || target.output.isEmpty() || target.input == target.output)
+        return {};
+    for (auto* type : manager.getAvailableDeviceTypes())
+        if (type->getTypeName() == target.type)
+        {
+            const bool in = type->getDeviceNames (true).contains (target.input);
+            const bool out = type->getDeviceNames (false).contains (target.output);
+            if (in != out)
+                return in ? target.output : target.input;
+        }
+    return {};
+}
+
 juce::StringArray AudioReconnect::otherEndpoints() const
 {
     // the cached lists (kept current by each type's own change notifications): no rescan
@@ -92,22 +97,24 @@ void AudioReconnect::announce (const juce::String& text) const
         hooks.message (text);
 }
 
-void AudioReconnect::becomeLost (double nowMs, juce::AudioIODevice* current)
+void AudioReconnect::becomeLost (double nowMs, double since, juce::AudioIODevice* current)
 {
     state = Status::lost;
     lostAt = nowMs;
+    const auto missing = missingDevice();
+    lostDevice = missing.isNotEmpty() ? missing : target.name();
     // give the other types' lists a moment to drop the interface's endpoints before the first
     // open (Windows reports a removal about half a second late)
-    nextAttempt = nowMs + std::min (timing.retryMs, 1000.0);
+    nextAttempt = since + std::min (timing.retryMs, 1000.0);
     endpointsBefore = otherEndpoints();
     listedBefore = listedInOwnType();
 
     if (! everHealthy)
     {
-        announce ("Audio interface not found: " + target.name() + " - it connects when it is plugged in");
+        announce ("Audio interface not found: " + lostDevice + " - it connects when it is plugged in");
         return;
     }
-    auto text = "Audio interface lost: " + target.name() + " - reconnecting when it returns";
+    auto text = "Audio interface lost: " + lostDevice + " - reconnecting when it returns";
     if (current != nullptr && ! runsChosen (current) && current->isOpen())
         text << " (playing through " << current->getName() << " meanwhile)";
     announce (text);
@@ -160,6 +167,7 @@ void AudioReconnect::tick (double nowMs)
         healthyEndpoints.clear();
         companions.clear();
         standDown = false;
+        downSince.reset();
     }
 
     auto* device = manager.getCurrentAudioDevice();
@@ -187,6 +195,13 @@ void AudioReconnect::tick (double nowMs)
         lastBeat = beat;
         lastBeatAt = nowMs;
     }
+    if (running && ! wasRunning)
+        firstBeat = beat;   // (a fallback's callbacks counted too: only the ones from here on are its own)
+    wasRunning = running;
+    if (running || paused)
+        downSince.reset();
+    else if (! downSince)
+        downSince = nowMs;
 
     if (! target.any() || manager.getCurrentAudioDeviceType() != target.type)
     {
@@ -194,11 +209,13 @@ void AudioReconnect::tick (double nowMs)
         return;
     }
 
-    if (running && nowMs - lastBeatAt < timing.stallMs)
+    const bool beating = running && nowMs - lastBeatAt < timing.stallMs;
+    const bool heard = ! hooks.heartbeat || beat != firstBeat;
+    if (beating && (state != Status::lost || heard))
     {
         standDown = false;   // the chosen one runs again (picked again in Audio Settings)
         if (state == Status::lost)
-            announce ("Audio interface back: " + target.name());
+            announce ("Audio interface back: " + lostDevice);
         state = Status::healthy;
         everHealthy = true;
         auto setup = manager.getAudioDeviceSetup();
@@ -232,7 +249,14 @@ void AudioReconnect::tick (double nowMs)
     }
 
     if (state != Status::lost)
-        becomeLost (nowMs, device);
+    {
+        if (! running && nowMs - *downSince < timing.downMs)
+            return;   // the combined device of a split setup restarts within about 100 ms
+        becomeLost (nowMs, running ? nowMs : *downSince, device);
+        firstBeat = beat;   // back only by a callback after this
+    }
+    else if (const auto missing = missingDevice(); missing.isNotEmpty())
+        lostDevice = missing;   // (its type's list can follow the loss)
 
     // the other types' endpoints that vanished with the interface stand in for it
     const auto endpoints = otherEndpoints();
@@ -256,6 +280,11 @@ void AudioReconnect::tick (double nowMs)
 
     if (arrived)
         nextAttempt = std::min (nextAttempt, nowMs);
+    if (beating)
+    {
+        nextCheck = nowMs;   // just opened: it has stallMs to deliver its first callback
+        return;
+    }
     if (nowMs < nextAttempt)
         return;
 
@@ -264,19 +293,18 @@ void AudioReconnect::tick (double nowMs)
     const auto took = std::max (0.0, hooks.clock() - started);
     if (ok)
     {
-        state = Status::healthy;
-        lastBeat = hooks.heartbeat ? hooks.heartbeat() : 0;
-        lastBeatAt = nowMs;
-        healthyEndpoints = otherEndpoints();
-        endpointsBefore = healthyEndpoints;
-        companions.clear();
-        announce ("Audio interface back: " + target.name());
-        return;
+        // open, but not back until its callbacks arrive (the next ticks see them)
+        wasRunning = true;
+        downSince.reset();
+        lastBeat = firstBeat = hooks.heartbeat ? hooks.heartbeat() : 0;
+        lastBeatAt = nowMs + took;
+        nextCheck = nowMs;
     }
     const auto pace = stillMissing ? timing.absentRetryMs
                     : nowMs - lostAt < timing.quickPhaseMs ? timing.retryMs : timing.slowRetryMs;
     // `took` is real time the message thread was held: the next attempt waits at least
-    // slowOpenFactor times as long (nowMs is the tick's time, from before the attempt)
+    // slowOpenFactor times as long (nowMs is the tick's time, from before the attempt). An
+    // attempt that opened is paced too: it may stay silent
     nextAttempt = nowMs + took + std::max (pace, took * timing.slowOpenFactor);
 }
 } // namespace lm::audio

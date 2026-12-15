@@ -391,7 +391,11 @@ void MainComponent::initialiseAudio()
     audio::AudioReconnect::Hooks hooks;
     hooks.heartbeat = [this] { return (uint64_t) engine.transport().blocksProcessed.load (std::memory_order_relaxed); };
     hooks.paused = [this] { return settingsWindow != nullptr; };
-    hooks.message = [this] (const juce::String& m) { showError (m); };
+    hooks.message = [this] (const juce::String& m)
+    {
+        updateChannelNames();   // the device's change message may still be on its way
+        deviceStatus.reconnect (m);
+    };
     reconnect = std::make_unique<audio::AudioReconnect> (deviceManager, std::move (hooks));
 }
 
@@ -446,7 +450,7 @@ void MainComponent::applyDeviceInputs()
 {
     // the app-open project's fresh tracks follow the remembered input on this device (track 1
     // too when the device opens late); a board input this device lacks or has disabled moves
-    // nothing and is reported (kept until a rate change's message, which repeats it); tracks
+    // nothing and is reported (deviceStatus: with an interface lost or clips converted); tracks
     // not in use wait on the board input. A duplicate waiting for its grid change keeps the
     // input it copied: this waits for it (timerCallback runs it once pendingMixerTrack clears).
     if (snapshotMode)
@@ -457,11 +461,9 @@ void MainComponent::applyDeviceInputs()
         return;
     }
     deviceInputsPending = false;
-    const auto note = ProjectIO::applyDeviceTrackInput (engine, newTrackInput(), freshTracksFollowInput,
-                                                        [this] (TrackInput input) { return inputUsable (input); });
-    deviceInputNote = note;
-    if (note.isNotEmpty())
-        showError (note);
+    ProjectIO::applyDeviceTrackInput (engine, newTrackInput(), freshTracksFollowInput,
+                                      [this] (TrackInput input) { return inputUsable (input); });
+    deviceStatus.deviceChanged();
 }
 
 bool MainComponent::inputUsable (TrackInput input) const
@@ -563,9 +565,7 @@ void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
         Command stop;
         stop.type = Command::Type::StopAll;
         engine.post (stop);
-        if (pendingRateFrom <= 0.0)
-            pendingRateFrom = oldRate;
-        rateChangeBlock = engine.transport().blocksProcessed.load();
+        clipRateChange.changed (oldRate, engine.transport().blocksProcessed.load());
     }
     engine.setChannelMaps (ins, outs);
 
@@ -597,38 +597,22 @@ juce::String MainComponent::latencyShort() const
            + juce::String (d->getCurrentBufferSizeSamples()) + " @ " + juce::String (sr / 1000.0, 1) + " kHz";
 }
 
-juce::String MainComponent::deviceNoteSuffix() const
-{
-    // the device change that brought the new rate also lost the Input FX input: say both (an
-    // unplugged interface usually changes the rate too)
-    return deviceInputNote.isEmpty() ? juce::String() : " - " + deviceInputNote;
-}
-
 void MainComponent::convertClipsAfterRateChange()
 {
     const auto& ts = engine.transport();
-    if (pendingRateFrom <= 0.0 || ts.blocksProcessed.load() - rateChangeBlock < 2 || ts.running.load() || ts.stopping.load())
+    const auto from = clipRateChange.take (engine.getSampleRate(), ts.blocksProcessed.load(), ts.running.load() || ts.stopping.load());
+    if (! from)
         return;
 
-    const auto from = pendingRateFrom;
-    const auto now = juce::Time::getMillisecondCounterHiRes();
-    const bool away = reconnect != nullptr && reconnect->status() == audio::AudioReconnect::Status::lost;
-    switch (audio::clipRateStep (from, engine.getSampleRate(), away, away ? reconnect->lostForMs (now) : 0.0))
-    {
-        case audio::ClipRateStep::wait:    return;   // a fallback at another rate: the interface may return at the clips' rate
-        case audio::ClipRateStep::nothing: pendingRateFrom = 0.0; return;   // back at the clips' rate before any conversion
-        case audio::ClipRateStep::convert: break;
-    }
-    pendingRateFrom = 0.0;
     juce::String err;
-    if (ProjectIO::resampleSession (engine, from, err))
+    if (ProjectIO::resampleSession (engine, *from, err))
     {
-        song.rescale (engine.getSampleRate() / from);
-        showError ("Sample rate changed: clips converted from " + juce::String (from / 1000.0, 1) + " to "
-                   + juce::String (engine.getSampleRate() / 1000.0, 1) + " kHz" + deviceNoteSuffix());
+        song.rescale (engine.getSampleRate() / *from);
+        deviceStatus.clipRate ("Sample rate changed: clips converted from " + juce::String (*from / 1000.0, 1) + " to "
+                               + juce::String (engine.getSampleRate() / 1000.0, 1) + " kHz");
     }
     else
-        showError ("Sample rate change: " + err + deviceNoteSuffix());
+        deviceStatus.clipRate ("Sample rate change: " + err.trim());
 }
 
 void MainComponent::timerCallback()
@@ -2516,6 +2500,7 @@ void MainComponent::newProject()
         Command c;
         c.type = Command::Type::ResetAll;
         engine.post (c);
+        clipRateChange.clear();   // no clip of the old project is left to convert
         c.type = Command::Type::SetGridSize;
         c.track = kDefaultTrackCount;
         c.scene = kDefaultSceneCount;
@@ -2589,6 +2574,7 @@ void MainComponent::openProjectFile (const juce::File& f)
         return;
     }
     project = std::move (*loaded);
+    clipRateChange.clear();   // loaded at the device's rate
     freshTracksFollowInput = false;
     song.projectLoaded();
     boardController.projectChanged();
@@ -2619,7 +2605,7 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
         finished (false);
         return;
     }
-    if (pendingRateFrom > 0.0)
+    if (clipRateChange.pending())
     {
         showError ("Converting clips to the new sample rate - save again in a moment");
         finished (false);

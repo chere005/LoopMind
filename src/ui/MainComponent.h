@@ -22,6 +22,8 @@
 #include "../model/SongModel.h"
 #include "../audio/AudioReconnect.h"
 #include "../audio/AudioSetup.h"
+#include "../audio/ClipRateChange.h"
+#include "../audio/DeviceStatus.h"
 #include "../update/AppUpdates.h"
 
 #include <juce_audio_devices/juce_audio_devices.h>
@@ -88,8 +90,6 @@ private:
     bool inputUsable (TrackInput) const;
     void applyDeviceInputs();
     bool deviceInputsPending = false;   // a device change waits for pendingMixerTrack
-    juce::String deviceInputNote;   // the last device change's boardInputNote (repeated by a rate change's message)
-    juce::String deviceNoteSuffix() const;
     void trackInputChosen (int channel, bool stereo);
     void showSettings();
     void showMidiPanel();
@@ -155,7 +155,7 @@ private:
     ProjectInfo project;
     SongModel song { engine, project };   // the multitrack song (SONG / EDIT views)
     juce::AudioDeviceManager deviceManager;
-    MidiInputRouter midiRouter { deviceManager, engine };
+    MidiInputRouter midiRouter { engine };
     LoopMindLookAndFeel lookAndFeel;
     TransportBar transportBar { engine };
     GridComponent grid { engine, project };
@@ -216,10 +216,15 @@ private:
     juce::String statusMessage;
     juce::Label toast;   // status messages, briefly, under the top bar
     double statusUntil = 0;
+    // what a device change says: the interface, the converted clips, a missing Input FX input
+    audio::DeviceStatus deviceStatus { {
+        [this] { return snapshotMode ? juce::String()
+                                     : ProjectIO::boardInputNote (engine, [this] (TrackInput input) { return inputUsable (input); }); },
+        [this] (const juce::String& m) { showError (m); },
+        [] { return juce::Time::getMillisecondCounterHiRes(); } } };
 
     // device sample-rate change with clips present: convert them once the stop has applied
-    double pendingRateFrom = 0.0;
-    uint32_t rateChangeBlock = 0;
+    audio::ClipRateChange clipRateChange;
     void convertClipsAfterRateChange();
 
     // updates (src/update): badge + dialogs; never while playing or recording

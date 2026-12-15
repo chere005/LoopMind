@@ -131,9 +131,35 @@ bool AppSettings::load (const juce::File& file)
     if (const auto* list = v.getProperty ("knownMidiInputs", {}).getArray())
         for (const auto& id : *list)
             knownMidiInputs.add (id.toString());
+    takeMidiInputsFromDeviceState();
     keyboardControls = v.getProperty ("keyboardControls", {});
     lastInstrument = v.getProperty ("lastInstrument", "").toString();
     return true;
+}
+
+void AppSettings::takeMidiInputsFromDeviceState()
+{
+    const auto state = juce::parseXML (audioDeviceState);
+    if (state == nullptr)
+        return;
+    bool changed = false;
+    while (auto* input = state->getChildByName ("MIDIINPUT"))
+    {
+        // one the lists never saw is kept; one they know and do not want was turned off
+        const auto name = input->getStringAttribute ("name");
+        if (name.isNotEmpty() && ! knownMidiInputs.contains (name))
+            wantedMidiInputs.addIfNotAlreadyThere (name);
+        state->removeChildElement (input, true);
+        changed = true;
+    }
+    for (const auto* output : { "defaultMidiOutput", "defaultMidiOutputDevice" })
+        if (state->hasAttribute (output))
+        {
+            state->removeAttribute (output);
+            changed = true;
+        }
+    if (changed)
+        audioDeviceState = state->toString();
 }
 
 bool AppSettings::selectMetronomeRoutes (const juce::String& device, const MetronomeRoutes& defaults)
