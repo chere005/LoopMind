@@ -438,8 +438,8 @@ void MainComponent::applyDeviceInputs()
     // the app-open project's fresh tracks follow the remembered input on this device (track 1
     // too when the device opens late); a board input this device lacks or has disabled moves
     // nothing and is reported (kept until a rate change's message, which repeats it); tracks
-    // not in use wait on the board input. A duplicate waiting for its grid change keeps the input it copied: this waits for it
-    // (timerCallback runs it once pendingMixerTrack clears).
+    // not in use wait on the board input. A duplicate waiting for its grid change keeps the
+    // input it copied: this waits for it (timerCallback runs it once pendingMixerTrack clears).
     if (snapshotMode)
         return;
     if (pendingMixerTrack >= 0)
