@@ -504,7 +504,7 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     modeButton.setButtonText (free ? "Free" : "Tempo");
     // what the recording menu has set: Free mode, the scene's loop; Tempo mode, quantize and count-in
     const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
-    sceneLoop.setText (free ? sceneLoopText (ts, ts.selectedScene.load(), engine.getSampleRate())
+    sceneLoop.setText (free ? sceneLoopText (ts, ts.selectedScene.load(), engine.clipRate())
                             : "Quantize " + juce::String (quantizeNames[juce::jlimit (0, 3, ts.quantize.load())]).toLowerCase()
                                   + dot + countInText (ts.countInBars.load()),
                        juce::dontSendNotification);

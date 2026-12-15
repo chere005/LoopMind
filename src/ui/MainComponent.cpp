@@ -549,24 +549,8 @@ void MainComponent::audioDeviceAboutToStart (juce::AudioIODevice* device)
         if (outBits[i]) outs.push_back (i);
 
     const auto oldRate = engine.getSampleRate();
-    const auto newRate = device->getCurrentSampleRate();
-    // A Song-only project can have takes even when every Looper cell is empty.
-    bool anyClip = engine.getNumSongTracks() > 0;
-    for (int t = 0; t < kMaxTracks; ++t)
-        for (int s = 0; s < kMaxScenes; ++s)
-            anyClip = anyClip || engine.slotStatus (t, s).getState() != ClipState::Empty;
-
-    engine.prepare (newRate, device->getCurrentBufferSizeSamples(), (int) ins.size(), (int) outs.size());
-
-    if (anyClip && newRate > 0 && std::abs (newRate - oldRate) > 0.5)
-    {
-        // Install any interrupted punch before resampling from the old rate.
-        engine.song().stop();
-        Command stop;
-        stop.type = Command::Type::StopAll;
-        engine.post (stop);
-        clipRateChange.changed (oldRate, engine.transport().blocksProcessed.load());
-    }
+    engine.prepare (device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples(), (int) ins.size(), (int) outs.size());
+    ProjectIO::deviceRateChanged (engine, oldRate);
     engine.setChannelMaps (ins, outs);
 
     Command c;
@@ -599,20 +583,14 @@ juce::String MainComponent::latencyShort() const
 
 void MainComponent::convertClipsAfterRateChange()
 {
-    const auto& ts = engine.transport();
-    const auto from = clipRateChange.take (engine.getSampleRate(), ts.blocksProcessed.load(), ts.running.load() || ts.stopping.load());
+    juce::String err;
+    const auto from = ProjectIO::convertClips (engine, project, err);
     if (! from)
         return;
-
-    juce::String err;
-    if (ProjectIO::resampleSession (engine, *from, err))
-    {
-        song.rescale (engine.getSampleRate() / *from);
-        deviceStatus.clipRate ("Sample rate changed: clips converted from " + juce::String (*from / 1000.0, 1) + " to "
-                               + juce::String (engine.getSampleRate() / 1000.0, 1) + " kHz");
-    }
-    else
-        deviceStatus.clipRate ("Sample rate change: " + err.trim());
+    song.rescale (engine.getSampleRate() / *from);
+    deviceStatus.clipRate (err.isEmpty() ? "Sample rate changed: clips converted from " + juce::String (*from / 1000.0, 1) + " to "
+                                               + juce::String (engine.getSampleRate() / 1000.0, 1) + " kHz"
+                                         : "Sample rate change: " + err.trim());
 }
 
 void MainComponent::timerCallback()
@@ -2500,7 +2478,7 @@ void MainComponent::newProject()
         Command c;
         c.type = Command::Type::ResetAll;
         engine.post (c);
-        clipRateChange.clear();   // no clip of the old project is left to convert
+        engine.clipRateChange.clear();   // no clip of the old project is left to convert
         c.type = Command::Type::SetGridSize;
         c.track = kDefaultTrackCount;
         c.scene = kDefaultSceneCount;
@@ -2516,6 +2494,8 @@ void MainComponent::newProject()
         for (int i = 0; i < kMetronomeRouteCount; ++i)   // the app's click destinations, not a project's
             engine.postMetronomeRoute (i, settings.metronomeRoutes[(size_t) i]);
         project = ProjectInfo();
+        project.loadPending = true;   // a save before the reset has applied would write the old clips
+        project.loadBlock = engine.transport().blocksProcessed.load();
         song.projectLoaded();
         ProjectIO::installTrackChains (engine, project);   // every track: the whole chain, all off
         boardController.projectChanged();
@@ -2574,7 +2554,7 @@ void MainComponent::openProjectFile (const juce::File& f)
         return;
     }
     project = std::move (*loaded);
-    clipRateChange.clear();   // loaded at the device's rate
+    engine.clipRateChange.clear();   // loaded at the device's rate
     freshTracksFollowInput = false;
     song.projectLoaded();
     boardController.projectChanged();
@@ -2602,12 +2582,6 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
     const auto finished = [done] (bool saved) { if (done) done (saved); };
     if (! canChangeProject())
     {
-        finished (false);
-        return;
-    }
-    if (clipRateChange.pending())
-    {
-        showError ("Converting clips to the new sample rate - save again in a moment");
         finished (false);
         return;
     }

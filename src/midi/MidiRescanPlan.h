@@ -32,13 +32,17 @@ struct MidiRescanPlan
       - a wanted device whose same identifier was enabled at the previous scan and is now
         disabled was disabled by the user: the name leaves the wanted list only when no
         device of that name is still enabled (two same-named devices do not fight);
+      - a wanted device that is present but closed, with no other port of its name open, failed
+        to open: it is tried again when the device list changed (`listChanged`, or other
+        identifiers than at the last scan), not at every scan;
       - `forceReopen` (resume from sleep, or a device-list change) reopens every wanted,
         enabled device, because its handle may be dead even though nothing looks changed. */
 inline MidiRescanPlan planMidiRescan (const std::vector<MidiDeviceSeen>& now,
                                       const std::vector<MidiDeviceSeen>& last,
                                       bool hadScan,
                                       const juce::StringArray& wantedBefore,
-                                      bool forceReopen)
+                                      bool forceReopen,
+                                      bool listChanged = false)
 {
     MidiRescanPlan plan;
     plan.wanted = wantedBefore;
@@ -58,6 +62,10 @@ inline MidiRescanPlan planMidiRescan (const std::vector<MidiDeviceSeen>& now,
                 return true;
         return false;
     };
+
+    listChanged = listChanged || now.size() != last.size();
+    for (const auto& d : now)
+        listChanged = listChanged || findLast (d.identifier) == nullptr;
 
     juce::StringArray names;
     for (const auto& d : now)
@@ -92,13 +100,14 @@ inline MidiRescanPlan planMidiRescan (const std::vector<MidiDeviceSeen>& now,
             {
                 userDisabled = true;                  // same identifier, was open, now closed: the user did it
             }
-            else if (prev != nullptr)
+            else if (prev != nullptr && (anyEnabledNow || ! listChanged))
             {
-                // present and closed at the last scan too: leave the user's choice alone
+                // closed at the last scan too: one of two same-named devices the user closed, or a
+                // port that failed to open, which waits for the next change of the list
             }
             else
             {
-                plan.enable.add (d.identifier);       // new identifier, first scan, or came back
+                plan.enable.add (d.identifier);       // new identifier, first scan, came back, or another try
                 willBeEnabled = true;
             }
         }

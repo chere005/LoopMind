@@ -10,6 +10,7 @@
 #include "Transport.h"
 #include "Types.h"
 #include "VolumeLaw.h"
+#include "../audio/ClipRateChange.h"
 #include "../midi/MidiAction.h"
 #include "../midi/MidiMapping.h"
 #include "../midi/FbvPerformance.h"
@@ -259,6 +260,19 @@ public:
         }
     }
     double getSampleRate() const noexcept { return sampleRateAtomic.load(); }
+    /** The rate of the session's clips, takes and loop lengths: the device's, except between a
+        change of the device's rate and their conversion (audio::ClipRateChange). */
+    double clipRate() const noexcept
+    {
+        const auto waiting = clipRateChange.rate();
+        return waiting > 0.0 ? waiting : getSampleRate();
+    }
+    audio::ClipRateChange clipRateChange;   // message thread
+    /** Message thread: every clip given to installClip is in its slot (and published). */
+    bool installsApplied() const noexcept
+    {
+        return ! installed || transportStatus.blocksProcessed.load() - lastInstallBlock >= 2u;
+    }
 
     /** Audio-thread load: the engine times every process() call against the block's real-time
         budget (numSamples / sampleRate). Any thread may read; the UI takes the peak. */
@@ -1797,6 +1811,8 @@ private:
 
     // ---- queues
     SpscFifo<Command, 1024> commands;
+    bool installed = false;           // message thread: installClip, and when last (installsApplied)
+    uint32_t lastInstallBlock = 0;
     SpscFifo<Retired, 1024> garbage;            // audio -> message: retired buffers, block-stamped
     SpscFifo<UndoRequest, 256> undoRequests;    // audio -> message: partial-layer undo/redo
     SpscFifo<WrapRequest, 256> wrapRequests;    // audio -> message: fold an overshoot into the clip start

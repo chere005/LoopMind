@@ -111,6 +111,7 @@ namespace LoopStacks
     struct Clipboard
     {
         std::vector<std::vector<float>> audio;
+        double rate = 0.0;   // Engine::clipRate when it was copied
         int64_t length = 0;
         double exactLength = 0.0;
         int layers = 1;

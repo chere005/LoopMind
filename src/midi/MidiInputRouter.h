@@ -76,7 +76,7 @@ public:
 private:
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
     void timerCallback() override;
-    void rescan();
+    void rescan (bool listChanged = false);
 
     /** MIDI inputs only: it never opens an audio device. Not the app's audio device manager:
         JUCE rewrites that one's "explicit choice" from whatever runs each time it opens or

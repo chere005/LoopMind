@@ -120,7 +120,7 @@ struct ProjectInfo
         a failed open can never turn into lost recordings. */
     juce::Array<juce::var> unloadedClips;
 
-    /** Set by load: the engine applies what load posted (the reset, the clips) at its next
+    /** Set by load, by New project and by a sample-rate conversion (convertClips): the engine applies what load posted (the reset, the clips) at its next
         blocks, and a save reads the engine. `loadBlock` is TransportStatus::blocksProcessed at
         the load; until two blocks have run since, save refuses: it would write the session that
         was there before over the project just opened (no audio device running). */
@@ -217,6 +217,13 @@ namespace ProjectIO
         resample every clip (message thread) and reinstall it, rescaling the master loop
         and keeping whole-multiple clip lengths. The transport must be stopped. */
     bool resampleSession (Engine& engine, double oldRate, juce::String& error);
+    /** Call when the device starts, after Engine::prepare, with the rate it had before: stops the
+        transport and marks the session's clips for conversion when the rate differs. */
+    void deviceRateChanged (Engine& engine, double oldRate);
+    /** Call from a message-thread timer: converts the clips once the stop has applied. The rate they
+        were at when it did (SongModel::rescale follows), else nothing. `error`: clips that could not
+        be converted. */
+    std::optional<double> convertClips (Engine& engine, ProjectInfo& info, juce::String& error);
 
     /** Target length of a clip when moving it from one rate to another. */
     int64_t rescaledLength (int64_t length, double exactLength, int64_t oldMaster, int64_t newMaster,

@@ -372,7 +372,7 @@ bool exportClip (const Engine& engine, int t, int s, const juce::File& file, juc
         return false;
     }
     const float* ptrs[2] = { snap.audio->channel (0), snap.audio->channel (std::min (1, snap.audio->numChannels - 1)) };
-    return writeWav (file, ptrs, snap.channels, snap.length, engine.getSampleRate(), error);
+    return writeWav (file, ptrs, snap.channels, snap.length, engine.clipRate(), error);
 }
 
 bool importClip (Engine& engine, int t, int s, const juce::File& file, juce::String& error, bool* truncated)
@@ -381,7 +381,7 @@ bool importClip (Engine& engine, int t, int s, const juce::File& file, juce::Str
     ReadOptions opt;
     opt.maxLength = engine.getMaxClipSamples();
     opt.truncated = truncated;
-    if (! readAudio (file, engine.getSampleRate(), data, error, opt))
+    if (! readAudio (file, engine.clipRate(), data, error, opt))
         return false;
 
     const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
@@ -707,7 +707,7 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
     // would empty it and delete its audio. (uint32 arithmetic: the block counter may wrap.)
     if (info.loadPending && (uint32_t) (engine.transport().blocksProcessed.load() - info.loadBlock) < 2u)
     {
-        error = "The project is still loading (is the audio device running?). Nothing was saved.";
+        error = "The loops are still loading (is the audio device running?). Nothing was saved.";
         return false;
     }
     if (! folder.createDirectory())
@@ -731,7 +731,7 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
     root->setProperty ("format", kFormat);
     root->setProperty ("version", kFormatVersion);
     root->setProperty ("requires", "LoopMind 5.0 or newer");   // for whoever reads the file after an older LoopMind refused it
-    root->setProperty ("sampleRate", engine.getSampleRate());
+    root->setProperty ("sampleRate", engine.clipRate());
     root->setProperty ("bpm", ts.bpm.load());
     root->setProperty ("numerator", ts.numerator.load());
     root->setProperty ("denominator", ts.denominator.load());
@@ -806,7 +806,7 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             const auto file = audioDir.getChildFile (name);
             written.add (file);
             const float* ptrs[2] = { snap.audio->channel (0), snap.audio->channel (std::min (1, snap.audio->numChannels - 1)) };
-            if (! writeWav (file, ptrs, snap.channels, snap.length, engine.getSampleRate(), error))
+            if (! writeWav (file, ptrs, snap.channels, snap.length, engine.clipRate(), error))
             {
                 rollback();
                 return false;
@@ -831,7 +831,7 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
             {
                 // the members, so the stack can be opened again (an older LoopMind ignores this and plays the mix)
                 auto saved = LoopStacks::save (*stack, audioDir, name.upToLastOccurrenceOf (".wav", false, false),
-                                               engine.getSampleRate(), written, referenced, error);
+                                               engine.clipRate(), written, referenced, error);
                 if (saved.isVoid())
                 {
                     rollback();
@@ -892,7 +892,7 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
     root->setProperty ("mixer", mixerToVar (engine, info));
     if (! info.songItems.empty() || ! info.songTracks.empty() || ! info.unloadedSongTakes.isEmpty())
     {
-        auto song = SongIO::save (info, audioDir, stamp, engine.getSampleRate(), written, referenced, error);
+        auto song = SongIO::save (info, audioDir, stamp, engine.clipRate(), written, referenced, error);
         if (song.isVoid())
         {
             rollback();
@@ -1678,6 +1678,40 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
 
     postSimple (engine, Command::Type::SetTempo, 0, ts.bpm.load());   // relock free-mode tempo to the new master
     return ok;
+}
+
+void deviceRateChanged (Engine& engine, double oldRate)
+{
+    if (oldRate <= 0.0 || engine.getSampleRate() <= 0.0 || std::abs (engine.getSampleRate() - oldRate) < 0.5)
+        return;
+    // A Song-only project can have takes even when every Looper cell is empty; a clip installed
+    // while the device was silent is in no cell yet.
+    bool anyClip = engine.getNumSongTracks() > 0 || ! engine.installsApplied();
+    for (int t = 0; t < kMaxTracks; ++t)
+        for (int s = 0; s < kMaxScenes; ++s)
+            anyClip = anyClip || engine.slotStatus (t, s).getState() != ClipState::Empty;
+    if (! anyClip)
+        return;
+
+    // Install any interrupted punch before resampling from the old rate.
+    engine.song().stop();
+    postSimple (engine, Command::Type::StopAll);
+    engine.clipRateChange.changed (oldRate, engine.transport().blocksProcessed.load());
+}
+
+std::optional<double> convertClips (Engine& engine, ProjectInfo& info, juce::String& error)
+{
+    const auto& ts = engine.transport();
+    const auto from = engine.clipRateChange.due (engine.getSampleRate(), ts.blocksProcessed.load(),
+                                                 ts.running.load() || ts.stopping.load() || ! engine.installsApplied());
+    if (! from)
+        return {};
+    resampleSession (engine, *from, error);
+    engine.clipRateChange.clear();
+    // until the converted clips are in, the slots still hold the old ones
+    info.loadPending = true;
+    info.loadBlock = ts.blocksProcessed.load();
+    return from;
 }
 
 int duplicateTargetScene (Engine& engine, int scene)

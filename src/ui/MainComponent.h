@@ -224,7 +224,6 @@ private:
         [] { return juce::Time::getMillisecondCounterHiRes(); } } };
 
     // device sample-rate change with clips present: convert them once the stop has applied
-    audio::ClipRateChange clipRateChange;
     void convertClipsAfterRateChange();
 
     // updates (src/update): badge + dialogs; never while playing or recording

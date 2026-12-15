@@ -142,7 +142,7 @@ void SettingsPanel::applyLowLatency()
         for (int scene = 0; scene < kMaxScenes; ++scene)
             hasClips = hasClips || engine.slotStatus (t, scene).length.load() > 0;
 
-    lastProfileMessage = audio::configureLowLatency (deviceManager, hasClips ? engine.getSampleRate() : 0.0, false,
+    lastProfileMessage = audio::configureLowLatency (deviceManager, hasClips ? engine.clipRate() : 0.0, false,
                                                      [this] { return ! transportInUse(); }, true);
     lastProfileSetup = deviceManager.getAudioDeviceSetup();
     lastProfileFailed = lastProfileMessage.isNotEmpty();

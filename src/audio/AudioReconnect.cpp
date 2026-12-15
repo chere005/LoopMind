@@ -136,6 +136,8 @@ bool AudioReconnect::attempt()
 
     ++attemptCount;
     manager.closeAudioDevice();   // the dead or stalled object (a fresh one reloads the driver), or the fallback
+    if (manager.getCurrentAudioDeviceType() != target.type)
+        manager.setCurrentAudioDeviceType (target.type, false);   // (it may open that type's default: replaced next)
     const auto error = manager.setAudioDeviceSetup (setup, false);   // never an explicit choice
     auto* opened = manager.getCurrentAudioDevice();
     const bool ok = error.isEmpty() && opened != nullptr && runsChosen (opened) && opened->isOpen() && opened->isPlaying();
@@ -172,6 +174,11 @@ void AudioReconnect::tick (double nowMs)
 
     auto* device = manager.getCurrentAudioDevice();
     const bool paused = hooks.paused && hooks.paused();
+    if (const auto type = manager.getCurrentAudioDeviceType(); type != lastType)
+    {
+        typePicked = paused || wasPaused;   // (the window may have closed before this tick)
+        lastType = type;
+    }
     const bool running = runsChosen (device) && device->isOpen() && device->isPlaying();
     if (paused && ! wasPaused)
         runningAtPause = running || state == Status::healthy;   // (the pick may come before this tick)
@@ -203,9 +210,12 @@ void AudioReconnect::tick (double nowMs)
     else if (! downSince)
         downSince = nowMs;
 
-    if (! target.any() || manager.getCurrentAudioDeviceType() != target.type)
+    // Another driver type is current: the player's, or JUCE's own move when the chosen type lists
+    // no device at all any more (the interface was the only one). That one is a loss
+    const bool otherType = manager.getCurrentAudioDeviceType() != target.type;
+    if (! target.any() || (otherType && (typePicked || (device != nullptr && device->isOpen() && device->isPlaying()))))
     {
-        state = Status::idle;   // nothing chosen, or the player switched to another driver type
+        state = Status::idle;
         return;
     }
 

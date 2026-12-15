@@ -240,7 +240,7 @@ private:
     SongLayout::Snap snap = SongLayout::Snap::Bar;
 
     std::vector<int> selected;
-    std::vector<SongItem> clipboard;   // copies: the originals may be deleted after copying
+    SongClipboard clipboard;   // copies: the originals may be deleted after copying
     int clickLane = -1;                // the lane last clicked since the copy (-1: none)
     int64_t clickSample = 0;
     Drag drag;

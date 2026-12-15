@@ -259,8 +259,8 @@ void GridComponent::dropClip (Cell from, Cell to, bool copy)
 
 void GridComponent::importInBackground (Cell target, const juce::File& file)
 {
-    const auto rate = engine.getSampleRate();
-    const auto maxLen = engine.getMaxClipSamples();
+    const auto rate = engine.clipRate();
+    const auto maxLen = (int64_t) (engine.getMaxClipSeconds() * rate);
     juce::Component::SafePointer<GridComponent> safe (this);
 
     importPool.addJob ([safe, target, file, rate, maxLen]
@@ -283,7 +283,7 @@ void GridComponent::importInBackground (Cell target, const juce::File& file)
                 if (self->onError) self->onError (err);
                 return;
             }
-            if (std::abs (self->engine.getSampleRate() - rate) > 0.5)
+            if (std::abs (self->engine.clipRate() - rate) > 0.5)
             {
                 if (self->onError) self->onError ("Sample rate changed during import - import " + file.getFileName() + " again.");
                 return;
@@ -545,7 +545,7 @@ void GridComponent::paint (juce::Graphics& g)
             // the scene's own loop: "4.25 s · 113 BPM", or free until its first loop
             const auto info = text.removeFromBottom (text.getHeight() * 2 / 5);
             const auto length = ts.sceneLength[(size_t) s].load();
-            const auto sr = engine.getSampleRate();
+            const auto sr = engine.clipRate();
             g.setFont (uiFont (Type::caption));
             g.setColour (active ? Palette::background.withAlpha (0.8f) : Palette::textDim);
             juce::String loop ("free");
@@ -619,7 +619,7 @@ void GridComponent::paintCell (juce::Graphics& g, int t, int s, double now)
     const auto len = st.length.load();
     const auto anchor = st.anchor.load();
     const auto pos = ts.position.load();
-    const auto sr = engine.getSampleRate();
+    const auto sr = engine.clipRate();
     const bool blinkOn = std::fmod (now, 0.5) < 0.25;
 
     auto r = cellBounds (t, s).reduced (4.0f);

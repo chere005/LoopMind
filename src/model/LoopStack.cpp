@@ -435,6 +435,7 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
         error = "Not enough memory to copy the loop.";
         return false;
     }
+    c.rate = engine.clipRate();
     c.length = snap.length;
     c.exactLength = snap.exactLength;
     c.layers = std::max (1, snap.layerCount);
@@ -470,6 +471,11 @@ bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, in
         error = "Nothing copied.";
         return false;
     }
+    if (std::abs (c.rate - engine.clipRate()) > 0.5)
+    {
+        error = "The loop was copied at another sample rate - copy it again.";
+        return false;
+    }
     const auto& ts = engine.transport();
     if (track < 0 || track >= ts.numTracks.load() || scene < 0 || scene >= ts.numScenes.load())
     {
@@ -498,7 +504,7 @@ bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, in
         bake.points = c.sourcePoints;
         bake.plugins = c.sourcePlugins;
         bake.bpm = c.sourceBpm;
-        bake.rate = engine.getSampleRate() > 0.0 ? engine.getSampleRate() : 48000.0;
+        bake.rate = c.rate > 0.0 ? c.rate : 48000.0;
         std::vector<ProjectMigration::Bake> bakes { std::move (bake) };
         juce::StringArray notes;
         ProjectMigration::render (bakes, notes);

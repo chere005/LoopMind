@@ -7,7 +7,9 @@
 #include "engine/Types.h"
 #include "midi/MidiInputRouter.h"
 #include "model/AppSettings.h"
+#include "model/LoopStack.h"
 #include "model/Project.h"
+#include "model/SongModel.h"
 
 #include <juce_events/juce_events.h>
 #include <vector>
@@ -19,6 +21,8 @@ constexpr auto kScarlett = "Scarlett Test USB";
 constexpr auto kMicrophone = "Internal Microphone";
 constexpr auto kSpeakers = "Internal Speakers";
 constexpr auto kDeviceType = "CoreAudio";
+constexpr auto kOtherType = "ASIO";
+constexpr auto kOtherDriver = "Other ASIO driver";
 constexpr int kInputCount = 10;
 constexpr int kOutputCount = 6;
 
@@ -52,13 +56,16 @@ struct FakeDriver
     bool failOthers = false;          // opening the built-in microphone / speakers fails
     bool silent = false;              // a device opened now is "playing" but delivers no callbacks
     bool microphonePresent = true;    // the separate input device of a split setup
+    bool builtIn = true;              // false: the interface is the computer's only endpoint
+    bool otherType = false;           // another type ("ASIO") always lists a driver
+    bool otherTypeOpens = false;      // ... which opens and plays
 };
 
 class FakeDevice final : public juce::AudioIODevice
 {
 public:
-    FakeDevice (FakeDriver& f, bool scarlettIn, bool scarlettOut)
-        : juce::AudioIODevice (scarlettOut ? kScarlett : kSpeakers, kDeviceType),
+    FakeDevice (FakeDriver& f, bool scarlettIn, bool scarlettOut, const char* name = nullptr, const char* type = kDeviceType)
+        : juce::AudioIODevice (name != nullptr ? name : scarlettOut ? kScarlett : kSpeakers, type),
           fake (f), inputOnScarlett (scarlettIn), outputOnScarlett (scarlettOut) {}
 
     juce::StringArray getInputChannelNames() override
@@ -215,7 +222,7 @@ public:
     juce::StringArray getDeviceNames (bool input) const override
     {
         juce::StringArray names;
-        if (! input || fake.microphonePresent)
+        if (fake.builtIn && (! input || fake.microphonePresent))
             names.add (input ? kMicrophone : kSpeakers);
         if (fake.scarlettPresent || fake.listsAbsent)
             names.add (kScarlett);
@@ -262,6 +269,27 @@ private:
     FakeDriver& fake;
 };
 
+/** Another driver type that lists a driver whatever is plugged in (ASIO lists the registry). JUCE
+    moves to it by itself when the chosen type lists nothing. */
+class FakeOtherType final : public juce::AudioIODeviceType
+{
+public:
+    explicit FakeOtherType (FakeDriver& f) : juce::AudioIODeviceType (kOtherType), fake (f) {}
+
+    void scanForDevices() override {}
+    juce::StringArray getDeviceNames (bool) const override { return { kOtherDriver }; }
+    int getDefaultDeviceIndex (bool) const override { return 0; }
+    int getIndexOfDevice (juce::AudioIODevice*, bool) const override { return 0; }
+    bool hasSeparateInputsAndOutputs() const override { return false; }
+    juce::AudioIODevice* createDevice (const juce::String&, const juce::String&) override
+    {
+        return fake.otherTypeOpens ? new FakeDevice (fake, false, false, kOtherDriver, kOtherType) : nullptr;
+    }
+
+private:
+    FakeDriver& fake;
+};
+
 class FakeManager final : public juce::AudioDeviceManager
 {
 public:
@@ -273,6 +301,8 @@ public:
         types.add (new FakeDeviceType (fake));
         if (fake.companionEndpoints)
             types.add (new FakeEndpointType (fake));
+        if (fake.otherType)
+            types.add (new FakeOtherType (fake));
     }
 
     FakeDeviceType& fakeType()
@@ -783,6 +813,87 @@ public:
     void runTest() override
     {
         juce::ScopedJuceInitialiser_GUI events;
+
+        beginTest ("the chosen type's only interface is unplugged and JUCE moves to another type: lost, then back, and never saved");
+        {
+            for (const auto atLaunch : { false, true })
+            {
+                FakeDriver fake;
+                fake.builtIn = false;
+                fake.listsAbsent = false;
+                fake.otherType = true;
+                fake.scarlettPresent = ! atLaunch;
+                Rig rig (fake);
+                rig.manager.openChosen();
+                rig.keep();
+                rig.saveSettings();
+                rig.run (2000.0);
+                if (! atLaunch)
+                {
+                    expect (rig.scarlettRuns());
+                    fake.scarlettPresent = false;
+                    rig.manager.fakeType().announce();
+                }
+                expectEquals (rig.manager.getCurrentAudioDeviceType(), juce::String (kOtherType), "JUCE moved by itself");
+                rig.run (5000.0);
+                expect (rig.keeper->status() == Status::lost);
+                expectEquals (rig.keeper->lostName(), juce::String (kScarlett));
+                expectEquals (rig.count (atLaunch ? "not found" : "lost"), 1);
+                expectEquals (rig.savedDevice(), juce::String (kScarlett));
+
+                fake.scarlettPresent = true;
+                fake.failOpens = 2;   // not ready at once: JUCE's type switch and the attempt fail
+                rig.manager.fakeType().announce();
+                rig.run (1000.0);
+                expect (! rig.scarlettRuns());
+                const auto choice = [&] { return lm::audio::AudioReconnect::choiceOf (rig.manager.createStateXml().get()); };
+                expect (choice().type == kDeviceType && choice().output == kScarlett, "the move back is no explicit choice");
+                expectEquals (rig.savedDevice(), juce::String (kScarlett));
+                rig.run (4000.0);
+                expectEquals (rig.manager.getCurrentAudioDeviceType(), juce::String (kDeviceType));
+                expectSameSetup (rig, 48000.0, 32);
+                expect (rig.keeper->status() == Status::healthy);
+                expectEquals (rig.count ("back"), 1);
+                expect (choice().type == kDeviceType && choice().output == kScarlett);
+                expectEquals (rig.savedDevice(), juce::String (kScarlett));
+            }
+        }
+
+        beginTest ("another type picked in Audio Settings, or a device of one that plays, is left alone");
+        {
+            {
+                FakeDriver fake;
+                fake.otherType = true;
+                Rig rig (fake);
+                expect (rig.manager.openChosen().isEmpty());
+                rig.keep();
+                rig.run (1000.0);
+                rig.paused = true;
+                rig.run (500.0);
+                rig.manager.closeAudioDevice();   // (JUCE sleeps 1.5 s on a switch with a device open)
+                rig.manager.setCurrentAudioDeviceType (kOtherType, true);   // its driver does not open
+                rig.paused = false;
+                rig.run (70000.0);
+                expect (rig.keeper->status() == Status::idle && rig.keeper->attempts() == 0 && ! rig.said ("lost"));
+                expectEquals (rig.manager.getCurrentAudioDeviceType(), juce::String (kOtherType));
+            }
+            {
+                FakeDriver fake;
+                fake.builtIn = fake.listsAbsent = false;
+                fake.otherType = fake.otherTypeOpens = true;
+                Rig rig (fake);
+                expect (rig.manager.openChosen().isEmpty());
+                rig.keep();
+                rig.run (1000.0);
+                fake.scarlettPresent = false;
+                rig.manager.fakeType().announce();
+                rig.run (5000.0);
+                auto* d = rig.manager.getCurrentAudioDevice();
+                expect (d != nullptr && d->isPlaying() && d->getName() == kOtherDriver);
+                expect (rig.keeper->status() == Status::idle && rig.keeper->attempts() == 0);
+                expectEquals (rig.savedDevice(), juce::String (kScarlett));
+            }
+        }
 
         beginTest ("no retries while the interface is healthy");
         {
@@ -1474,72 +1585,261 @@ public:
 
     void runTest() override
     {
-        beginTest ("a clip that arrives while a fallback runs at another rate is converted with the others when the interface returns");
+        struct Session
         {
-            lmtest::Rig rig (44100.0);
-            auto& engine = *rig.engine;
-            const std::vector<float> second (48000, 0.25f);
-            const auto install = [&] (int track, int length)
-            {
-                const float* data[] { second.data() };
-                expect (engine.installClip (track, 0, data, 1, length));
-                rig.run (256);
-            };
-            const auto seconds = [&] (int track) { return (double) rig.length (track, 0) / engine.getSampleRate(); };
-            lm::audio::ClipRateChange change;
-            const auto blocks = [&] { return engine.transport().blocksProcessed.load(); };
-            const auto device = [&] (double rate)   // as MainComponent::audioDeviceAboutToStart
+            explicit Session (double rate) : rig (rate) {}
+            void device (double rate)   // as MainComponent::audioDeviceAboutToStart
             {
                 const auto old = engine.getSampleRate();
+                engine.audioStopped();
                 engine.prepare (rate, 4096, rig.numIn, rig.numOut);
-                rig.post (lm::Command::Type::StopAll);
-                change.changed (old, blocks());
-            };
-            const auto tick = [&]                   // as MainComponent::convertClipsAfterRateChange
+                lm::ProjectIO::deviceRateChanged (engine, old);
+            }
+            std::optional<double> tick()   // MainComponent's timer
             {
-                rig.run (512);
-                juce::String err;
-                const auto& ts = engine.transport();
-                if (const auto from = change.take (engine.getSampleRate(), blocks(), ts.running.load() || ts.stopping.load()))
-                    expect (lm::ProjectIO::resampleSession (engine, *from, err), err);
-                rig.run (512);
-            };
-            install (0, 44100);
-            device (48000.0);      // unplugged: the fallback runs at 48 kHz
-            tick();
-            install (1, 48000);    // a one-second loop imported meanwhile
-            tick();
-            expectWithinAbsoluteError (seconds (0), 1.0, 1.0e-4, "converted to the fallback's rate at once");
-            expectWithinAbsoluteError (seconds (1), 1.0, 1.0e-4);
-            device (44100.0);      // back
-            tick();
-            expectWithinAbsoluteError (seconds (0), 1.0, 1.0e-4);
-            expectWithinAbsoluteError (seconds (1), 1.0, 1.0e-4);
+                juce::String error;
+                const auto from = lm::ProjectIO::convertClips (engine, info, error);
+                failed = failed || error.isNotEmpty();
+                return from;
+            }
+            void callbacks (int n = 4)
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    rig.block (512);
+                    tick();
+                }
+            }
+            bool install (int track, int length)
+            {
+                const std::vector<float> audio ((size_t) length, 0.25f);
+                const float* data[] { audio.data() };
+                return engine.installClip (track, 0, data, 1, length);
+            }
+            double seconds (int track) const { return (double) rig.length (track, 0) / engine.getSampleRate(); }
+            lmtest::Rig rig;
+            lm::Engine& engine { *rig.engine };
+            lm::ProjectInfo info;
+            bool failed = false;
+        };
+        struct Folder
+        {
+            Folder() { dir.createDirectory(); }
+            ~Folder() { dir.deleteRecursively(); }
+            juce::File dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("LoopMindClipRate" + juce::String::toHexString (juce::Random::getSystemRandom().nextInt64()));
+        };
+        const auto oneSecond = [this] (double seconds, const juce::String& what) { expectWithinAbsoluteError (seconds, 1.0, 1.0e-4, what); };
+
+        beginTest ("a clip that arrives while a fallback runs at another rate is converted with the others when the interface returns");
+        {
+            Session s (44100.0);
+            expect (s.install (0, 44100));
+            s.callbacks();
+            s.device (48000.0);      // unplugged: the fallback runs at 48 kHz
+            s.callbacks();
+            oneSecond (s.seconds (0), "converted to the fallback's rate at once");
+            expect (s.install (1, 48000));    // a one-second loop imported meanwhile
+            s.callbacks();
+            s.device (44100.0);      // back
+            s.callbacks();
+            oneSecond (s.seconds (0), "first clip");
+            oneSecond (s.seconds (1), "clip of the fallback's time");
+            expect (! s.failed);
         }
 
-        beginTest ("a rate change is taken once, after the stop applied; a new or opened project is not converted");
+        beginTest ("a device at another rate that stays silent: a save is complete, at the clips' rate");
+        {
+            Folder folder;
+            Session s (44100.0);
+            expect (s.install (0, 44100));
+            s.callbacks();
+            s.device (48000.0);
+            for (int i = 0; i < 20; ++i)
+                expect (! s.tick(), "no conversion without callbacks");
+            juce::String error;
+            expect (lm::ProjectIO::save (s.engine, s.info, folder.dir, error), error);
+            Session opened (48000.0);
+            expect (lm::ProjectIO::load (opened.engine, opened.info, folder.dir, error), error);
+            opened.callbacks();
+            oneSecond (opened.seconds (0), "saved at the rate its clips are at");
+
+            s.callbacks();   // the device wakes up
+            oneSecond (s.seconds (0), "converted");
+            expect (lm::ProjectIO::save (s.engine, s.info, folder.dir, error), error);
+        }
+
+        beginTest ("an import while the device is silent ends at the right rate, whichever device comes next");
+        {
+            Folder folder;
+            folder.dir.createDirectory();
+            const auto file = folder.dir.getChildFile ("second.wav");
+            const std::vector<float> audio (48000, 0.25f);
+            const float* data[] { audio.data() };
+            juce::String error;
+            expect (lm::ProjectIO::writeWav (file, data, 1, 48000, 48000.0, error), error);
+            for (const auto next : { 48000.0, 44100.0, 96000.0 })
+            {
+                Session s (44100.0);
+                expect (s.install (0, 44100));
+                s.callbacks();
+                s.device (48000.0);
+                expect (lm::ProjectIO::importClip (s.engine, 1, 0, file, error, nullptr), error);
+                s.tick();
+                if (next != 48000.0)
+                    s.device (next);
+                s.callbacks();
+                oneSecond (s.seconds (0), "the clip of before, then " + juce::String (next));
+                oneSecond (s.seconds (1), "the import, then " + juce::String (next));
+            }
+            // into an empty session, not yet in its slot when the device changes
+            Session s (44100.0);
+            expect (lm::ProjectIO::importClip (s.engine, 1, 0, file, error, nullptr), error);
+            s.device (48000.0);
+            s.callbacks();
+            oneSecond (s.seconds (1), "imported into an empty session");
+        }
+
+        beginTest ("a clip installed just before the conversion is converted with the others");
+        {
+            Session s (44100.0);
+            expect (s.install (0, 44100));
+            s.callbacks();
+            s.device (48000.0);
+            s.rig.block (512);
+            s.rig.block (512);
+            expect (s.install (1, 44100));
+            s.callbacks();
+            oneSecond (s.seconds (0), "first clip");
+            oneSecond (s.seconds (1), "late clip");
+        }
+
+        beginTest ("a press while the device is silent records nothing before the conversion and does not hold it up");
+        {
+            Session s (44100.0);
+            expect (s.install (0, 44100));
+            s.callbacks();
+            s.device (48000.0);
+            s.rig.cycle (1, 0);
+            s.rig.cycle (0, 0);
+            s.callbacks (8);
+            expect (! s.engine.clipRateChange.pending());
+            oneSecond (s.seconds (0), "converted");
+            expect (s.rig.state (1, 0) == lm::ClipState::Empty);
+            s.rig.cycle (1, 0);
+            s.callbacks (2);
+            expect (s.rig.state (1, 0) == lm::ClipState::Recording, "recording works again");
+        }
+
+        beginTest ("a save right after the conversion waits for the converted clips");
+        {
+            Folder folder;
+            Session s (44100.0);
+            expect (s.install (0, 44100));
+            s.callbacks();
+            s.device (48000.0);
+            s.rig.block (512);
+            s.rig.block (512);
+            expect (s.tick() == std::optional<double> (44100.0));
+            juce::String error;
+            expect (! lm::ProjectIO::save (s.engine, s.info, folder.dir, error), "the slots still hold the old ones");
+            s.callbacks();
+            expect (lm::ProjectIO::save (s.engine, s.info, folder.dir, error), error);
+        }
+
+        beginTest ("a loop copied at another rate is not pasted; copied song items are rescaled once");
+        {
+            Session s (44100.0);
+            expect (s.install (0, 44100));
+            s.callbacks();
+            lm::LoopStacks::Clipboard copied;
+            juce::String error;
+            expect (lm::LoopStacks::copyLoop (s.engine, s.info, 0, 0, copied, error), error);
+            s.device (48000.0);
+            s.callbacks();
+            expect (! lm::LoopStacks::pasteLoop (s.engine, s.info, copied, 1, 0, error) && error.contains ("sample rate"), error);
+            s.callbacks();
+            expect (s.rig.state (1, 0) == lm::ClipState::Empty);
+            expect (lm::LoopStacks::copyLoop (s.engine, s.info, 0, 0, copied, error)
+                    && lm::LoopStacks::pasteLoop (s.engine, s.info, copied, 1, 0, error), error);
+            s.callbacks();
+            oneSecond (s.seconds (1), "copied again");
+
+            auto take = std::make_shared<lm::SongTake>();
+            take->channels.assign (1, std::vector<float> (44100, 0.25f));
+            lm::SongItem item;
+            item.take = take;
+            item.start = 22050;
+            item.length = 44100;
+            lm::SongClipboard items { { item, item }, 44100.0 };
+            for (int i = 0; i < 2; ++i)
+            {
+                const auto& at = items.at (48000.0);
+                expect (at[0].start == 24000 && at[0].length == 48000 && at[0].take->length() == 48000);
+                expect (at[0].take == at[1].take, "one take stays one take");
+            }
+            expectEquals ((int) take->length(), 44100, "the song's own take is untouched");
+        }
+
+        beginTest ("a rate change is due after the stop applied, until it is converted; a new or opened project is not converted");
         {
             lm::audio::ClipRateChange change;
-            expect (! change.take (48000.0, 100, false));
+            expect (! change.due (48000.0, 100, false));
             change.changed (44100.0, 10);
-            expect (! change.take (48000.0, 11, false), "the stop may not have applied yet");
-            expect (! change.take (48000.0, 20, true), "the transport still runs");
+            expect (! change.due (48000.0, 11, false), "the stop may not have applied yet");
+            expect (! change.due (48000.0, 20, true), "the transport still runs");
             change.changed (48000.0, 20);   // 96 kHz before any conversion: the clips are at 44.1 kHz
-            expect (change.take (96000.0, 22, false) == std::optional<double> (44100.0));
-            expect (! change.pending() && ! change.take (96000.0, 30, false));
+            expect (change.due (96000.0, 22, false) == std::optional<double> (44100.0) && change.pending());
+            change.clear();
+            expect (! change.pending() && ! change.due (96000.0, 30, false));
 
             change.changed (44100.0, 40);
             change.changed (48000.0, 41);   // back at the clips' rate within two callbacks
-            expect (! change.take (44100.0, 50, false));
+            expect (! change.due (44100.0, 50, false));
             expect (! change.pending());
 
             change.changed (44100.0, 60);
             change.clear();                 // New project, or one opened (at the device's rate)
-            expect (! change.take (48000.0, 70, false));
+            expect (! change.due (48000.0, 70, false));
         }
     }
 };
 
+/** Which MIDI ports a scan opens (lm::planMidiRescan). */
+class MidiRescanPlanTest final : public juce::UnitTest
+{
+public:
+    MidiRescanPlanTest() : juce::UnitTest ("MidiRescanPlan", "Audio") {}
+
+    void runTest() override
+    {
+        using Seen = std::vector<lm::MidiDeviceSeen>;
+        const Seen closed { { "Keys", "1", false } };
+        const Seen withOther { { "Keys", "1", false }, { "Board", "2", false } };
+
+        beginTest ("a port that failed to open is tried again when the device list changes, and only then");
+        {
+            expect (lm::planMidiRescan (closed, {}, false, { "Keys" }, false).enable.contains ("1"), "the first try");
+            const auto idle = lm::planMidiRescan (closed, closed, true, { "Keys" }, false);
+            expect (idle.enable.isEmpty() && idle.wanted.contains ("Keys"), "not at every scan");
+            expect (lm::planMidiRescan (withOther, closed, true, { "Keys" }, false).enable == juce::StringArray ("1"), "another device came");
+            expect (lm::planMidiRescan (closed, withOther, true, { "Keys" }, false).enable == juce::StringArray ("1"), "another device left");
+            expect (lm::planMidiRescan (closed, closed, true, { "Keys" }, false, true).enable == juce::StringArray ("1"), "the system reported a change");
+        }
+
+        beginTest ("a port the user turned off stays closed when the list changes");
+        {
+            expect (lm::planMidiRescan (withOther, closed, true, {}, false, true).enable.isEmpty());
+            const Seen twins { { "Keys", "1", true }, { "Keys", "3", false } };
+            expect (lm::planMidiRescan (twins, twins, true, { "Keys" }, false, true).enable.isEmpty(), "one of two same-named ports");
+            const Seen wasOpen { { "Keys", "1", true } };
+            const auto off = lm::planMidiRescan (closed, wasOpen, true, { "Keys" }, false, true);
+            expect (off.enable.isEmpty() && ! off.wanted.contains ("Keys"));
+        }
+    }
+};
+
+MidiRescanPlanTest midiRescanPlanTest;
 ClipRateChangeTest clipRateChangeTest;
 
 /** The status line of a device change (lm::audio::DeviceStatus). */

@@ -1890,7 +1890,7 @@ void SongView::copySelection()
             copies.push_back (item);
     if (copies.empty())
         return;
-    clipboard = std::move (copies);
+    clipboard = { std::move (copies), engine.clipRate() };
     clickLane = -1;   // a later click picks the paste lane
 }
 
@@ -1906,10 +1906,11 @@ void SongView::paste (int lane, int64_t at)
 {
     if (clipboard.empty())
         return;
-    const auto earliest = *std::min_element (clipboard.begin(), clipboard.end(),
+    const auto& copies = clipboard.at (engine.clipRate());
+    const auto earliest = *std::min_element (copies.begin(), copies.end(),
                                              [] (const SongItem& a, const SongItem& b) { return a.start < b.start; });
     int minTrack = earliest.track, maxTrack = earliest.track;
-    for (const auto& c : clipboard)
+    for (const auto& c : copies)
     {
         minTrack = std::min (minTrack, c.track);
         maxTrack = std::max (maxTrack, c.track);
@@ -1920,7 +1921,7 @@ void SongView::paste (int lane, int64_t at)
     std::vector<int> ids;
     std::map<int, int> freshStack;   // pasted stacks are new stacks
     song.beginGesture();
-    for (auto c : clipboard)
+    for (auto c : copies)
     {
         c.start = std::max<int64_t> (0, c.start + delta);
         c.track += laneDelta;
@@ -2292,15 +2293,20 @@ void SongView::beginSplit (int id)
     stemPanel->toFront (false);
     juce::Component::SafePointer<SongView> safe (this);
     stemJob = std::make_unique<StemJob> (
-        item->take, engine.getSampleRate(), makeDemucsSeparator (StemModelFile::path()),
+        item->take, engine.clipRate(), makeDemucsSeparator (StemModelFile::path()),
         [safe] (float fraction, const juce::String& phase)
         {
             if (auto* self = safe.getComponent())
                 self->stemPanel->set (phase, fraction);
         },
-        [safe, id] (StemResult result)
+        [safe, id, rate = engine.clipRate()] (StemResult result)
         {
-            if (auto* self = safe.getComponent())
+            auto* self = safe.getComponent();
+            if (self == nullptr)
+                return;
+            if (std::abs (self->engine.clipRate() - rate) > 0.5)
+                self->stemFailed ("Sample rate changed during the split - split the item again");
+            else
                 self->finishSplit (id, result);
         },
         [safe] (const juce::String& why)
@@ -2398,7 +2404,7 @@ void SongView::filesDropped (const juce::StringArray& dropped, int x, int y)
     const auto mouse = x < timeLeft ? viewStart : sampleAt ((double) x);
     const auto at = SongLayout::placeDrop (lane, song.selectedTrack(), numTracks(), mouse, song.barSamples(), song.beatSamples(), snap);
     juce::Component::SafePointer<SongView> safe (this);
-    dropLoader = std::make_unique<DropLoader> (files, engine.getSampleRate(), at.track, at.start,
+    dropLoader = std::make_unique<DropLoader> (files, engine.clipRate(), at.track, at.start,
                                                [safe] { if (auto* self = safe.getComponent()) self->finishDrop(); });
     if (onMessage)
         onMessage (files.size() == 1 ? "Loading " + juce::File (files[0]).getFileName() : "Loading " + juce::String (files.size()) + " files");
@@ -2411,6 +2417,12 @@ void SongView::finishDrop()
         return;
     auto loader = std::move (dropLoader);
     loader->stopThread (-1);   // it has only its last line left to run
+    if (std::abs (engine.clipRate() - loader->engineRate) > 0.5)
+    {
+        if (onMessage)
+            onMessage ("Sample rate changed during import - drop the files again");
+        return;
+    }
     std::vector<int> ids;
     if (! loader->loaded.empty())
     {

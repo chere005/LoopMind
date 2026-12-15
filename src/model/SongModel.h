@@ -132,6 +132,8 @@ public:
     /** The device rate changed by `ratio` (new / old): rescale positions and takes (and the
         positions of the takes kept unread at open). */
     void rescale (double ratio);
+    /** rescale for items outside the song (the clipboard). */
+    static void rescaleItems (std::vector<SongItem>& items, double ratio);
 
     /** Send the current items to the engine. */
     void publish();
@@ -196,6 +198,17 @@ private:
         bool multitrack = false;
     } lastTake;
     static constexpr size_t kMaxUndo = 200;
+};
+
+/** Copied song items with the rate they are at: a paste after a rate change rescales them first
+    (the song's own items were rescaled when it happened). */
+struct SongClipboard
+{
+    std::vector<SongItem> items;
+    double rate = 0.0;   // Engine::clipRate when they were copied
+    bool empty() const noexcept { return items.empty(); }
+    /** The items at `clipRate`. */
+    std::vector<SongItem>& at (double clipRate);
 };
 
 namespace SongNames

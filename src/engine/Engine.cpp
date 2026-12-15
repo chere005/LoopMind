@@ -1359,6 +1359,8 @@ bool Engine::installClip (int track, int scene, const float* const* data, int nu
         delete u;
         return false;
     }
+    installed = true;
+    lastInstallBlock = transportStatus.blocksProcessed.load();
     if (posted != nullptr)
         *posted = a;
     return true;
@@ -7364,6 +7366,11 @@ void Engine::process (const float* const* inputs, int numInputs,
                     next = cur + (int) d;
             }
         }
+
+        // the clips wait for their conversion to the device's rate: a start (a press queued while the
+        // device was silent too) would record at that rate beside them, and hold the conversion up
+        if (running && ! stopping && clipRateChange.pending())
+            stopAll();
 
         render (cur, next - cur);
         cur = next;

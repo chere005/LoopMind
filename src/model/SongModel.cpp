@@ -130,7 +130,7 @@ int64_t SongModel::end() const noexcept
 int64_t SongModel::barSamples() const noexcept
 {
     const auto& ts = engine.transport();
-    const auto rate = engine.getSampleRate() > 0.0 ? engine.getSampleRate() : 48000.0;
+    const auto rate = engine.clipRate() > 0.0 ? engine.clipRate() : 48000.0;
     const auto bpm = ts.bpm.load();
     const auto num = std::max (1, ts.numerator.load());
     const auto den = std::max (1, ts.denominator.load());
@@ -1060,9 +1060,17 @@ void SongModel::rescale (double ratio)
     if (! (ratio > 0.0) || std::abs (ratio - 1.0) < 1e-9 || (info.songItems.empty() && info.unloadedSongTakes.isEmpty()))
         return;
     rescaleKept (info.unloadedSongTakes, ratio);
+    rescaleItems (info.songItems, ratio);
+    undoStack.clear();
+    redoStack.clear();
+    changed();
+}
+
+void SongModel::rescaleItems (std::vector<SongItem>& items, double ratio)
+{
     std::map<const SongTake*, std::shared_ptr<const SongTake>> done;
     const auto scale = [ratio] (int64_t v) { return (int64_t) std::llround ((double) v * ratio); };
-    for (auto& item : info.songItems)
+    for (auto& item : items)
     {
         if (item.take != nullptr)
         {
@@ -1097,9 +1105,14 @@ void SongModel::rescale (double ratio)
         item.fadeIn = scale (item.fadeIn);
         item.fadeOut = scale (item.fadeOut);
     }
-    undoStack.clear();
-    redoStack.clear();
-    changed();
+}
+
+std::vector<SongItem>& SongClipboard::at (double clipRate)
+{
+    if (rate > 0.0 && clipRate > 0.0 && std::abs (clipRate - rate) > 0.5)
+        SongModel::rescaleItems (items, clipRate / rate);
+    rate = clipRate;
+    return items;
 }
 
 void SongModel::publish()

@@ -295,7 +295,7 @@ public:
         const auto& ts = engine.transport();
         sessionTrack = track;
         sessionScene = scene;
-        rate = engine.getSampleRate();
+        rate = engine.clipRate();
         freeMode = ts.mode.load() == (int) LoopMode::Free;
         sceneLoop = freeMode ? ts.sceneLength[(size_t) scene].load() : 0;
         sceneTempo = freeMode ? ts.sceneBpm[(size_t) scene].load() : ts.bpm.load();

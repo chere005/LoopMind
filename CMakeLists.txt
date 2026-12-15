@@ -414,6 +414,7 @@ if(LOOPMIND_BUILD_TESTS)
         AudioReconnect
         MidiInputPorts
         ClipRateChange
+        MidiRescanPlan
         DeviceStatus
         InstrumentSounds
         InstrumentVoices

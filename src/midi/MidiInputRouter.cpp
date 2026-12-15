@@ -41,7 +41,7 @@ void MidiInputRouter::start (const juce::StringArray& wantedNames, bool enableAl
 
     // the OS reports removals and arrivals: a quick replug between two polls is still seen
     // as "gone, then back", so the dead handle gets reopened
-    listConnection = juce::MidiDeviceListConnection::make ([this] { rescan(); });
+    listConnection = juce::MidiDeviceListConnection::make ([this] { rescan (true); });
 
     rescan();
     lastTick = juce::Time::getMillisecondCounter();
@@ -115,7 +115,7 @@ void MidiInputRouter::timerCallback()
     rescan();
 }
 
-void MidiInputRouter::rescan()
+void MidiInputRouter::rescan (bool listChanged)
 {
     const auto devices = juce::MidiInput::getAvailableDevices();
 
@@ -153,7 +153,7 @@ void MidiInputRouter::rescan()
     for (const auto& d : devices)
         now.push_back ({ d.name, d.identifier, midiPorts.isMidiInputDeviceEnabled (d.identifier) });
 
-    const auto plan = planMidiRescan (now, lastScan, hadScan, wanted, forceReopen);
+    const auto plan = planMidiRescan (now, lastScan, hadScan, wanted, forceReopen, listChanged);
     forceReopen = false;
 
     bool statusChanged = false;

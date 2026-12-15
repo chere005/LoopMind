@@ -18,7 +18,9 @@ namespace lm::audio
       fallback nor a failed state reaches the saved settings (see deviceStateToSave).
     - A deliberate choice wins: another device, or none, becomes the new target at once; nothing
       is reopened while `paused` (Audio Settings or a driver control panel is open), and nothing
-      while the player switched to another driver type.
+      while the player switched to another driver type or a device of one runs. When the chosen
+      type lists no device at all JUCE moves to another type by itself: that is a loss, and the
+      attempt moves back first.
     - Cheap first: an absent device that its own type no longer lists is not opened. ASIO lists
       a driver from the registry even while its unit is unplugged, and opening it then can block
       the message thread for seconds, so the endpoints of the other device types that vanished
@@ -68,7 +70,7 @@ public:
 
     enum class Status
     {
-        idle,     // no interface chosen, or the player switched to another driver type
+        idle,     // no interface chosen, or another driver type is in use
         healthy,  // the chosen interface runs and its callbacks arrive
         lost      // waiting for the chosen interface to come back
     };
@@ -130,5 +132,7 @@ private:
     // a pick in Audio Settings that failed to open: JUCE keeps the former explicit choice, which
     // the player just left, so it is not reopened until a choice opens (or a new one is made)
     bool wasPaused = false, runningAtPause = false, standDown = false;
+    juce::String lastType;     // the current driver type at the last check, and whether the player
+    bool typePicked = false;   // moved it there (in Audio Settings), not JUCE's fallback
 };
 } // namespace lm::audio
