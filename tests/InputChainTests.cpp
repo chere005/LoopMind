@@ -450,6 +450,44 @@ public:
             expectEquals (s.rig.callbackAllocations, 0LL);
         }
 
+        beginTest ("the keys' track is bound to the keyboard that adds a track: the binding moves, only the new track sounds");
+        {
+            Stage s;
+            auto& engine = *s.rig.engine;
+            InstrumentTracks::chooseSlot (engine, s.project, 0, InstrumentPresets::indexOf ("ep-tine"));
+            const juce::String name ("Oxygen 49");
+            const auto oxygen = midiDeviceId (name);
+            s.project.trackMidiInputs[0] = name;   // as the Keys view's MIDI input menu does
+            engine.setTrackMidiInput (0, oxygen);
+            engine.keyboardHub().attachDevice (oxygen, KeyboardLayouts::kOxygen49);
+            s.settle();
+            const auto send = [&] (uint8_t status, uint8_t d1, uint8_t d2)
+            {
+                const uint8_t m[] { status, d1, d2 };
+                engine.pushKeyboardMidi (oxygen, m, 3);
+                s.rig.run (4608);
+            };
+            send (0x90, 48, 100);   // a note held across the press ends on the track it began on
+            expect (engine.getTrackInstrument (0)->noteOnCount() == 1);
+            send (0xb0, 15, 14);    // B2: track 2
+            send (0xb0, 15, 14);
+            s.settle();
+            expect (engine.getTrackInstrument (1) != nullptr);
+            if (engine.getTrackInstrument (1) != nullptr)
+            {
+                send (0x80, 48, 0);
+                const auto before = (int) engine.getTrackInstrument (0)->noteOnCount();
+                send (0x90, 60, 110);
+                expectEquals ((int) engine.getTrackInstrument (1)->noteOnCount(), 1, "the new track plays");
+                expectEquals ((int) engine.getTrackInstrument (0)->noteOnCount(), before, "the old one does not");
+                send (0x80, 60, 0);
+                s.rig.run (48000 * 4);
+                expectEquals (engine.getTrackInstrument (0)->activeVoices(), 0, "nothing hangs");
+            }
+            expect (engine.getTrackMidiInput (1) == oxygen && s.project.trackMidiInputs[1] == name);
+            expect (engine.getTrackMidiInput (0) == 0 && s.project.trackMidiInputs[0].isEmpty(), "the project file has it once");
+        }
+
         beginTest ("keyboard NextTrackOrNew past a recorded last track: the new track plays the keys' instrument; with no keys instrument, a plain track");
         {
             Stage s;

@@ -1928,6 +1928,9 @@ bool takeKeysInstrument (Engine& engine, ProjectInfo& info, int source, int targ
     info.trackFx[t] = withLiveSettings (info.trackFx[s], engine.getTrackChain (source));
     info.audioMonitorBeforeInstrument[t].reset();   // "None": the board input, by the selection rule
     InstrumentTracks::copy (engine, info, source, target);
+    // a keyboard plays every track bound to it: the binding moves, so only the new track sounds
+    info.trackMidiInputs[s].clear();
+    engine.setTrackMidiInput (source, 0);
     info.applyFxStack (engine, MixerStripKind::Track, target);
     if (pluginHooks().copyTrack)
         pluginHooks().copyTrack (source, target);

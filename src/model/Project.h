@@ -266,8 +266,9 @@ namespace ProjectIO
 
     /** Message thread. `target`, a track a keyboard just added (Engine::UiRequest::keysTrack),
         becomes an instrument track playing what the keys play on `source`: the same instrument
-        (preset, macros, slot switch, MIDI input), its FX and plugins and their switches, named after
-        the instrument. Its levels and routing stay its own, and "None" returns it to its board
+        (preset, macros, slot switch), its FX and plugins and their switches, named after the
+        instrument. A MIDI input `source` is bound to moves to it, so the two never sound together;
+        `source` then plays when it is selected. Its levels and routing stay its own, and "None" returns it to its board
         input. False when
         `source` plays no instrument any more or `target` already has one. */
     bool takeKeysInstrument (Engine&, ProjectInfo&, int source, int target);
