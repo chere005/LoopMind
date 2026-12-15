@@ -71,7 +71,7 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | PedalboardPresets | Pedalboard plugin: a preset saved by the app's code loads in the plugin and exports back as identical JSON (fx, board, name); plugin state text round trip, the app reads it as a preset; export lists in the app's folder; a reordered chain, the app's FBV mapping and user plugins survive; garbage is refused |
 | PedalboardLive | Pedalboard plugin: the first instance is live and a new one is not; Live button moves it and the direct port answers only the live one; host MIDI at a non-live instance plays it and makes it live (a note does not); closing the live one hands live to the most recent; every instance keeps its own sound |
 | PedalboardRealtime | Pedalboard plugin: processing with host MIDI, switches, pedal moves and commands, and a chain swapped in while playing, allocate nothing; the pedal moves the volume, the latched wah and the GAIN target |
-| InputChain | the looper's input chain and the tracks around it: + Track (the Loops pane's button, FUNCTION 1) and an empty track switch add a selected, monitored audio track that records the input chain and change no sound, preset position or plugin; a keyboard's track button (Oxygen, computer keyboard 1–8) or KeyStep next-track past the last track adds an instrument track with the keys' instrument, macros and FX, whose take is the instrument's from the press (no guitar in it), and a plain audio track when the keys have no instrument; with any track selected (an instrument track, a track on another input, nothing monitored) preset recalls / steps / page presets, effect switches, the screen's stomps and knobs and the wah land on the input chain and leave an instrument's FX alone; a loop keeps the sound it was recorded with through preset changes, switches and added tracks (same samples, same output); -Track, converting a track to an instrument and back, and a new project never move or rebuild the chain; an audio track has no chain or plugins of its own; the MON rules (one track per input is heard, a MON the player had off stays off, saved with the project and read from 4.0 projects); no callback allocations |
+| InputChain | the looper's input chain and the tracks around it: + Track (the Loops pane's button, FUNCTION 1) and an empty track switch add a selected, monitored audio track that records the input chain and change no sound, preset position or plugin; a keyboard's track button (Oxygen, computer keyboard 1–8) or KeyStep next-track past the last track adds an instrument track with the keys' instrument, macros and FX (and its keyboard binding, so only the new track sounds), whose take is the instrument's from the press (no guitar in it), and a plain audio track when the keys have no instrument; with any track selected (an instrument track, a track on another input, nothing monitored) preset recalls / steps / page presets, effect switches, the screen's stomps and knobs and the wah land on the input chain and leave an instrument's FX alone; a loop keeps the sound it was recorded with through preset changes, switches and added tracks (same samples, same output); -Track, converting a track to an instrument and back, and a new project never move or rebuild the chain; an audio track has no chain or plugins of its own; the MON rules (one track per input is heard, a MON the player had off stays off, saved with the project and read from 4.0 projects); no callback allocations |
 | ProjectMigration | a LoopMind 4 project: which loops are rendered (track chain, a scene's own chain, plugins, recorded effect changes; not a dry track, Replay FX off, an already printed loop or an instrument track), each dry loop rendered once and compared sample for sample with LoopMind 4's replay rack written out in the test (and within -60 dB of it run in 64-sample blocks), layers and level kept, the input chain takes the sound and trim of track 1 when it records an audio input, else of the lowest audio track that monitors, else of the lowest audio track, opening changes nothing on disk, the first save keeps the LoopMind 4 project file and dry audio byte for byte in `backup-before-5.0` (a folder of that name already there is left alone), no second backup, the saved project reopens without rendering again, the backup opens to the same loops; projects with no loops and projects of instrument tracks; a newer format is refused before the session is touched |
 | PluginMigration | a LoopMind 4 track's plugins: its dry loops are rendered through plugin instances of their own with their saved state, a plugin that is not installed is reported and passed through, and the plugins move to the input chain |
 | PedalboardLayout | checks all thirteen switches, display, pedal and rack fit the full pane and the compact Studio pane without overlap |
@@ -103,7 +103,10 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | MasterVolume | master level round trip (engine, transport OUT, mixer Master, fader 9, project file, up to +12 dB) |
 | SceneLoops | each scene's first loop sets its own length and BPM; the click follows the active scene; launching a scene waits for the playing scene's boundary; scene loops save, and older projects take each scene's shortest clip |
 | DeviceSettings | every device change (inputs, rate, buffer) saves once it settles; a restart restores exactly that rate, buffer and input mask; a change made by the driver is saved too; a fallback device never replaces the chosen one; what opened at start is saved (a driver at 44.1 kHz when 48 kHz was saved) |
-| AudioReconnect | simulated interface drops: no retries while healthy; an unplugged ASIO unit (failed driver reset), a failed reset with the unit there, and a stalled driver reopen with the exact rate, buffer and channels that ran; long absences retry on a slow pace (an endpoint returning tries at once; a 3 s absent open holds the thread about 3 % of the time); Audio Settings pauses it, a pick there wins and a failed pick leaves the former interface closed; a Windows Audio fallback is never saved; failed retries do not rewrite the settings; clips wait for the interface before converting to a fallback's rate |
+| AudioReconnect | simulated interface drops: no retries while healthy; an unplugged ASIO unit (failed driver reset), a failed reset with the unit there, and a stalled driver reopen with the exact rate, buffer and channels that ran; long absences retry on a slow pace (an endpoint returning tries at once; a 3 s absent open holds the thread about 3 % of the time); Audio Settings pauses it, a pick there wins and a failed pick leaves the former interface closed; a Windows Audio fallback is never saved; failed retries do not rewrite the settings; an interface that opens silent is not back and is retried on the same pace; a split setup's restart is no loss; the unplugged one of two devices is named |
+| MidiInputPorts | 5.0's saved device state gives up its MIDI inputs (enabled ones kept, turned-off ones stay off); with a MIDI input open (a CoreMIDI port of the test's own; skipped on Windows) an unplugged interface, or one missing at launch, stays the saved choice and reconnects; notes arrive, off and on are remembered |
+| ClipRateChange | a clip that arrives while a fallback runs at another rate is converted with the others when the interface returns; a change is taken once, after the stop; a new or opened project is not converted |
+| DeviceStatus | the lost message keeps the missing input's note and the clip conversion; "back" carries no old note |
 | AkCabs | every bundled AK-SPKRS IR loads at 44.1/48/96 kHz, finite, at most 2048 taps, no pre-delay, normalised; 0 latency and allocation-free crossfaded switching; presets using them round-trip through preset and project files; old cabinet ids still load; a second cab in an old project is reported |
 
 | UpdateVersion | plain x.y.z parsing and numeric comparison; only strictly newer versions count |
@@ -187,15 +190,20 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
    driver reset that fails, a driver that stops delivering audio), the status bar says
    "Audio interface lost" and LoopMind reopens that interface, and only it, with the same
    driver, sample rate, buffer and channels it ran with, as soon as it is back ("Audio
-   interface back"). Meanwhile a Windows Audio fallback may play; it is never saved as your
+   interface back"). Meanwhile the computer's own device may play as a fallback; it is never saved as your
    choice. An interface missing at app start connects when it is plugged in. Nothing is
    reopened while Audio Settings is open, a device you pick there wins, and if your pick
    fails to open the one you left stays closed. While it is away, an ASIO unit is retried
    every 2 s for a minute, then every 15 s; when its Windows endpoints vanished with it,
    their return reconnects at once and blind retries come every 5 minutes; a driver whose
    open stalls (an absent ASIO unit can hold LoopMind for seconds) waits 30 times as long
-   as the open took. Clips are not converted to a fallback's sample rate for the first
-   30 s: an interface that comes back at the clips' rate needs no conversion at all.
+   as the open took. An interface that opens but delivers no audio is not back yet and is
+   retried the same way. With separate input and output devices, the message names the one
+   that is gone. If a fallback runs at another sample rate, the clips are converted to it at
+   once, and converted back when the interface returns. That loses the clips' undo layer, the
+   Multitrack's undo history and the separate parts of loop stacks (the stack still plays);
+   the project on disk is unchanged until you save. With two interfaces of the same model,
+   plugging in or removing one can rename the other: pick yours again in Audio Settings.
 6. **Calibration offset**: if overdubs land slightly early or late against what you
    heard, nudge the calibration (ms) in Settings. Positive shifts recordings earlier.
 
@@ -662,7 +670,8 @@ track the keys play; switch the pad sounds from the keyboard or the Keys view.
 
 A new track started from the keyboard (a track button past the last track, such as the Oxygen's B1–B8,
 the computer keyboard's 1–8, or the KeyStep's next-track tap) is an instrument track with the
-instrument the keys play: the same sound, knob settings, FX and plugins. It records from the press,
+instrument the keys play: the same sound, knob settings, FX and plugins. If the keys' track was set to
+one keyboard, that setting moves to the new track, so only the new one sounds. It records from the press,
 like any new track. With no instrument track for the keys, it is a plain audio track. The FBV's
 switches and **+ Track** always add an audio track that records the input chain.
 

@@ -369,8 +369,10 @@ expression pedal in the board's jack).
     takes the keys' instrument: the engine marks the `AddTrack` request with `keysTrack`, the
     track the keys play (`KeyboardHub` focus, when it holds an instrument), and the message
     thread (`BoardController`) gives the new track a copy (`ProjectIO::takeKeysInstrument`:
-    instrument, macros, slot switch, MIDI input, FX with their live settings, plugins, the FX
-    switches). Until the copy is in (`keysWaitUntil`, at most `kKeysInstrumentWaitSeconds`) the
+    instrument, macros, slot switch, FX with their live settings, plugins, the FX
+    switches). A MIDI input the keys' track is bound to moves to the new track: a keyboard plays
+    every track bound to it (`KeyboardHub::deviceTracks`), so a copied binding would sound both.
+    Another track bound to the same keyboard (a layer) keeps its binding. Until the copy is in (`keysWaitUntil`, at most `kKeysInstrumentWaitSeconds`) the
     track reads silence, never its board input; a take started at the press keeps its start
     and becomes the instrument's take when the instrument arrives (`adoptKeysInstrument`:
     instrument latency, stereo, not printed, FX capture). Notes played before it arrives (a
@@ -593,7 +595,7 @@ edited in the mixer and captured by FX automation like the others.
   marks the settings dirty and saves once changes settle (250 ms). A failed write shows
   a status message.
 - The saved XML is `audio::deviceStateToSave`: JUCE's explicit-choice state (device
-  type, names, MIDI inputs) with the running device's rate, buffer and channel masks.
+  type, names) with the running device's rate, buffer and channel masks.
   JUCE only refreshes its own XML when a setup is applied as an explicit choice, so a
   rate or buffer changed in the driver's control panel (an ASIO reset, the selector's
   Control Panel button) was never saved and the next start reopened the old setup.
@@ -606,12 +608,16 @@ edited in the mixer and captured by FX automation like the others.
   reconnect attempt every few seconds would otherwise rewrite settings.json each time).
 - **Reconnect** (`audio::AudioReconnect`, 5.1.0; `MainComponent::timerCallback` ticks it,
   message thread only). The target is JUCE's explicit choice (`createStateXml`). Healthy =
-  the chosen type and names run and the engine's `blocksProcessed` advances; no callbacks for
-  2 s while "running" (a dead driver object), a failed ASIO reset (not open, "playing") or a
-  fallback in its place = lost. A retry closes the dead object (or the fallback) and calls
+  the chosen type and names run and the engine's `blocksProcessed` advances. Lost = no callbacks
+  for 2 s while "running" (a dead driver object), or not running for 500 ms: a failed ASIO reset
+  (not open, "playing") or a fallback in its place. The 500 ms (`downMs`) are for separate input
+  and output devices: JUCE's combined device closes and restarts about 100 ms later on a rate,
+  buffer or device event. A retry closes the dead object (or the fallback) and calls
   `setAudioDeviceSetup (lastGood, false)`: the rate, buffer and masks that last ran (else the
   saved state), never as an explicit choice, so neither a fallback nor a failure reaches the
-  settings; a failure restores the fallback. Nothing runs while Audio Settings is open
+  settings; a failure restores the fallback. An open that succeeds is not "back" yet: it stays
+  lost until a callback arrives, has 2 s for that, and a silent one is retried on the pacing
+  below (no fallback plays meanwhile). Nothing runs while Audio Settings is open
   (`paused`) or another driver type is current; a new explicit choice restarts it for that
   choice. A pick in Audio Settings that fails to open leaves no device while JUCE still names
   the former choice: at the window's close the former one is not reopened (`standDown`)
@@ -620,11 +626,39 @@ edited in the mixer and captured by FX automation like the others.
   it ("companions") stand in for it: while they are missing, blind retries every 5 min, and
   any endpoint arriving (or the type listing it again) tries at once; without companions every
   2 s for a minute, then every 15 s; an attempt that took t ms waits at least 30 t (an absent
-  ASIO unit's open can hold the message thread ~3 s: about 3 % of the time). Clip conversion
-  after a rate change (`audio::clipRateStep`) waits up to 30 s while the chosen interface is
-  lost, and a return at the clips' rate converts nothing (no 44.1 → 48 → 44.1 round trip).
-  Status: "Audio interface lost: … (playing through … meanwhile)", "Audio interface back: …";
-  the transport bar's latency text reads "Reconnecting …".
+  ASIO unit's open can hold the message thread ~3 s: about 3 % of the time).
+- **Two identical interfaces** (limitation). A device is chosen by name, the only identity JUCE
+  gives. With two of one model JUCE numbers the duplicates in list order: on macOS "X" becomes
+  "X (1)" and "X (2)", so plugging in the second one makes the chosen name disappear (the
+  interface counts as lost, and connects again when the names are as they were or when it is
+  picked in Audio Settings); on Windows Audio the first stays "X", and which of the two that is
+  can change.
+- **MIDI inputs are not part of it.** `MidiInputRouter` opens its ports through an
+  `AudioDeviceManager` of its own that never opens an audio device. JUCE's
+  `setMidiInputDeviceEnabled` rewrites the manager's explicit choice from what runs at that
+  moment, so on the app's manager a fallback became the choice (and was saved) as soon as a MIDI
+  input opened. For the same reason the saved device state holds no `MIDIINPUT`:
+  `AppSettings::load` takes the ones 5.0 wrote out of it (JUCE would reopen them on that manager
+  at start and after an unplug) and adds a name its own lists (`midiInputs`, `knownMidiInputs`)
+  never saw to the wanted ones.
+- **Clips at another rate.** A device at another sample rate (a fallback too) stops the transport
+  and converts every clip and Multitrack take as soon as the stop has applied
+  (`audio::ClipRateChange`, `ProjectIO::resampleSession`, `SongModel::rescale`). It does not wait
+  for a lost interface: clips recorded, imported or opened meanwhile are at the new rate, and one
+  "rate of the clips" would no longer be true. New project and Open clear a pending conversion.
+  A brief dropout to a fallback at another rate therefore converts there and back. Beyond two
+  resamplings (a lower rate also drops what lies above its half; Multitrack takes are
+  interpolated linearly) that loses: the undo / redo layer of every Looper clip, the members of a
+  loop stack (it stays as one printed loop), the Multitrack's undo history, and the take that was
+  recording is cut at the stop. Layer counts, exact loop periods, recorded effect changes and
+  the printed flag are kept. Files on disk change only on Save. Dropouts to a fallback at the
+  clips' rate, or with no fallback (ASIO), convert nothing.
+- **Status** (`audio::DeviceStatus`): "Audio interface lost: … (playing through … meanwhile)",
+  "Audio interface back: …", naming the device its type no longer lists when input and output
+  are separate. The status line is one text, so a lost / back message, a clip conversion of the
+  last 5 s and the missing Input FX input's note are shown together; the note is asked for at
+  each message, after the channel names are refreshed, so "back" never carries an old one. The
+  transport bar's latency text reads "Reconnecting …".
 - Remembered input: `lastTrackInput` is the board input after the last pick in an input menu.
   A fresh project's board input (app open, New project) is `lastTrackInput` whenever the device
   has it enabled, else the board input, else the first enabled input (never a disabled one).
