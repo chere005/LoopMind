@@ -170,11 +170,10 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
    picked on another track does not. A duplicate keeps its source's input. If the
    remembered input is missing or disabled on the current interface, the Input FX input
    is used, then the first enabled input; never a disabled one. When the Input FX input of
-   a project is missing or disabled (at open, or when the interface changes), the Input FX
-   moves, with its tracks, to the remembered input, else the first enabled one, and the
-   status line says so. The project keeps its own inputs: saving writes them, and when the
-   interface is back the Input FX and its tracks return to them. Picking an Input FX input
-   meanwhile makes that the project's input. When the
+   a project is missing or disabled (at open, or when the interface changes), nothing
+   moves: the status line names the input and says to plug the interface back in or pick
+   another input in the Input FX menu. Until then the Input FX and its tracks (new ones
+   too) hear nothing; when the interface is back they work as before. When the
    interface opens after LoopMind (or changes), the opening project's unused tracks stay
    on the Input FX input. The Mixer shows the input device and opens Audio Settings from
    **Audio Inputs**.

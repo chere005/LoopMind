@@ -327,12 +327,12 @@ public:
         socket and the audio tracks that record it come along. No MON changes (a MON the player
         has off stays off), except that a track arriving on an input another track is heard on
         gives way. */
-    void moveBoardInput (TrackInput next, int tracksInUse = -1, uint32_t stay = 0) noexcept;   // (-1: the transport's count; bit t of `stay`: track t stays)
+    void moveBoardInput (TrackInput next) noexcept;
     /** Every move of the board input goes through here (moveBoardInput, chooseTrackInput, ProjectIO's
-        device and new-track inputs): the instrument tracks in use (the first `count`, -1: the
+        fresh-project and new-track inputs): the instrument tracks in use (the first `count`, -1: the
         transport's) that were on it come along, so going back to an audio input lands on the board
         input. setBoardInput only sets a project's board input as loaded or reset. Message thread. */
-    void retargetBoardInput (TrackInput next, int count = -1, uint32_t stay = 0) noexcept;
+    void retargetBoardInput (TrackInput next, int count = -1) noexcept;
     /** The board input's trim: one gain before the input chain (how hard the guitar hits the
         amp), 0..4 like a track's. The mixer shows it on every track that records the board input. */
     void setBoardTrim (float gain) noexcept                  { boardTrimTarget.store (std::clamp (gain, 0.0f, 4.0f)); }
@@ -1108,7 +1108,7 @@ private:
     void stepBoardBank (int step) noexcept;
     void cycleTrack (int t) noexcept;
     void markTrackPrinted (int t) noexcept;   // every loop of track t (audio and undo) is final
-    void keysFollowBoard (TrackInput next, int count, uint32_t stay) noexcept;
+    void keysFollowBoard (TrackInput next, int count) noexcept;
     void onBoardInput (int first, int end) noexcept;   // tracks first..end-1 the board adds: on the board input
     void addTrack() noexcept;
     void pageSwitches (int step) noexcept;

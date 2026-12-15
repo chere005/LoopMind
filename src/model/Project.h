@@ -135,18 +135,7 @@ struct ProjectInfo
         opening a version 1 project changed (loops rendered through their track effects). */
     juce::StringArray fxNotes;
 
-    /** The board input the project chose is missing or disabled on this device, so the board was
-        moved to `fallback` (ProjectIO::keepBoardUsable). While the board is still on `fallback`,
-        saves write `chosen` for it and for every track on that input except those in `stayed`
-        (on it before the move: a microphone), and a device change that makes `chosen` usable
-        moves them back. A board input the user picks ends it (ProjectIO::inputPicked). */
-    struct BoardFallback
-    {
-        TrackInput chosen, fallback;
-        uint32_t stayed = 0;   // bit t: track t was on `fallback` before the move
-    };
-    std::optional<BoardFallback> boardFallback;
-    /** Set by load: what keepBoardUsable did to the board input, for the open message. */
+    /** Set by load: the board input is missing or disabled on this device (ProjectIO::boardInputNote), for the open message. */
     juce::String inputNote;
 };
 
@@ -183,8 +172,8 @@ namespace ProjectIO
         newer format is refused before anything is reset. A version 1 project is converted in
         memory (ProjectMigration: its loops rendered through the effects they played through);
         the file is not touched until the next save. Tracks beyond the project's count start on
-        `newTrackInput` and end on the project's board input; a board input `usable` rejects moves
-        to `newTrackInput` (keepBoardUsable). */
+        `newTrackInput` and end on the project's board input. A board input `usable` rejects is
+        kept as it is and reported in `info.inputNote` (boardInputNote). */
     bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error,
                TrackInput newTrackInput = {}, const InputUsable& usable = {});
 
@@ -282,15 +271,13 @@ namespace ProjectIO
     /** Message thread. The audio device opened or changed. While `freshTracksToo` (the app-open
         project, before any input was picked) the visible tracks with no clips follow `input` (the
         remembered one, or the first enabled input), and the board with them, so track 1 gets the
-        remembered input even when the device opens after startup. A board input `usable` rejects
-        moves to `input` (keepBoardUsable). Tracks not in use then wait on the board input. */
-    juce::String applyDeviceTrackInput (Engine&, ProjectInfo&, TrackInput input, bool freshTracksToo, const InputUsable& usable = {});
-    /** Message thread. The board input is not `usable` on this device: it moves to `fallback` (when
-        usable) with the first `tracksInUse` tracks that record it and the keys tracks on it. */
-    juce::String keepBoardUsable (Engine&, ProjectInfo&, TrackInput fallback, const InputUsable& usable, int tracksInUse);
-    /** Message thread, after the user picked an input in any menu: a board input moved off the
-        fallback is the user's choice, and the project's fallback (ProjectInfo::boardFallback) ends. */
-    void inputPicked (const Engine&, ProjectInfo&);
+        remembered input even when the device opens after startup. Tracks not in use then wait on
+        the board input. Returns boardInputNote's message (empty when the board input is usable). */
+    juce::String applyDeviceTrackInput (Engine&, TrackInput input, bool freshTracksToo, const InputUsable& usable = {});
+    /** The board input is not `usable` on this device: the message saying so (it names the input,
+        and says to plug the interface back in or pick another input in the Input FX menu), else
+        empty. Nothing moves: the board and its tracks keep the project's inputs. */
+    juce::String boardInputNote (const Engine&, const InputUsable& usable);
     /** "In 3/4", "In 1". */
     juce::String inputName (TrackInput);
 

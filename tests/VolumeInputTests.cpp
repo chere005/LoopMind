@@ -264,14 +264,13 @@ public:
             r.engine->trackParams (1).inputChannel.store (1);
             r.run (64);
             AppSettings s;
-            ProjectInfo info;
             s.lastTrackInput = TrackInput { 2, false };   // In 3
             // startup: no device yet, every track still on In 1
             expectEquals (r.engine->trackParams (0).inputChannel.load(), 0);
 
             // the interface opens late, In 3 enabled: the app-open project's fresh tracks follow
             const auto enabled = [] (TrackInput input) { return input.channel + (input.stereo ? 1 : 0) < 10; };
-            ProjectIO::applyDeviceTrackInput (*r.engine, info, s.newTrackInput ({ 0, false }, enabled), true);
+            ProjectIO::applyDeviceTrackInput (*r.engine, s.newTrackInput ({ 0, false }, enabled), true);
             expectEquals (r.engine->trackParams (0).inputChannel.load(), 2);   // track 1
             expectEquals (r.engine->trackParams (1).inputChannel.load(), 1);   // has a loop: keeps its input
             expectEquals (r.engine->trackParams (2).inputChannel.load(), 2);
@@ -281,7 +280,7 @@ public:
             // the board input (In 3, which the fresh tracks took above), not the remembered one
             expect (r.engine->boardInput() == TrackInput { 2, false });
             r.engine->trackParams (0).inputChannel.store (5);
-            ProjectIO::applyDeviceTrackInput (*r.engine, info, { 3, false }, false);
+            ProjectIO::applyDeviceTrackInput (*r.engine, { 3, false }, false);
             expectEquals (r.engine->trackParams (0).inputChannel.load(), 5);
             expectEquals (r.engine->trackParams (2).inputChannel.load(), 2);
             expectEquals (r.engine->trackParams (6).inputChannel.load(), 2);

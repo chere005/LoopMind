@@ -448,7 +448,7 @@ void MainComponent::applyDeviceInputs()
         return;
     }
     deviceInputsPending = false;
-    const auto note = ProjectIO::applyDeviceTrackInput (engine, project, newTrackInput(), freshTracksFollowInput,
+    const auto note = ProjectIO::applyDeviceTrackInput (engine, newTrackInput(), freshTracksFollowInput,
                                                         [this] (TrackInput input) { return inputUsable (input); });
     if (note.isNotEmpty())
         showError (note);
@@ -476,7 +476,6 @@ void MainComponent::trackInputChosen (int channel, bool stereo)
     // board's only track) changes it; a microphone picked on a second track does not. The tracks
     // not in use stay on the board input.
     settings.lastTrackInput = engine.boardInput();
-    ProjectIO::inputPicked (engine, project);   // a board input picked while a fallback plays is the choice
     freshTracksFollowInput = false;
     if (pendingMixerTrack < 0)
         ProjectIO::setNewTrackInput (engine, engine.transport().numTracks.load(), engine.boardInput());

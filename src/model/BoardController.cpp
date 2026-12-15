@@ -691,8 +691,6 @@ void BoardController::lastTrackRemoved (int track)
     InstrumentTracks::clearInstrument (engine, track);
     project.trackMidiInputs[t].clear();
     project.audioMonitorBeforeInstrument[t].reset();
-    if (project.boardFallback)
-        project.boardFallback->stayed &= ~(1u << track);   // a track added here later is a new one
     project.trackFx[t] = trackChain();
     project.applyFxStack (engine, MixerStripKind::Track, track);
     if (const auto& hooks = ProjectIO::pluginHooks(); hooks.load)
