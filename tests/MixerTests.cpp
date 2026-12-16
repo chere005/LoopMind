@@ -297,7 +297,7 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("A second playing track keeps each track within 0..-3 dB of its level alone");
+        beginTest ("A second playing track does not change the first loop level");
         {
             Rig r (48000, 0.1);
             silenceMonitors (r);
@@ -317,8 +317,7 @@ public:
             r.engine->trackParams (0).outputMeter.peakLeft.store (0.0f);
             r.run (512);
             const auto together = r.engine->trackParams (0).outputMeter.peakLeft.load();
-            expect (together <= alone * 1.0001f);
-            expect (together >= alone * 0.7079f, "dropped " + juce::String (juce::Decibels::gainToDecibels (together / alone), 2) + " dB");
+            expectWithinAbsoluteError (together, alone, 1.0e-5f);
             expectEquals (r.callbackAllocations, 0LL);
         }
 
@@ -339,11 +338,11 @@ public:
             r.post (CommandType::Launch, 1, 0);
             r.post (CommandType::Launch, 2, 0);
             r.run (16000);
-            expect (r.out[0][0] < 1.0f && r.out[0][0] > 0.95f, juce::String (r.out[0][0]));   // 1.2 rounded off
+            expect (r.out[0][0] < 1.0f && r.out[0][0] > 0.95f, juce::String (r.out[0][0]));   // the compensated sum still reaches the limiter
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("The app's output headroom trims every output by 4.5 dB, so 3 unity loops stay out of the limiter's knee");
+        beginTest ("The app leaves one and two loops alone, then progressively compensates denser mixes");
         {
             expectWithinAbsoluteError (EngineConfig {}.outputHeadroomDb, -4.5f, 1.0e-6f);
             Rig r (48000, 0.1, 0, 4, true, true, EngineConfig {}.outputHeadroomDb);
@@ -356,15 +355,48 @@ public:
                 expect (r.engine->installClip (t, 0, samples, 1, (int64_t) loop.size()));
             r.post (CommandType::Launch, 0, 0);
             r.run (16000);
-            expectWithinAbsoluteError (r.out[0][0], 0.3f * 0.595662f, 1.0e-4f);   // -4.5 dB, linear
+            expectWithinAbsoluteError (r.out[0][0], 0.3f * 0.595662f, 1.0e-4f);   // base -4.5 dB
             r.post (CommandType::Launch, 1, 0);
+            r.run (16000);
+            const float two = 0.6f * 0.595662f;
+            expectWithinAbsoluteError (r.out[0][0], two, 1.0e-4f);
             r.post (CommandType::Launch, 2, 0);
             r.run (16000);
-            expectWithinAbsoluteError (r.out[0][0], 0.9f * 0.595662f, 1.0e-4f);   // 0.536: under the -1 dBFS knee
+            const float three = 0.9f * 0.595662f * std::sqrt (2.0f / 3.0f);
+            expectWithinAbsoluteError (r.out[0][0], three, 1.0e-4f);
+            auto& third = r.engine->trackParams (2);
+            third.mute.store (true);
+            r.block (32);
+            expectWithinAbsoluteError (r.out[0][0], three, 0.002f);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], two, 1.0e-4f);
+            third.mute.store (false);
+            third.volume.store (0.0f);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], two, 1.0e-4f);
+            third.volume.store (1.0f);
+            third.outputChannel.store (2);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], two, 1.0e-4f);
+            third.outputChannel.store (0);
+            third.outputBus.store (1);
+            r.engine->busParams (1).mute.store (true);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], two, 1.0e-4f);
+            r.engine->busParams (1).mute.store (false);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], three, 1.0e-4f);
+            third.solo.store (true);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], two / 2, 1.0e-4f);
+            third.solo.store (false);
+            r.post (CommandType::StopTrack, 2, 0);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], two, 1.0e-4f);
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("The live monitor stays at unity, 4.5 dB above each loop");
+        beginTest ("Live monitor stays at unity above the base output trim");
         {
             const auto liveOut = [] (float headroomDb, float liftDb)
             {
@@ -399,9 +431,31 @@ public:
             r.run (16000);
             const auto mix = r.out[0][0];
             logMessage ("Three loops plus live at 0.3 each, output " + juce::String (mix, 4));
-            expectWithinAbsoluteError (mix, 0.3f + 0.9f * 0.595662f, 1.0e-4f);
+            expectWithinAbsoluteError (mix, 0.3f + 0.9f * 0.595662f * std::sqrt (2.0f / 3.0f), 1.0e-4f);
             expectLessThan (mix, 0.89125f);   // below the -1 dBFS limiter knee
             expectWithinAbsoluteError (r.sample (3, 0, 12000), 0.3f, 1.0e-6f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("Five aligned loop peaks plus live audio stay below the limiter knee at 0.3 each");
+        {
+            const EngineConfig app;
+            Rig r (48000, 2.0, 0, 6, true, true, app.outputHeadroomDb, app.liveMonitorLiftDb);
+            silenceMonitors (r);
+            r.engine->trackParams (5).monitor.store (true);
+            r.source = [] (int64_t, int) { return 0.3f; };
+            std::array<float, 480> samples;
+            samples.fill (0.3f);
+            const float* data[] { samples.data() };
+            for (int t = 0; t < 5; ++t)
+                expect (r.engine->installClip (t, 0, data, 1, (int64_t) samples.size()));
+            r.post (CommandType::Select, 5, 0);
+            r.post (CommandType::LaunchScene, 0, 0);
+            r.run (16000);
+            const auto peak = r.engine->outputParams (0).meter.peakLeft.load();
+            logMessage ("Five loops plus live at 0.3 each, pre-limiter peak " + juce::String (peak, 4));
+            expectWithinAbsoluteError (r.out[0][0], 0.3f + 1.5f * 0.595662f * std::sqrt (2.0f / 5.0f), 1.0e-4f);
+            expectLessThan (peak, 0.89125f);
             expectEquals (r.callbackAllocations, 0LL);
         }
 

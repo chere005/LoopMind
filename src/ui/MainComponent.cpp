@@ -1,4 +1,6 @@
 #include "MainComponent.h"
+#include "../model/ProjectExport.h"
+#include "../model/PedalboardLayout.h"
 #include "../model/LoopStack.h"
 #include "../midi/BoardKeys.h"
 #include "../midi/MidiDuplicateFilter.h"
@@ -115,8 +117,13 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         engine.post (c);
     }
 
+    transportBar.onProjectDirectory = [this] { chooseProjectsRoot(); };
     transportBar.onNew = [this] { newProject(); };
     transportBar.onOpen = [this] { openProject(); };
+    transportBar.onUndo = [this] { undoProject (false); };
+    transportBar.onRedo = [this] { undoProject (true); };
+    transportBar.onMixdown = [this] { startExport (false); };
+    transportBar.onStems = [this] { startExport (true); };
     transportBar.onSave = [this] { saveProject (false); };
     transportBar.onSaveAs = [this] { saveProject (true); };
     transportBar.onSettings = [this] { showSettings(); };
@@ -125,7 +132,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     transportBar.onMetronome = [this] { showMetronome(); };
     transportBar.onAbout = [this] { showAbout(); };
     transportBar.onInputMonitorLevelChanged = [this] (float v) { settings.inputMonitorLevel = v; };
-    transportBar.onMasterVolumeChanged = [this] { mixerEdited = true; };
+    transportBar.onMasterVolumeChanged = [this] { edited(); };
     transportBar.onPaneToggle = [this] (Pane p) { togglePane (p); };
     transportBar.onPreset = [this] (PanePreset p) { selectLayout (p); };
     transportBar.onResetSplit = [this] { selectLayout (panes.getLayout().preset(), true); };
@@ -141,11 +148,16 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
     grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
-    grid.onProjectEdited = [this] { mixerEdited = true; };
-    grid.onLastTrackRemoved = [this] (int track) { boardController.lastTrackRemoved (track); mixerEdited = true; };
-    grid.onLayoutChanged = [this] { layoutGrid(); };
+    grid.onProjectEdited = [this] { edited(); };
+    grid.onLastTrackRemoved = [this] (int track) { boardController.lastTrackRemoved (track); edited(); };
+    grid.onLayoutChanged = [this]
+    {
+        if (panes.getLayout().preset() == PanePreset::Perform)
+            resized();   // give a tall stack room before the grid scrolls it into view
+        layoutGrid();
+    };
     songView.onEditSongTrackFx = [this] (int songTrack) { showMixerSongTrack (songTrack); };
-    songView.onProjectEdited = [this] { mixerEdited = true; };
+    songView.onProjectEdited = [this] { edited(); };
     song.onMessage = [this] (const juce::String& m) { showError (m); };
     panes.onPaneMouseDown = [this] (Pane pane)
     {
@@ -204,12 +216,20 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         resized();
     };
     addAndMakeVisible (boardStrip);
+    performPedals.onAssignmentsChanged = pedalboard.onAssignmentsChanged;
+    performPedals.onToggleBoardMode = pedalboard.onToggleBoardMode;
+    performPedals.onBoardSlot = pedalboard.onBoardSlot;
+    boardStrip.onBoardSlot = pedalboard.onBoardSlot;
+    performPedals.onEditInputFx = pedalboard.onEditInputFx;
+    performPedals.onTuner = boardStrip.onTuner;
+    addChildComponent (performPedals);
+    addChildComponent (performRack);
     transportBar.boardMenu = [this] { return boardStrip.boardMenu(); };
     transportBar.onBoardMenu = [this] (int item) { boardStrip.boardMenuChosen (item); };
     boardController.onStatus = [this] (const juce::String& m) { showError (m); };
     boardController.onFxChanged = [this]
     {
-        mixerEdited = true;
+        edited();
         if (mixerWindow != nullptr)
             static_cast<MixerPanel*> (mixerWindow->getContentComponent())->refreshFromProject();
     };
@@ -223,7 +243,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         else
             togglePane (Pane::Keys);
     };
-    keys.onEdited = [this] { mixerEdited = true; saveSettings(); };
+    keys.onEdited = [this] { edited(); saveSettings(); };
     keys.preferredKeyboard = [this] { return settings.lastKeyboard; };
     keys.onKeyboardPlayed = [this] (const juce::String& name)
     {
@@ -251,7 +271,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     panes.setContent (Pane::Edit, stemEditor, { 480, 190 }, { 480, 190 });
     song.onChanged = [this]
     {
-        mixerEdited = true;
+        edited();
         songView.songChanged();
         stemEditor.repaint();
     };
@@ -336,10 +356,11 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         pluginLibrary = std::make_unique<PluginLibrary>();
         plugins = std::make_unique<PluginHost> (engine, project, *pluginLibrary, boardController);
         plugins->onMessage = [this] (const juce::String& m) { showError (m); };
-        plugins->onEdited = [this] { mixerEdited = true; };
+        plugins->onEdited = [this] { edited(); };
         boardController.applyStartupPlugins();   // the default sound's plugins, now that the rack exists
         transportBar.onPlugins = [this] { plugins->showManager(); };
         pluginLibrary->scanner->start (false);
+        serviceHistory();
     }
 
     setSize (1440, 900);
@@ -357,6 +378,7 @@ MainComponent::~MainComponent()
     if (midiWindow != nullptr) delete midiWindow.getComponent();
     if (metronomeWindow != nullptr) delete metronomeWindow.getComponent();
     if (mixerWindow != nullptr) delete mixerWindow.getComponent();
+    exporter.reset();
     plugins.reset();   // after the mixer (its plugin section), before the device closes
     if (pluginLibrary != nullptr)
         pluginLibrary->scanner.reset();
@@ -602,6 +624,15 @@ void MainComponent::timerCallback()
         handleSongPad (pad);
     convertClipsAfterRateChange();
     handleUiRequests();
+    if (exporter && ! exporter->isThreadRunning())
+    {
+        showError (exporter->error.isEmpty() ? "Exported " + exporter->result.getFullPathName()
+                                              : "Export failed: " + exporter->error);
+        exporter.reset();
+    }
+    grid.refresh();   // bind newly installed loop stacks before history and autosave
+    if (! snapshotMode) serviceHistory();
+    serviceAutosave();
     if (updates != nullptr)
         updates->tick();
     if (reconnect != nullptr)
@@ -736,10 +767,14 @@ void MainComponent::timerCallback()
     }
     if (gridTracks != engine.transport().numTracks.load() || gridScenes != engine.transport().numScenes.load())
         layoutGrid();
-    grid.refresh();
     inspector.repaint();
     boardStrip.refresh();
-    updateFooter();
+    if (performRack.isVisible())
+        performRack.refresh();
+    const bool switchesVisible = footerHeight() > 0;
+    const bool pedals = switchesVisible && rackHeight() > 0 && engine.fbv().mode() == BoardMode::Pedalboard;
+    if (performPedals.isVisible() != pedals || boardStrip.isVisible() != (switchesVisible && ! pedals))
+        resized();
 
     if (juce::Component::getCurrentlyFocusedComponent() == nullptr && isShowing()
          && juce::ModalComponentManager::getInstance()->getNumModalComponents() == 0)
@@ -766,17 +801,17 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         if (engine.appMode() == AppMode::Song
             || (focused != nullptr && (songView.owns (focused) || stemEditor.isParentOf (focused) || focused == &stemEditor)))
         {
-            if (code == 'Z' && mods.isShiftDown()) { song.redo(); return true; }
-            if (code == 'Z') { song.undo(); return true; }
-            if (code == 'Y') { song.redo(); return true; }
             if (code == 'C' || code == 'V') return false;   // Copy loop / Paste loop belong to Loops
         }
         // Copy loop / Paste loop on the selected cell (Loops)
         if (code == 'C' && ! mods.isShiftDown() && ! mods.isAltDown()) { grid.copySelectedLoop(); return true; }
         if (code == 'V' && ! mods.isShiftDown() && ! mods.isAltDown()) { grid.pasteToSelectedLoop(); return true; }
-        if (code == 'Z' && mods.isShiftDown()) { postAction (Action::Redo); return true; }
-        if (code == 'Z') { postAction (Action::Undo); return true; }
-        if (code == 'Y') { postAction (Action::Redo); return true; }
+        if (code == 'Z' || code == 'Y')
+        {
+            if (dynamic_cast<const juce::TextInputTarget*> (focused)) return false;
+            undoProject (code == 'Y' || mods.isShiftDown());
+            return true;
+        }
         if (code == 'S') { saveProject (mods.isShiftDown()); return true; }
         if (code == 'O') { openProject(); return true; }
         if (code == 'N') { newProject(); return true; }
@@ -1060,29 +1095,38 @@ bool MainComponent::isMixerToggleKey (const juce::KeyPress& key)
 
 void MainComponent::showMixer (int track)
 {
-    const auto selected = track >= 0 ? track : engine.transport().selectedTrack.load();
+    const bool multitrack = track < 0 && engine.appMode() == AppMode::Song;
+    const auto initialKind = multitrack ? MixerStripKind::SongTrack : MixerStripKind::Track;
+    const int selected = multitrack ? engine.selectedSongTrack()
+                                    : track >= 0 ? track : engine.transport().selectedTrack.load();
     if (mixerWindow != nullptr)
     {
         if (track >= 0 || ! mixerWindow->isVisible())
-            selectMixerTrack (selected);
+            static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (initialKind, selected);
         mixerWindow->setVisible (true);
         mixerWindow->toFront (true);
         return;
     }
 
     auto* panel = new MixerPanel (engine, project, deviceManager);
-    panel->selectStrip (MixerStripKind::Track, selected);
+    if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))
+    {
+        const auto available = display->userBounds.toNearestInt();
+        panel->setSize (juce::jlimit (704, panel->getWidth(), available.getWidth() - 24),
+                        juce::jlimit (510, panel->getHeight(), available.getHeight() - 60));
+    }
+    panel->selectStrip (initialKind, selected);
     panel->onAudioSettings = [this] { showSettings(); };
-    panel->onEdited = [this] { mixerEdited = true; };
+    panel->onEdited = [this] { edited(); };
     panel->onStackChanged = [this] (MixerStripKind kind, int index)
     {
         project.applyFxStack (engine, kind, index);
-        mixerEdited = true;
+        edited();
     };
     panel->onRecallInputPreset = [this] (const FxPreset& preset)
     {
         boardController.recallPreset (preset);
-        mixerEdited = true;
+        edited();
     };
     panel->onDuplicateTrack = [this] (int t) { duplicateTrack (t); };
     panel->onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
@@ -1096,8 +1140,11 @@ void MainComponent::showMixer (int track)
     options.useNativeTitleBar = true;
     options.resizable = true;
     mixerWindow = options.create();
+    mixerWindow->setResizeLimits (704, 510, 8192, 8192);
     mixerKeys.onKey = [this] (const juce::KeyPress& k)
     {
+        if (k.getModifiers().isCommandDown() && (k.getKeyCode() == 'Z' || k.getKeyCode() == 'Y'))
+            return keyPressed (k);
         if (! isMixerToggleKey (k) || mixerWindow == nullptr)
             return false;
         mixerWindow->setVisible (false);
@@ -1137,7 +1184,7 @@ void MainComponent::duplicateTrack (int track)
         showError (error);
         return;
     }
-    mixerEdited = true;
+    edited();
     pendingMixerTrack = created;   // the strip appears once the engine applied the grid change
     showError ("Track " + juce::String (created + 1) + " has " + project.trackNames[(size_t) (track)]
                + "'s settings and is ready to record");
@@ -1193,7 +1240,7 @@ void MainComponent::createPadsTrack (bool canCreate)
         select.scene = engine.transport().selectedScene.load();
         engine.post (select);
     }
-    mixerEdited = true;
+    edited();
     pendingMixerTrack = -1;
     showError ("New pads track: Drums + Heavy Bass (pad bank A drums, bank B bass). Hit a pad again.");
 }
@@ -1690,6 +1737,206 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     // knobs / faders moved on the hardware (some away from the sound's value, so the pickup ticks show)
     const bool keysDemo = requested == "keys-oxygen" || requested == "keys-oxygen-learn" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
     const auto which = keysDemo ? juce::String ("panes-keys") : requested;
+    if (which == "perform-clicks")
+    {
+        setVisible (true); // JUCE hit testing requires a visible root even offscreen.
+        Command reset;
+        reset.type = Command::Type::ResetAll;
+        engine.post (reset);
+        reset.type = Command::Type::SetGridSize;
+        reset.track = 1;
+        reset.scene = kDefaultSceneCount;
+        engine.post (reset);
+        engine.setBoardMode (BoardMode::Loop);
+        engine.setBoardSwitches ({ false, 0, 0 });
+        PaneLayout layout;
+        layout.applyPreset (PanePreset::Perform);
+        setPanes (layout);
+        const auto tick = [this]
+        {
+            engine.process (nullptr, 0, nullptr, 0, 128);
+            timerCallback();
+        };
+        tick();
+        tick();
+        juce::StringArray errors;
+        bool mixerRequested = false;
+        const auto openMixer = transportBar.onMixer;
+        transportBar.onMixer = [&] { mixerRequested = true; };
+        for (auto* child : transportBar.getChildren())
+            if (auto* button = dynamic_cast<juce::TextButton*> (child); button && button->getButtonText() == "Mixer")
+                if (getComponentAt (getLocalPoint (button, button->getLocalBounds().getCentre())) == button && button->onClick)
+                    button->onClick();
+        transportBar.onMixer = openMixer;
+        if (! mixerRequested)
+            errors.add ("Mixer button unreachable");
+        // Hit-test from the window, so overlays and the wrong footer fail this check.
+        const auto click = [&] (BoardSlot slot, bool drag = false)
+        {
+            const auto point = getLocalPoint (&boardStrip, boardStrip.switchBounds (slot).getCentre());
+            auto* target = getComponentAt (point);
+            if (target != &boardStrip)
+            {
+                errors.add (juce::String (boardSlotInfo (slot).label) + " unreachable");
+                return;
+            }
+            const auto start = target->getLocalPoint (this, point).toFloat();
+            const auto now = juce::Time::getCurrentTime();
+            const auto event = [&] (bool down)
+            {
+                return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                    ! down && drag ? juce::Point<float> (-10, -10) : start,
+                    juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier),
+                    0, 0, 0, 0, 0, target, target, now, start, now, 1, ! down && drag);
+            };
+            target->mouseMove (event (true));
+            const auto hand = target->getMouseCursor() == juce::MouseCursor::PointingHandCursor;
+            if (hand == boardSlotInfo (slot).continuous)
+                errors.add (juce::String (boardSlotInfo (slot).label) + " incorrect hover cursor");
+            if (boardSlotInfo (slot).continuous)
+                return;
+            target->mouseDown (event (true));
+            tick();
+            target->mouseUp (event (false));
+            tick();
+            tick();
+        };
+        const auto route = boardStrip.onBoardSlot;
+        for (int i = 0; i < kNumBoardSlots; ++i)
+        {
+            const auto slot = (BoardSlot) i;
+            if (boardSlotInfo (slot).continuous)
+            {
+                click (slot);
+                continue;
+            }
+            juce::String edges;
+            boardStrip.onBoardSlot = [&] (BoardSlot hit, bool down)
+            {
+                edges += hit != slot ? "wrong" : down ? "down" : "up";
+            };
+            click (slot);
+            click (slot, true);
+            if (edges != "downupdownup")
+                errors.add (juce::String (boardSlotInfo (slot).label) + " mouse edges: " + edges);
+        }
+        boardStrip.onBoardSlot = route;
+        mixerEdited = false;
+        markSessionSaved();
+        serviceHistory();
+        const auto initialVolume = engine.getMasterVolume();
+        engine.setMasterVolume (0.35f);
+        edited();
+        const auto shortcut = [&] (int code)
+        {
+            keyPressed (juce::KeyPress (code, juce::ModifierKeys::commandModifier, 0));
+            tick();
+            tick();
+            serviceHistory();
+        };
+        shortcut ('Z');
+        if (engine.getMasterVolume() != initialVolume || updateSession().unsaved)
+            errors.add ("Undo did not return to the clean mixer state");
+        shortcut ('Y');
+        if (std::abs (engine.getMasterVolume() - 0.35f) > 0.001f || ! updateSession().unsaved)
+            errors.add ("Redo did not restore the mixer edit");
+        shortcut ('Z');
+        bool proceeded = false;
+        if (! updateSession().unsaved)
+            confirmLeave ([&proceeded] { proceeded = true; });
+        if (! proceeded)
+            errors.add ("Blank project requested a save");
+        // The save callback runs after another edit, so only the state actually written is clean.
+        const auto scratch = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                 .getChildFile ("LoopMindSaveTest-" + juce::Uuid().toString());
+        project.folder = scratch;
+        shortcut ('Y');
+        saveProject (false);
+        engine.setMasterVolume (0.6f);
+        edited();
+        if (writer) writer->waitForThreadToExit (-1);
+        serviceAutosave();
+        if (! scratch.getChildFile (ProjectIO::kProjectFileName).existsAsFile() || ! updateSession().unsaved)
+            errors.add ("Saving a snapshot cleared a later edit");
+        shortcut ('Z');
+        if (updateSession().unsaved || std::abs (engine.getMasterVolume() - 0.35f) > 0.001f)
+            errors.add ("Undo missed the state saved in the background");
+        shortcut ('Z');
+        if (! updateSession().unsaved)
+            errors.add ("Undo past the save would discard changes on quit");
+        scratch.getChildFile (ProjectIO::kProjectFileName).deleteFile();
+        scratch.deleteFile();
+        project.folder = juce::File();
+        mixerEdited = false;
+        markSessionSaved();
+        click (BoardSlot::Function1);
+        if (! updateSession().unsaved)
+            errors.add ("Adding a track did not require a save");
+        project.folder = juce::File::getSpecialLocation (juce::File::tempDirectory);
+        mixerEdited = false;
+        markSessionSaved();
+        proceeded = false;
+        if (! updateSession().unsaved)
+            confirmLeave ([&proceeded] { proceeded = true; });
+        if (! proceeded)
+            errors.add ("Unchanged saved project requested a save");
+        edited();
+        if (! updateSession().unsaved)
+            errors.add ("Mixer edit did not require a save");
+        project.folder = juce::File();
+        if (engine.transport().numTracks.load() != 2)
+            errors.add ("FUNCTION 1 did not add exactly one track");
+        click (BoardSlot::A);
+        const auto state = engine.slotStatus (0, 0).getState();
+        if (state != ClipState::Recording && state != ClipState::ArmedRecord)
+            errors.add ("A did not start recording");
+        std::array<juce::Rectangle<int>, kNumBoardSlots> before {};
+        for (int i = 0; i < kNumBoardSlots; ++i)
+            before[(size_t) i] = getLocalArea (&boardStrip, boardStrip.switchBounds ((BoardSlot) i));
+        click (BoardSlot::Function2);
+        for (int i = 0; i < kNumBoardSlots; ++i)
+        {
+            const auto slot = (BoardSlot) i;
+            if (PedalboardLayout::cellOf (slot)[0] >= 0
+                && before[(size_t) i] != getLocalArea (&performPedals, performPedals.switchBounds (slot)))
+                errors.add (juce::String (boardSlotInfo (slot).label) + " moved or resized when changing modes");
+        }
+        if (engine.fbv().mode() != BoardMode::Pedalboard || ! performPedals.isVisible() || boardStrip.isVisible())
+            errors.add ("FUNCTION 2 did not switch to Pedals");
+        // Exercise the tile bodies, outside their assignment badges, knobs and selectors.
+        performPedals.refresh();
+        const auto pedalRoute = performPedals.onBoardSlot;
+        for (int i = 0; i < kNumBoardSlots; ++i)
+        {
+            const auto slot = (BoardSlot) i;
+            if (boardSlotInfo (slot).continuous || slot == BoardSlot::Function2) continue;
+            const auto bounds = performPedals.switchBounds (slot);
+            const auto point = getLocalPoint (&performPedals, juce::Point<int> (bounds.getX() + 2, bounds.getY() + 3));
+            auto* target = getComponentAt (point);
+            if (! target) { errors.add ("Pedal tile unreachable"); continue; }
+            juce::String edges;
+            performPedals.onBoardSlot = [&] (BoardSlot hit, bool down)
+            {
+                edges += hit != slot ? "wrong" : down ? "down" : "up";
+            };
+            const auto p = target->getLocalPoint (this, point).toFloat();
+            const auto now = juce::Time::getCurrentTime();
+            const juce::MouseEvent event (juce::Desktop::getInstance().getMainMouseSource(), p,
+                juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier), 0, 0, 0, 0, 0, target, target, now, p, now, 1, false);
+            target->mouseDown (event);
+            target->mouseUp (event);
+            if (edges != "downup")
+                errors.add (juce::String (boardSlotInfo (slot).label) + " Pedalboard mouse edges: " + edges);
+        }
+        performPedals.onBoardSlot = pedalRoute;
+        setBoardMode (BoardMode::Loop);
+        tick();
+        click (BoardSlot::Function1);
+        if (engine.transport().numTracks.load() != 3)
+            errors.add ("Looper controls did not resume after returning from Pedals");
+        snapshotIssue = errors.joinIntoString ("; ");
+        return createComponentSnapshot (getLocalBounds());
+    }
     if (which == "add-track-routes")
     {
         // Every "+ Track" route as the app wires it, pressed for real: the Loops pane's button,
@@ -2009,6 +2256,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                                 : which.contains ("perform") ? PanePreset::Perform
                                 : which.contains ("studio") ? PanePreset::Studio : PanePreset::Arrange;
             layout.applyPreset (preset);
+            if (which.contains ("pedalboard"))
+                engine.setBoardMode (BoardMode::Pedalboard);
         }
         else if (layout.visibleCount() == 0)
             layout.showOnly (Pane::Looper);
@@ -2233,6 +2482,93 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         }
         keys.refreshNow();
         resized();
+        if (layoutDemo && layout.isVisible (Pane::Pedalboard))
+        {
+            pedalboard.refresh();
+            if (which == "layout-studio-pedalboard" && ! pedalboard.controlsFit())
+                snapshotIssue = "A pedalboard control is hidden, clipped, overlapping or incorrectly labelled";
+        }
+        if (layoutDemo && which.startsWith ("layout-perform") && which.endsWith ("-rack"))
+        {
+            const bool pedals = which.contains ("pedalboard");
+            auto& surface = pedals ? static_cast<juce::Component&> (performPedals) : static_cast<juce::Component&> (performRack);
+            if (pedals)
+            {
+                performPedals.refresh();
+                if (! performPedals.isVisible() || ! performPedals.controlsFit())
+                    snapshotIssue = "Perform FX switch controls missing or clipped";
+            }
+            // Exercise a dial on the actual visible surface, including the FX switches.
+            const auto findDial = [&] (auto&& self, juce::Component& parent) -> juce::Slider*
+            {
+                if (! parent.isVisible())
+                    return nullptr;
+                if (auto* dial = dynamic_cast<juce::Slider*> (&parent))
+                    if (surface.getComponentAt (surface.getLocalPoint (dial, dial->getLocalBounds().getCentre())) == dial)
+                        return dial;
+                for (auto* child : parent.getChildren())
+                    if (auto* dial = self (self, *child))
+                        return dial;
+                return nullptr;
+            };
+            if (! pedals && getWidth() <= 1000)
+            {
+                const auto sound = boardController.liveStack();
+                auto test = sound;
+                const auto apply = [&] (const FxStackConfig& stack)
+                {
+                    FxPresets::applyToInput (engine, project, stack);
+                    performRack.refresh();
+                };
+                for (auto& slot : test) slot.bypassed = true;
+                apply (test);
+                if (findDial (findDial, surface)) snapshotIssue = "Dry rack showed bypassed knobs";
+                test[TrackSlot::Amp].bypassed = false;
+                apply (test);
+                auto* amp = findDial (findDial, surface);
+                if (! amp || ! amp->getTitle().startsWith ("Amp /"))
+                    snapshotIssue = "Single active effect was missing";
+                for (auto& slot : test) slot.bypassed = false;
+                apply (test);
+                auto* first = findDial (findDial, surface);
+                if (first)
+                {
+                    const auto before = boardController.liveStack();
+                    const auto scroll = [] (juce::Slider& dial, float direction)
+                    {
+                        const auto point = dial.getLocalBounds().getCentre().toFloat();
+                        const auto now = juce::Time::getCurrentTime();
+                        juce::MouseWheelDetails wheel {};
+                        wheel.deltaY = direction;
+                        dial.mouseWheelMove (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(),
+                            point, {}, 0, 0, 0, 0, 0, &dial, &dial, now, point, now, 0, false), wheel);
+                    };
+                    scroll (*first, -1);
+                    auto* second = findDial (findDial, surface);
+                    if (! second || second == first) snapshotIssue = "Wheel did not page through active FX";
+                    if (second) scroll (*second, 1);
+                    if (findDial (findDial, surface) != first || boardController.liveStack() != before)
+                        snapshotIssue = "Paging the rack changed the sound or lost the first effect";
+                }
+                else snapshotIssue = "Busy rack has no reachable knob";
+                apply (sound);
+            }
+            if (auto* dial = findDial (findDial, surface))
+            {
+                const auto before = boardController.liveStack();
+                const auto original = dial->getValue();
+                if (! dial->getTitle().contains (" / ") || ! dial->getTooltip().startsWith (dial->getTitle())
+                    || ! dial->getTextFromValue (original).startsWith (dial->getTitle()))
+                    snapshotIssue = "Perform knob tooltip must identify the effect and parameter";
+                dial->setValue (original == dial->getMinimum() ? dial->getMaximum() : dial->getMinimum(), juce::sendNotificationSync);
+                if (boardController.liveStack() == before)
+                    snapshotIssue = "Perform rack knob did not change Input FX";
+                dial->setValue (original, juce::sendNotificationSync);
+                if (pedals) performPedals.refresh(); else performRack.refresh();
+            }
+            else
+                snapshotIssue = "No reachable knob in the Perform rack";
+        }
         return createComponentSnapshot (getLocalBounds());
     }
     if (which == "board" || which == "tuner")
@@ -2246,7 +2582,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     std::unique_ptr<juce::Component> panel;
     if (which == "midi")
         panel = std::make_unique<MidiLearnPanel> (engine);
-    else if (which == "mixer" || which == "mixer-stream" || which == "mixer-instrument" || which == "mixer-song" || which == "mixer-input")
+    else if (which == "mixer" || which.startsWith ("mixer-"))
     {
         if (which == "mixer-song")
         {
@@ -2256,7 +2592,21 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             song.setInstrumentPreset (1, InstrumentPresets::indexOf ("ep-tine"));
             setAppMode (true, false);
         }
+        pluginLibrary = std::make_unique<PluginLibrary> (juce::File());
+        if (which == "mixer-plugins")
+            for (const auto* label : { "Analog Echo", "Chamber", "Console EQ", "Stereo Compressor", "Tape Drive" })
+            {
+                juce::PluginDescription effect;
+                effect.name = label;
+                effect.manufacturerName = "Studio Tools";
+                effect.pluginFormatName = "VST3";
+                effect.fileOrIdentifier = label;
+                pluginLibrary->catalog.setScanResult ("VST3", label, 0, { effect });
+            }
+        plugins = std::make_unique<PluginHost> (engine, project, *pluginLibrary, boardController);
         auto preview = std::make_unique<MixerPanel> (engine, project, deviceManager);
+        preview->setVisible (true);   // JUCE hit testing requires a visible root, even when rendering offscreen
+        preview->onStackChanged = [this] (MixerStripKind kind, int index) { project.applyFxStack (engine, kind, index); };
         juce::BigInteger enabledInputs;
         enabledInputs.setRange (0, 8, true);
         preview->setPreviewChannels ("Scarlett 8i6 USB (rehearsal rack audio interface)",
@@ -2265,6 +2615,109 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                                      { "Main left", "Main right", "Phones left", "Phones right", "S/PDIF left", "S/PDIF right" },
                                      enabledInputs);
         preview->selectStrip (MixerStripKind::Track, 0);
+        // Snapshot checks use real controls and hit testing. The private catalog never
+        // loads, scans or writes the user's plugins.
+        const auto control = [&] (const juce::String& title) -> juce::Component*
+        {
+            const auto find = [&] (auto&& self, juce::Component& parent) -> juce::Component*
+            {
+                for (auto* child : parent.getChildren())
+                    if (child->isVisible())
+                    {
+                        if (child->getTitle() == title)
+                            return child;
+                        if (auto* match = self (self, *child))
+                            return match;
+                    }
+                return nullptr;
+            };
+            return find (find, *preview);
+        };
+        const auto press = [&] (const juce::String& title)
+        {
+            auto* button = dynamic_cast<juce::Button*> (control (title));
+            if (button == nullptr || ! button->isEnabled() || ! button->onClick
+                || preview->getComponentAt (preview->getLocalPoint (button, button->getLocalBounds().getCentre())) != button)
+            {
+                if (snapshotIssue.isEmpty()) snapshotIssue = "Mixer control unreachable: " + title;
+                return;
+            }
+            button->onClick();
+        };
+        if (which == "mixer" || which == "mixer-compact")
+        {
+            if (which == "mixer-compact")
+                preview->setSize (820, 586);
+            const auto old = project.inputFx;
+            const auto check = [&] (bool ok, const char* issue)
+            {
+                if (! ok && snapshotIssue.isEmpty()) snapshotIssue = issue;
+            };
+            check (control ("Wet mix") == nullptr, "FX stack must start collapsed");
+            check (control ("Edit Whammy") == nullptr, "Bypassed factory slots crowded the FX stack");
+            press ("Browse effects");
+            check (control ("Edit Whammy") != nullptr, "FX browser omitted bypassed slots");
+            press ("Browse effects");
+            press ("Edit Delay");
+            check (project.inputFx == old && control ("Feedback") != nullptr, "Selecting Delay must only change the editor");
+            press ("Enable Delay");
+            check (project.inputFx != old, "Input FX bypass did not change");
+            press ("Enable Delay");
+            check (project.inputFx == old, "Bypass did not restore the same input chain");
+            press ("Edit Delay");
+            check (control ("Wet mix") == nullptr, "Clicking a second time must collapse the editor");
+            press ("Enable Delay");
+            check (control ("Wet mix") == nullptr, "Power must not expand the editor");
+            press ("Enable Delay");
+            preview->selectStrip (MixerStripKind::Track, 0);
+        }
+        if (which == "mixer-bus" || which == "mixer-inserts")
+        {
+            press ("Show group buses");
+            press ("Bus FX 1");
+            press ("Add Delay");
+            press ("Browse effects");
+            press ("Add Compressor");
+            press ("Edit Compressor");
+            press ("Move effect earlier");
+            press ("Browse effects");
+            press ("Add Reverb");
+            press ("Edit Reverb");
+            press ("Remove effect");
+            const auto& stack = project.busFx[0];
+            if (snapshotIssue.isEmpty() && (stack.size() != 2 || stack[0].type != FxType::Compressor || stack[1].type != FxType::Delay))
+                snapshotIssue = "Mixer inserts not added, moved and removed in order";
+            press ("Show group buses");
+            if (which == "mixer-bus")
+                press ("Browse effects");
+        }
+        if (which == "mixer-plugins")
+        {
+            press ("Effect plugins");
+            press ("Browse plugins");
+            auto* search = dynamic_cast<juce::TextEditor*> (control ("Find an effect"));
+            auto* list = dynamic_cast<juce::ListBox*> (control ("Effect plugins list"));
+            if (search != nullptr && list != nullptr)
+            {
+                search->setText ("no-match", false);
+                search->onTextChange();
+                if (list->getListBoxModel()->getNumRows() != 0 || list->isVisible())
+                    snapshotIssue = "An empty plugin search left stale results";
+                search->setText ("echo studio", false);
+                search->onTextChange();
+                if (list->getListBoxModel()->getNumRows() != 1)
+                    snapshotIssue = "Plugin search should match name and manufacturer together";
+                search->setText ("VST3", false);
+                search->onTextChange();
+                if (list->getListBoxModel()->getNumRows() != 5)
+                    snapshotIssue = "Plugin search should match format";
+                search->keyPressed (juce::KeyPress (juce::KeyPress::downKey));
+                if (list->getSelectedRow() != 1)
+                    snapshotIssue = "Plugin search arrow key did not select the next effect";
+            }
+            else if (snapshotIssue.isEmpty())
+                snapshotIssue = "Mixer plugin browser missing";
+        }
         if (which == "mixer-instrument")
         {
             // the Instrument slot at the top of an instrument track's FX
@@ -2273,6 +2726,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             preview->setSize (1240, 820);
             preview->selectStrip (MixerStripKind::Track, 1);
             preview->refreshFromProject();
+            press ("Track instrument");
         }
         if (which == "mixer-input")
         {
@@ -2456,6 +2910,233 @@ void MainComponent::saveSettings()
 }
 
 //==============================================================================
+juce::File MainComponent::projectsRoot() const
+{
+    if (juce::File::isAbsolutePath (settings.projectsDirectory))
+        return juce::File (settings.projectsDirectory);
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("LoopMind Projects");
+}
+
+void MainComponent::chooseProjectsRoot()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Default project folder", projectsRoot());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                         [this] (const juce::FileChooser& fc)
+    {
+        const auto dir = fc.getResult();
+        if (! dir.isDirectory()) return;
+        settings.projectsDirectory = dir.getFullPathName();
+        saveSettings();
+        showError ("Projects: " + settings.projectsDirectory);
+    });
+}
+
+void MainComponent::beginWrite (std::unique_ptr<ProjectWriter> task, std::function<void (ProjectWriter&)> finished)
+{
+    if (! task->startThread (juce::Thread::Priority::low))
+    {
+        task->error = "Could not start the project writer";
+        finished (*task);
+        return;
+    }
+    writer = std::move (task);
+    afterWrite = std::move (finished);
+}
+
+bool MainComponent::checkpoint (bool report)
+{
+    if (project.loadPending || ! engine.installsApplied() || updateSession().recording)
+    {
+        if (report) showError ("Waiting for audio changes to finish");
+        return false;
+    }
+    const auto fingerprint = clipFingerprint();
+    if (history.current() && historyVersion == editVersion && historyFingerprint == fingerprint) return true;
+    juce::String error;
+    if (! history.push (engine, project, error))
+    {
+        if (report) showError (error);
+        return false;
+    }
+    historyVersion = editVersion;
+    historyFingerprint = fingerprint;
+    return true;
+}
+
+void MainComponent::serviceHistory()
+{
+    if (project.loadPending)
+    {
+        if ((uint32_t) (engine.transport().blocksProcessed.load() - project.loadBlock) < 2u) return;
+        project.loadPending = false;
+        if (restoringHistory)
+        {
+            restoringHistory = false;
+            historyFingerprint = clipFingerprint();
+            mixerEdited = historyVersion != editVersion || savedHistory.lock().get() != history.current();
+            if (! mixerEdited) markSessionSaved();
+            return;
+        }
+        history.reset();
+        markSessionSaved();
+    }
+    if (history.current() && juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown()) return;
+    const bool first = ! history.current();
+    if (checkpoint (false) && first && ! mixerEdited) savedHistory = history.mark();
+}
+
+void MainComponent::undoProject (bool redo)
+{
+    if (! canChangeProject() || confirming || naming) return;
+    serviceHistory();
+    if (! checkpoint (true)) return;
+    juce::String error;
+    if (! history.step (redo, engine, project, error)) { showError (error); return; }
+    restoringHistory = true;
+    song.projectLoaded();
+    boardController.projectChanged();
+    selectMixerTrack (history.current()->track);
+    edited();
+    historyVersion = editVersion;
+    showError (redo ? "Redid project edit" : "Undid project edit");
+}
+
+void MainComponent::startExport (bool stems)
+{
+    if (exporter) { showError ("Export already in progress"); return; }
+    if (! canChangeProject()) return;
+    chooser = std::make_unique<juce::FileChooser> ("Choose export folder", projectsRoot());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+        [this, stems, multitrack = engine.appMode() == AppMode::Song, scene = engine.transport().selectedScene.load()]
+        (const juce::FileChooser& dialog)
+        {
+            const auto directory = dialog.getResult();
+            if (! directory.isDirectory() || exporter || ! canChangeProject()) return;
+            juce::String error;
+            if (! engine.installsApplied()) { showError ("Wait for the imported audio to finish loading before exporting"); return; }
+            auto state = ProjectState::capture (engine, project, history.current(), error);
+            if (! state) { showError (error); return; }
+            auto job = std::make_unique<ProjectExport>();
+            if (! job->prepare (*state, multitrack, scene, stems, directory)) { showError (job->error); return; }
+            if (! job->startThread (juce::Thread::Priority::low)) { showError ("Could not start export"); return; }
+            exporter = std::move (job);
+            showError (stems ? "Exporting stems..." : "Exporting mix...");
+        });
+}
+
+void MainComponent::serviceAutosave()
+{
+    if (writer)
+    {
+        if (writer->isThreadRunning()) return;
+        auto complete = std::move (writer);
+        auto finished = std::move (afterWrite);
+        finished (*complete);
+        if (queuedAction)
+        {
+            auto action = std::move (queuedAction);
+            queuedAction = {};
+            action();
+        }
+        return;
+    }
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (snapshotMode || now < nextAutosave || confirming || naming) return;
+    nextAutosave = now + 1000;
+    if (project.loadPending) return;
+    const auto state = updateSession();
+    if (state.recording) return;
+    const auto fingerprint = clipFingerprint();
+    if (draft.folder() == juce::File() ? ! state.unsaved
+                                       : fingerprint == lastDraftFingerprint && draftVersion == editVersion)
+        return;
+    nextAutosave = now + 10000;
+    juce::String error;
+    auto task = std::make_unique<ProjectWriter>();
+    if (! draft.prepare (engine, project, projectsRoot(), task->job, error))
+    {
+        lastDraftFingerprint = ~fingerprint;
+        showError ("Autosave failed: " + error);
+        return;
+    }
+    beginWrite (std::move (task), [this, fingerprint, version = editVersion] (ProjectWriter& result)
+    {
+        if (! result.success)
+        {
+            showError ("Autosave failed: " + result.error);
+            draft.failed();
+            lastDraftFingerprint = ~fingerprint;
+            nextAutosave = juce::Time::getMillisecondCounterHiRes() + 10000;
+            return;
+        }
+        draft.committed (result.job);
+        lastDraftFingerprint = fingerprint;
+        draftVersion = version;
+    });
+}
+
+void MainComponent::clearDraft()
+{
+    const auto path = draft.folder();
+    if (! draft.clear())
+        showError ("Kept remaining files in " + path.getFullPathName());
+}
+
+void MainComponent::requestQuit()
+{
+    if (exporter) { showError ("Wait for export to finish before quitting"); return; }
+    confirmLeave ([this] { clearDraft(); juce::JUCEApplication::quit(); });
+}
+
+void MainComponent::confirmLeave (std::function<void()> proceed)
+{
+    if (confirming || naming || ! canChangeProject()) return;
+    if (writer)
+    {
+        if (! queuedAction) queuedAction = [this, proceed] { confirmLeave (proceed); };
+        return;
+    }
+    // A completed manual save may have cleared the changes while we waited.
+    // Autosaving a recovery copy never clears the unsaved state.
+    if (! updateSession().unsaved)
+    {
+        proceed();
+        return;
+    }
+    confirming = true;
+    auto safe = juce::Component::SafePointer<MainComponent> (this);
+    const auto name = project.folder == juce::File() ? juce::String ("this project") : project.folder.getFileName().quoted();
+    juce::AlertWindow::showYesNoCancelBox (juce::MessageBoxIconType::NoIcon, "Save project?",
+        "Do you want to save " + name + " and all its audio?", "Save", "Don't Save", "Cancel", this,
+        juce::ModalCallbackFunction::create ([safe, proceed] (int answer)
+    {
+        if (! safe) return;
+        safe->confirming = false;
+        if (answer == 1)
+        {
+            safe->confirming = true;
+            safe->saveProject (false, [safe, proceed] (bool ok)
+            {
+                if (! safe) return;
+                safe->confirming = false;
+                if (ok) proceed();
+            });
+            return;
+        }
+        if (answer != 2) return;
+        safe->confirming = true;
+        juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::NoIcon, "Discard changes?",
+            "Are you sure? Unsaved changes and this session's recovery copy will be deleted. Previously saved projects will be kept.",
+            "Discard", "Cancel", safe.getComponent(), juce::ModalCallbackFunction::create ([safe, proceed] (int result)
+        {
+            if (! safe) return;
+            safe->confirming = false;
+            if (result != 1 || ! safe->canChangeProject()) return;
+            proceed();
+        }));
+    }));
+}
+
 bool MainComponent::canChangeProject()
 {
     const auto take = engine.songRecordStatus();
@@ -2465,6 +3146,11 @@ bool MainComponent::canChangeProject()
         return false;
     }
     song.serviceRecording();
+    if (updateSession().recording)
+    {
+        showError ("Finish recording the loop before saving or changing projects");
+        return false;
+    }
     return true;
 }
 
@@ -2475,6 +3161,7 @@ void MainComponent::newProject()
     auto reset = [this]
     {
         if (! canChangeProject()) return;
+        engine.song().stop();
         Command c;
         c.type = Command::Type::ResetAll;
         engine.post (c);
@@ -2493,6 +3180,8 @@ void MainComponent::newProject()
         freshTracksFollowInput = true;
         for (int i = 0; i < kMetronomeRouteCount; ++i)   // the app's click destinations, not a project's
             engine.postMetronomeRoute (i, settings.metronomeRoutes[(size_t) i]);
+        clearDraft();
+        restoringHistory = false;
         project = ProjectInfo();
         project.loadPending = true;   // a save before the reset has applied would write the old clips
         project.loadBlock = engine.transport().blocksProcessed.load();
@@ -2502,31 +3191,20 @@ void MainComponent::newProject()
         boardController.loadStartupSound (true);   // the reset is applied at the next block
         selectMixerTrack (0);
         mixerEdited = false;
-        savedClipFingerprint = 0;   // the reset empties every slot
+        savedClipFingerprint = 0;   // baseline is captured after reset reaches the engine
     };
 
-    bool anyClip = false;
-    for (int t = 0; t < kMaxTracks; ++t)
-        for (int s = 0; s < kMaxScenes; ++s)
-            anyClip = anyClip || engine.slotStatus (t, s).getState() != ClipState::Empty;
-
-    if (! anyClip && ! mixerEdited)
-    {
+    if (writer || updateSession().unsaved || draft.folder() != juce::File())
+        confirmLeave (reset);
+    else
         reset();
-        return;
-    }
-
-    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "New project",
-                                        "Discard the current loops, Multitrack lanes and mixer settings?", "Discard", "Cancel", this,
-                                        juce::ModalCallbackFunction::create ([reset] (int r) { if (r == 1) reset(); }));
 }
 
 void MainComponent::openProject()
 {
     if (! canChangeProject()) return;
     chooser = std::make_unique<juce::FileChooser> ("Open LoopMind project",
-                                                   juce::File::getSpecialLocation (juce::File::userDocumentsDirectory),
-                                                   "*.loopmind");
+                                                   projectsRoot(), "*.loopmind");
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                           [this] (const juce::FileChooser& fc)
     {
@@ -2538,6 +3216,19 @@ void MainComponent::openProjectFile (const juce::File& f)
 {
     if (! f.existsAsFile() || ! canChangeProject())
         return;
+    if (f.getParentDirectory() == draft.folder())
+    {
+        showError ("This is the current autosave. Use Save to keep it.");
+        return;
+    }
+    if (writer || updateSession().unsaved || draft.folder() != juce::File())
+        confirmLeave ([this, f] { loadProjectFile (f); });
+    else
+        loadProjectFile (f);
+}
+
+void MainComponent::loadProjectFile (const juce::File& f)
+{
     juce::String err;
     // An accepted manifest replaces the engine's tracks even if an audio file is
     // missing. Reset Song selection, arming and history in that case as well.
@@ -2553,6 +3244,8 @@ void MainComponent::openProjectFile (const juce::File& f)
         showError ("Open: " + err);
         return;
     }
+    clearDraft();
+    restoringHistory = false;
     project = std::move (*loaded);
     engine.clipRateChange.clear();   // loaded at the device's rate
     freshTracksFollowInput = false;
@@ -2586,57 +3279,122 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
         return;
     }
 
-    if (! saveAs && project.folder != juce::File())
+    if (writer && ! queuedAction)
     {
-        juce::String err;
-        const bool saved = ProjectIO::save (engine, project, project.folder, err);
-        if (! saved)
-            showError ("Save: " + err);
-        else
-        {
-            mixerEdited = false;
-            markSessionSaved();
-            showError ("Saved " + project.folder.getFullPathName());
-        }
-        finished (saved);
+        queuedAction = [this, saveAs, finished] { saveProject (saveAs, finished); };
         return;
     }
-
-    const auto start = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-                           .getChildFile ("LoopMind Projects").getChildFile ("New Project");
-    chooser = std::make_unique<juce::FileChooser> ("Save project as (a folder is created)", start, "");
-    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
-                          [this, finished] (const juce::FileChooser& fc)
+    if (naming || writer)
     {
-        auto folder = fc.getResult();
-        if (folder == juce::File() || ! canChangeProject())
+        finished (false);
+        return;
+    }
+    const auto saveTo = [this, finished] (const juce::File& folder)
+    {
+        if (! canChangeProject()) { finished (false); return; }
+        juce::String error;
+        auto task = std::make_unique<ProjectWriter>();
+        if (! engine.installsApplied())
         {
+            showError ("Wait for the imported audio to finish loading before saving");
             finished (false);
             return;
         }
-        if (folder.hasFileExtension ("loopmind"))
-            folder = folder.getParentDirectory();
-        juce::String err;
-        if (! ProjectIO::save (engine, project, folder, err))
+        // The state being written can be different from the one showing when I/O completes.
+        serviceHistory();
+        const auto mark = checkpoint (false) ? history.mark() : std::weak_ptr<ProjectState>();
+        const auto fingerprint = clipFingerprint();
+        const auto version = editVersion;
+        if (! ProjectIO::prepareSave (engine, project, folder, task->job, error))
         {
-            showError ("Save: " + err);
+            showError ("Save failed: " + error);
             finished (false);
             return;
         }
-        project.folder = folder;   // clips that failed to load were copied along and stay listed
-        mixerEdited = false;
-        markSessionSaved();
-        showError ("Saved " + folder.getFullPathName());
-        saveSettings();
-        finished (true);
-    });
+        task->job.requireNewFolder = folder != project.folder;
+        showError ("Saving " + folder.getFileName());
+        beginWrite (std::move (task), [this, folder, finished, mark, fingerprint, version] (ProjectWriter& result)
+        {
+            if (! result.success)
+            {
+                showError ("Save failed: " + result.error);
+                finished (false);
+                return;
+            }
+            project.folder = folder;
+            project.saveAsCopy = false;
+            savedClipFingerprint = fingerprint;
+            mixerEdited = version != editVersion;
+            const bool current = ! updateSession().recording && ! updateSession().unsaved;
+            savedHistory = mark;
+            if (current) clearDraft();
+            showError (current ? "Saved " + folder.getFullPathName() : "Saved snapshot. New edits still need saving.");
+            finished (current);
+        });
+    };
+    if (! saveAs && ! project.saveAsCopy && project.folder != juce::File())
+        return saveTo (project.folder);
+
+    naming = true;
+    const auto root = projectsRoot();
+    auto* dialog = new juce::AlertWindow ("Save project", "Project folder inside " + root.getFullPathName(),
+                                          juce::MessageBoxIconType::NoIcon, this);
+    dialog->addTextEditor ("name", suggestedProjectName (root, juce::Time::getCurrentTime()), "Name");
+    dialog->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    dialog->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    dialog->enterModalState (true, juce::ModalCallbackFunction::create (
+        [safe = juce::Component::SafePointer<MainComponent> (this), dialog, root, saveTo, finished] (int result)
+    {
+        if (! safe) return;
+        safe->naming = false;
+        if (result != 1) { finished (false); return; }
+        const auto name = dialog->getTextEditorContents ("name").trim();
+        if (name.isEmpty() || name.endsWithChar ('.') || name.containsAnyOf ("/\\:") || name != juce::File::createLegalFileName (name))
+        {
+            safe->showError ("Use a valid project name without a path");
+            finished (false);
+            return;
+        }
+        const auto folder = root.getChildFile (name);
+        if (folder.exists() || folder.isSymbolicLink() || folder.getParentDirectory() != root)
+        {
+            safe->showError ("Choose a new project name. Existing folders are protected.");
+            finished (false);
+            return;
+        }
+        saveTo (folder);
+    }), true);
 }
 
 //==============================================================================
+//==============================================================================
 uint64_t MainComponent::clipFingerprint() const
 {
-    // what a project save would capture of the clips; all slots empty is 0
-    uint64_t h = 0;
+    // Include mixer changes from MIDI and pedals that bypass editor callbacks.
+    const auto& ts = engine.transport();
+    uint64_t h = (uint64_t) juce::roundToInt (ts.bpm.load() * 100.0);
+    const auto mix = [&h] (float v) { h = (h ^ (uint64_t) juce::roundToInt (v * 100000.0f)) * 1099511628211ull; };
+    mix (engine.getMasterVolume());
+    mix (ts.feedback.load());
+    mix (ts.metronomeLevel.load());
+    mix (ts.metronomeAccentDb.load());
+    mix (ts.metronomeSubdivisionDb.load());
+    for (const auto& beat : ts.metronomeBeats)
+        h = (h ^ (uint64_t) beat.load()) * 1099511628211ull;
+    for (int t = 0; t < ts.numTracks.load(); ++t)
+    {
+        const auto& params = engine.trackParams (t);
+        mix (params.volume.load());
+        mix (params.pan.load());
+        mix (params.solo.load() ? 1.0f : 0.0f);
+    }
+    for (int scene = 0; scene < ts.numScenes.load(); ++scene)
+        h = (h ^ engine.sceneMuteMask (scene)) * 1099511628211ull;
+    for (int value : { (int) ts.numerator.load(), (int) ts.denominator.load(), (int) ts.quantize.load(),
+                       (int) ts.mode.load(), (int) ts.countInBars.load(), (int) ts.freeBars.load(),
+                       (int) ts.metronomeSubdivision.load(), (int) ts.metronomeSound.load(), (int) ts.metronomeTiming.load(),
+                       (int) ts.metronomeOn.load(), (int) ts.numTracks.load(), (int) ts.numScenes.load() })
+        h = (h ^ (uint64_t) value) * 1099511628211ull;
     for (int t = 0; t < kMaxTracks; ++t)
         for (int s = 0; s < kMaxScenes; ++s)
         {
@@ -2721,10 +3479,27 @@ void MainComponent::layoutGrid()
     grid.setSize (juce::jmax (minimum.x, width), juce::jmax (minimum.y, height));
 }
 
-void MainComponent::updateFooter()
+int MainComponent::rackHeight() const
 {
-    if (const auto hidden = footerBoardHidden (settings.footerBoard, panes.getLayout()); hidden == boardStrip.isVisible())
-        resized();
+    return panes.getLayout().preset() == PanePreset::Perform
+             ? juce::jlimit (132, 154, (getHeight() - TransportBar::kHeight) / 6) : 0;
+}
+
+int MainComponent::footerHeight() const
+{
+    const auto& layout = panes.getLayout();
+    if (footerBoardHidden (settings.footerBoard, layout))
+        return 0;
+    const int rack = rackHeight();
+    const int available = getHeight() - TransportBar::kHeight - rack;
+    // Standing rule: mode changes never move or resize the Perform switch tiles.
+    const int strip = rack > 0 ? juce::jlimit (210, 382, available * 45 / 100)
+                               : juce::jlimit (210, 330, available * (layout.visibleCount() > 1 ? 26 : 36) / 100);
+    // Leave space for the Loops title, viewport margins and scrollbar around an open drawer.
+    if (rack > 0 && settings.footerBoard == FooterBoard::Auto && grid.expandedHeight() > 0
+        && available - strip < grid.expandedHeight() + 60)
+        return 0;
+    return strip;
 }
 
 void MainComponent::layoutToast()
@@ -2743,10 +3518,25 @@ void MainComponent::resized()
     // the board strip is the instructions: big enough to read from the floor
     // (with several views up it keeps its readable minimum, so the views get the room;
     // hidden in Arrange and beside the Pedalboard when the footer is automatic)
-    boardStrip.setVisible (! footerBoardHidden (settings.footerBoard, panes.getLayout()));
-    const auto stripShare = panes.getLayout().visibleCount() > 1 ? 26 : 36;
+    const int rack = rackHeight(), strip = footerHeight();
+    // In Perform the pedalboard already has a rack for unassigned effects.
+    // LOOPER and a hidden switch panel show the active Input FX rack.
+    const bool pedals = rack > 0 && strip > 0 && engine.fbv().mode() == BoardMode::Pedalboard;
+    if (pedals)
+        performPedals.setBounds (r.removeFromBottom (rack + strip));
+    performPedals.setVisible (pedals);
+    performRack.setVisible (rack > 0 && ! pedals);
+    const int total = rack + strip;
+    const bool shared = rack > 0 && strip > 0;
+    const int rackSpace = shared ? total - PedalboardLayout::compute (getWidth(), total).strip.y : rack;
+    if (performRack.isVisible())
+        performRack.setBounds (r.removeFromBottom (rackSpace));
+    boardStrip.setVisible (strip > 0 && ! pedals);
     if (boardStrip.isVisible())
-        boardStrip.setBounds (r.removeFromBottom (juce::jlimit (210, 330, r.getHeight() * stripShare / 100)));
+    {
+        boardStrip.setPerformHeight (shared ? total : 0);
+        boardStrip.setBounds (r.removeFromBottom (total - rackSpace));
+    }
     panes.setBounds (r);   // Looper / Keys / Pedalboard, as many as are up
     board.setBounds (getLocalBounds());
     tuner.setBounds (getLocalBounds());

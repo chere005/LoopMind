@@ -107,7 +107,7 @@ namespace PedalboardLayout
         area.removeFromTop (gap);
 
         // the bottom strip: always there (empty PEDALBOARD rack included), so the tiles keep their place
-        auto strip = area.removeFromBottom (std::clamp (area.h / 5, 60, 116));
+        auto strip = area.removeFromBottom (std::clamp (area.h / 5, height >= 340 ? 76 : 60, 116));
         area.removeFromBottom (gap);
         layout.stripHeading = strip.removeFromLeft (kRackHeadingWidth);
         layout.strip = strip;

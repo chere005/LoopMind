@@ -72,6 +72,7 @@ bool AppSettings::load (const juce::File& file)
 
     audioDeviceState = v.getProperty ("audioDeviceState", "").toString();
     calibrationMs = (double) v.getProperty ("calibrationMs", 0.0);
+    projectsDirectory = v.getProperty ("projectsDirectory", "").toString();
     maxClipSeconds = juce::jlimit (5.0, 600.0, (double) v.getProperty ("maxClipSeconds", 120.0));
     feedback = juce::jlimit (0.0, 1.0, (double) v.getProperty ("feedback", 1.0));
     inputMonitorLevel = juce::jlimit (0.0, 1.0, (double) v.getProperty ("inputMonitorLevel", 1.0));
@@ -120,7 +121,7 @@ bool AppSettings::load (const juce::File& file)
     }
     sceneSwitch = v.getProperty ("sceneSwitch", "loopEnd").toString() == "immediate" ? SceneSwitch::Immediate : SceneSwitch::LoopEnd;
     boardStompsRead = v.getProperty ("boardStomps", {}).clone();
-    boardStomps = BoardStomps::fromVar (boardStompsRead);
+    boardStomps = BoardStomps::appFromVar (boardStompsRead);
     updateAutoCheck = (bool) v.getProperty ("updateAutoCheck", true);
     updateSkippedVersion = v.getProperty ("updateSkippedVersion", "").toString();
     wantedMidiInputs.clear();
@@ -212,6 +213,7 @@ bool AppSettings::save (const juce::File& file) const
     auto* o = new juce::DynamicObject();
     o->setProperty ("audioDeviceState", audioDeviceState);
     o->setProperty ("calibrationMs", calibrationMs);
+    o->setProperty ("projectsDirectory", projectsDirectory);
     o->setProperty ("maxClipSeconds", maxClipSeconds);
     o->setProperty ("feedback", feedback);
     o->setProperty ("inputMonitorLevel", inputMonitorLevel);
@@ -254,7 +256,7 @@ bool AppSettings::save (const juce::File& file) const
     o->setProperty ("pressMode", pressMode == PressMode::Overdub ? "overdub" : "mute");
     o->setProperty ("muteTiming", muteTiming == MuteTiming::NextBeat ? "beat" : muteTiming == MuteTiming::NextBar ? "bar" : "instant");
     o->setProperty ("sceneSwitch", sceneSwitch == SceneSwitch::Immediate ? "immediate" : "loopEnd");
-    o->setProperty ("boardStomps", BoardStomps::toVar (boardStomps, boardStompsRead));
+    o->setProperty ("boardStomps", BoardStomps::appToVar (boardStomps, boardStompsRead));
     o->setProperty ("updateAutoCheck", updateAutoCheck);
     if (updateSkippedVersion.isNotEmpty())
         o->setProperty ("updateSkippedVersion", updateSkippedVersion);

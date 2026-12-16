@@ -332,9 +332,9 @@ void PaneArea::resized()
     for (auto p : PaneLayout::kToolGroup)
         if (layout.isVisible (p)) toolPanes.push_back (p);
 
-    // When adding tools to Arrange, keep both main panes usable. On narrow
+    // Keep adjacent main panes usable when adding tools. On narrow
     // windows the tools share a row below them. An explicit Row or Stack wins.
-    const bool toolsBelow = layout.arrangement == PaneArrangement::Columns && mainPanes.size() == 2
+    const bool toolsBelow = layout.arrangement == PaneArrangement::Columns && mainPanes.size() >= 2
                             && ! toolPanes.empty()
                             && getWidth() < groupMinimum (mainPanes, true).x + kDividerSize + groupMinimum (toolPanes, false).x;
     const bool mainHorizontal = layout.arrangement != PaneArrangement::Stack;

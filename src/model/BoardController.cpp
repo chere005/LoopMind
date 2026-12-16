@@ -174,7 +174,7 @@ BoardController::PedalReadout BoardController::pedalReadout() const
     };
     const bool whammyOn = liveEffectState (FxType::Whammy) == 1;
     const bool aimedAtParameter = readout.aim == PedalAim::Gain || readout.aim == PedalAim::DelayTime;
-    if (whammyOn && ! aimedAtParameter)
+    if (whammyOn && readout.wahPosition && readout.aim == PedalAim::Whammy)
     {
         readout.target = pedalAimLabel (PedalAim::Whammy);
         readout.value = percent (value (PedalAim::Whammy));
@@ -384,14 +384,11 @@ int BoardController::stompState (int code) const
     }
     if (BoardStomps::isPedal (code))
     {
-        // lit: the pedal plays this target (WHAMMY: the Whammy is on)
+        // lit: the pedal plays this target
         const auto aim = engine.fbv().pedalAim();
         const auto target = BoardStomps::pedalAim (code);
-        const bool whammyOn = liveEffectState (FxType::Whammy) == 1;
-        if (target == PedalAim::Whammy)
-            return whammyOn ? 1 : 0;
         if (target == PedalAim::Wah)
-            return aim == PedalAim::Wah && ! whammyOn && (engine.fbv().pedalWah() || engine.transport().wahLatched.load()) ? 1 : 0;
+            return aim == PedalAim::Wah && (engine.fbv().pedalWah() || engine.transport().wahLatched.load()) ? 1 : 0;
         return aim == target ? 1 : 0;
     }
     if (! BoardStomps::isChain (code))
@@ -495,20 +492,7 @@ bool BoardController::handle (const Engine::UiRequest& request)
         else
             keepLiveCopy();
         const auto arrow = juce::String::fromUTF8 (" \xe2\x86\x92 ");
-        const auto pressed = isAimAction (request.action) ? aimOf (request.action) : aim;
-        juce::String text;
-        if (aim == PedalAim::Wah && pressed != PedalAim::Wah)
-            text << pedalAimLabel (pressed) << " released:";
-        text << " Pedal" << arrow << pedalAimLabel (aim);
-        switch (aim)
-        {
-            case PedalAim::Gain:      text << " (Drive 1's drive, in the WAH position)"; break;
-            case PedalAim::DelayTime: text << " (delay time 100-800 ms, in the WAH position)"; break;
-            case PedalAim::Whammy:    text << " (Whammy" << onOff (! request.bypassed) << ")"; break;
-            case PedalAim::Wah:       text << (request.bypassed ? " (Whammy OFF)" : " (the Whammy is on)"); break;
-            case PedalAim::Count:     break;
-        }
-        status (text.trim());
+        status (juce::String ("WAH side") + arrow + pedalAimLabel (aim));
         return true;
     }
     if (request.action == Action::AddTrack)
@@ -723,7 +707,7 @@ void BoardController::applyBoard (const juce::var& board)
 {
     if (! board.isObject())
         return;
-    engine.setStompAssignments (BoardStomps::fromVar (board));
+    engine.setStompAssignments (BoardStomps::appFromVar (board));
     if (onBoardChanged)
         onBoardChanged();
 }
@@ -814,7 +798,7 @@ bool BoardController::savePreset (const juce::String& name, juce::String& error)
     }
     const auto stack = toTrackChain (liveStack()).chain;
     const auto plugins = FxPresets::pluginHooks().capture ? FxPresets::pluginHooks().capture() : juce::var();
-    if (! FxPresets::saveUser (userFolder, trimmed, stack, error, nullptr, plugins, BoardStomps::toVar (engine.stompAssignments())))
+    if (! FxPresets::saveUser (userFolder, trimmed, stack, error, nullptr, plugins, BoardStomps::appToVar (engine.stompAssignments())))
         return false;
     project.inputFx = stack;   // the name belongs to the sound as it plays now
     reloadPresets();
@@ -827,7 +811,7 @@ bool BoardController::saveAsDefault (juce::String& error)
 {
     const auto stack = toTrackChain (liveStack()).chain;
     const auto plugins = FxPresets::pluginHooks().capture ? FxPresets::pluginHooks().capture() : juce::var();
-    if (! FxPresets::saveDefault (userFolder, stack, error, plugins, BoardStomps::toVar (engine.stompAssignments())))
+    if (! FxPresets::saveDefault (userFolder, stack, error, plugins, BoardStomps::appToVar (engine.stompAssignments())))
         return false;
     status ("Saved as the default for new projects (sound and switches)");
     return true;

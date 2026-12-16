@@ -284,7 +284,9 @@ void PedalboardCore::handleMidi (const uint8_t* data, int size) noexcept
         }
         if (slot == BoardSlot::None || (int) slot >= kNumBoardSlots)
             continue;
-        const auto action = hit.target.getAction();
+        // The standalone FX plugin has no recorder. Keep A as a stomp switch.
+        const auto action = slot == BoardSlot::A && hit.target == Target::action (Action::Cycle)
+                                ? Action::StompSwitch : hit.target.getAction();
         // HOLD BANK UP / DOWN steps the preset, HOLD STOMP-REVERB recalls preset 1-4 of the page: on a
         // momentary switch the hold fires at 600 ms (fireHolds) and the tap waits for the release,
         // so holding never switches the effect as well (Engine::handleMidi, tapWaitsForRelease)

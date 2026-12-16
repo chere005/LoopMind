@@ -24,6 +24,7 @@ struct AppSettings
 
     juce::String audioDeviceState;      // audio::deviceStateToSave as text: audio only, no MIDI inputs
     double calibrationMs = 0.0;
+    juce::String projectsDirectory;
     double maxClipSeconds = 120.0;
     double feedback = 1.0;
     double inputMonitorLevel = 1.0;     // live input monitoring level
@@ -52,7 +53,7 @@ struct AppSettings
     BoardMode boardMode = BoardMode::Loop;
     /** The LOOP | SONG switch (docs/SONG-TRACKS.md): in Song mode Play / Record / A-D act on the SONG tracks. */
     bool songMode = false;
-    BoardStomps::Table boardStomps = BoardStomps::defaults();
+    BoardStomps::Table boardStomps = BoardStomps::appFromVar ({});
     juce::var boardStompsRead;   // the settings' table as loaded: what a later LoopMind wrote there is saved back
     /** First launch opens Tiles. Existing settings restore their panes and divider positions. */
     PaneLayout panes { PanePreset::Default };

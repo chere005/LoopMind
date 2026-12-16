@@ -47,10 +47,9 @@ struct EngineConfig
     /** Soft-limit the hardware outputs above -1 dBFS (the sum of unity loops can go over).
         Sample-exact tests that write counters through the outputs turn it off. */
     bool outputLimiter = true;
-    /** Leave room for several summed loops before the hardware output limiter. */
+    /** Base trim, independent of the additional compensation for three or more loops. */
     float outputHeadroomDb = -4.5f;
-    /** Restore the live monitor to unity after the output trim. Three independent loops
-        add about 4.8 dB of power. This lift never changes what is recorded. */
+    /** Restore live monitoring to unity. Loop compensation never affects live or recorded samples. */
     float liveMonitorLiftDb = 4.5f;
     /** Frozen replay: a playing loop whose track rack has effects on is rendered through a
         copy of that rack off the audio thread, then replayed from the wet render, so a
@@ -238,6 +237,21 @@ struct ClipSnapshot
 class Engine
 {
 public:
+    // Set only on an isolated offline engine. Destinations are cleared by the exporter per block.
+    struct StemCapture
+    {
+        bool song = false;
+        std::array<std::array<float*, 2>, (kMaxTracks > kMaxSongTracks ? kMaxTracks : kMaxSongTracks)> channels {};
+        void copy (size_t index, const float* l, const float* r, int offset, int frames) const noexcept
+        {
+            if (const auto& out = channels[index]; out[0] != nullptr)
+            {
+                std::copy_n (l, frames, out[0] + offset);
+                std::copy_n (r, frames, out[1] + offset);
+            }
+        }
+    };
+    StemCapture* offlineStems = nullptr;
     explicit Engine (EngineConfig config = {});
     ~Engine();
 
@@ -1170,6 +1184,7 @@ private:
     void engageWah (bool on) noexcept;
     /** A pedal target switch (GAIN / WHAMMY / DLY TIME / WAH): aim the pedal's WAH position,
         or release it back to the wah when it is already aimed there. */
+    void syncPedalEffects() noexcept;
     void aimPedal (PedalAim target) noexcept;
     void retire (ClipBuffer* b) noexcept;
     bool takeFromPool (ClipBuffer*& a, ClipBuffer*& b) noexcept;

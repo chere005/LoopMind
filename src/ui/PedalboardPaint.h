@@ -61,8 +61,8 @@ inline void drawBigName (juce::Graphics& g, const juce::String& text, juce::Rect
     of the switch whose preset is the current one. */
 inline juce::Colour presetColour() { return juce::Colour (0xfff6c560); }
 
-/** A switch's hold line ("hold: undo"), centred in `area`. `marked`: the hold recalls the current
-    preset ("hold: ▶ Clean", PresetPage::holdText): bold on a gold pill, so it reads apart from an
+/** A switch's hold line ("H: undo"), centred in `area`. `marked`: the hold recalls the current
+    preset ("H: ▶ Clean", PresetPage::holdText): bold on a gold pill, so it reads apart from an
     effect's LED and outline and from a scene's PLAYING. */
 inline void drawHoldLine (juce::Graphics& g, const juce::String& text, juce::Rectangle<int> area, bool marked,
                           const juce::Font& font, juce::Colour normal)

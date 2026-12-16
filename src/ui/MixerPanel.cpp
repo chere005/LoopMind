@@ -1,5 +1,6 @@
 #include "MixerPanel.h"
 #include "InputSelector.h"
+#include "ScrollReveal.h"
 #include "InstrumentSlotView.h"
 #include "LoopMindLookAndFeel.h"
 #include "VolumeSlider.h"
@@ -16,12 +17,11 @@ std::function<std::unique_ptr<PluginStripView>()> MixerPluginUi::create;
 
 namespace
 {
-constexpr int stripWidth = 154;
-constexpr int stripGap = 8;
-constexpr int minStripHeight = 432;
-constexpr int comboLabelHeight = 15;
-constexpr int comboHeight = 25;
-constexpr int comboGap = 3;
+constexpr int stripGap = 6;
+constexpr int minStripHeight = 502;
+constexpr int comboLabelHeight = 18;
+constexpr int comboHeight = 27;
+constexpr int comboGap = 5;
 constexpr int compactSliderHeight = 26;
 constexpr int inputMeterHeight = 10;
 constexpr int trackControlHeight = 3 * (comboLabelHeight + comboHeight + comboGap)
@@ -52,6 +52,8 @@ void configureLabel (juce::Label& label, float height = Type::caption, bool stro
 void configureGain (juce::Slider& control, double maxDb, bool vertical = false)
 {
     control.setRange (silenceDb, maxDb, 0.1);
+    control.setScrollWheelEnabled (false);
+    control.setColour (juce::Slider::backgroundColourId, Palette::line);
     control.setSliderStyle (vertical ? juce::Slider::LinearVertical : juce::Slider::LinearHorizontal);
     control.setTextBoxStyle (vertical ? juce::Slider::TextBoxBelow : juce::Slider::TextBoxRight,
                              false, vertical ? 64 : 55, 22);
@@ -65,6 +67,39 @@ void configureGain (juce::Slider& control, double maxDb, bool vertical = false)
         return text.contains (juce::String::fromUTF8 ("∞")) ? (double) silenceDb : text.getDoubleValue();
     };
     control.updateText();
+}
+
+juce::Colour stripColour (const ProjectInfo& project, MixerStripKind kind, int index)
+{
+    switch (kind)
+    {
+        case MixerStripKind::Track:     return Palette::track (index);
+        case MixerStripKind::SongTrack: return songTrackColour (project, index);
+        case MixerStripKind::Bus:       return Palette::overdubbing;
+        case MixerStripKind::Output:    return Palette::track (2);
+        case MixerStripKind::Master:    return Palette::playing;
+        case MixerStripKind::Input:     return Palette::accent;
+    }
+    return Palette::textDim;
+}
+
+int enabledCount (const FxStackConfig& stack)
+{
+    return (int) std::count_if (stack.begin(), stack.end(), [] (const auto& s) { return ! s.bypassed; });
+}
+
+void styleSelector (juce::ComboBox& selector)
+{
+    selector.setColour (juce::ComboBox::backgroundColourId, Palette::background);
+    selector.setColour (juce::ComboBox::outlineColourId, Palette::line.brighter (0.08f));
+}
+
+void layoutLevel (juce::Rectangle<int> area, juce::Slider& fader, juce::Component& meter)
+{
+    const int width = std::min (104, area.getWidth());
+    area = area.withSizeKeepingCentre (width, area.getHeight());
+    fader.setBounds (area.removeFromLeft (width - 18));
+    meter.setBounds (area.withTrimmedTop (11).withTrimmedBottom (33));
 }
 
 void updateSlider (juce::Slider& slider, double value)
@@ -132,9 +167,27 @@ private:
         const auto level = size * juce::jlimit (0.0f, 1.0f, (db - silenceDb) / -silenceDb);
         g.setColour (Palette::background);
         g.fillRoundedRectangle (area, 2.0f);
-        g.setColour (db >= 0.0f ? Palette::recording : db >= -10.0f ? Palette::overdubbing : Palette::playing);
-        if (level > 0.0f)
-            g.fillRoundedRectangle (vertical ? area.removeFromBottom (level) : area.removeFromLeft (level), 2.0f);
+        if (level <= 0.0f)
+            return;
+        if (! vertical)
+        {
+            g.setColour (db >= 0.0f ? Palette::recording : db >= -10.0f ? Palette::overdubbing : Palette::playing);
+            g.fillRoundedRectangle (area.removeFromLeft (level), 2.0f);
+            return;
+        }
+        const auto lit = area.removeFromBottom (level);
+        g.setColour (Palette::playing);
+        g.fillRect (lit);
+        g.setColour (Palette::overdubbing);
+        g.fillRect (lit.withHeight (std::max (0.0f, level - size * 5.0f / 6.0f)));
+        if (db >= 0.0f)
+        {
+            g.setColour (Palette::recording);
+            g.fillRect (lit.withHeight (4.0f));
+        }
+        g.setColour (Palette::background.withAlpha (0.48f));
+        for (int y = (int) lit.getBottom() - 4; y > (int) lit.getY(); y -= 5)
+            g.drawHorizontalLine (y, lit.getX(), lit.getRight());
     }
 
     const bool vertical;
@@ -148,8 +201,22 @@ public:
     Strip (MixerPanel& panel, MixerStripKind type, int position)
         : owner (panel), kind (type), index (position)
     {
-        configureLabel (category);
+        configureLabel (category, Type::caption, true);
         configureLabel (name, Type::label, true);
+        const auto colour = stripColour (owner.project, kind, index);
+        category.setColour (juce::Label::textColourId, colour);
+        category.setInterceptsMouseClicks (false, false);
+        name.addMouseListener (this, false);
+        name.setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        fader.setLookAndFeel (&owner.faderLook);
+        fader.setColour (juce::Slider::trackColourId, colour.withAlpha (0.65f));
+        for (auto* choice : { &input, &route, &send })
+            styleSelector (*choice);
+        for (auto* slider : { &pan, &trim, &sendLevel })
+            slider->setColour (juce::Slider::thumbColourId, colour);
+        fx.setComponentID ("compact-control");
+        fx.setColour (juce::TextButton::buttonOnColourId, colour.withAlpha (0.23f));
+        fx.setColour (juce::TextButton::textColourOnId, colour.brighter (0.45f));
         for (auto* label : { &inputLabel, &trimLabel, &routeLabel, &sendLabel, &sendLevelLabel, &panLabel, &volumeLabel })
             configureLabel (*label, Type::caption);
         addAndMakeVisible (category);
@@ -180,7 +247,18 @@ public:
             configureToggle (mute, "Mute", Palette::muted);
             mute.onClick = [this] { setMuted (mute.getToggleState()); };
             fx.setTooltip ("Open this strip's serial effects stack");
-            fx.onClick = [this] { owner.selectStrip (kind, index); };
+            if (kind == MixerStripKind::Bus)
+                fx.setTitle ("Bus FX " + juce::String (index + 1));
+            fx.onClick = [this]
+            {
+                owner.selectStrip (kind, index);
+                if (kind == MixerStripKind::Bus || kind == MixerStripKind::Output)
+                    if (const auto* stack = owner.selectedStack(); stack && stack->empty())
+                    {
+                        owner.browsing = true;
+                        owner.refreshFx();
+                    }
+            };
             addAndMakeVisible (mute);
             addAndMakeVisible (fx);
         }
@@ -219,10 +297,16 @@ public:
             case MixerStripKind::Track:  category.setText ("TRACK " + juce::String (index + 1), quiet); break;
             case MixerStripKind::SongTrack: category.setText ("MULTITRACK " + juce::String (index + 1), quiet); break;
             case MixerStripKind::Bus:    category.setText ("GROUP BUS " + juce::String (index + 1), quiet); break;
-            case MixerStripKind::Output: category.setText ("HARDWARE OUTPUT", quiet); break;
+            case MixerStripKind::Output: category.setText ("OUTPUT " + juce::String (index + 1), quiet); break;
             case MixerStripKind::Master: category.setText ("MAIN", quiet); break;
             case MixerStripKind::Input:  break;   // the input chain has no strip
         }
+    }
+
+    void mouseDown (const juce::MouseEvent& event) override
+    {
+        if (kind != MixerStripKind::Master && event.getEventRelativeTo (this).y < 56 && ! selected)
+            owner.selectStrip (kind, index);
     }
 
     void rebuildSelectors()
@@ -309,26 +393,29 @@ public:
     void paint (juce::Graphics& g) override
     {
         const auto area = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (selected ? Palette::panelLight : Palette::panel);
-        g.fillRoundedRectangle (area, 8.0f);
-        g.setColour (selected ? Palette::accent : Palette::line);
-        g.drawRoundedRectangle (area, 8.0f, 1.0f);
-        g.setColour (kind == MixerStripKind::Track ? Palette::track (index)
-                    : kind == MixerStripKind::SongTrack ? songTrackColour (owner.project, index)
-                    : kind == MixerStripKind::Bus ? Palette::overdubbing
-                    : kind == MixerStripKind::Master ? Palette::playing : Palette::textQuiet);
-        g.fillRoundedRectangle (area.reduced (8.0f, 0.0f).withHeight (3.0f), 1.5f);
+        const auto colour = stripColour (owner.project, kind, index);
+        g.setColour (selected ? Palette::panel.interpolatedWith (colour, 0.055f) : Palette::panel);
+        g.fillRoundedRectangle (area, 7.0f);
+        g.setColour (selected ? colour : Palette::line);
+        g.drawRoundedRectangle (area, 7.0f, selected ? 1.5f : 1.0f);
+        g.setColour (colour);
+        g.fillRoundedRectangle (12.0f, 16.0f, 7.0f, 7.0f, 2.0f);
+        if (volumeLabel.getY() > 0)
+        {
+            g.setColour (Palette::line);
+            g.drawHorizontalLine (volumeLabel.getY() - 4, 10.0f, (float) getWidth() - 10.0f);
+        }
     }
 
     void resized() override
     {
         auto area = getLocalBounds().reduced (10, 10);
-        category.setBounds (area.removeFromTop (17));
-        name.setBounds (area.removeFromTop (27));
+        category.setBounds (area.removeFromTop (18).withTrimmedLeft (14));
+        name.setBounds (area.removeFromTop (28));
         if (fx.isVisible())
         {
             fx.setBounds (area.removeFromTop (28));
-            area.removeFromTop (4);
+            area.removeFromTop (7);
         }
 
         if (mute.isVisible())
@@ -351,14 +438,13 @@ public:
         if (trackLike())
             inlineRow (area.removeFromBottom (27), panLabel, pan, 32);
 
-        auto railHeight = getHeight() - (kind == MixerStripKind::Master ? 94 : 309);
-        if (trackLike())
-            railHeight = area.getHeight() - trackControlHeight - 4;
-        railHeight = std::max (40, railHeight);
-        auto levelArea = area.removeFromBottom (railHeight);
-        volumeLabel.setBounds (levelArea.removeFromTop (16));
-        fader.setBounds (levelArea.removeFromLeft (80));
-        outputMeter.setBounds (levelArea.withWidth (22).reduced (1, 7).withTrimmedBottom (17));
+        if (! trackLike() && kind != MixerStripKind::Master)
+            area.removeFromBottom (27);
+        const int controls = trackLike() ? trackControlHeight : kind == MixerStripKind::Bus
+                           ? comboLabelHeight + comboHeight + comboGap : 0;
+        auto levelArea = area.removeFromBottom (std::max (0, area.getHeight() - controls - 10));
+        volumeLabel.setBounds (levelArea.removeFromTop (18));
+        layoutLevel (levelArea, fader, outputMeter);
 
         if (trackLike())
         {
@@ -460,8 +546,19 @@ private:
         };
 
         pan.setRange (-100.0, 100.0, 1.0);
+        pan.setScrollWheelEnabled (false);
+        pan.setColour (juce::Slider::backgroundColourId, Palette::line);
         pan.setTextBoxStyle (juce::Slider::TextBoxRight, false, 49, 22);
-        pan.setTextValueSuffix ("%");
+        pan.textFromValueFunction = [] (double value)
+        {
+            return value == 0 ? juce::String ("C") : juce::String (std::abs ((int) value)) + (value < 0 ? " L" : " R");
+        };
+        pan.valueFromTextFunction = [] (const juce::String& text)
+        {
+            const auto value = text.retainCharacters ("-0123456789").getDoubleValue();
+            return text.containsIgnoreCase ("L") ? -std::abs (value) : value;
+        };
+        pan.updateText();
         pan.setDoubleClickReturnValue (true, 0.0);
         pan.setTooltip ("Stereo pan. Double-click to centre.");
         pan.setTitle ("Pan");
@@ -505,7 +602,7 @@ private:
         const auto take = owner.engine.songRecordStatus();
         input.setEnabled (instrument == nullptr && (kind != MixerStripKind::SongTrack || (! take.active && ! take.requested)));
         if (instrument != nullptr)
-            input.setText ("Instrument: " + juce::String::fromUTF8 (instrument->displayName()), quiet);
+            input.setText (juce::String::fromUTF8 (instrument->displayName()), quiet);
         else if (present)
             input.setSelectedId (channel * 2 + (stereo ? 2 : 1), quiet);
         else
@@ -535,10 +632,12 @@ private:
         }
         else if (instrument != nullptr)
             updateFxLabel (owner.project.trackFx[(size_t) index]);   // the instrument's own FX
-        else if (fx.getButtonText() != "Inst")
+        else if (board)
+            updateFxLabel (owner.project.inputFx, true);
+        else if (fx.getButtonText() != "Instrument")
         {
             // an audio track has no FX: it records its input (the Input FX chain on the board input)
-            fx.setButtonText ("Inst");
+            fx.setButtonText ("Instrument");
             fx.setTooltip ("This track records its input and has no effects of its own. Open its instrument slot.");
         }
     }
@@ -560,13 +659,18 @@ private:
         outputMeter.update (meter);
     }
 
-    void updateFxLabel (const FxStackConfig& stack)
+    void updateFxLabel (const FxStackConfig& stack, bool shared = false)
     {
-        const auto text = stack.empty() ? juce::String ("FX") : "FX (" + juce::String ((int) stack.size()) + ")";
+        const int active = enabledCount (stack);
+        auto text = juce::String (shared ? "Input FX" : "FX");
+        if (active > 0)
+            text << juce::String::fromUTF8 ("  ·  ") << active << " active";
+        else if (stack.empty() && (kind == MixerStripKind::Bus || kind == MixerStripKind::Output))
+            text = "+ FX";
         if (fx.getButtonText() != text)
         {
             fx.setButtonText (text);
-            fx.setTooltip ("Open this strip's serial effects stack");
+            fx.setTooltip (text == "+ FX" ? "Add an effect to this channel" : shared ? "Edit the shared input effects recorded into new loops" : "Edit this channel's effects");
         }
     }
 
@@ -683,6 +787,10 @@ public:
         hint.setJustificationType (juce::Justification::topLeft);
         hint.setColour (juce::Label::textColourId, Palette::textQuiet);
         category.setText ("STREAM OUT", quiet);
+        category.setFont (uiFont (Type::caption, true));
+        category.setColour (juce::Label::textColourId, Palette::accent);
+        name.setInterceptsMouseClicks (false, false);
+        category.setInterceptsMouseClicks (false, false);
         name.setText ("Stream", quiet);
         fromLabel.setText ("From", quiet);
         toLabel.setText ("To", quiet);
@@ -702,6 +810,9 @@ public:
             edited();
         };
 
+        styleSelector (source);
+        styleSelector (destination);
+        fader.setLookAndFeel (&owner.faderLook);
         configureGain (fader, 6.0, true);
         fader.setTitle ("Stream level");
         fader.setTooltip ("Level of the copy in dB");
@@ -751,26 +862,47 @@ public:
         updateSlider (fader, decibels (params.volume.load()));
         meter.update (params.meter);
         const bool active = to >= 0 && to != from;
-        name.setText (active ? "Stream" : (to >= 0 ? "Same pair" : "Off"), quiet);
+        name.setText (active ? (owner.streamSelected ? "Sending" : "Stream") : (to >= 0 ? "Same pair" : "Off"), quiet);
         name.setColour (juce::Label::textColourId, active ? Palette::text : Palette::textQuiet);
+    }
+
+    void mouseDown (const juce::MouseEvent& event) override
+    {
+        if (! owner.streamSelected && event.y < 58)
+            owner.showStream();
     }
 
     void paint (juce::Graphics& g) override
     {
+        if (owner.streamSelected)
+            return;
         const auto area = getLocalBounds().toFloat().reduced (0.5f);
         g.setColour (Palette::panel);
         g.fillRoundedRectangle (area, 8.0f);
         g.setColour (Palette::line);
         g.drawRoundedRectangle (area, 8.0f, 1.0f);
         g.setColour (Palette::accent);
-        g.fillRoundedRectangle (area.reduced (8.0f, 0.0f).withHeight (3.0f), 1.5f);
+        g.fillRoundedRectangle (12.0f, 16.0f, 7.0f, 7.0f, 2.0f);
     }
 
     void resized() override
     {
         auto area = getLocalBounds().reduced (10, 10);
-        category.setBounds (area.removeFromTop (17));
-        name.setBounds (area.removeFromTop (27));
+        if (owner.streamSelected)
+        {
+            auto level = area.removeFromRight (99);
+            volumeLabel.setBounds (level.removeFromTop (20));
+            mute.setBounds (level.removeFromBottom (32));
+            layoutLevel (level, fader, meter);
+            area.removeFromRight (12);
+            category.setBounds (area.removeFromTop (18));
+            name.setBounds (area.removeFromTop (30));
+        }
+        else
+        {
+            category.setBounds (area.removeFromTop (18).withTrimmedLeft (14));
+            name.setBounds (area.removeFromTop (28));
+        }
         const auto row = [&area] (juce::Label& label, juce::Component& control)
         {
             label.setBounds (area.removeFromTop (comboLabelHeight));
@@ -780,13 +912,14 @@ public:
         row (fromLabel, source);
         row (toLabel, destination);
         click.setBounds (area.removeFromTop (26));
-        hint.setBounds (area.removeFromTop (44));
+        hint.setBounds (area.removeFromTop (72));
+        if (owner.streamSelected)
+            return;
         area.removeFromTop (4);
         mute.setBounds (area.removeFromBottom (27));
         area.removeFromBottom (4);
         volumeLabel.setBounds (area.removeFromTop (16));
-        fader.setBounds (area.removeFromLeft (80));
-        meter.setBounds (area.withWidth (22).reduced (1, 7).withTrimmedBottom (17));
+        layoutLevel (area, fader, meter);
     }
 
 private:
@@ -815,14 +948,14 @@ private:
 class MixerPanel::FxRow final : public juce::Component
 {
 public:
-    FxRow (MixerPanel& panel, int position) : owner (panel), index (position)
+    explicit FxRow (MixerPanel& panel) : owner (panel)
     {
         configureLabel (effectName, Type::body, true);
         configureLabel (mixLabel);
         addAndMakeVisible (effectName);
         addAndMakeVisible (mixLabel);
         addAndMakeVisible (mix);
-        for (auto* control : { &up, &down, &bypass, &remove })
+        for (auto* control : { &up, &down, &power, &remove })
             addAndMakeVisible (control);
 
         up.setTitle ("Move effect earlier");
@@ -831,17 +964,12 @@ public:
         down.setTitle ("Move effect later");
         down.setTooltip ("Move effect later");
         down.onClick = [this] { move (1); };
-        configureToggle (bypass, "Bypass effect", Palette::overdubbing);
-        bypass.onClick = [this]
-        {
-            const bool pressed = bypass.getToggleState();
-            owner.syncLiveFx();
-            if (auto* slot = config())
-            {
-                slot->bypassed = pressed;
-                owner.commitFx();
-            }
-        };
+        power.setTitle ("Enable effect");
+        power.setColour (juce::TextButton::buttonOnColourId, Palette::playing.darker (0.58f));
+        power.onClick = [this] { owner.toggleEffect (index); };
+        for (auto* control : { &up, &down, &remove, &power })
+            control->setComponentID ("compact-control");
+        remove.setColour (juce::TextButton::textColourOffId, Palette::recording.brighter (0.4f));
         remove.setTitle ("Remove effect");
         remove.setTooltip ("Remove effect from this stack");
         remove.onClick = [this]
@@ -850,6 +978,7 @@ public:
             if (auto* stack = owner.selectedStack(); stack != nullptr && index < (int) stack->size())
             {
                 stack->erase (stack->begin() + index);
+                owner.selectedEffect = -1;
                 owner.commitFx();
             }
         };
@@ -894,7 +1023,7 @@ public:
                 {
                     slot->values[p] = (float) choice;
                     owner.notifyFxChange();
-                    refresh (*slot, (int) owner.selectedStack()->size(), slotLabel, fixed);
+                    refresh (*owner.selectedStack(), index, fixed);
                     owner.layoutFx();
                 }
             };
@@ -914,19 +1043,20 @@ public:
         addChildComponent (irName);
     }
 
-    /** fixedChain: a track's chain (fixed slots in a fixed order): no move or remove, and
-        a slot that is off folds to its heading with the On / Off switch. */
-    void refresh (const FxSlotConfig& slot, int stackLength, const juce::String& label = {}, bool fixedChain = false)
+    void refresh (const FxStackConfig& stack, int position, bool fixedChain)
     {
+        index = position;
+        const auto& slot = stack[(size_t) index];
+        const int stackLength = (int) stack.size();
         fixed = fixedChain;
         for (auto* control : { &up, &down, &remove })
             control->setVisible (! fixed);
         const auto& info = fxTypeInfo (slot.type);
-        auto heading = juce::String (index + 1) + "  " + (label.isNotEmpty() ? label : juce::String (info.name));
-        if (slot.type == FxType::Whammy)   // shifted path only; the dry path and the chain are not delayed
-            heading << "  (" << juce::String (whammyNominalLatencyMs(), 0) << " ms shift latency)";
+        auto heading = juce::String (fxSlotLabel (stack, (size_t) index));
         effectName.setText (heading, quiet);
-        slotLabel = label;
+        effectName.setTooltip (slot.type == FxType::Whammy
+                                  ? "Shift latency " + juce::String (whammyNominalLatencyMs(), 1) + " ms (shifted path only)"
+                                  : heading);
         up.setEnabled (index > 0);
         down.setEnabled (index + 1 < stackLength);
         showBypass (slot.bypassed);
@@ -1034,94 +1164,53 @@ public:
 
     int rowHeight() const
     {
-        if (folded())
-            return 38;
-        return 70 + 28 * parameterCount + (showsIr ? 30 : 0);
+        return 76 + 27 * parameterCount + (showsIr ? 32 : 0);
     }
 
-    bool folded() const { return fixed && bypass.getToggleState(); }
-
-    void showWahPosition (float position)
+    void showLive (const FxSlotConfig& slot)
     {
-        auto& control = params[0].control;
-        if (! control.hasKeyboardFocus (true) && ! control.isMouseButtonDown (true))
-            control.setValue (position, quiet);
+        for (size_t i = 0; i < params.size(); ++i)
+        {
+            auto& p = params[i];
+            if (p.visible && ! p.isChoice && ! p.control.hasKeyboardFocus (true)
+                && ! p.control.isMouseButtonDown (true) && std::abs (p.control.getValue() - slot.values[i]) > 0.00001)
+                p.control.setValue (slot.values[i], quiet);
+        }
     }
 
-    /** Returns true when the row folded or unfolded (the list needs a new layout). */
-    bool showBypass (bool bypassed)
+    void showBypass (bool bypassed)
     {
-        if (bypass.isMouseButtonDown())
-            return false;
-        const auto wasFolded = folded();
-        bypass.setToggleState (bypassed, quiet);
-        if (fixed)
-        {
-            bypass.setButtonText (bypassed ? "Off" : "On");
-            bypass.setTooltip (bypassed ? "Switch this effect on" : "Switch this effect off");
-            effectName.setColour (juce::Label::textColourId, bypassed ? Palette::textDim : Palette::text);
-        }
-        else
-        {
-            bypass.setButtonText (bypassed ? "Bypassed" : "Bypass");
-            effectName.setColour (juce::Label::textColourId, Palette::text);
-        }
-        const auto changed = wasFolded != folded();
-        if (changed)
-            resized();
-        return changed;
+        power.setToggleState (! bypassed, quiet);
+        power.setButtonText (bypassed ? "Off" : "On");
+        power.setTooltip (bypassed ? "Switch this effect on" : "Bypass this effect");
     }
 
     void paint (juce::Graphics& g) override
     {
-        const auto area = getLocalBounds().toFloat().reduced (0.5f);
-        g.setColour (folded() ? Palette::panel : Palette::cellEmpty);
-        g.fillRoundedRectangle (area, 7.0f);
+        const auto area = getLocalBounds().toFloat();
+        g.setColour (Palette::panelLight);
+        g.fillRoundedRectangle (area, 6.0f);
         g.setColour (Palette::line);
-        g.drawRoundedRectangle (area, 7.0f, 1.0f);
+        g.drawHorizontalLine (40, 10.0f, area.getWidth() - 10.0f);
     }
 
     void resized() override
     {
-        auto area = getLocalBounds().reduced (9, 6);
-        auto actions = area.removeFromTop (26);
-        const auto open = ! folded();
-        for (auto* control : std::initializer_list<juce::Component*> { &mix, &mixLabel, &irButton, &irName })
-            control->setVisible (open && (control == &mix || control == &mixLabel || showsIr));
-        for (auto& param : params)
+        auto area = getLocalBounds().reduced (10, 6);
+        auto actions = area.removeFromTop (28);
+        power.setBounds (actions.removeFromLeft (52));
+        actions.removeFromLeft (7);
+        if (! fixed)
         {
-            param.label.setVisible (open && param.visible);
-            param.control.setVisible (open && param.visible && ! param.isChoice);
-            param.choice.setVisible (open && param.visible && param.isChoice);
+            remove.setBounds (actions.removeFromRight (66));
+            actions.removeFromRight (3);
+            down.setBounds (actions.removeFromRight (28));
+            up.setBounds (actions.removeFromRight (28));
         }
-        if (fixed)
-        {
-            // a track chain: the On / Off switch sits in the heading, no move or remove
-            bypass.setBounds (actions.removeFromRight (64).reduced (0, 1));
-            actions.removeFromRight (4);
-            effectName.setBounds (actions);
-            if (! open)
-                return;
-            area.removeFromTop (3);
-            auto row = area.removeFromTop (28);
-            mixLabel.setBounds (row.removeFromLeft (74));
-            mix.setBounds (row);
-            layoutParameters (area);
-            return;
-        }
-        remove.setBounds (actions.removeFromRight (63));
-        actions.removeFromRight (4);
-        down.setBounds (actions.removeFromRight (27));
-        actions.removeFromRight (3);
-        up.setBounds (actions.removeFromRight (27));
-        actions.removeFromRight (4);
         effectName.setBounds (actions);
-        area.removeFromTop (3);
-
-        auto row = area.removeFromTop (28);
-        mixLabel.setBounds (row.removeFromLeft (74));
-        bypass.setBounds (row.removeFromRight (84).reduced (1, 2));
-        row.removeFromRight (3);
+        area.removeFromTop (9);
+        auto row = area.removeFromTop (27);
+        mixLabel.setBounds (row.removeFromLeft (82));
         mix.setBounds (row);
         layoutParameters (area);
     }
@@ -1133,8 +1222,8 @@ public:
         {
             if (! param.visible)
                 continue;
-            row = area.removeFromTop (28);
-            param.label.setBounds (row.removeFromLeft (74));
+            row = area.removeFromTop (27);
+            param.label.setBounds (row.removeFromLeft (82));
             param.control.setBounds (row);
             param.choice.setBounds (row.reduced (0, 2));
         }
@@ -1155,6 +1244,9 @@ private:
         bool visible = false, isChoice = false;
     };
 
+    // Native file choosers can return after the user has switched channel or slot.
+    auto currentTarget() const { return std::make_tuple (owner.fxKind(), owner.fxIndex(), index); }
+
     void showIrMenu()
     {
         juce::PopupMenu menu;
@@ -1169,9 +1261,9 @@ private:
         menu.addItem (2, "Open IR folder");
 
         const juce::Component::SafePointer<FxRow> safe (this);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&irButton), [safe, items] (int result)
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&irButton), [safe, items, target = currentTarget()] (int result)
         {
-            if (safe == nullptr || result == 0)
+            if (safe == nullptr || result == 0 || safe->currentTarget() != target)
                 return;
             if (result == 1)
                 return safe->chooseIrFile();
@@ -1206,9 +1298,9 @@ private:
         menu.addItem (2, "Open models folder");
 
         const juce::Component::SafePointer<FxRow> safe (this);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&irButton), [safe, items] (int result)
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&irButton), [safe, items, target = currentTarget()] (int result)
         {
-            if (safe == nullptr || result == 0)
+            if (safe == nullptr || result == 0 || safe->currentTarget() != target)
                 return;
             if (result == 2)
             {
@@ -1241,10 +1333,10 @@ private:
                                                        "*.wav;*.aif;*.aiff;*.flac");
         const juce::Component::SafePointer<FxRow> safe (this);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [safe] (const juce::FileChooser& fc)
+                              [safe, target = currentTarget()] (const juce::FileChooser& fc)
         {
             const auto file = fc.getResult();
-            if (safe == nullptr || file == juce::File())
+            if (safe == nullptr || file == juce::File() || safe->currentTarget() != target)
                 return;
             juce::String error;
             // Reads and resamples here, on the message thread, at every prepared rate.
@@ -1273,12 +1365,14 @@ private:
     static void configureSlider (juce::Slider& slider)
     {
         slider.setSliderStyle (juce::Slider::LinearHorizontal);
-        slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 63, 23);
+        slider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 76, 23);
+        slider.setScrollWheelEnabled (false);
+        slider.setColour (juce::Slider::backgroundColourId, Palette::line);
     }
 
     FxSlotConfig* config() const
     {
-        if (auto* stack = owner.selectedStack(); stack != nullptr && index < (int) stack->size())
+        if (auto* stack = owner.selectedStack(); stack != nullptr && index >= 0 && index < (int) stack->size())
             return &(*stack)[(size_t) index];
         return nullptr;
     }
@@ -1291,20 +1385,20 @@ private:
         if (stack != nullptr && next >= 0 && next < (int) stack->size() && index < (int) stack->size())
         {
             std::swap ((*stack)[(size_t) index], (*stack)[(size_t) next]);
+            owner.selectedEffect = next;
             owner.commitFx();
         }
     }
 
     MixerPanel& owner;
-    const int index;
+    int index = -1;
     juce::Label effectName, mixLabel { {}, "Wet mix" };
     juce::TextButton up { juce::String::fromUTF8 ("↑") }, down { juce::String::fromUTF8 ("↓") },
-                     bypass { "Bypass" }, remove { "Remove" };
+                     power { "On" }, remove { "Remove" };
     juce::Slider mix;
     std::array<Parameter, kMaxFxParameters> params;
     int parameterCount = 0;
     bool showsIr = false, fixed = false;
-    juce::String slotLabel;
     juce::TextButton irButton { juce::String::fromUTF8 ("IR…") };
     juce::Label irName;
     std::unique_ptr<juce::FileChooser> chooser;
@@ -1317,11 +1411,22 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     configureLabel (routeMessage, Type::small);
     routeMessage.setColour (juce::Label::textColourId, Palette::overdubbing);
     routeMessage.setJustificationType (juce::Justification::centredRight);
-    configureLabel (inputDevice, Type::body);
-    configureLabel (inputCount, Type::body, true);
+    configureLabel (inputDevice, Type::small);
+    inputDevice.setJustificationType (juce::Justification::centredRight);
+    configureLabel (inputCount, Type::small, true);
     inputCount.setJustificationType (juce::Justification::centredRight);
-    configureLabel (fxTitle, Type::label, true);
-    configureLabel (fxTarget, Type::small);
+    configureLabel (fxTarget, Type::label, true);
+    configureLabel (chainHeading, Type::small, true);
+    configureLabel (scope, Type::small);
+    scope.setColour (juce::Label::textColourId, Palette::textDim);
+    for (auto* button : { &effectsTab, &pluginsTab, &instrumentTab, &addFx, &goToTracks, &goToBuses,
+                          &goToOutputs, &goToStream, &audioInputs, &inputFx })
+    {
+        button->setComponentID ("compact-control");
+        button->setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.45f));
+    }
+    presets.setComponentID ("compact-control");
+    addFx.setColour (juce::TextButton::buttonColourId, Palette::accent.darker (0.4f));
     configureLabel (fxEmpty, Type::small);
     fxEmpty.setJustificationType (juce::Justification::topLeft);
     fxEmpty.setMinimumHorizontalScale (1.0f);
@@ -1331,13 +1436,16 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     stripViewport.setViewedComponent (&stripBank, false);
     stripViewport.setScrollBarsShown (true, true);
     stripViewport.setScrollBarThickness (10);
+    for (auto* view : { &stripViewport, &fxViewport })
+        for (auto* bar : { &view->getHorizontalScrollBar(), &view->getVerticalScrollBar() })
+            bar->setColour (juce::ScrollBar::thumbColourId, Palette::textQuiet.withAlpha (0.55f));
     if (MixerPluginUi::create)
         if ((pluginView = MixerPluginUi::create()) != nullptr)
         {
             fxList.addAndMakeVisible (*pluginView);
             pluginView->onHeightChanged = [this] { layoutFx(); };
         }
-    // the instrument slot: the first row of a track's effects, before the fixed chain
+    // Instrument selection and capture options share a tab, separate from effect editing.
     instrumentSlot = std::make_unique<InstrumentSlotView> (engine, project, InstrumentSlotView::Style::Mixer);
     instrumentSlot->onHeightChanged = [this] { layoutFx(); };
     instrumentSlot->onEdited = [this]
@@ -1352,16 +1460,18 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
 
     for (auto* component : std::initializer_list<juce::Component*> {
              &title, &goToTracks, &goToBuses, &goToOutputs, &goToStream, &inputFx, &routeMessage, &audioInputs, &inputDevice, &inputCount,
-             &stripViewport, &fxViewport, &fxTitle, &fxTarget, &addFx, &presets })
+             &stripViewport, &fxViewport, &effectsTab, &pluginsTab, &instrumentTab, &fxTarget, &presets, &scope })
         addAndMakeVisible (component);
     for (auto* component : std::initializer_list<juce::Component*> {
-             &liveFx, &captureFx, &captureNote, &replayMoves, &fxEmpty, &duplicateTrack })
+             &liveFx, &captureFx, &captureNote, &replayMoves, &fxEmpty, &duplicateTrack, &addFx,
+             &chainHeading, &chain, &fxLibrary })
         fxList.addAndMakeVisible (component);
 
     for (auto* label : { &boardInputLabel, &boardTrimLabel })
         configureLabel (*label, Type::small);
     for (auto* component : std::initializer_list<juce::Component*> { &boardInputLabel, &boardInputPick, &boardTrimLabel, &boardTrim })
         fxList.addChildComponent (component);
+    styleSelector (boardInputPick);
     boardInputPick.setTitle ("Input FX input");
     boardInputPick.setTooltip ("The input the Input FX chain is on. The tracks that record it move with it.");
     boardInputPick.onChange = [this]
@@ -1389,7 +1499,7 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     };
 
     inputFx.setClickingTogglesState (false);
-    inputFx.setColour (juce::TextButton::buttonOnColourId, Palette::accent);
+    inputFx.setColour (juce::TextButton::textColourOffId, Palette::accent.brighter (0.45f));
     inputFx.setTooltip ("The looper's one effects chain: on the live input, before the looper. Loops are recorded through it.");
     inputFx.onClick = [this] { selectStrip (MixerStripKind::Input, 0); };
 
@@ -1410,8 +1520,12 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     const auto jumpTo = [this] (MixerStripKind kind)
     {
         if (const auto* first = findStrip (kind, 0))
+        {
+            selectStrip (kind, 0);
             stripViewport.setViewPosition (first->getX(), 0);
+        }
     };
+    goToBuses.setTitle ("Show group buses");
     goToTracks.onClick = [this, jumpTo] { jumpTo (showSong ? MixerStripKind::SongTrack : MixerStripKind::Track); };
     goToBuses.onClick = [jumpTo] { jumpTo (MixerStripKind::Bus); };
     goToOutputs.onClick = [jumpTo] { jumpTo (MixerStripKind::Output); };
@@ -1445,23 +1559,31 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     stripBank.addAndMakeVisible (*streamStrip);
     streamStrip->rebuildSelectors();
 
-    for (int row = 0; row < kMaxFxSlots; ++row)
+    editor = std::make_unique<FxRow> (*this);
+    fxList.addChildComponent (*editor);
+    instrumentTab.setTitle ("Track instrument");
+    pluginsTab.setTitle ("Effect plugins");
+    effectsTab.onClick = [this] { showPage (Page::Effects); };
+    pluginsTab.onClick = [this] { showPage (Page::Plugins); };
+    instrumentTab.onClick = [this] { showPage (Page::Instrument); };
+    chain.onSelect = [this] (int slot) { selectEffect (slot); };
+    chain.onPower = [this] (int slot) { toggleEffect (slot); };
+    addFx.setTitle ("Browse effects");
+    addFx.onClick = [this]
     {
-        fxRows.push_back (std::make_unique<FxRow> (*this, row));
-        fxList.addChildComponent (*fxRows.back());
-    }
-    for (int type = 0; type < (int) FxType::Count; ++type)
-        addFx.addItem (fxTypeInfo ((FxType) type).name, type + 1);
-    addFx.setTextWhenNothingSelected (juce::String::fromUTF8 ("Add effect…"));
-    addFx.setTitle ("Add effect");
-    addFx.onChange = [this]
+        browsing = ! browsing;
+        refreshFx();
+        fxViewport.setViewPosition (0, 0);
+    };
+    fxLibrary.onAdd = [this] (FxType type)
     {
-        const auto type = addFx.getSelectedId() - 1;
-        addFx.setSelectedId (0, quiet);
         syncLiveFx();
-        if (auto* stack = selectedStack(); stack != nullptr && type >= 0 && (int) stack->size() < kMaxFxSlots)
+        if (auto* stack = selectedStack(); stack != nullptr && (int) stack->size() < kMaxFxSlots
+            && (selectedKind == MixerStripKind::Bus || selectedKind == MixerStripKind::Output))
         {
-            stack->push_back (defaultFxSlot ((FxType) type));
+            selectedEffect = -1;
+            stack->push_back (defaultFxSlot (type));
+            browsing = false;
             commitFx();
             fxViewport.setViewPosition (0, fxList.getHeight());
         }
@@ -1469,7 +1591,7 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
 
     visibleTracks = juce::jlimit (0, kMaxTracks, engine.transport().numTracks.load());
     refreshDeviceNames();
-    setSize (1260, 610);
+    setSize (1260, 744);
     refreshFx();
     timerCallback();
     deviceManager.addChangeListener (this);
@@ -1496,11 +1618,16 @@ void MixerPanel::selectStrip (MixerStripKind kind, int index)
             layoutStrips();
         }
     }
-    // the input chain has no strip: it is the looper's one chain, shown in the effects panel
+    // The shared input is also accessible directly from the header.
     const bool inputChain = kind == MixerStripKind::Input;
     const auto* strip = inputChain ? nullptr : findStrip (kind, index);
     if (! inputChain && (strip == nullptr || ! strip->isVisible()))
         return;
+    selectedEffect = -1;
+    chain.retainBypassed (-1);
+    page = Page::Effects;
+    browsing = false;
+    streamSelected = false;
     selectedKind = kind;
     selectedIndex = inputChain ? 0 : index;
     fxViewport.setViewPosition (0, 0);
@@ -1542,34 +1669,34 @@ void MixerPanel::paint (juce::Graphics& g)
 
 void MixerPanel::resized()
 {
-    auto area = getLocalBounds().reduced (13, 10);
-    auto header = area.removeFromTop (45);
-    audioInputs.setBounds (header.removeFromRight (140).reduced (2, 8));
-    title.setBounds (header.removeFromLeft (95));
-    goToTracks.setBounds (header.removeFromLeft (77).reduced (2, 8));
-    goToBuses.setBounds (header.removeFromLeft (109).reduced (2, 8));
-    goToOutputs.setBounds (header.removeFromLeft (85).reduced (2, 8));
-    goToStream.setBounds (header.removeFromLeft (80).reduced (2, 8));
+    auto area = getLocalBounds().reduced (10, 10);
+    auto header = area.removeFromTop (36);
+    area.removeFromTop (9);
+    title.setBounds (header.removeFromLeft (78));
+    const auto nav = [&header] (juce::TextButton& button, int width)
+    {
+        button.setBounds (header.removeFromLeft (width).reduced (1, 2));
+    };
+    nav (goToTracks, 70);
+    nav (goToBuses, 99);
+    nav (goToOutputs, 80);
+    nav (goToStream, 73);
     header.removeFromLeft (8);
-    inputFx.setBounds (header.removeFromLeft (92).reduced (2, 8));
-    header.removeFromLeft (8);
+    nav (inputFx, 90);
+    audioInputs.setBounds (header.removeFromRight (110).reduced (0, 2));
+    header = header.reduced (12, 0);
+    const bool message = messageTicks > 0;
+    routeMessage.setVisible (message);
     routeMessage.setBounds (header);
-    auto inputStatus = area.removeFromTop (27).withTrimmedBottom (4);
-    inputCount.setBounds (inputStatus.removeFromRight (150));
-    inputDevice.setBounds (inputStatus);
+    inputCount.setVisible (! message && header.getWidth() >= 132);
+    inputDevice.setVisible (! message && header.getWidth() >= 320);
+    inputCount.setBounds (header.removeFromRight (110));
+    inputDevice.setBounds (header);
+    audioInputs.setTooltip (inputDevice.getText() + "   " + inputCount.getText());
 
-    if (area.getWidth() >= 920)
-    {
-        fxBounds = area.removeFromRight (320);
-        area.removeFromRight (stripGap);
-    }
-    else
-    {
-        fxBounds = area.removeFromBottom (std::max (170, area.getHeight() / 2));
-        area.removeFromBottom (stripGap);
-    }
-
-    master->setBounds (area.removeFromRight (area.getWidth() >= 500 ? 123 : 106));
+    fxBounds = area.removeFromRight (juce::jlimit (350, 480, getWidth() / 3));
+    area.removeFromRight (10);
+    master->setBounds (area.removeFromRight (getWidth() < 950 ? 102 : 118).withTrimmedBottom (10));
     area.removeFromRight (stripGap);
     stripViewport.setBounds (area);
     layoutStrips();
@@ -1635,9 +1762,23 @@ void MixerPanel::timerCallback()
         refresh (songTracks, MixerStripKind::SongTrack, visibleSongTracks);
     refresh (buses, MixerStripKind::Bus, kMixerBusCount);
     refresh (outputs, MixerStripKind::Output, outputCount());
-    master->refresh (selectedKind == MixerStripKind::Master);
+    master->refresh (! streamSelected && selectedKind == MixerStripKind::Master);
+    goToStream.setToggleState (streamSelected, quiet);
     streamStrip->refresh();
+    if (selectedKind == MixerStripKind::Track
+        && (instrumentTrackSelected() != shownInstrumentTrack || engine.recordsBoardInput (selectedIndex) != sharedInput))
+    {
+        selectedEffect = -1;
+        chain.retainBypassed (-1);
+        refreshFx();
+    }
     syncLiveFx (true);
+    if (messageTicks > 0 && --messageTicks == 0)
+        setRouteMessage ({});
+    goToTracks.setEnabled (showSong ? visibleSongTracks > 0 : visibleTracks > 0);
+    goToTracks.setToggleState (selectedKind == MixerStripKind::Track || selectedKind == MixerStripKind::SongTrack, quiet);
+    goToBuses.setToggleState (selectedKind == MixerStripKind::Bus, quiet);
+    goToOutputs.setToggleState (selectedKind == MixerStripKind::Output, quiet);
     inputFx.setToggleState (selectedKind == MixerStripKind::Input, quiet);
     if (selectedKind == MixerStripKind::Input)
     {
@@ -1650,14 +1791,11 @@ void MixerPanel::timerCallback()
     }
     if (selectedKind == MixerStripKind::Track)
     {
-        // the slot changed elsewhere (Keys, a project load): the panel follows
-        if (instrumentTrackSelected() != shownInstrumentTrack)
-            refreshFx();
         const auto& params = engine.trackParams (selectedIndex);
         liveFx.setToggleState (params.liveFx.load(), quiet);
         captureFx.setToggleState (params.captureFxChanges.load(), quiet);
         replayMoves.setToggleState (params.replayFxChanges.load(), quiet);
-        const auto captured = shownInstrumentTrack
+        const auto captured = page == Page::Instrument && shownInstrumentTrack
                            && engine.slotStatus (selectedIndex, engine.transport().selectedScene.load()).hasFxAutomation.load();
         if (replayMoves.isVisible() != captured)
         {
@@ -1665,7 +1803,8 @@ void MixerPanel::timerCallback()
             layoutFx();
         }
     }
-    const auto target = stripName (selectedKind, selectedIndex);
+    const auto target = streamSelected ? juce::String ("Stream routing")
+                      : selectedKind == MixerStripKind::Input ? juce::String ("Shared input") : stripName (selectedKind, selectedIndex);
     if (fxTarget.getText() != target)
     {
         fxTarget.setText (target, quiet);
@@ -1702,7 +1841,7 @@ void MixerPanel::syncStrips()
         if (names->size() > kMaxDeviceChannels)
             names->removeRange (kMaxDeviceChannels, names->size() - kMaxDeviceChannels);
     const auto deviceText = inputDeviceName.isEmpty() ? juce::String ("No audio input device")
-                                                      : "Input device  " + inputDeviceName;
+                                                      : inputDeviceName;
     inputDevice.setText (deviceText, quiet);
     inputDevice.setTooltip (deviceText);
     const auto available = inputNames.size();
@@ -1732,8 +1871,13 @@ void MixerPanel::syncStrips()
 
 void MixerPanel::showStream()
 {
-    streamStrip->refresh();
-    stripViewport.setViewPosition (streamStrip->getX(), 0);
+    streamSelected = true;
+    selectedKind = MixerStripKind::Master;
+    selectedIndex = 0;
+    refreshFx();
+    timerCallback();
+    fxViewport.setViewPosition (0, 0);
+    stripViewport.setViewPosition (stripBank.getWidth(), 0);
 }
 
 void MixerPanel::refreshSelectors()
@@ -1752,6 +1896,10 @@ void MixerPanel::refreshSelectors()
 void MixerPanel::layoutStrips()
 {
     const auto height = std::max (minStripHeight, stripViewport.getHeight() - stripViewport.getScrollBarThickness());
+    const auto scrollbar = stripViewport.getScrollBarThickness();
+    const auto width = stripViewport.getWidth() - (height > stripViewport.getHeight() - scrollbar ? scrollbar : 0);
+    const int columns = std::max (1, (width + stripGap) / (154 + stripGap));
+    const int stripWidth = juce::jlimit (150, 195, (width + stripGap) / columns - stripGap);
     int x = 0;
     const auto layout = [&] (auto& strips, int count)
     {
@@ -1773,81 +1921,197 @@ void MixerPanel::layoutStrips()
     layout (songTracks, showSong ? visibleSongTracks : 0);
     layout (buses, kMixerBusCount);
     layout (outputs, outputCount());
-    if (streamStrip != nullptr)
+    if (streamStrip != nullptr && ! streamSelected)
     {
         x += 4;
         streamStrip->setBounds (x, 0, stripWidth, height);
         x += stripWidth + stripGap;
     }
-    stripBank.setSize (x, height);
+    stripBank.setSize (std::max (0, x - stripGap), height);
+}
+
+MixerStripKind MixerPanel::fxKind() const
+{
+    return sharedInput ? MixerStripKind::Input : selectedKind;
+}
+
+int MixerPanel::fxIndex() const
+{
+    return sharedInput ? 0 : selectedIndex;
+}
+
+void MixerPanel::showPage (Page next)
+{
+    page = next;
+    selectedEffect = -1;
+    chain.retainBypassed (-1);
+    browsing = false;
+    refreshFx();
+    fxViewport.setViewPosition (0, 0);
+}
+
+void MixerPanel::selectEffect (int slot)
+{
+    syncLiveFx();
+    const auto* stack = selectedStack();
+    if (stack == nullptr || slot < 0 || slot >= (int) stack->size())
+        return;
+    selectedEffect = ! browsing && selectedEffect == slot ? -1 : slot;
+    browsing = false;
+    refreshFx();
+    if (editor->isVisible()) revealEditor();
+}
+
+void MixerPanel::revealEditor()
+{
+    const auto view = fxViewport.getViewArea();
+    fxViewport.setViewPosition (0, scrollToShow (view.getY(), view.getHeight(), editor->getY() - 34, editor->getBottom()));
+}
+
+void MixerPanel::toggleEffect (int slot)
+{
+    syncLiveFx();
+    auto* stack = selectedStack();
+    if (stack == nullptr || slot < 0 || slot >= (int) stack->size())
+        return;
+    auto& bypassed = (*stack)[(size_t) slot].bypassed;
+    bypassed = ! bypassed;
+    if (bypassed)
+        chain.retainBypassed (slot);
+    if (browsing)
+    {
+        selectedEffect = -1;
+        browsing = false;
+        refreshFx();
+    }
+    else
+        syncChain (*stack);
+    notifyFxChange();
+}
+
+void MixerPanel::syncChain (const FxStackConfig& stack)
+{
+    const bool changed = chain.isVisible() && chain.syncPower (stack);
+    const auto active = enabledCount (stack);
+    chainHeading.setText (browsing ? juce::String ("Choose an effect")
+                                   : "FX stack   /   " + juce::String (active) + " active", quiet);
+    if (changed)
+    {
+        if (active > 0) fxEmpty.setVisible (false);
+        layoutFx();
+    }
+    if (selectedEffect >= 0 && selectedEffect < (int) stack.size())
+        editor->showBypass (stack[(size_t) selectedEffect].bypassed);
 }
 
 void MixerPanel::refreshFx()
 {
-    const auto trackSelected = selectedKind == MixerStripKind::Track;
-    const bool songSelected = selectedKind == MixerStripKind::SongTrack;
-    const bool inputSelected = selectedKind == MixerStripKind::Input;
-    // A LOOPER track has effects of its own only while it plays an instrument. An audio track
-    // records its input (the Input FX chain on the board input): nothing to edit here.
-    const bool instrumentTrack = instrumentTrackSelected();
-    shownInstrumentTrack = instrumentTrack;
-    const bool fixedChain = instrumentTrack || songSelected || inputSelected;
-    const auto* stack = selectedStack();
-    const auto count = stack == nullptr ? 0 : std::min (kMaxFxSlots, (int) stack->size());
-    for (int index = 0; index < kMaxFxSlots; ++index)
+    streamSelected = streamSelected && selectedKind == MixerStripKind::Master;
+    auto& streamParent = streamSelected ? fxList : stripBank;
+    if (streamStrip->getParentComponent() != &streamParent)
     {
-        auto& row = *fxRows[(size_t) index];
-        row.setVisible (index < count);
-        if (index < count)
-            row.refresh ((*stack)[(size_t) index], count, fxSlotLabel (*stack, (size_t) index), fixedChain);
+        streamParent.addAndMakeVisible (*streamStrip);
+        layoutStrips();
     }
-    // A fixed chain (every effect loaded, in order): effects switch on and off but are never
-    // added, removed or moved. Buses and outputs keep a free stack.
-    addFx.setEnabled (stack != nullptr && count < kMaxFxSlots);
-    addFx.setVisible (stack != nullptr && ! fixedChain);
-    presets.setVisible (stack != nullptr);
+    const bool track = selectedKind == MixerStripKind::Track;
+    const bool input = selectedKind == MixerStripKind::Input;
+    const bool song = selectedKind == MixerStripKind::SongTrack;
+    shownInstrumentTrack = instrumentTrackSelected();
+    // A looper audio strip can expose the shared input chain. It never owns a copy.
+    sharedInput = track && engine.recordsBoardInput (selectedIndex);
+    const bool fixed = track || song || input;
+    const auto* stack = selectedStack();
+    const int count = stack == nullptr ? 0 : std::min (kMaxFxSlots, (int) stack->size());
+    const bool plugins = stack != nullptr && pluginView != nullptr && ! song;
+    if (stack == nullptr)
+        page = track ? Page::Instrument : Page::Effects;
+    else if ((page == Page::Plugins && ! plugins) || (page == Page::Instrument && ! track))
+        page = Page::Effects;
+
+    const bool effects = page == Page::Effects && stack != nullptr;
+    const bool instrument = page == Page::Instrument;
+    const bool showTabs = stack != nullptr && (track || plugins);
+    effectsTab.setButtonText (sharedInput || input ? "Input FX" : "Effects");
+    effectsTab.setVisible (showTabs);
+    pluginsTab.setVisible (plugins);
+    instrumentTab.setVisible (track && showTabs);
+    effectsTab.setToggleState (effects, quiet);
+    pluginsTab.setToggleState (page == Page::Plugins, quiet);
+    instrumentTab.setToggleState (instrument, quiet);
+    presets.setVisible (effects);
+    browsing = effects && browsing && (fixed || count < kMaxFxSlots);
+    fxLibrary.setVisible (browsing && ! fixed);
+    addFx.setVisible (effects);
+    addFx.setEnabled (fixed || count < kMaxFxSlots);
+    addFx.setButtonText (browsing ? "Back" : ! fixed && count == kMaxFxSlots ? "Stack full" : "+ FX");
+    chainHeading.setVisible (effects);
+    chain.setVisible (effects && count > 0 && ! fxLibrary.isVisible());
+    editor->setVisible (false);
+    if (stack != nullptr)
+    {
+        if (selectedEffect >= count)
+            selectedEffect = -1;
+        if (chain.isVisible())
+        {
+            chain.update (*stack, selectedEffect, fixed, browsing);
+            editor->setVisible (! browsing && selectedEffect >= 0);
+            if (editor->isVisible())
+                editor->refresh (*stack, selectedEffect, fixed);
+        }
+        syncChain (*stack);
+    }
     for (auto* component : std::initializer_list<juce::Component*> { &liveFx, &captureFx, &captureNote })
-        component->setVisible (instrumentTrack);
-    duplicateTrack.setVisible (trackSelected);
+        component->setVisible (instrument && shownInstrumentTrack);
+    duplicateTrack.setVisible (instrument);
     for (auto* component : std::initializer_list<juce::Component*> { &boardInputLabel, &boardInputPick, &boardTrimLabel, &boardTrim })
-        component->setVisible (inputSelected);
-    replayMoves.setVisible (instrumentTrack
+        component->setVisible (input && effects);
+    replayMoves.setVisible (instrument && shownInstrumentTrack
                             && engine.slotStatus (selectedIndex, engine.transport().selectedScene.load()).hasFxAutomation.load());
-    const bool audioTrack = trackSelected && ! instrumentTrack;
-    fxEmpty.setText (audioTrack ? (engine.recordsBoardInput (selectedIndex)
-                                       ? "This track records the Input FX chain: its loops carry that sound. Open Input FX to edit it."
-                                       : "This track records its input as it is. It is not on the Input FX chain's input.")
-                                : stack != nullptr ? "No effects" : "Select a track, group bus or hardware output.", quiet);
-    fxEmpty.setVisible (count == 0);
-    const bool plugins = stack != nullptr && ! songSelected;   // no plugin inserts on SONG tracks yet
+
+    scope.setVisible (sharedInput && ! instrument);
+    scope.setText ("Shared input FX apply to new takes on this input.", quiet);
+    const bool emptyStack = effects && ! browsing && (count == 0 || (fixed && ! chain.hasRows()));
+    fxEmpty.setVisible (emptyStack || (stack == nullptr && ! streamSelected));
+    fxEmpty.setText (emptyStack ? "No effects active. Choose + FX to add one." : track ? "This input records dry. Choose Input FX to set up the shared recording input."
+                           : "Select a track, group bus or hardware output to edit its sound.", quiet);
     if (pluginView != nullptr)
     {
-        pluginView->setVisible (plugins);
-        if (plugins)
-            pluginView->showStrip (selectedKind, selectedIndex);
+        pluginView->setVisible (page == Page::Plugins);
+        if (pluginView->isVisible())
+            pluginView->showStrip (fxKind(), fxIndex());
     }
-    if (instrumentSlot != nullptr)
-    {
-        instrumentSlot->setVisible (trackSelected);
-        if (trackSelected)
-            instrumentSlot->setTrack (selectedIndex);
-    }
+    instrumentSlot->setVisible (instrument);
+    if (instrument)
+        instrumentSlot->setTrack (selectedIndex);
     layoutFx();
 }
 
 void MixerPanel::layoutFx()
 {
-    auto editor = fxBounds.reduced (11, 8);
-    auto editorHeading = editor.removeFromTop (29);
-    addFx.setBounds (editorHeading.removeFromRight (128));
-    editorHeading.removeFromRight (4);
-    presets.setBounds (editorHeading.removeFromRight (76).reduced (0, 1));
-    fxTitle.setBounds (editorHeading);
-    fxTarget.setBounds (editor.removeFromTop (22));
-    editor.removeFromTop (4);
-    fxViewport.setBounds (editor);
-
-    const auto width = std::max (0, fxViewport.getWidth() - fxViewport.getScrollBarThickness());
+    auto area = fxBounds.reduced (13, 10);
+    auto top = area.removeFromTop (30);
+    if (presets.isVisible())
+    {
+        presets.setBounds (top.removeFromRight (94));
+        top.removeFromRight (6);
+    }
+    fxTarget.setBounds (top);
+    area.removeFromTop (6);
+    if (effectsTab.isVisible())
+    {
+        auto tabs = area.removeFromTop (31);
+        const int tabWidth = tabs.getWidth() / (1 + (int) instrumentTab.isVisible() + (int) pluginsTab.isVisible());
+        effectsTab.setBounds (tabs.removeFromLeft (tabWidth).reduced (1, 0));
+        if (pluginsTab.isVisible())
+            pluginsTab.setBounds (tabs.removeFromLeft (tabWidth).reduced (1, 0));
+        if (instrumentTab.isVisible())
+            instrumentTab.setBounds (tabs.reduced (1, 0));
+        area.removeFromTop (6);
+    }
+    if (scope.isVisible())
+        scope.setBounds (area.removeFromTop (20));
+    fxViewport.setBounds (area);
+    const int width = std::max (0, fxViewport.getWidth() - fxViewport.getScrollBarThickness() - 3);
     int y = 0;
     const auto next = [&] (int height)
     {
@@ -1855,20 +2119,21 @@ void MixerPanel::layoutFx()
         y += height;
         return row;
     };
-    if (instrumentSlot != nullptr && instrumentSlot->isVisible())
+    if (streamSelected)
+        streamStrip->setBounds (next (std::max (340, area.getHeight())));
+    if (instrumentSlot->isVisible())
     {
         instrumentSlot->setBounds (next (instrumentSlot->preferredHeight (width)));
         y += fxRowGap;
     }
     if (boardInputPick.isVisible())
     {
-        auto inputRow = next (29);
-        boardInputLabel.setBounds (inputRow.removeFromLeft (48));
-        boardInputPick.setBounds (inputRow.reduced (0, 1));
-        auto trimRow = next (compactSliderHeight);
-        boardTrimLabel.setBounds (trimRow.removeFromLeft (48));
-        boardTrim.setBounds (trimRow);
-        y += fxRowGap;
+        auto row = next (30);
+        boardInputLabel.setBounds (row.removeFromLeft (42));
+        boardTrim.setBounds (row.removeFromRight (128));
+        boardTrimLabel.setBounds (row.removeFromRight (36));
+        boardInputPick.setBounds (row.reduced (0, 2).withTrimmedRight (10));
+        y += 4;
     }
     if (liveFx.isVisible())
     {
@@ -1879,35 +2144,41 @@ void MixerPanel::layoutFx()
         if (replayMoves.isVisible())
             replayMoves.setBounds (next (28));
     }
+
     if (duplicateTrack.isVisible())
-    {
-        duplicateTrack.setBounds (next (30).reduced (0, 2));
-        y += fxRowGap;
-    }
+        duplicateTrack.setBounds (next (32));
     if (pluginView != nullptr && pluginView->isVisible())
-    {
         pluginView->setBounds (next (pluginView->preferredHeight()));
-        y += fxRowGap;
+    if (chainHeading.isVisible())
+    {
+        auto row = next (addFx.isVisible() ? 34 : 27);
+        if (addFx.isVisible())
+            addFx.setBounds (row.removeFromRight (92).reduced (0, 2));
+        chainHeading.setBounds (row);
+        y += 3;
     }
     if (fxEmpty.isVisible())
-        fxEmpty.setBounds (next (selectedKind == MixerStripKind::Track ? 52 : 28));   // an audio track's note wraps
-    for (auto& row : fxRows)
-        if (row->isVisible())
-        {
-            row->setBounds (0, y, width, row->rowHeight());
-            y += row->rowHeight() + fxRowGap;
-        }
+        fxEmpty.setBounds (next (48));
+    if (fxLibrary.isVisible())
+        fxLibrary.setBounds (next (mixer::Library::height));
+    if (chain.isVisible())
+    {
+        const int detail = editor->isVisible() ? editor->rowHeight() : 0;
+        chain.setBounds (next (chain.preferredHeight (detail > 0 ? detail + 6 : 0)));
+        if (detail > 0)
+            editor->setBounds (0, chain.getY() + chain.editorOffset(), width, detail);
+    }
     fxList.setSize (width, y);
 }
 
-void MixerPanel::syncLiveFx (bool refreshWah)
+void MixerPanel::syncLiveFx (bool refreshControls)
 {
     auto* stack = selectedStack();
     if (stack == nullptr || stack->empty())
         return;
 
     const InputProcessor* processor = nullptr;
-    switch (selectedKind)
+    switch (fxKind())
     {
         case MixerStripKind::Input: processor = engine.getInputChain(); break;
         case MixerStripKind::Track: processor = engine.getTrackChain (selectedIndex); break;
@@ -1922,23 +2193,23 @@ void MixerPanel::syncLiveFx (bool refreshWah)
     // The board, the pedal and TAP move bypass and values on the live chain: take them all, so
     // an edit here (which writes the whole stack back) never reverts what the board set.
     *stack = ProjectIO::withLiveSettings (*stack, processor);
-    const auto count = std::min (stack->size(), fxRows.size());
-    bool relayout = false;
-    for (size_t i = 0; i < count; ++i)
+    if (refreshControls && chain.isVisible())
     {
-        if (fxRows[i]->showBypass ((*stack)[i].bypassed))
-            relayout = true;
-        if ((*stack)[i].type == FxType::Wah && refreshWah)
-            fxRows[i]->showWahPosition ((*stack)[i].values[0]);
+        if (! browsing && fxEmpty.isVisible() && enabledCount (*stack) > 0)
+        {
+            refreshFx();
+            return;
+        }
+        syncChain (*stack);
+        if (selectedEffect >= 0 && selectedEffect < (int) stack->size())
+            editor->showLive ((*stack)[(size_t) selectedEffect]);
     }
-    if (relayout)   // a board switch folded or unfolded a track-chain row
-        layoutFx();
 }
 
 void MixerPanel::notifyFxChange()
 {
     if (onStackChanged)
-        onStackChanged (selectedKind, selectedIndex);
+        onStackChanged (fxKind(), fxIndex());
     if (onEdited)
         onEdited();
 }
@@ -1951,6 +2222,9 @@ void MixerPanel::commitFx()
 
 void MixerPanel::refreshFromProject()
 {
+    chain.retainBypassed (-1);
+    selectedEffect = -1;
+    browsing = false;
     refreshFx();
 }
 
@@ -1960,34 +2234,35 @@ void MixerPanel::showPresetMenu()
         return;
 
     const auto all = FxPresets::all (FxPresets::defaultUserFolder());
-    juce::PopupMenu factory, user, remove;
+    juce::PopupMenu menu, remove;
+    menu.addItem (9001, juce::String::fromUTF8 ("Save current chain as a preset…"));
+    menu.addSectionHeader ("Factory presets");
     for (size_t i = 0; i < all.size(); ++i)
     {
+        const auto& preset = all[i];
+        if (! preset.factory)
+        {
+            if (remove.getNumItems() == 0)
+                menu.addSectionHeader ("My presets");
+            remove.addItem (10000 + (int) i, preset.name);
+        }
         const auto bank = (int) i / FxPresets::kBankSize + 1;
         const auto slot = juce::String::charToString ((juce::juce_wchar) ('A' + (int) i % FxPresets::kBankSize));
-        const auto label = all[i].name + "    (bank " + juce::String (bank) + " " + slot + ")";
-        if (all[i].factory)
-            factory.addItem ((int) i + 1, label);
-        else
-        {
-            user.addItem ((int) i + 1, label);
-            remove.addItem (10000 + (int) i, all[i].name);
-        }
+        juce::PopupMenu::Item item (juce::String (bank) + slot + "    " + preset.name);
+        item.itemID = (int) i + 1;
+        item.shortcutKeyDescription = juce::String (enabledCount (preset.stack)) + " active";
+        menu.addItem (std::move (item));
     }
-
-    juce::PopupMenu menu;
-    menu.addSectionHeader ("Replace this stack with");
-    menu.addSubMenu ("Factory presets", factory);
-    menu.addSubMenu ("My presets", user, user.getNumItems() > 0);
     menu.addSeparator();
-    menu.addItem (9001, juce::String::fromUTF8 ("Save this stack as a preset…"));
-    menu.addSubMenu ("Delete a saved preset", remove, remove.getNumItems() > 0);
     menu.addItem (9002, "Open presets folder");
+    if (remove.getNumItems() > 0)
+        menu.addSubMenu ("Delete a saved preset", remove);
 
     const juce::Component::SafePointer<MixerPanel> safe (this);
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presets), [safe, all] (int result)
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presets).withMinimumWidth (310),
+                        [safe, all, kind = fxKind(), strip = fxIndex()] (int result)
     {
-        if (safe == nullptr || result == 0)
+        if (safe == nullptr || result == 0 || safe->fxKind() != kind || safe->fxIndex() != strip)
             return;
         if (result == 9001)
             return safe->saveUserPreset();
@@ -2010,7 +2285,10 @@ void MixerPanel::showPresetMenu()
         auto* stack = safe->selectedStack();
         if (stack == nullptr || index >= all.size())
             return;
-        if (safe->selectedKind == MixerStripKind::Input && safe->onRecallInputPreset)
+        safe->chain.retainBypassed (-1);
+        safe->selectedEffect = -1;
+        safe->browsing = false;
+        if (kind == MixerStripKind::Input && safe->onRecallInputPreset)
         {
             safe->onRecallInputPreset (all[index]);   // sound, plugins and switch table, as a switch
             if (safe != nullptr)
@@ -2025,7 +2303,7 @@ void MixerPanel::showPresetMenu()
         safe->setRouteMessage ("Preset: " + all[index].name);
         safe->commitFx();
         // a user preset saved with plugins brings them back on the input chain (presets are its sounds)
-        if (safe->selectedKind == MixerStripKind::Input && all[index].plugins.isArray() && FxPresets::pluginHooks().apply)
+        if (kind == MixerStripKind::Input && all[index].plugins.isArray() && FxPresets::pluginHooks().apply)
         {
             FxPresets::pluginHooks().apply (all[index].plugins);
             safe->refreshFx();
@@ -2044,13 +2322,13 @@ void MixerPanel::saveUserPreset()
                                           "The preset is saved in " + FxPresets::defaultUserFolder().getFullPathName()
                                               + " and follows the factory presets in the FBV banks.",
                                           juce::MessageBoxIconType::NoIcon);
-    window->addTextEditor ("name", stripName (selectedKind, selectedIndex) + " tone");
+    window->addTextEditor ("name", stripName (fxKind(), fxIndex()) + " tone");
     window->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
     window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     const juce::Component::SafePointer<MixerPanel> safe (this);
     const auto copy = *stack;
     // a preset of the input chain also stores its plugin slots (identity + state)
-    const auto plugins = selectedKind == MixerStripKind::Input && FxPresets::pluginHooks().capture
+    const auto plugins = fxKind() == MixerStripKind::Input && FxPresets::pluginHooks().capture
                              ? FxPresets::pluginHooks().capture() : juce::var();
     window->enterModalState (true, juce::ModalCallbackFunction::create ([safe, window, copy, plugins] (int result)
     {
@@ -2068,6 +2346,9 @@ void MixerPanel::saveUserPreset()
 void MixerPanel::setRouteMessage (const juce::String& text)
 {
     routeMessage.setText (text, quiet);
+    routeMessage.setTooltip (text);
+    messageTicks = text.isEmpty() ? 0 : 144;
+    resized();
 }
 
 int MixerPanel::outputCount() const
@@ -2121,7 +2402,7 @@ bool MixerPanel::instrumentTrackSelected() const
 
 FxStackConfig* MixerPanel::selectedStack()
 {
-    switch (selectedKind)
+    switch (fxKind())
     {
         case MixerStripKind::Input:
             return &project.inputFx;

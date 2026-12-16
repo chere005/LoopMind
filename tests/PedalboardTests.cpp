@@ -472,7 +472,7 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("bank 4: Whammy takes the pedal while on, the pedal returns to VOL when it is off");
+        beginTest ("bank 4: a manual Whammy never takes the volume pedal");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
@@ -490,12 +490,10 @@ public:
             expectEquals (indexOf (project.inputFx, FxType::Whammy), 0);
             expectEquals (controller.effectState (3, 0), 1);
 
-            ccAt (rig, 35, 32);              // the pedal now bends the Whammy, not the input volume
+            ccAt (rig, 35, 32);
             auto whammy = liveSlot (engine, project, FxType::Whammy);
             expect (whammy.has_value());
-            if (whammy)
-                expectWithinAbsoluteError (whammy->values[WhammyParam::Pedal], 32.0f / 127.0f, 1.0e-4f);
-            expectWithinAbsoluteError (engine.getInputPedalGain(), 1.0f, 1.0e-6f);
+            expectWithinAbsoluteError (engine.getInputPedalGain(), (32.0f / 127.0f) * (32.0f / 127.0f), 1.0e-6f);
 
             post (rig, Action::RecallPreset1);                 // Whammy off: VOL again
             controller.update();

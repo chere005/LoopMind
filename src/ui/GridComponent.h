@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TrackHeader.h"
+#include "LoopMindLookAndFeel.h"
 #include "LoopRegionEditor.h"
 #include "../engine/Engine.h"
 #include "../model/Project.h"
@@ -140,8 +141,7 @@ private:
     std::array<std::unique_ptr<TrackHeader>, kMaxTracks> headers;
     std::array<std::array<Wave, kMaxScenes>, kMaxTracks> waves {};
     juce::TextButton addTrack { "+ Track" }, addScene { "+ Scene" }, removeTrack { "-Track" }, removeScene { "-Scene" };
-    juce::TextButton sceneSwitchButton;   // dropdown next to + Scene: when a launched scene takes over
-    juce::TextButton oneLoopButton { "1 Loop" };   // next to them: duplicate the selected scene as one merged loop
+    MenuButton sceneSwitchButton { "At end", MenuButton::Glyph::Chevron };
     bool merging = false;   // a merge or a scene drop is rendering
     LoopStacks::Clipboard clipboard;   // Copy loop
     std::set<std::pair<int, int>> expanded;   // loop stacks shown with their members (view state)

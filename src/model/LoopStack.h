@@ -146,7 +146,7 @@ namespace LoopStacks
     // ---- project file
     /** The "stack" value of a saved clip; member WAVs are written next to the clips. */
     juce::var save (const LoopStack&, const juce::File& audioDir, const juce::String& baseName, double sampleRate,
-                    juce::Array<juce::File>& written, juce::StringArray& referenced, juce::String& error);
+                    ProjectIO::SaveJob& job);
     /** A saved "stack" value: the members' audio read at `rate` (resampled by `ratio` from the saved
         rate). Null (with `error`) when any member cannot be read: the clip then loads as a plain loop. */
     std::shared_ptr<LoopStack> load (const juce::var&, const juce::File& folder, double rate, double ratio,

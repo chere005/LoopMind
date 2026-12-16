@@ -183,19 +183,16 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     for (auto* b : { &addTrack, &addScene, &removeTrack, &removeScene })
     {
         b->setWantsKeyboardFocus (false);
+        b->setComponentID ("compact-control");
         addChildComponent (b);
     }
     addTrack.setVisible (true);
     addScene.setVisible (true);
     sceneSwitchButton.setWantsKeyboardFocus (false);
+    sceneSwitchButton.setComponentID ("compact-control");
     sceneSwitchButton.setTooltip ("Scene switch: when a launched scene takes over - at the end of the playing scene's loop, or immediately");
     sceneSwitchButton.onClick = [this] { showSceneSwitchMenu(); };
     addAndMakeVisible (sceneSwitchButton);
-    oneLoopButton.setWantsKeyboardFocus (false);
-    oneLoopButton.setTooltip ("Duplicate the selected scene as one loop: every track mixed down into the next empty scene, "
-                              "the scene itself untouched (right-click a scene header for more)");
-    oneLoopButton.onClick = [this] { mergeScene (engine.transport().selectedScene.load(), true); };
-    addAndMakeVisible (oneLoopButton);
     refreshSceneSwitch();
     addTrack.setTooltip ("Add a track (right-click a track: remove the last one)");
     addScene.setTooltip ("Add a scene (right-click a scene: remove the last one)");
@@ -503,15 +500,15 @@ void GridComponent::resized()
     }
     layoutStackStrips();
 
-    // the corner keeps its size: two rows hold + Track, + Scene, the scene switch and the one-loop duplicate
-    auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (4, 4);
-    auto top = corner.removeFromTop (corner.getHeight() / 2);
-    corner.removeFromTop (2);
-    top = top.withTrimmedBottom (1);
-    addTrack.setBounds (top.removeFromLeft (top.getWidth() / 2).reduced (2, 0));
-    addScene.setBounds (top.reduced (2, 0));
-    sceneSwitchButton.setBounds (corner.removeFromLeft (corner.getWidth() / 2).reduced (2, 0));
-    oneLoopButton.setBounds (corner.reduced (2, 0));
+    // Match the scene headers and leave the switch a little more room for its chevron.
+    auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (4, 5);
+    constexpr int gap = 2, chevron = 12;
+    const auto addWidth = (corner.getWidth() - 2 * gap - chevron) / 3;
+    addTrack.setBounds (corner.removeFromLeft (addWidth));
+    corner.removeFromLeft (gap);
+    addScene.setBounds (corner.removeFromLeft (addWidth));
+    corner.removeFromLeft (gap);
+    sceneSwitchButton.setBounds (corner);
 }
 
 void GridComponent::paint (juce::Graphics& g)
@@ -1109,10 +1106,11 @@ void GridComponent::showCellMenu (Cell c)
             case 5:
                 renameDialog ("Rename clip", project.clipNames[(size_t) c.track][(size_t) c.scene], [this, c] (juce::String n)
                 {
+                    if (project.clipNames[(size_t) c.track][(size_t) c.scene] == n) return;
                     project.clipNames[(size_t) c.track][(size_t) c.scene] = n;
                     if (onProjectEdited) onProjectEdited();
                 });
-                break;
+                return;
             case 6:
             {
                 chooser = std::make_unique<juce::FileChooser> ("Export clip as WAV",
@@ -1130,7 +1128,7 @@ void GridComponent::showCellMenu (Cell c)
                     if (! ProjectIO::exportClip (engine, c.track, c.scene, f.withFileExtension ("wav"), err) && onError)
                         onError (err);
                 });
-                break;
+                return;
             }
             case 7:
             {
@@ -1155,7 +1153,7 @@ void GridComponent::showCellMenu (Cell c)
                         }
                     }
                 });
-                break;
+                return;
             }
             case 8: openRegionEditor (c); return;   // marks the project edited once it changes the loop
             case 9: post (Command::Type::Overdub, c.track, c.scene); break;
@@ -1263,7 +1261,7 @@ void GridComponent::showSceneMenu (int scene)
 void GridComponent::refreshSceneSwitch()
 {
     const bool immediate = engine.sceneSwitch() == SceneSwitch::Immediate;
-    sceneSwitchButton.setButtonText (juce::String::fromUTF8 (immediate ? "Instant \xe2\x96\xbe" : "At end \xe2\x96\xbe"));
+    sceneSwitchButton.setButtonText (immediate ? "Instant" : "At end");
 }
 
 void GridComponent::setSceneSwitch (SceneSwitch value)

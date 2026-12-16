@@ -1188,7 +1188,7 @@ bool keptInUse (const juce::var& kept)
 }
 
 juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce::String& stamp, double sampleRate,
-                juce::Array<juce::File>& written, juce::StringArray& referenced, juce::String& error)
+                ProjectIO::SaveJob& job)
 {
     auto* root = new juce::DynamicObject();
     juce::var rootVar (root);
@@ -1205,17 +1205,18 @@ juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce:
             const auto id = (int) takeIds.size() + 1;
             const auto name = "song-take-" + juce::String (id) + "-" + stamp + ".wav";
             const auto file = audioDir.getChildFile (name);
-            written.add (file);
-            const float* ptrs[2] = { item.take->channels[0].data(),
-                                     item.take->channels[(size_t) std::min (1, item.take->numChannels() - 1)].data() };
-            if (! ProjectIO::writeWav (file, ptrs, item.take->numChannels(), item.take->length(), sampleRate, error))
-                return {};
+            job.assets.emplace_back (file, [file, take = item.take, sampleRate] (juce::String& error)
+            {
+                const float* ptrs[2] = { take->channels[0].data(),
+                                         take->channels[(size_t) std::min (1, take->numChannels() - 1)].data() };
+                return ProjectIO::writeWav (file, ptrs, take->numChannels(), take->length(), sampleRate, error);
+            });
             auto* t = new juce::DynamicObject();
             t->setProperty ("id", id);
-            t->setProperty ("file", "audio/" + name);
+            t->setProperty ("file", name);
             t->setProperty ("length", (juce::int64) item.take->length());
             takes.add (juce::var (t));
-            referenced.add ("audio/" + name);
+            job.referenced.add (name);
             found = takeIds.emplace (item.take.get(), id).first;
         }
         auto* o = new juce::DynamicObject();
@@ -1254,7 +1255,7 @@ juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce:
             t->setProperty ("id", id);
         const auto rel = take.getProperty ("file", "").toString();
         if (rel.isNotEmpty())
-            referenced.add (rel);
+            job.referenced.add (rel);
         takes.add (take);
         if (const auto* list = kept.getProperty ("items", {}).getArray())
             for (const auto& o : *list)

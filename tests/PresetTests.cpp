@@ -649,7 +649,7 @@ public:
 
     static BoardStomps::Table custom()
     {
-        auto table = BoardStomps::defaults();
+        auto table = BoardStomps::appFromVar ({});
         table[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::A] = TrackSlot::Phaser;
         table[(size_t) BoardMode::Pedalboard][(size_t) BoardSlot::Tap] = BoardStomps::pedalCode (PedalAim::DelayTime);
         table[(size_t) BoardMode::Loop][(size_t) BoardSlot::Stomp] = TrackSlot::Chorus;
@@ -704,7 +704,7 @@ public:
             int saved = 0;
             controller.onBoardChanged = [&saved] { ++saved; };
             const auto before = r.engine->stompAssignments();
-            expect (before == BoardStomps::defaults());
+            expect (before == BoardStomps::appFromVar ({}));
 
             const auto bankOf = [&controller] (const juce::String& name)
             {
@@ -726,7 +726,7 @@ public:
             controller.recall (0, 0);
             expect (r.engine->stompAssignments() == custom() && saved == 1);
             // the mixer's Presets menu (Input strip) recalls through the board: the table comes too
-            r.engine->setStompAssignments (BoardStomps::defaults());
+            r.engine->setStompAssignments (BoardStomps::appFromVar ({}));
             for (const auto& preset : controller.presetList())
                 if (preset.name == "B new")
                     controller.recallPreset (preset);
@@ -789,7 +789,7 @@ public:
                 expect (! controller.hasSavedDefault());
                 expect (controller.loadStartupSound());
                 expect (project.inputFx == cleanStack);
-                expect (r.engine->stompAssignments() == BoardStomps::defaults());
+                expect (r.engine->stompAssignments() == BoardStomps::appFromVar ({}));
             }
             {   // a default from a Crunch-like live sound with custom switches
                 Rig r;
@@ -825,7 +825,7 @@ public:
                 controller.onBoardChanged = [&saved] { ++saved; };
                 expect (controller.loadStartupSound());
                 expect (project.inputFx == FxPresets::factory()[1].stack);
-                expect (r.engine->stompAssignments() == BoardStomps::defaults() && saved == 0);
+                expect (r.engine->stompAssignments() == BoardStomps::appFromVar ({}) && saved == 0);
             }
             {   // an unreadable default falls back to the factory Clean
                 FxPresets::defaultFile (folder).replaceWithText ("{ not json");
@@ -835,7 +835,7 @@ public:
                 BoardController controller (*r.engine, project, folder);
                 expect (controller.loadStartupSound());
                 expect (project.inputFx == cleanStack);
-                expect (r.engine->stompAssignments() == BoardStomps::defaults());
+                expect (r.engine->stompAssignments() == BoardStomps::appFromVar ({}));
             }
             {   // restore the factory default: the file goes, Clean is back
                 Rig r;

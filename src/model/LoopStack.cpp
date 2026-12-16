@@ -628,7 +628,7 @@ bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int ts
 
 //==============================================================================
 juce::var save (const LoopStack& st, const juce::File& audioDir, const juce::String& baseName, double sampleRate,
-                juce::Array<juce::File>& written, juce::StringArray& referenced, juce::String& error)
+                ProjectIO::SaveJob& job)
 {
     auto* o = new juce::DynamicObject();
     const juce::var result (o);
@@ -643,16 +643,17 @@ juce::var save (const LoopStack& st, const juce::File& audioDir, const juce::Str
             continue;
         const auto name = baseName + "_m" + juce::String ((int) i + 1) + ".wav";
         const auto file = audioDir.getChildFile (name);
-        written.add (file);
-        const auto& a = *m.audio;
-        const float* ptrs[2] = { a[0].data(), a[std::min<size_t> (1, a.size() - 1)].data() };
-        const bool stereo = a.size() > 1 && a[1] != a[0];
-        if (! ProjectIO::writeWav (file, ptrs, stereo ? 2 : 1, m.length, sampleRate, error))
-            return {};
+        job.assets.emplace_back (file, [file, audio = m.audio, length = m.length, sampleRate] (juce::String& error)
+        {
+            const auto& a = *audio;
+            const float* ptrs[2] = { a[0].data(), a[std::min<size_t> (1, a.size() - 1)].data() };
+            const bool stereo = a.size() > 1 && a[1] != a[0];
+            return ProjectIO::writeWav (file, ptrs, stereo ? 2 : 1, length, sampleRate, error);
+        });
         auto* mo = new juce::DynamicObject();
         mo->setProperty ("name", m.name);
         mo->setProperty ("sourceTrack", m.sourceTrack);
-        mo->setProperty ("file", "audio/" + name);
+        mo->setProperty ("file", name);
         mo->setProperty ("length", (juce::int64) m.length);
         if (m.exactLength != (double) m.length)
             mo->setProperty ("exactLength", m.exactLength);
@@ -660,7 +661,7 @@ juce::var save (const LoopStack& st, const juce::File& audioDir, const juce::Str
         mo->setProperty ("pan", m.pan);
         mo->setProperty ("mute", m.muted);
         members.add (juce::var (mo));
-        referenced.add ("audio/" + name);
+        job.referenced.add (name);
     }
     o->setProperty ("members", members);
     return result;

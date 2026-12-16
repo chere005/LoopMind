@@ -27,8 +27,8 @@ changes. Here the footswitch -> effect assignments live inside the plugin, by ef
   effect's settings; effects on no switch sit in the RACK strip. The pedal drags with the mouse; its
   label flips WAH / VOL. Defaults are the app's PEDALBOARD layout.
 - **Holds (FBV).** As in the app's PEDALBOARD: hold STOMP, MODULATION, DELAY or REVERB for 600 ms to
-  recall preset 1-4 of the current page (four presets a page; the tiles name them, "hold: Clean", and
-  the one holding the current preset reads "hold: ▶ Clean" on a gold mark; the display names the
+  recall preset 1-4 of the current page (four presets a page; the tiles name them, "H: Clean", and
+  the one holding the current preset reads "H: ▶ Clean" on a gold mark; the display names the
   preset in gold with its switch); hold BANK up / down to step to the
   next / previous preset. The hold fires while the switch is still down. On these six switches a tap
   switches the effect on the release, and a hold never switches it. A-D have no hold and switch on

@@ -227,7 +227,7 @@ namespace SongIO
         `referenced`), the items as JSON, and the takes that could not be read at open
         (ProjectInfo::unloadedSongTakes) as they were. Returns void on a write error (`error` set). */
     juce::var save (const ProjectInfo&, const juce::File& audioDir, const juce::String& stamp, double sampleRate,
-                    juce::Array<juce::File>& written, juce::StringArray& referenced, juce::String& error);
+                    ProjectIO::SaveJob& job);
     /** A take kept unread at open (ProjectInfo::unloadedSongTakes) that an item still plays:
         save() writes it back. One without items is not written, but ProjectIO::save never
         deletes its file (an undo can bring its items back). */

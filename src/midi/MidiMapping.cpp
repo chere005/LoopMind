@@ -418,7 +418,7 @@ bool MidiMapping::isMapped (const uint8_t* data, int size) const noexcept
     return slot != BoardSlot::None && factoryEntry (slot).valid;
 }
 
-static constexpr const char* kProfileId = "loopmind-10";
+static constexpr const char* kProfileId = "loopmind-13";
 // loopmind-9 and older (LoopMind 5.0.0 and before): LOOPER's HOLD BANK DOWN switched the track
 // press between MUTE and OVERDUB (TogglePressMode) and BANK UP had no LOOPER hold. A BANK DOWN
 // still on that built-in pair (page-down tap, press-mode hold) takes HOLD redo; a BANK UP still on
@@ -510,6 +510,7 @@ Target firstPedalboardTarget (BoardSlot slot) noexcept
 
 Action firstPedalboardHold (BoardSlot slot) noexcept
 {
+    if (slot == BoardSlot::Function1) return Action::UndoLive; // loopmind-4 factory pair
     if (slot == BoardSlot::Function2) return Action::PlayStopAll;
     if (slot >= BoardSlot::Stomp && slot <= BoardSlot::D) return Action::Count;   // STOMP-REVERB, A-D: no hold
     return defaultBoardHold (slot, BoardMode::Pedalboard);
@@ -596,7 +597,10 @@ void MidiMapping::fromVar (const juce::var& v)
     const bool beforeSwitchModes = ! legacy && (beforePedalFix || profile == kBeforeSwitchModesProfileId);
     const bool beforeTwoModes = ! legacy && (beforeSwitchModes || profile == kBeforeTwoModesProfileId);
     const bool beforeLogicLayout = ! legacy && ! beforeTwoModes && profile == kBeforeLogicLayoutProfileId;
-    const bool beforeBankHolds = ! legacy && profile != kProfileId;
+    const bool beforeUndoA = ! legacy && profile != kProfileId;
+    const bool beforeRecordA = beforeUndoA && profile != "loopmind-12";
+    const bool beforeLoopTap = beforeRecordA && profile != "loopmind-11";
+    const bool beforeBankHolds = beforeLoopTap && profile != "loopmind-10";
     const bool beforePresetHolds = beforeBankHolds && profile != kBeforeBankHoldsProfileId;
     const bool beforeSceneButtons = beforePresetHolds && profile != kBeforePresetHoldsProfileId;
     const bool beforeSceneSwitchTap = beforeSceneButtons && profile != kBeforeSceneButtonsProfileId;
@@ -747,6 +751,30 @@ void MidiMapping::fromVar (const juce::var& v)
             && e.target == Target::action (Action::PageSwitchesUp))
             e.loopHold = defaultBoardHold (BoardSlot::BankUp, BoardMode::Loop);
 
+        // Upgrade the old factory tap/hold pairs without changing learned CCs or LOOPER.
+        if (beforeLoopTap && e.boardSlot == BoardSlot::BankUp && e.fxTarget == Target::action (Action::StompSwitch)
+            && e.fxHold == Action::NextPreset)
+            e.fxHold = Action::Count;
+        if (beforeRecordA && e.fxHold == Action::Count)
+        {
+            if (e.boardSlot == BoardSlot::BankUp && profile == "loopmind-11" && e.fxTarget == Target::action (Action::Cycle))
+                e.fxTarget = Target::action (Action::StompSwitch);
+            if (e.boardSlot == BoardSlot::A && e.fxTarget == Target::action (Action::StompSwitch))
+                e.fxTarget = Target::action (Action::Cycle);
+        }
+        if (beforeLoopTap && e.boardSlot == BoardSlot::Function2 && e.fxTarget == Target::action (Action::ToggleBoardMode)
+            && e.fxHold == Action::Cycle)
+            e.fxHold = Action::Count;
+        if (beforeUndoA && e.boardSlot == BoardSlot::Function1)
+        {
+            if (e.target == Target::action (Action::AddTrack) && e.loopHold == Action::Undo)
+                e.loopHold = Action::Count;
+            if (e.fxTarget == Target::action (Action::StompSwitch) && e.fxHold == Action::UndoLive)
+                e.fxHold = Action::Count;
+        }
+        if (beforeUndoA && e.boardSlot == BoardSlot::A && e.fxTarget == Target::action (Action::Cycle)
+            && e.fxHold == Action::Count)
+            e.fxHold = Action::UndoLive;
         setEntry (idx++, e);
     }
 }

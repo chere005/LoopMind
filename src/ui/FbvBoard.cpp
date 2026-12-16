@@ -1,4 +1,5 @@
 #include "FbvBoard.h"
+#include "../model/PedalboardLayout.h"
 #include "../midi/BoardKeys.h"
 #include "LoopMindLookAndFeel.h"
 #include "PerformanceLabels.h"
@@ -109,24 +110,24 @@ juce::String holdText (const Engine& engine, const BoardController* controller, 
 {
     if (isPagePreset (hold))
         return pagePresetHold (controller, hold);
-    if (hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4) return engine.appMode() == AppMode::Song ? "hold: undo take" : "hold: undo";
+    if (hold >= Action::UndoTrack1 && hold <= Action::UndoTrack4) return engine.appMode() == AppMode::Song ? "H: undo take" : "H: undo";
     const auto& ts = engine.transport();
     const auto switches = engine.boardSwitches();
     const auto page = Engine::switchPage (switches, engine.boardTracks(), ts.numScenes.load());
     switch (hold)
     {
-        case Action::Redo:               return "hold: redo";
+        case Action::Redo:               return "H: redo";
         case Action::Undo:
-        case Action::UndoLive:           return "hold: undo";
-        case Action::PlayStopAll:        return anythingRuns (engine) ? "hold: stop all" : "hold: play all";
-        case Action::NextPreset:         return juce::String::fromUTF8 ("hold: preset \xe2\x96\xb2");
-        case Action::PrevPreset:         return juce::String::fromUTF8 ("hold: preset \xe2\x96\xbc");
-        case Action::ToggleBoardMode:    return engine.fbv().mode() == BoardMode::Loop ? "hold: PEDALBOARD" : "hold: LOOPER";
-        case Action::ToggleSwitchMode:   return switches.scenes ? "hold: A-D TRACKS" : "hold: A-D SCENES";
+        case Action::UndoLive:           return "H: undo";
+        case Action::PlayStopAll:        return anythingRuns (engine) ? "H: stop all" : "H: play all";
+        case Action::NextPreset:         return juce::String::fromUTF8 ("H: preset \xe2\x96\xb2");
+        case Action::PrevPreset:         return juce::String::fromUTF8 ("H: preset \xe2\x96\xbc");
+        case Action::ToggleBoardMode:    return engine.fbv().mode() == BoardMode::Loop ? "H: PEDALBOARD" : "H: LOOPER";
+        case Action::ToggleSwitchMode:   return switches.scenes ? "H: A-D TRACKS" : "H: A-D SCENES";
         case Action::ToggleSceneSwitch:  // what the hold switches the scenes to
-            return "hold: scenes " + juce::String (sceneSwitchName (engine.sceneSwitch() == SceneSwitch::LoopEnd ? SceneSwitch::Immediate
+            return "H: scenes " + juce::String (sceneSwitchName (engine.sceneSwitch() == SceneSwitch::LoopEnd ? SceneSwitch::Immediate
                                                                                                                 : SceneSwitch::LoopEnd));
-        case Action::TogglePressMode:    return engine.pressMode() == PressMode::Mute ? "hold: OVERDUB mode" : "hold: MUTE mode";
+        case Action::TogglePressMode:    return engine.pressMode() == PressMode::Mute ? "H: OVERDUB mode" : "H: MUTE mode";
         case Action::PageSwitchesUp:
         case Action::PageSwitchesDown:
         {
@@ -134,15 +135,15 @@ juce::String holdText (const Engine& engine, const BoardController* controller, 
             (switches.scenes ? next.scenePage : next.trackPage) = page + (hold == Action::PageSwitchesUp ? 1 : -1);
             const auto to = Engine::switchPage (next, engine.boardTracks(), ts.numScenes.load());
             if (to == page)
-                return hold == Action::PageSwitchesUp ? "hold: A-D (last page)" : "hold: A-D (first page)";
-            return "hold: A-D " + pageRange (to);
+                return hold == Action::PageSwitchesUp ? "H: A-D (last page)" : "H: A-D (first page)";
+            return "H: A-D " + pageRange (to);
         }
-        case Action::ToggleBoardOverlay: return "hold: board";
-        case Action::ShowTuner:          return "hold: tuner";
+        case Action::ToggleBoardOverlay: return "H: board";
+        case Action::ShowTuner:          return "H: tuner";
         case Action::Cycle:
-            return "hold: " + juce::String (loopCommandLabel (engine, ts.selectedTrack.load(), ts.selectedScene.load())).toLowerCase();
+            return "H: " + juce::String (loopCommandLabel (engine, ts.selectedTrack.load(), ts.selectedScene.load())).toLowerCase();
         case Action::Count:              return {};
-        default:                         return "hold: " + juce::String (actionName (hold));
+        default:                         return "H: " + juce::String (actionName (hold));
     }
 }
 
@@ -164,7 +165,7 @@ juce::String pagePresetHold (const BoardController* controller, Action hold, boo
     if (marked != nullptr)
         *marked = false;
     if (controller == nullptr)
-        return "hold: preset " + juce::String (slot + 1);
+        return "H: preset " + juce::String (slot + 1);
     const auto& slots = controller->presetSlots();
     if (marked != nullptr)
         *marked = slot == slots.selected;
@@ -415,7 +416,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
                 text.colour = text.active ? Palette::playing : state < 0 ? Palette::textDim : Palette::text;
                 break;
             }
-            if (BoardStomps::isPedal (code) && BoardStomps::pedalAim (code) != PedalAim::Whammy)
+            if (BoardStomps::isPedal (code))
             {
                 text.meaning = (text.active ? juce::String::fromUTF8 ("PEDAL \xe2\x86\x92 ") : juce::String()) + BoardStomps::sticker (code);
                 text.colour = text.active ? Palette::selected : Palette::textDim;
@@ -456,8 +457,8 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
             break;
         }
         case Action::TogglePedalMode:
-            text.meaning = engine.fbv().pedalWah() ? juce::String::fromUTF8 ("WAH \xe2\x86\x92 VOL")
-                                                   : juce::String::fromUTF8 ("VOL \xe2\x86\x92 WAH");
+            text.meaning = engine.fbv().pedalWah() ? juce::String (pedalAimLabel (engine.fbv().pedalAim())) + juce::String::fromUTF8 (" \xe2\x86\x92 VOL")
+                                                   : juce::String::fromUTF8 ("VOL \xe2\x86\x92 ") + pedalAimLabel (engine.fbv().pedalAim());
             break;
         case Action::ToggleMetronome: text.meaning = clickCommandLabel (ts); break;
         case Action::ToggleBoardMode:
@@ -551,6 +552,19 @@ juce::Rectangle<int> FbvBoardDiagram::innerBounds() const
 
 juce::Rectangle<int> FbvBoardDiagram::slotBounds (BoardSlot slot) const
 {
+    if (performHeight > 0)
+    {
+        const auto layout = PedalboardLayout::compute (getWidth(), performHeight);
+        const auto cell = layout.cells[(size_t) slot];
+        if (! cell.isEmpty())
+            return { cell.x, cell.y, cell.w, cell.h };
+        const auto back = layout.cells[(size_t) BoardSlot::Function2];
+        if (slot == BoardSlot::ExpressionJack)
+            return { layout.cells[(size_t) BoardSlot::Reverb].x, back.y, back.w, back.h };
+        const auto row = slot == BoardSlot::ToeSwitch ? back
+                       : layout.cells[(size_t) (slot == BoardSlot::ExpressionPedal ? BoardSlot::Reverb : BoardSlot::Tap)];
+        return { layout.pedal.x, row.y, layout.pedal.w, row.h };
+    }
     const auto& info = boardSlotInfo (slot);
     return place (innerBounds(), { info.x, info.y, info.w, info.h });
 }
@@ -585,6 +599,8 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
 
     // the board's display: the mode (LOOPER / PEDALBOARD) and what it acts on
     auto display = place (innerBounds(), boardDisplayArea()).reduced (5, 3);
+    if (performHeight > 0)
+        display = slotBounds (BoardSlot::Delay).withY (slotBounds (BoardSlot::Function2).getY()).reduced (2);
     const auto boardMode = editing ? mode : engine.fbv().mode();
     const auto modeColour = boardMode == BoardMode::Loop ? Palette::playing : Palette::accent;
     g.setColour (modeColour.withAlpha (0.10f));
@@ -636,19 +652,33 @@ void FbvBoardDiagram::paint (juce::Graphics& g)
         if (! editing)
         {
             // the computer key that plays this switch (src/midi/BoardKeys.h)
-            const auto key = showPedal ? juce::String ("[ ]") : juce::String::charToString ((juce::juce_wchar) (uint8_t) BoardKeys::keyFor (slot));
             if (BoardKeys::keyFor (slot) != 0)
             {
-                const auto size = juce::jlimit (Type::body, 30.0f, (float) bounds.getHeight() * (compact ? 0.24f : 0.16f));
-                auto cap = shape.reduced (6.0f).removeFromTop (size).removeFromRight (size * (showPedal ? 2.0f : 1.0f));
-                g.setColour (Palette::background.withAlpha (0.7f));
-                g.fillRoundedRectangle (cap, 4.0f);
-                g.setColour (Palette::line.brighter (0.3f));
-                g.drawRoundedRectangle (cap, 4.0f, 1.0f);
-                g.setColour (Palette::textDim);
-                g.setFont (monoFont (size * 0.62f));
-                g.drawText (key, cap, juce::Justification::centred, false);
-                capReserve = juce::roundToInt (cap.getWidth()) + 6;   // the title keeps clear of the key cap (the pedal's is two wide)
+                // Use one ordinary switch as the scale even on the double-height expression pedal.
+                const auto height = (float) (slotBounds (BoardSlot::A).getHeight() - (compact ? 4 : 6));
+                const auto size = compact ? 16.0f : juce::jlimit (14.0f, 20.0f, height * 0.16f);
+                auto row = shape.reduced (6.0f).removeFromTop (size);
+                const auto drawKey = [&] (char key)
+                {
+                    const auto cap = row.removeFromRight (size);
+                    g.setColour (Palette::background.withAlpha (0.7f));
+                    g.fillRoundedRectangle (cap, 4.0f);
+                    g.setColour (Palette::line.brighter (0.3f));
+                    g.drawRoundedRectangle (cap, 4.0f, 1.0f);
+                    g.setColour (Palette::textDim);
+                    g.setFont (monoFont (juce::jmax (12.0f, size * 0.68f)).boldened());
+                    g.drawText (juce::String::charToString ((juce::juce_wchar) (uint8_t) key), cap, juce::Justification::centred, false);
+                    capReserve += juce::roundToInt (size) + 3;
+                    row.removeFromRight (3.0f);
+                };
+                if (showPedal)
+                {
+                    drawKey (BoardKeys::kPedalUp);
+                    drawKey (BoardKeys::kPedalDown);
+                }
+                else
+                    drawKey (BoardKeys::keyFor (slot));
+                capReserve += 3;
             }
         }
 

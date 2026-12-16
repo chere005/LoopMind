@@ -483,6 +483,13 @@ if(LOOPMIND_BUILD_TESTS)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()
+    if(TARGET LoopMind)
+        foreach(panel IN ITEMS mixer mixer-compact mixer-bus mixer-inserts mixer-plugins mixer-instrument mixer-stream mixer-song mixer-input)
+            add_test(NAME MixerUI-${panel} COMMAND LoopMind --snapshot
+                "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel})
+            set_tests_properties(MixerUI-${panel} PROPERTIES TIMEOUT 30)
+        endforeach()
+    endif()
     if(APPLE AND TARGET LoopMind)
         # the same check on macOS (exit 0 = every route passes; it prints the problems otherwise)
         add_test(NAME AddTrackRoutes COMMAND LoopMind --snapshot
@@ -493,6 +500,19 @@ if(LOOPMIND_BUILD_TESTS)
         add_test(NAME WindowsRecordingSnapshot COMMAND LoopMind --snapshot
             "${CMAKE_CURRENT_BINARY_DIR}/recording-preview.png" --panel layout-arrange-recording --compact)
         set_tests_properties(WindowsRecordingSnapshot PROPERTIES TIMEOUT 30)
+        add_test(NAME WindowsStudioKnobs COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/studio-knobs.png" --panel layout-studio-pedalboard --compact)
+        set_tests_properties(WindowsStudioKnobs PROPERTIES TIMEOUT 30)
+        foreach(panel IN ITEMS layout-perform-rack layout-perform-pedalboard-rack)
+            add_test(NAME WindowsPerform-${panel} COMMAND LoopMind --snapshot
+                "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel} --compact)
+            set_tests_properties(WindowsPerform-${panel} PROPERTIES TIMEOUT 30)
+        endforeach()
+        add_test(NAME WindowsPerformClicks COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/perform-clicks.png" --panel perform-clicks)
+        add_test(NAME WindowsPerformClicksCompact COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/perform-clicks-compact.png" --panel perform-clicks --compact)
+        set_tests_properties(WindowsPerformClicks WindowsPerformClicksCompact PROPERTIES TIMEOUT 30)
         # every + Track route pressed in the app itself (the Loops pane's button, FUNCTION 1, an
         # empty track switch): the new track is selected, monitored and records the input chain, whose
         # sound never changes

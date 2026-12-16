@@ -185,10 +185,10 @@ private:
     /** The hold line by the switch alone (STOMP-REVERB: "preset 1-4" until refresh() names the page's presets). */
     juce::String holdNote() const
     {
-        if (slot == BoardSlot::BankUp)   return juce::String::fromUTF8 ("hold: preset \xe2\x96\xb2");
-        if (slot == BoardSlot::BankDown) return juce::String::fromUTF8 ("hold: preset \xe2\x96\xbc");
+        if (slot == BoardSlot::BankUp)   return juce::String::fromUTF8 ("H: preset \xe2\x96\xb2");
+        if (slot == BoardSlot::BankDown) return juce::String::fromUTF8 ("H: preset \xe2\x96\xbc");
         if (slot >= BoardSlot::Stomp && slot <= BoardSlot::Reverb)   // preset 1-4 of the current page
-            return "hold: preset " + juce::String ((int) slot - (int) BoardSlot::Stomp + 1);
+            return "H: preset " + juce::String ((int) slot - (int) BoardSlot::Stomp + 1);
         return {};
     }
 
@@ -666,7 +666,7 @@ void PedalboardEditor::paintDisplay (juce::Graphics& g) const
     auto presetRow = area.removeFromTop (20);
     if (presetSlots.selected >= 0)
     {
-        const auto where = PresetPage::marker() + "hold " + slotLabel ((BoardSlot) ((int) BoardSlot::Stomp + presetSlots.selected));
+        const auto where = PresetPage::marker() + "H: " + slotLabel ((BoardSlot) ((int) BoardSlot::Stomp + presetSlots.selected));
         const auto font = uiFont (Type::small, true);
         g.setColour (presetColour());
         g.setFont (font);

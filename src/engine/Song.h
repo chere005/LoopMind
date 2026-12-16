@@ -160,6 +160,15 @@ public:
     void setStopAtEnd (bool b) noexcept { stopAtEnd.store (b); }
 
     // ---- audio thread
+    /** Private render engine only. Preserve the attack at sample zero without the live transport fade. */
+    void startOffline() noexcept
+    {
+        pos = 0;
+        fadeInLeft = fadeOutLeft = 0;
+        playing = true;
+        playRequest.store (true);
+    }
+
     /** Start of a block: take the newest song, a locate, a play / stop. */
     void beginBlock() noexcept
     {

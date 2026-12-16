@@ -366,5 +366,30 @@ namespace BoardStomps
         }
         return result;
     }
+
+    // The standalone FX plugin keeps the Logic assignments. Only the looper app
+    // reserves A for recording. Upgrade the old bank defaults once per saved board.
+    inline Table appFromVar (const juce::var& saved)
+    {
+        auto table = fromVar (saved);
+        if (! isKnownLayout (saved.getProperty ("layout", "").toString()) || saved.hasProperty ("recordOnA"))
+            return table;
+        auto& fx = table[(size_t) BoardMode::Pedalboard];
+        auto& up = fx[(size_t) BoardSlot::BankUp];
+        auto& down = fx[(size_t) BoardSlot::BankDown];
+        auto& a = fx[(size_t) BoardSlot::A];
+        if (up == pedalCode (PedalAim::Gain)) up = pedalCode (PedalAim::DelayTime);
+        if (down == pedalCode (PedalAim::DelayTime)) down = TrackSlot::AutoFunk;
+        if (a == TrackSlot::AutoFunk) a = kNone;
+        return table;
+    }
+
+    inline juce::var appToVar (const Table& table, const juce::var& read = {})
+    {
+        auto result = toVar (table, read);
+        if (isKnownLayout (result.getProperty ("layout", "").toString()))
+            result.getDynamicObject()->setProperty ("recordOnA", true);
+        return result;
+    }
 } // namespace BoardStomps
 } // namespace lm

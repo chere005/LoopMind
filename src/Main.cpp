@@ -80,6 +80,9 @@ public:
 
     void systemRequestedQuit() override
     {
+        if (mainWindow != nullptr)
+            if (auto* main = dynamic_cast<lm::MainComponent*> (mainWindow->getContentComponent()))
+                return main->requestQuit();
         quit();
     }
 

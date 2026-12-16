@@ -17,9 +17,9 @@ namespace lm
 enum class Pane : uint8_t { Looper, Keys, Pedalboard, Song, Edit, Count };
 constexpr int kPaneCount = (int) Pane::Count;
 
-/** How the visible panes share the main area. Two groups: the main group (Looper, Song) and the
-    tool group (Pedalboard, Keys, Edit), each in that order.
-      Columns: tools stack on the right, or sit below Looper and Song if a third column won't fit.
+/** How the visible panes share the main area. Two groups: the main group (Looper, Song, Edit) and the
+    tool group (Pedalboard, Keys), each in that order.
+      Columns: tools stack on the right, or sit below the main panes if another column won't fit.
       Row:     every pane side by side (wide windows).
       Stack:   every pane above the next (narrow, tall windows).
     One visible pane always fills the area. */
@@ -56,10 +56,10 @@ struct PaneLayout
     // Loops and Multitrack share the left 70%, with Pedalboard above Keys on the right.
     static constexpr double kDefaultSplit = 0.70, kDefaultLoops = 0.45, kDefaultStack = 0.485;
 
-    /** The groups, each in screen order: Looper | Song, and Pedalboard / Keys / Edit. */
-    static constexpr std::array<Pane, 2> kMainGroup { Pane::Looper, Pane::Song };
-    static constexpr std::array<Pane, 3> kToolGroup { Pane::Pedalboard, Pane::Keys, Pane::Edit };
-    static bool isMainPane (Pane p) noexcept { return p == Pane::Looper || p == Pane::Song; }
+    /** The groups, each in screen order: Looper | Song | Edit, and Pedalboard / Keys. */
+    static constexpr std::array<Pane, 3> kMainGroup { Pane::Looper, Pane::Song, Pane::Edit };
+    static constexpr std::array<Pane, 2> kToolGroup { Pane::Pedalboard, Pane::Keys };
+    static bool isMainPane (Pane p) noexcept { return p == Pane::Looper || p == Pane::Song || p == Pane::Edit; }
 
     /** The underlying layout, including the panes that Restore will bring back. */
     bool isVisible (Pane p) const noexcept { return p < Pane::Count && visible[(size_t) p]; }
@@ -105,7 +105,7 @@ private:
 };
 
 /** The footer board strip (the switches and what they do now, read from the floor).
-      Auto:    hide the board in Arrange, when combining both main panes with tools,
+      Auto:    hide the board in Arrange, when editing a Track, when combining Loops and Multitrack with tools,
                or when the Pedalboard pane already shows the switches.
       Full:    the full board. Focus temporarily hides the strip for every setting.
       Hidden:  never (the B key / Board in the LoopMind menu shows the full board).

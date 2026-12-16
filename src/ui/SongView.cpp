@@ -2051,9 +2051,7 @@ bool SongView::keyPressed (const juce::KeyPress& key)
     const auto code = key.getKeyCode();
     if (mods.isCommandDown())
     {
-        if (code == 'Z' && mods.isShiftDown()) { song.redo(); return true; }
-        if (code == 'Z') { song.undo(); return true; }
-        if (code == 'Y') { song.redo(); return true; }
+        if (code == 'Z' || code == 'Y') return false;   // MainComponent owns project history
         if (code == 'D') { duplicateSelection(); return true; }
         if (code == 'C') { copySelection(); return true; }
         if (code == 'X') { cutSelection(); return true; }

@@ -96,6 +96,7 @@ struct ProjectInfo
         "audioMonitor", only while it plays an instrument). */
     std::array<std::optional<bool>, kMaxTracks> audioMonitorBeforeInstrument;
     juce::File folder;   // empty until saved / loaded
+    bool saveAsCopy = false;   // keep prior-format projects usable by their original app
 
     /** The multitrack song (SONG view, SongModel): items with their audio. */
     std::vector<SongItem> songItems;
@@ -139,7 +140,7 @@ struct ProjectInfo
     juce::String inputNote;
 };
 
-/** A project folder contains project.loopmind (JSON) and 32-bit float WAVs under audio. */
+/** A project folder contains project.loopmind (JSON) and 32-bit float WAVs beside it. */
 /** The audio device has this input (a channel, or the pair from it) and it is enabled. */
 using InputUsable = std::function<bool (TrackInput)>;
 
@@ -150,7 +151,8 @@ namespace ProjectIO
         Its "format" is kFormat, which LoopMind 4 and older do not accept: they refuse the
         project ("Not a LoopMind project") instead of loading it without its effects. Version 1
         (kFormatV1) is opened and converted (ProjectMigration). */
-    constexpr int kFormatVersion = 2;
+    // v3 uses flat WAV paths. Earlier readers must refuse it before loading silent clips.
+    constexpr int kFormatVersion = 3;
     constexpr const char* kFormat = "LoopMind2";
     constexpr const char* kFormatV1 = "LoopMind";
     /** Where the first save of a converted version 1 project keeps that project: its
@@ -164,7 +166,32 @@ namespace ProjectIO
         existing project is left exactly as it was. Saving over a version 1 project first
         copies it into kBackupFolderName (a failed copy fails the save). Refused while a project
         just loaded is not in the engine yet (ProjectInfo::loadPending). */
-    bool save (const Engine& engine, const ProjectInfo& info, const juce::File& folder, juce::String& error);
+    bool save (const Engine&, const ProjectInfo&, const juce::File&, juce::String& error);
+
+    // Prepare on the message thread. The writer owns every sample and never calls the engine.
+    struct SaveJob
+    {
+        using Write = std::function<bool (juce::String&)>;
+        std::vector<std::pair<juce::File, Write>> assets;
+        juce::File destination, source;
+        juce::StringArray referenced, preserved;
+        juce::var manifest;
+        juce::Array<juce::File> created;
+        bool requireNewFolder = false;
+        struct ClipAsset
+        {
+            int track, scene;
+            uint64_t generation;
+            uint32_t version;
+            int64_t length;
+            double rate;
+            juce::String name;
+        };
+        std::vector<ClipAsset> previousClips, clips;
+        juce::StringArray reused;
+        bool commit (juce::String& error);
+    };
+    bool prepareSave (const Engine&, const ProjectInfo&, const juce::File&, SaveJob&, juce::String& error);
 
     /** Posts commands to the engine (ResetAll, settings, clip installs). The engine applies
         them at its next block. Clips are resampled to the engine's rate when the project
@@ -181,12 +208,9 @@ namespace ProjectIO
         Every track's record input becomes `newTrackInput` (the remembered input choice). */
     void resetMixer (Engine&, TrackInput newTrackInput = {});
 
-    /** A clip's or song take's "file" value is valid only as audio/<name>.wav: <name> non-empty,
-        no '/', '\\', ':', "..", leading '.' or control characters. Load, Save As and the save's
-        cleanup use nothing else, so a hand-edited or received project can never make LoopMind
-        read, write or delete outside its own audio folder. */
+    /** New UUID-stamped project WAVs or legacy audio/<name>.wav. */
     bool isProjectAudioPath (const juce::String& rel);
-    /** `folder`/rel when isProjectAudioPath (rel) and it resolves inside folder/audio, else {}. */
+    /** `folder`/rel when isProjectAudioPath (rel) and it resolves inside the project, else {}. */
     juce::File projectAudioFile (const juce::File& folder, const juce::String& rel);
 
     /** Writes `file` (never deletes first) and verifies it by reading the header back. */

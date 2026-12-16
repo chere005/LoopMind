@@ -621,14 +621,14 @@ public:
             r.post (Command::Type::Select, 1, 0);   // the track with plugins of its own is selected
             r.block (1);
             r.engine->setBoardMode (BoardMode::Pedalboard);
-            r.engine->setStompAssignment (BoardMode::Pedalboard, BoardSlot::A, BoardStomps::kPluginBase);
+            r.engine->setStompAssignment (BoardMode::Pedalboard, BoardSlot::B, BoardStomps::kPluginBase);
             {
-                juce::MidiBuffer pressA;
-                pressA.addEvent (juce::MidiMessage::controllerEvent (1, 28, 127), 0);
-                r.block (1, &pressA);
-                juce::MidiBuffer releaseA;
-                releaseA.addEvent (juce::MidiMessage::controllerEvent (1, 28, 0), 0);
-                r.block (1, &releaseA);
+                juce::MidiBuffer pressB;
+                pressB.addEvent (juce::MidiMessage::controllerEvent (1, 29, 127), 0);
+                r.block (1, &pressB);
+                juce::MidiBuffer releaseB;
+                releaseB.addEvent (juce::MidiMessage::controllerEvent (1, 29, 0), 0);
+                r.block (1, &releaseB);
             }
             expectEquals (set->slotState (0), 0);
             expectEquals (r.engine->getTrackInserts (1)->slotState (0), trackSlotBefore);   // not the track's

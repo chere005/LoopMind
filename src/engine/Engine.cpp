@@ -161,7 +161,7 @@ Engine::Engine (EngineConfig cfg) : config (cfg)
     for (int i = 0; i < kMaxDeviceChannels; ++i)
         inMap[(size_t) i] = outMap[(size_t) i] = i;
     sceneMaster.fill (-1);
-    setStompAssignments (BoardStomps::defaults());
+    setStompAssignments (BoardStomps::appFromVar ({}));
     retiredChains.reserve (64);
     pendingFree.reserve (2048);
     pendingUndo.reserve (256);
@@ -3706,20 +3706,27 @@ void Engine::setPedalWah (bool wah) noexcept
     if (fbvPerformance.pedalWah() == wah)
         return;
     fbvPerformance.setPedalWah (wah);
-    // the input volume stays where it was; the wah only plays while the pedal is not aimed elsewhere
-    engageWah (wah && fbvPerformance.pedalAim() == PedalAim::Wah);
+    syncPedalEffects();
 }
 
 void Engine::aimPedal (PedalAim target) noexcept
 {
-    // The Logic pedalboard's UP / FUNCTION 1 / DOWN (GAIN / WHAMMY / DLY TIME): the pedal's WAH
-    // position plays what was chosen last. WHAMMY and WAH exclude each other; GAIN and DLY TIME
-    // only aim the pedal. Pressing the aimed target again releases it: the pedal is the wah again.
-    const auto current = fbvPerformance.pedalAim();
-    const auto next = target == current ? PedalAim::Wah : target;
+    const auto next = target == fbvPerformance.pedalAim() ? PedalAim::Wah : target;
+    fbvPerformance.setPedalAim (next);
+    if (next != PedalAim::Wah)
+        wahLatch = false;
+    syncPedalEffects();
+}
+
+void Engine::syncPedalEffects() noexcept
+{
+    const auto next = fbvPerformance.pedalAim();
+    const bool active = fbvPerformance.pedalWah();
+    const bool bend = active && next == PedalAim::Whammy;
+    engageWah (active && next == PedalAim::Wah);
     auto* stack = boardStack();
     UiRequest request;
-    request.action = aimAction (target);
+    request.action = aimAction (next);
     request.track = selTrack;
     request.scene = selScene;
     request.bank = boardBank;
@@ -3727,23 +3734,14 @@ void Engine::aimPedal (PedalAim target) noexcept
     request.instance = (int) next;
     request.done = true;
     request.value = fbvPerformance.pedalPosition();
-    if (target == PedalAim::Whammy || target == PedalAim::Wah)
+    request.bypassed = ! bend;
+    if (stack != nullptr && stack->setEffectBypassed (FxType::Whammy, ! bend))
     {
-        // WHAMMY on at the pedal's position; off when released or when WAH is chosen
-        const bool whammyOn = next == PedalAim::Whammy;
-        if (stack != nullptr && stack->setEffectBypassed (FxType::Whammy, ! whammyOn))
-        {
-            if (whammyOn)
-                stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, fbvPerformance.pedalPosition());
-        }
-        else if (whammyOn)
-        {
-            request.done = false;   // no live stack yet: the message thread switches the chain's Whammy on
-        }
+        if (bend)
+            stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, request.value);
     }
-    request.bypassed = stack == nullptr || stack->effectState (FxType::Whammy) != 1;
-    fbvPerformance.setPedalAim (next);
-    engageWah (next == PedalAim::Wah && fbvPerformance.pedalWah());
+    else if (bend)
+        request.done = false;
     uiRequests.push (request);
 }
 
@@ -4048,17 +4046,12 @@ void Engine::applyContinuous (Continuous c, float v) noexcept
         }
         case Continuous::LivePedal:
         {
-            // The pedal's target (PedalAim, the GAIN / WHAMMY / DLY TIME switches) in its WAH
-            // position: GAIN = Drive 1's drive, DLY TIME = the delay time (100-800 ms). A
-            // Whammy that is on owns the pedal in both positions, unless GAIN or DLY TIME is
-            // aimed. Otherwise VOL mode: a volume pedal on the board input (before the input
-            // chain, so before recording); WAH mode or the latched wah: the input chain's wah
-            // (engaged when the mode was entered).
             auto* stack = boardStack();
             const auto aim = fbvPerformance.pedalAim();
             const bool aimedAtParameter = aim == PedalAim::Gain || aim == PedalAim::DelayTime;
-            if (! aimedAtParameter && stack != nullptr && stack->effectState (FxType::Whammy) == 1)
+            if (aim == PedalAim::Whammy && fbvPerformance.pedalWah() && stack != nullptr)
             {
+                stack->setEffectBypassed (FxType::Whammy, false);
                 stack->setEffectParameter (FxType::Whammy, WhammyParam::Pedal, v);
                 break;
             }
@@ -4339,12 +4332,12 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
                 holdTrack += abBase;
         }
         if (hold == Action::UndoLive)
-            holdTrack = selTrack;   // PEDALBOARD FUNCTION 1 (or a user mapping): undo on the live track
+            holdTrack = selTrack;   // PEDALBOARD A (or a user mapping): undo on the live track
         bool tapOnRelease = false;
         if (slot != BoardSlot::None && ! hit.target.isContinuous())
         {
             const auto deadline = clock + (int64_t) std::llround (kHoldSeconds * sampleRate);
-            // a stompbox with a hold (STOMP-REVERB and PEDALBOARD BANK: presets, FUNCTION 1: undo,
+            // a stompbox with a hold (STOMP-REVERB and PEDALBOARD BANK DOWN: presets,
             // TAP: tuner) switches on the release, so holding never flips the effect as well; a
             // LOOPER STOMP-REVERB scene launches on the release (toggleStomp -> launchScene). LOOPER
             // TAP (stop / play all, or the scene switch on a 3.7.0 mapping) waits too: holding it for
@@ -5016,7 +5009,7 @@ void Engine::computeMonitorOwners() noexcept
 void Engine::prepareLoopMix (bool anySolo) noexcept
 {
     constexpr auto relaxed = std::memory_order_relaxed;
-    std::array<bool, kMixerBusCount> busAudible {};
+    std::array<float, kMixerBusCount> busLevel {};
     // Downstream routing is already resolved when an upstream bus reads it.
     for (auto bus = busOrder.rbegin(); bus != busOrder.rend(); ++bus)
     {
@@ -5025,10 +5018,10 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
         const auto downstream = isMixerBus (destination);
         busOutputChannels[index] = downstream ? busOutputChannels[(size_t) destination]
                                               : buses[index].outputChannel.load (relaxed);
-        busAudible[index] = ! buses[index].mute.load (relaxed)
-                            && (! downstream || busAudible[(size_t) destination]);
+        busLevel[index] = mixerFader (buses[index]) * (downstream ? busLevel[(size_t) destination] : 1.0f);
     }
 
+    std::array<float, kMaxDeviceChannels> power {};
     std::array<int, kMaxTracks> destinations {};
     std::array<bool, kMaxTracks> starting {};
     destinations.fill (-1);
@@ -5055,18 +5048,29 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
             continue;
         const auto grouped = isMixerBus (mix.bus);
         const auto output = grouped ? busOutputChannels[(size_t) mix.bus] : mix.channel;
-        if (output >= 0 && output < kMaxDeviceChannels && (! grouped || busAudible[(size_t) mix.bus]))
-            destinations[index] = output;
+        if (output < 0 || output >= kMaxDeviceChannels || offlineStems != nullptr)
+            continue;
+        // One contribution per playing track on its main hardware pair. A low fader contributes
+        // less, and boosting a fader must not turn it back down or trigger the trim with two loops.
+        destinations[index] = output;
+        if (! params.mute.load (relaxed))
+        {
+            const auto route = grouped ? busLevel[(size_t) mix.bus] : 1.0f;
+            const auto gain = std::min (1.0f, VolumeLaw::clampTrackGain (params.volume.load (relaxed)) * route);
+            power[(size_t) output] += gain * gain;
+        }
     }
 
-    // Every playing loop stays at its own level (unity before its fader): adding a track
-    // never turns the others down. The hardware outputs end in a soft limiter instead
-    // (renderOutputFaders), so a hot sum is rounded off rather than clipped harshly.
+    // Keep the first two loops unchanged. Above that, preserve the power of two independent
+    // loops. The existing per-sample gain smoother handles joins, mutes, solo and stops.
+    for (auto& sum : power)
+        sum = sum > 2.0f ? std::sqrt (2.0f / sum) : 1.0f;
     for (int track = 0; track < numTracks; ++track)
     {
         const auto index = (size_t) track;
         auto& mix = trackMix[index];
-        mix.level = 1.0f;
+        const int output = destinations[index];
+        mix.level = output >= 0 ? power[(size_t) output] : 1.0f;
         if (starting[index] || ! mix.playing)
             mix.gain.current = mix.level;
     }
@@ -6205,6 +6209,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         }
     }
 
+    if (offlineStems && ! offlineStems->song) offlineStems->copy (index, b0, b1, off, n);
     routeStrip (tp, mix.bus, mix.channel, sendSm[index], trackPeaks[index], b0, b1, off, n);
 }
 
@@ -6338,6 +6343,7 @@ void Engine::renderSongTrack (int st, int off, int n) noexcept
         b1[i] = b1[i] * muteLevel * gr + (monitorSilent ? 0.0f : liveR[i] * mr);
     }
 
+    if (offlineStems && offlineStems->song) offlineStems->copy (index, b0, b1, off, n);
     routeStrip (tp, tp.outputBus.load (std::memory_order_acquire), tp.outputChannel.load (relaxed),
                 strip.send, strip.peak, b0, b1, off, n);
 }

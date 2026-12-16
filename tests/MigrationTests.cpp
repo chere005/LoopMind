@@ -166,8 +166,9 @@ void setSceneFx (juce::Array<juce::var>& tracks, int track, int scene, const FxS
 std::map<juce::String, juce::MemoryBlock> audioFiles (const juce::File& folder)
 {
     std::map<juce::String, juce::MemoryBlock> files;
-    for (const auto& file : folder.getChildFile ("audio").findChildFiles (juce::File::findFiles, false, "*.wav"))
-        file.loadFileAsData (files[file.getFileName()]);
+    for (const auto& dir : { folder, folder.getChildFile ("audio") })
+        for (const auto& file : dir.findChildFiles (juce::File::findFiles, false, "*.wav"))
+            file.loadFileAsData (files[file.getFileName()]);
     return files;
 }
 
@@ -634,7 +635,7 @@ public:
             // what an older LoopMind sees in a LoopMind 5 file: a format string it does not accept
             // (LoopMind 4 checks `format == "LoopMind"` and refuses before it resets anything)
             expect (juce::JSON::parse (original).getProperty ("format", "").toString() != "LoopMind");
-            expect (juce::JSON::parse (original).getProperty ("requires", "").toString().contains ("5.0"));
+            expect (juce::JSON::parse (original).getProperty ("requires", "").toString().contains ("format 3"));
 
             Rig r (kRate, 5.0, 0, 2);
             ProjectInfo info;
@@ -707,7 +708,7 @@ public:
                 expect (message.contains ("still loading") && message.contains ("Nothing was saved"), when + ": " + message);
                 expect (file.loadFileAsString() == text, when + ": the project file is untouched");
                 expect (audioFiles (early) == files, when + ": its audio is untouched");
-                expectEquals (early.getNumberOfChildFiles (juce::File::findFilesAndDirectories), 2, when + ": nothing was made in its folder");
+                expectEquals (early.getNumberOfChildFiles (juce::File::findFilesAndDirectories), 3, when + ": nothing was made in its folder");
                 expect (! ProjectIO::save (*r.engine, info, elsewhere, message), when + ": Save As neither");
                 expect (! elsewhere.exists(), when + ": no folder was made");
             };
@@ -990,6 +991,7 @@ public:
             const auto file = stacks.getChildFile (ProjectIO::kProjectFileName);
             const auto root = juce::JSON::parse (file.loadFileAsString());
             const auto clipList = root.getProperty ("clips", {});
+            expect (stacks.getChildFile ("audio").createDirectory().wasOk());
             const auto memberName = [] (int track, int m) { return "audio/stack_t" + juce::String (track + 1) + "_m" + juce::String (m) + ".wav"; };
             juce::String track2File;
             expectEquals (clipList.size(), 2);

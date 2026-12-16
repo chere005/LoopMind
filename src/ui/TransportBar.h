@@ -25,7 +25,8 @@ public:
     void resized() override;
     void mouseUp (const juce::MouseEvent&) override;
 
-    std::function<void()> onNew, onOpen, onSave, onSaveAs, onSettings, onMidi, onMixer, onMetronome, onAbout, onPlugins;
+    std::function<void()> onUndo, onRedo, onMixdown, onStems;
+    std::function<void()> onProjectDirectory, onNew, onOpen, onSave, onSaveAs, onSettings, onMidi, onMixer, onMetronome, onAbout, onPlugins;
     /** The LoopMind menu's Board submenu (ids 100 and up) and its pick. */
     std::function<juce::PopupMenu()> boardMenu;
     std::function<void (int)> onBoardMenu;
@@ -55,7 +56,7 @@ private:
 
     Engine& engine;
     std::unique_ptr<juce::Drawable> mark;
-    juce::TextButton brand;
+    juce::TextButton brand, saveButton { "Save" }, mixerButton { "Mixer" };
     juce::TextButton play, record { "Record Loop" }, metronome { "Start Click" }, timeSig;
     MenuButton modeButton { "Free", MenuButton::Glyph::Chevron };
     bool songShown = false;
@@ -72,7 +73,7 @@ private:
     };
     PaneButton looper { Pane::Looper, "F6" }, songPane { Pane::Song, "F10" },
                pedalsPane { Pane::Pedalboard, "F7" }, keysPane { Pane::Keys, "F8" }, editor { Pane::Edit, "F11" };
-    const std::array<PaneButton*, 5> paneButtons { &looper, &songPane, &pedalsPane, &keysPane, &editor };
+    const std::array<PaneButton*, 5> paneButtons { &looper, &songPane, &editor, &pedalsPane, &keysPane };
     MenuButton layoutButton;
     juce::TextButton resetSplit { "Reset split" }, boardMode, revealTarget;
     juce::Rectangle<int> targetBounds, layoutLabel, panesLabel;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "MixerControls.h"
 #include "../model/FxPresetData.h"
 #include "../model/Project.h"
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -37,7 +38,7 @@ public:
 
     /** Re-read the edited stack after something else changed the project (preset recall). */
     void refreshFromProject();
-    /** Scroll the strips to the Stream out strip. */
+    /** Show Stream out next to the output bank. */
     void showStream();
 
     std::function<void()> onEdited;
@@ -57,6 +58,14 @@ private:
     class Strip;
     class StreamStrip;
     class FxRow;
+    enum class Page { Effects, Plugins, Instrument };
+    void showPage (Page);
+    void selectEffect (int slot);
+    void toggleEffect (int slot);
+    void syncChain (const FxStackConfig&);
+    void revealEditor();
+    MixerStripKind fxKind() const;
+    int fxIndex() const;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void timerCallback() override;
     void refreshDeviceNames();
@@ -65,7 +74,7 @@ private:
     void layoutStrips();
     void refreshFx();
     void layoutFx();
-    void syncLiveFx (bool refreshWah = false);
+    void syncLiveFx (bool refreshControls = false);
     void notifyFxChange();
     void commitFx();
     void showPresetMenu();
@@ -84,6 +93,7 @@ private:
     Engine& engine;
     ProjectInfo& project;
     juce::AudioDeviceManager& deviceManager;
+    mixer::FaderLook faderLook;
     juce::Label title { {}, "Mixer" }, routeMessage, inputDevice, inputCount;
     juce::TextButton goToTracks { "Tracks" }, goToBuses { "Group buses" }, goToOutputs { "Outputs" }, goToStream { "Stream" };
     juce::TextButton inputFx { "Input FX" };   // the looper's one input chain (docs/INPUT-FX.md)
@@ -93,16 +103,23 @@ private:
     juce::TextButton audioInputs { "Audio Inputs" };
     juce::Component stripBank, fxList;
     juce::Viewport stripViewport, fxViewport;
-    juce::Label fxTitle { {}, "Effects" }, fxTarget, fxEmpty,
+    juce::Label fxTarget, fxEmpty, chainHeading, scope,
                 captureNote { {}, "The next new take stores effect moves separately from its audio." };
-    juce::ComboBox addFx;
-    juce::TextButton presets { "Presets" }, duplicateTrack { "Duplicate Track" };
+    juce::TextButton effectsTab { "Effects" }, pluginsTab { "Plugins" }, instrumentTab { "Instrument" };
+    juce::TextButton addFx { "+ Effect" }, duplicateTrack { "Duplicate track" };
+    MenuButton presets { "Presets" };
+    mixer::Chain chain;
+    mixer::Library fxLibrary;
+    Page page = Page::Effects;
+    int selectedEffect = -1;
+    bool browsing = false, sharedInput = false, streamSelected = false;
+    int messageTicks = 0;
     juce::ToggleButton liveFx { "Live FX" }, captureFx { "Capture FX changes" };
     juce::ToggleButton replayMoves { "Replay captured moves" };
     std::vector<std::unique_ptr<Strip>> tracks, songTracks, buses, outputs;
     std::unique_ptr<Strip> master;
     std::unique_ptr<StreamStrip> streamStrip;
-    std::vector<std::unique_ptr<FxRow>> fxRows;
+    std::unique_ptr<FxRow> editor;
     std::unique_ptr<PluginStripView> pluginView;
     std::unique_ptr<InstrumentSlotView> instrumentSlot;   // a track's instrument (None = its audio input)
 

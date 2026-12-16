@@ -82,14 +82,14 @@ inline Slots slots (const std::vector<FxPreset>& presets, int page, int current)
 /** The marker the switch holding the current preset wears in its hold line. */
 inline juce::String marker() { return juce::String::fromUTF8 ("\xe2\x96\xb6 "); }   // "▶ "
 
-/** A preset switch's hold line: "hold: Clean", "hold: ▶ Clean" (the current preset), or
-    "hold: preset 3" when the page has no preset in that slot. */
+/** A preset switch's hold line: "H: Clean", "H: ▶ Clean" (the current preset), or
+    "H: preset 3" when the page has no preset in that slot. */
 inline juce::String holdText (const Slots& s, int slot)
 {
     if (slot < 0 || slot >= kSize)
         return {};
     if (s.index[(size_t) slot] < 0)
-        return "hold: preset " + juce::String (slot + 1);
-    return "hold: " + (slot == s.selected ? marker() : juce::String()) + s.name[(size_t) slot];
+        return "H: preset " + juce::String (slot + 1);
+    return "H: " + (slot == s.selected ? marker() : juce::String()) + s.name[(size_t) slot];
 }
 } // namespace lm::PresetPage

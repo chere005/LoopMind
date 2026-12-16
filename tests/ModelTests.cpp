@@ -1,7 +1,8 @@
 #include "TestRig.h"
 #include "model/AppSettings.h"
 #include "model/InstrumentTracks.h"
-#include "model/Project.h"
+#include "model/ProjectExport.h"
+#include "model/ProjectDraft.h"
 
 using namespace lm;
 using namespace lmtest;
@@ -15,6 +16,122 @@ public:
     {
         const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
                                 .getChildFile ("LoopMindTest_" + juce::Uuid().toString());
+
+        beginTest ("Project history, scene and timeline mixes and aligned stems");
+        {
+            Rig r (48000.0, 2.0, 4);
+            auto session = std::make_unique<ProjectInfo>();
+            ProjectHistory history;
+            juce::String error;
+            r.run (1024);
+            expect (history.push (*r.engine, *session, error), error);
+            auto take = std::make_shared<SongTake>();
+            take->channels = { std::vector<float> (4801, 0.2f) };
+            const float* data[] { take->channels.front().data() };
+            expect (r.engine->installClip (0, 0, data, 1, 4801));
+            expect (r.engine->installClip (0, 1, data, 1, 4801));
+            r.engine->setSceneMute (0, 1, true);
+            auto missing = juce::var (new juce::DynamicObject());
+            missing.getDynamicObject()->setProperty ("track", 1);
+            session->unloadedSongTakes.add (missing);
+            r.run (1024);
+            expect (history.push (*r.engine, *session, error), error);
+            missing.getDynamicObject()->setProperty ("track", 0);
+            r.engine->trackParams (0).volume.store (0.5f);
+            for (int i = 0; i < 2; ++i)
+            {
+                session->songTracks.push_back (ProjectIO::makeSongTrack (i, "Test"));
+                SongItem item;
+                item.id = session->songNextId++;
+                item.track = i;
+                item.take = take;
+                item.start = i * 3000;
+                item.length = take->length();
+                session->songItems.push_back (item);
+            }
+            ProjectIO::installSongTracks (*r.engine, *session);
+            r.run (1024);
+            expect (history.push (*r.engine, *session, error), error);
+            const auto step = [&] (bool redo)
+            {
+                expect (history.step (redo, *r.engine, *session, error), error);
+                r.run (1024);
+            };
+            r.engine->song().play();
+            step (false);
+            expect (! r.engine->song().isPlaying());
+            expect (session->songItems.empty());
+            expectEquals ((int) session->unloadedSongTakes[0].getProperty ("track", -1), 1);
+            expectEquals (r.engine->trackParams (0).volume.load(), 1.0f);
+            step (false);
+            expect (r.engine->slotStatus (0, 0).getState() == ClipState::Empty);
+            step (true);
+            step (true);
+            expectEquals (r.engine->trackParams (0).volume.load(), 0.5f);
+            expectEquals ((int) session->songItems.size(), 2);
+            expectEquals ((int) r.engine->slotStatus (0, 0).length.load(), 4801);
+            const auto directory = folder.getChildFile ("exports");
+            expect (directory.createDirectory().wasOk());
+            const auto existing = directory.getChildFile ("Scene 1 mix.wav");
+            expect (existing.replaceWithText ("previous mix"));
+            for (bool timeline : { false, true })
+                for (bool stems : { false, true })
+                {
+                    auto job = std::make_unique<ProjectExport>();
+                    if (! job->prepare (*history.current(), timeline, 0, stems, directory)) { expect (false, job->error); continue; }
+                    job->run();
+                    expect (job->error.isEmpty(), job->error);
+                    if (! job->result.exists()) continue;
+                    auto files = stems ? job->result.findChildFiles (juce::File::findFiles, false, "*.wav")
+                                       : juce::Array<juce::File> { job->result };
+                    expectEquals (files.size(), timeline && stems ? 2 : 1);
+                    for (const auto& file : files)
+                    {
+                        std::vector<std::vector<float>> audio;
+                        if (! ProjectIO::readAudio (file, 48000, audio, error)) { expect (false, error); continue; }
+                        expectEquals ((int) audio.size(), 2);
+                        for (const auto& channel : audio)
+                        {
+                            expectEquals ((int) channel.size(), timeline ? 7801 : 4801);
+                            if (channel.size() < 4801) continue;
+                            const bool second = stems && file.getFileName().startsWith ("02");
+                            if (second) expectEquals (channel[1500], 0.0f);
+                            if (timeline && stems && ! second) expectWithinAbsoluteError (channel[0], 0.2f, 0.001f);
+                            const float level = channel[second ? 4500 : 1500];
+                            expect (level > 0.001f && level < 0.4f, file.getFileName() + " level " + juce::String (level));
+                            if (stems) expectWithinAbsoluteError (level, timeline ? 0.2f : 0.1f, 0.001f);
+                        }
+                    }
+                }
+            expectEquals (existing.loadFileAsString(), juce::String ("previous mix"));
+            auto muted = std::make_unique<ProjectExport>();
+            expect (muted->prepare (*history.current(), false, 1, false, directory), muted->error);
+            if (muted->error.isEmpty())
+            {
+                muted->run();
+                std::vector<std::vector<float>> audio;
+                expect (ProjectIO::readAudio (muted->result, 48000, audio, error), error);
+                for (const auto& channel : audio)
+                    expect (std::all_of (channel.begin(), channel.end(), [] (float x) { return std::abs (x) < 1.0e-7f; }),
+                            "Scene 2 leaked a muted track into the mix");
+                expect (! r.engine->sceneMuted (0, 0) && r.engine->sceneMuted (0, 1));
+            }
+            step (false);
+            expect (history.push (*r.engine, *session, error), error);
+            expect (! history.step (true, *r.engine, *session, error));
+        }
+
+        beginTest ("project names count up by local date and skip existing files and folders");
+        {
+            const auto root = folder.getChildFile ("names");
+            const juce::Time today (2026, 7, 12, 12, 0);
+            expectEquals (suggestedProjectName (root, today), juce::String ("2026-08-12-1"));
+            expect (root.getChildFile ("2026-08-12-1").createDirectory().wasOk());
+            expectEquals (suggestedProjectName (root, today), juce::String ("2026-08-12-2"));
+            expect (root.getChildFile ("2026-08-12-2").replaceWithText ("occupied"));
+            expectEquals (suggestedProjectName (root, today), juce::String ("2026-08-12-3"));
+            expectEquals (suggestedProjectName (root, juce::Time (2026, 7, 13, 12, 0)), juce::String ("2026-08-13-1"));
+        }
 
         beginTest ("a fresh engine has one ready track and monitors only its selected input");
         {
@@ -158,7 +275,42 @@ public:
             expect (ProjectIO::save (*r.engine, info, folder, error), error);
             expect (folder.getChildFile (ProjectIO::kProjectFileName).existsAsFile());
             // each save writes new, uniquely named WAVs (the previous save stays intact until the JSON swap)
-            expectEquals (folder.getChildFile ("audio").findChildFiles (juce::File::findFiles, false, "t2_s3_*.wav").size(), 1);
+            expectEquals (folder.findChildFiles (juce::File::findFiles, false, "t2_s3_*.wav").size(), 1);
+            expect (! folder.getChildFile ("audio").exists());
+            ProjectDraft recovery;
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.post (Command::Type::Launch, 1, 2);
+            r.run (128);
+            expect (r.state (1, 2) == ClipState::Playing);
+            ProjectWriter background;
+            expect (recovery.prepare (*r.engine, info, folder, background.job, error), error);
+            expect (! recovery.folder().exists());
+            expect (background.startThread (juce::Thread::Priority::low));
+            r.run (48000);
+            expect (background.waitForThreadToExit (10000));
+            expect (background.success, background.error);
+            expect (r.state (1, 2) == ClipState::Playing);
+            expectEquals (r.callbackAllocations, 0LL);
+            recovery.committed (background.job);
+            const auto temp = recovery.folder();
+            expect (recovery.capture (*r.engine, info, folder, error), error);
+            expectEquals (temp.findChildFiles (juce::File::findFiles, false, "t2_s3_*.wav").size(), 1);
+            const auto manifest = temp.getChildFile (ProjectIO::kProjectFileName);
+            const auto beforeFailure = manifest.loadFileAsString();
+            ProjectIO::SaveJob failed;
+            expect (recovery.prepare (*r.engine, info, folder, failed, error), error);
+            expectEquals (failed.reused.size(), 1);
+            failed.assets.emplace_back (temp.getChildFile ("failure.wav"), [] (juce::String&) { return false; });
+            expect (! failed.commit (error));
+            expectEquals (manifest.loadFileAsString(), beforeFailure);
+            expectEquals (temp.findChildFiles (juce::File::findFiles, false, "t2_s3_*.wav").size(), 1);
+            expect (recovery.clear() && ! temp.exists());
+            expect (recovery.capture (*r.engine, info, folder, error), error);
+            const auto extra = recovery.folder().getChildFile ("keep.wav");
+            expect (extra.replaceWithText ("unrelated"));
+            expect (! recovery.clear() && extra.existsAsFile());
+            expect (! recovery.capture (*r.engine, info, extra, error));
+            expect (folder.getChildFile (ProjectIO::kProjectFileName).existsAsFile());
         }
 
         beginTest ("load restores clips, names and settings");
@@ -246,7 +398,7 @@ public:
             {
                 const auto saved = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
                 expectEquals (saved.getProperty ("format", {}).toString(), juce::String ("LoopMind2"));
-                expectEquals ((int) saved.getProperty ("version", 0), 2);
+                expectEquals ((int) saved.getProperty ("version", 0), ProjectIO::kFormatVersion);
                 expect (saved.getProperty ("requires", {}).toString().isNotEmpty());
                 const auto tracks = saved.getProperty ("tracks", {});
                 expect (! tracks[0].hasProperty ("fx") && ! tracks[0].hasProperty ("replayFx") && ! tracks[0].hasProperty ("sceneFx"));
@@ -321,6 +473,7 @@ public:
             MidiMapping m;
             m.bind (Target::action (Action::CycleTrack2), { MidiBinding::Type::CC, 1, 81, TriggerMode::AnyChange }, BoardSlot::B);
             AppSettings s;
+            s.projectsDirectory = folder.getFullPathName();
             s.calibrationMs = -3.5;
             s.wantedMidiInputs.add ("usb-fbv-id");
             s.midiMappings = m.toVar();
@@ -333,6 +486,7 @@ public:
 
             AppSettings s2;
             expect (s2.load (file));
+            expectEquals (s2.projectsDirectory, s.projectsDirectory);
             expectWithinAbsoluteError (s2.calibrationMs, -3.5, 1.0e-9);
             expect (s2.wantedMidiInputs.contains ("usb-fbv-id"));
             expect (s2.hasMetronomeRoutes);
@@ -476,6 +630,20 @@ public:
             expect (footerBoardHidden (FooterBoard::Auto, layout));
         }
 
+        beginTest ("Track sits beside Multitrack and gets its own main column");
+        {
+            PaneLayout panes;
+            panes.showOnly (Pane::Song);
+            panes.toggle (Pane::Edit);
+            expect (PaneLayout::kMainGroup[1] == Pane::Song && PaneLayout::kMainGroup[2] == Pane::Edit);
+            expect (footerBoardHidden (FooterBoard::Auto, panes));
+            expect (! footerBoardHidden (FooterBoard::Full, panes));
+            panes.toggle (Pane::Keys);
+            expectWithinAbsoluteError (panes.mainSplit, 2.0 / 3.0, 1.0e-9);
+            panes.setPairSplit (Pane::Song, Pane::Edit, 0.55);
+            expect (PaneLayout::fromVar (panes.toVar()) == panes);
+        }
+
         beginTest ("new split views balance by column and by pane in a row");
         {
             PaneLayout panes (PanePreset::Arrange);
@@ -489,12 +657,12 @@ public:
             panes.setArrangement (PaneArrangement::Row);
             expectEquals (panes.mainSplit, 0.5);
             expect (panes.toggle (Pane::Edit));
-            expectEquals (panes.mainSplit, 0.4);
+            expectEquals (panes.mainSplit, 0.6);
             expect (panes.weights == PaneLayout().weights);
             expect (panes.toggle (Pane::Song));
-            expectEquals (panes.mainSplit, 0.25);
-            panes.setArrangement (PaneArrangement::Columns);
             expectEquals (panes.mainSplit, 0.5);
+            panes.setArrangement (PaneArrangement::Columns);
+            expectWithinAbsoluteError (panes.mainSplit, 2.0 / 3.0, 1.0e-9);
             panes.applyPreset (PanePreset::Arrange);
             expectEquals (panes.weights[(size_t) Pane::Looper], 1.6);
         }

@@ -143,6 +143,12 @@ juce::String countInText (int bars)
 TransportBar::TransportBar (Engine& e) : engine (e)
 {
     mark = juce::Drawable::createFromImageData (LoopMindAssets::logo_svg, LoopMindAssets::logo_svgSize);
+    mixerButton.setComponentID ("compact-control");
+    mixerButton.setTooltip ("Open Mixer (F9 or X)");
+    mixerButton.onClick = [this] { if (onMixer) onMixer(); };
+    saveButton.setComponentID ("compact-control");
+    saveButton.setTooltip ("Save project and all WAVs (Ctrl+S)");
+    saveButton.onClick = [this] { if (onSave) onSave(); };
     brand.setTitle ("LoopMind menu");
     brand.setTooltip ("Projects (New, Open, Save), Mixer, Audio settings, MIDI / FBV, Plugins, Metronome, About");
     brand.onClick = [this] { showAppMenu(); };
@@ -280,7 +286,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     layoutButton.onClick = [this] { if (onLayoutMenu) onLayoutMenu (layoutButton); };
 
     for (juce::Component* child : std::initializer_list<juce::Component*> {
-             &brand, &play, &record, &tempo, &timeSig, &metronome, &modeButton, &sceneLoop, &position,
+             &brand, &saveButton, &mixerButton, &play, &record, &tempo, &timeSig, &metronome, &modeButton, &sceneLoop, &position,
              &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel, &masterVolume, &masterVolumeLabel,
              &layoutPicker, &resetSplit, &boardMode, &revealTarget, &layoutButton })
     {
@@ -299,6 +305,13 @@ juce::PopupMenu TransportBar::appMenu() const
     menu.addItem (menuItem (2, juce::String::fromUTF8 ("Open\xe2\x80\xa6"), "Ctrl+O"));
     menu.addItem (menuItem (3, "Save", "Ctrl+S"));
     menu.addItem (menuItem (4, juce::String::fromUTF8 ("Save as\xe2\x80\xa6"), "Ctrl+Shift+S"));
+    menu.addItem (11, "Default project folder...");
+    menu.addItem (menuItem (12, "Undo project edit", "Ctrl+Z"));
+    menu.addItem (menuItem (13, "Redo project edit", "Ctrl+Y"));
+    const auto source = engine.appMode() == AppMode::Song ? juce::String ("Multitrack") : "Scene " + juce::String (engine.transport().selectedScene.load() + 1);
+    menu.addSectionHeader ("Export " + source);
+    menu.addItem (14, "Mixdown to stereo WAV...");
+    menu.addItem (15, "Export track stems...");
     menu.addSectionHeader ("Setup");
     menu.addItem (menuItem (5, "Mixer", "F9 / X"));
     menu.addItem (menuItem (6, juce::String::fromUTF8 ("Audio settings\xe2\x80\xa6"), "Ctrl+,"));
@@ -321,7 +334,8 @@ void TransportBar::showAppMenu()
             return;
         const std::function<void()>* actions[] { &safe->onNew, &safe->onOpen, &safe->onSave, &safe->onSaveAs, &safe->onMixer,
                                                  &safe->onSettings, &safe->onMidi, &safe->onPlugins, &safe->onMetronome,
-                                                 &safe->onAbout };
+                                                 &safe->onAbout, &safe->onProjectDirectory, &safe->onUndo, &safe->onRedo,
+                                                 &safe->onMixdown, &safe->onStems };
         if (item >= 1 && item <= (int) std::size (actions) && *actions[item - 1])
             (*actions[item - 1])();
         else if (item >= 100 && safe->onBoardMenu)
@@ -703,6 +717,11 @@ void TransportBar::layoutWorkspaceBar()
         row.removeFromRight (6);
     }
     resetSplit.setBounds (row.removeFromRight (focus ? 146 : 100));
+    if (getWidth() < 1140)
+    {
+        row.removeFromRight (6);
+        mixerButton.setBounds (row.removeFromRight (60));
+    }
     // Keep the CPU indicator available on a compact window.
     if (getWidth() < cpuTopMinWidth)
         cpu.setBounds (row.removeFromRight (cpuWidth + 2 * cpuGap).reduced (cpuGap, 0));
@@ -793,7 +812,7 @@ void TransportBar::resized()
     const int centreW = playW + 2 + recordW + positionW + tempoW + meterW;
     const int liveW = small ? 66 : tight ? 80 : 92, outW = small ? 72 : tight ? 84 : 98, ioW = liveW + 4 + outW;
     const int boardW = small ? 82 : tight ? 90 : 108;
-    const int leftW = brandW + 8 + (songShown ? 0 : freeW + 4) + clickW;
+    const int leftW = brandW + (getWidth() >= 1140 ? 70 : 0) + 66 + (songShown ? 0 : freeW + 4) + clickW;
 
     const int left = row.getX(), right = row.getRight();
     const int cpuSpace = getWidth() >= cpuTopMinWidth ? cpuWidth + cpuGap : 0;
@@ -822,7 +841,14 @@ void TransportBar::resized()
     {
         auto l = row.withWidth (leftW);
         brand.setBounds (l.removeFromLeft (brandW));
-        l.removeFromLeft (8);
+        l.removeFromLeft (4);
+        saveButton.setBounds (l.removeFromLeft (56).reduced (0, 3));
+        if (getWidth() >= 1140)
+        {
+            l.removeFromLeft (4);
+            mixerButton.setBounds (l.removeFromLeft (66).reduced (0, 3));
+        }
+        l.removeFromLeft (6);
         if (! songShown)
         {
             modeButton.setBounds (l.removeFromLeft (freeW).reduced (1, 0));

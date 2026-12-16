@@ -3,7 +3,7 @@
 #include "TestRig.h"
 #include "engine/VolumeLaw.h"
 #include "model/LoopStack.h"
-#include "model/Project.h"
+#include "model/ProjectState.h"
 #include "model/SceneMerge.h"
 #include "ui/ScrollReveal.h"
 
@@ -431,10 +431,17 @@ public:
 
             StackRig o;
             expect (ProjectIO::load (o.e(), o.info, folder, error), error);
+            // The audio thread has installed the stack, but the UI has not yet bound its tag.
+            o.r.run (960);
+            auto initial = ProjectState::capture (o.e(), o.info, nullptr, error);
+            expect (initial && ! initial->loops.empty() && initial->loops.front().stack
+                    && initial->loops.front().stack->members.size() == 3, "History flattened a pending loop stack");
+            if (initial) expect (initial->apply (o.e(), o.info, error), error);
             o.settle();
             const auto* a = s.stack (0, 0);
             const auto* b = o.stack (0, 0);
             expect (b != nullptr && b->tag != 0);
+            if (! b) return;
             expectEquals ((int) b->members.size(), 3);
             for (size_t i = 0; i < 3; ++i)
             {
@@ -458,9 +465,9 @@ public:
             expectWithinAbsoluteError (o.clip (0, 0, 0)[10] - mixL[10], 0.05f, 1.0e-5f);
 
             // saved again: the member files are replaced, the previous ones removed
-            const auto before = folder.getChildFile ("audio").findChildFiles (juce::File::findFiles, false, "*.wav").size();
+            const auto before = folder.findChildFiles (juce::File::findFiles, false, "*.wav").size();
             expect (ProjectIO::save (o.e(), o.info, folder, error), error);
-            expectEquals (folder.getChildFile ("audio").findChildFiles (juce::File::findFiles, false, "*.wav").size(), before);
+            expectEquals (folder.findChildFiles (juce::File::findFiles, false, "*.wav").size(), before);
             folder.deleteRecursively();
         }
 

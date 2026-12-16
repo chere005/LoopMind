@@ -3,8 +3,6 @@
 #include "LoopMindLookAndFeel.h"
 #include "../model/InstrumentTracks.h"
 
-#include <map>
-
 namespace lm
 {
 namespace
@@ -213,22 +211,42 @@ private:
 };
 
 //==============================================================================
-/** The selected strip's plugin slots in the mixer's effects panel: Add plugin, and per
-    slot On/Off, Edit, Remove, its insert point (tracks), its FBV switch (tracks), latency
-    and status. */
-class PluginStripPanel final : public PluginStripView, private juce::Timer
+/** The selected strip's inserts and an inline browser for the scanned effects. */
+class PluginStripPanel final : public PluginStripView, private juce::Timer, private juce::ListBoxModel
 {
 public:
     PluginStripPanel (PluginHost& h) : host (h)
     {
-        styleLabel (heading, Palette::text, Type::body);
-        heading.setText ("Plugins", quiet);
-        styleLabel (empty, Palette::textQuiet, Type::caption);
-        add.onClick = [this] { showAddMenu(); };
-        add.setTooltip ("Insert one of your VST3 / AU effects (up to 4 per strip)");
+        styleLabel (heading, Palette::textDim);
+        styleLabel (empty, Palette::textDim);
+        empty.setJustificationType (juce::Justification::centred);
+        styleLabel (resultCount);
+        for (auto* button : { &add, &manage, &insert })
+            button->setComponentID ("compact-control");
+        add.setColour (juce::TextButton::buttonColourId, Palette::accent.darker (0.42f));
+        insert.setColour (juce::TextButton::buttonColourId, Palette::accent.darker (0.42f));
+        add.setTitle ("Browse plugins");
+        add.onClick = [this] { showBrowser (! browsing); };
         manage.onClick = [this] { host.showManager(); };
+        manage.setTooltip ("Scan for plugins, add folders or retry a blocked plugin");
+        search.setFont (uiFont (Type::body));
+        search.setTitle ("Find an effect");
+        search.setJustification (juce::Justification::centredLeft);
+        search.setIndents (9, 0);
+        search.setColour (juce::TextEditor::backgroundColourId, Palette::background);
+        search.setColour (juce::TextEditor::focusedOutlineColourId, Palette::accent);
+        search.onTextChange = [this] { if (browsing && search.getText() != query) filterEffects(); };
+        results.setTitle ("Effect plugins list");
+        results.setColour (juce::ListBox::backgroundColourId, Palette::panelLight);
+        results.setRowHeight (resultHeight);
+        results.getViewport()->setScrollBarThickness (9);
+        results.setModel (this);
+        insert.onClick = [this] { insertEffect (results.getSelectedRow()); };
+        insert.setTooltip ("Insert the selected effect at the end of the chain");
         for (juce::Component* c : std::initializer_list<juce::Component*> { &heading, &add, &manage, &empty })
             addAndMakeVisible (c);
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &search, &results, &resultCount, &insert })
+            addChildComponent (c);
         for (int i = 0; i < PluginRack::kMaxSlots; ++i)
         {
             rows.push_back (std::make_unique<Row> (*this, i));
@@ -237,8 +255,16 @@ public:
         startTimerHz (4);
     }
 
+    ~PluginStripPanel() override { results.setModel (nullptr); }
+
     void showStrip (MixerStripKind k, int i) override
     {
+        if (kind != k || index != i)
+        {
+            browsing = false;
+            for (auto& row : rows)
+                row->dismissMenu();
+        }
         kind = k;
         index = i;
         refresh();
@@ -246,19 +272,29 @@ public:
 
     int preferredHeight() const override
     {
+        if (browsing)
+            return headerHeight + 40 + resultHeight * 4 + 38;
         const auto count = host.getRack().slotCount (kind, index);
-        return 30 + (count == 0 ? 22 : count * Row::height (PluginRack::hasInsertPoints (kind)));
+        return headerHeight + (count == 0 ? 64 : count * Row::height (PluginRack::hasInsertPoints (kind)));
     }
 
     void resized() override
     {
         auto area = getLocalBounds();
-        auto top = area.removeFromTop (30);
-        manage.setBounds (top.removeFromRight (82).reduced (0, 3));
+        auto top = area.removeFromTop (headerHeight).withTrimmedBottom (7);
+        add.setBounds (top.removeFromRight (108));
         top.removeFromRight (4);
-        add.setBounds (top.removeFromRight (108).reduced (0, 3));
+        manage.setBounds (top.removeFromRight (84));
         heading.setBounds (top);
-        empty.setBounds (area.removeFromTop (22));
+        if (browsing)
+        {
+            search.setBounds (area.removeFromTop (40).withTrimmedBottom (6));
+            auto bottom = area.removeFromBottom (38).withTrimmedTop (6);
+            insert.setBounds (bottom.removeFromRight (108));
+            resultCount.setBounds (bottom);
+            results.setBounds (area);
+        }
+        empty.setBounds (area.reduced (10, 0));
         for (auto& row : rows)
             if (row->isVisible())
                 row->setBounds (area.removeFromTop (Row::height (PluginRack::hasInsertPoints (kind))));
@@ -266,20 +302,79 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        g.setColour (Palette::line);
-        g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+        if (empty.isVisible())
+        {
+            g.setColour (Palette::panelLight);
+            g.fillRoundedRectangle (empty.getBounds().expanded (10, 0).toFloat(), 6.0f);
+        }
+    }
+
+    bool keyPressed (const juce::KeyPress& key) override
+    {
+        if (! browsing || ! key.isKeyCode (juce::KeyPress::escapeKey))
+            return false;
+        showBrowser (false);
+        return true;
     }
 
 private:
+    static constexpr int headerHeight = 38, resultHeight = 44;
+
+    // Navigate the list while the editor keeps focus, so typing can refine the search.
+    struct Search final : juce::TextEditor
+    {
+        explicit Search (PluginStripPanel& p) : panel (p) {}
+
+        void paintOverChildren (juce::Graphics& g) override
+        {
+            juce::TextEditor::paintOverChildren (g);
+            // The default placeholder disappears when the browser focuses this field.
+            if (isEmpty())
+            {
+                g.setFont (uiFont (Type::body));
+                g.setColour (Palette::textQuiet);
+                drawFitted (g, ellipsis ("Search by name or maker"), getLocalBounds().reduced (13, 0),
+                            juce::Justification::centredLeft);
+            }
+        }
+
+        bool keyPressed (const juce::KeyPress& key) override
+        {
+            if (key.isKeyCode (juce::KeyPress::escapeKey))
+                return panel.keyPressed (key);
+            // A fast Return or Down may precede the editor's asynchronous change callback.
+            if (panel.query != getText())
+                panel.filterEffects();
+            if (key.isKeyCode (juce::KeyPress::returnKey))
+            {
+                panel.insertEffect (panel.results.getSelectedRow());
+                return true;
+            }
+            if (key.isKeyCode (juce::KeyPress::upKey) || key.isKeyCode (juce::KeyPress::downKey)
+                || key.isKeyCode (juce::KeyPress::pageUpKey) || key.isKeyCode (juce::KeyPress::pageDownKey))
+                return panel.results.keyPressed (key);
+            return juce::TextEditor::keyPressed (key);
+        }
+        PluginStripPanel& panel;
+    };
+
     class Row final : public juce::Component
     {
     public:
-        static int height (bool track) { return track ? 84 : 58; }
+        static int height (bool hasPoint) { return hasPoint ? 116 : 84; }
 
         Row (PluginStripPanel& p, int s) : panel (p), slot (s)
         {
-            styleLabel (name, Palette::text, Type::small);
-            styleLabel (info, Palette::textQuiet, Type::caption);
+            styleLabel (name, Palette::text, Type::body);
+            name.setFont (uiFont (Type::body, true));
+            styleLabel (info, Palette::textDim, Type::caption);
+            styleLabel (pointLabel, Palette::textDim, Type::caption);
+            pointLabel.setText ("Insert at", quiet);
+            for (auto* button : { &on, &edit, &remove })
+            {
+                button->setComponentID ("compact-control");
+                button->setColour (juce::TextButton::buttonColourId, Palette::line);
+            }
             on.setClickingTogglesState (true);
             on.onClick = [this] { rack().setBypassed (panel.kind, panel.index, slot, ! on.getToggleState()); panel.changed(); };
             on.setTooltip ("Switch the plugin on or off (bypass keeps its latency, so loops stay in time)");
@@ -293,70 +388,87 @@ private:
                 point.addItem (PluginRack::pointName ((InsertPoint) ip), ip + 1);
             point.onChange = [this]
             {
+                if (! point.isShowing() || point.getSelectedId() == 0)
+                    return;
                 rack().setInsertPoint (panel.kind, panel.index, slot, (InsertPoint) (point.getSelectedId() - 1));
                 panel.changed();
             };
-            point.setTooltip ("Where the plugin sits in the track's fixed chain");
-            // FBV: assign the plugin to a footswitch in the pedalboard view ("Plugin n")
-            for (juce::Component* c : std::initializer_list<juce::Component*> { &name, &on, &edit, &remove, &point, &info })
+            point.setTitle ("Insert position");
+            point.setTooltip ("Where the plugin sits in the effects chain");
+            point.setColour (juce::ComboBox::backgroundColourId, Palette::panel);
+            for (juce::Component* c : std::initializer_list<juce::Component*> { &name, &on, &edit, &remove, &pointLabel, &point, &info })
                 addAndMakeVisible (c);
         }
+
+        void dismissMenu() { point.hidePopup(); }
 
         void update()
         {
             const auto view = rack().slot (panel.kind, panel.index, slot);
-            const auto track = PluginRack::hasInsertPoints (panel.kind);
-            name.setText (view.missing ? "Missing: " + view.name : view.name, quiet);
-            name.setColour (juce::Label::textColourId, view.missing ? Palette::recording : Palette::text);
+            const auto hasPoint = PluginRack::hasInsertPoints (panel.kind);
+            name.setText (juce::String (slot + 1) + "   " + view.name, quiet);
+            name.setTooltip (view.name);
+            name.setColour (juce::Label::textColourId, view.missing ? Palette::recording
+                                                      : view.bypassed || view.faulted ? Palette::textDim : Palette::text);
+            const auto stateColour = view.missing ? Palette::textQuiet : Palette::playing;
+            on.setColour (juce::TextButton::buttonOnColourId, stateColour.withAlpha (0.14f));
+            on.setColour (juce::TextButton::textColourOnId, stateColour);
             on.setToggleState (! view.bypassed && ! view.faulted, quiet);
-            on.setButtonText (on.getToggleState() ? "On" : "Off");
+            on.setButtonText (view.faulted ? "Retry" : on.getToggleState() ? "On" : "Off");
             edit.setEnabled (! view.missing);
-            point.setVisible (track);
+            edit.setTooltip ("Open the editor for " + view.name);
+            remove.setTooltip ("Remove " + view.name + " from this strip");
+            point.setVisible (hasPoint);
+            pointLabel.setVisible (hasPoint);
             point.setSelectedId ((int) view.point + 1, quiet);
-            juce::String text = view.format;
+            auto text = view.format;
             if (view.latency > 0)
             {
-                const auto rate = std::max (1.0, panel.host.getRack().slotCount (panel.kind, panel.index) > 0 ? sampleRate() : 48000.0);
-                text << "   latency " << view.latency << " samples (" << juce::String (1000.0 * view.latency / rate, 1)
-                     << " ms, compensated)";
+                const auto rate = std::max (1.0, panel.sampleRate());
+                text << "   " << juce::String (1000.0 * view.latency / rate, 1) << " ms";
             }
             if (view.load > 0.05f)
-                text << "   load " << juce::roundToInt (view.load * 100.0f) << "%";
-            if (view.status.isNotEmpty())
-                text = view.status + "   " + text;
-            info.setText (text, quiet);
-            info.setColour (juce::Label::textColourId, view.status.isNotEmpty() ? Palette::overdubbing : Palette::textQuiet);
+                text << "   " << juce::roundToInt (view.load * 100.0f) << "% load";
+            const auto status = view.missing ? juce::String ("Missing plugin") : view.status;
+            info.setText (status.isNotEmpty() ? status : text, quiet);
+            info.setColour (juce::Label::textColourId, status.isNotEmpty() ? Palette::overdubbing : Palette::textDim);
+            if (view.latency > 0)
+                text << "   " << view.latency << " samples of compensated latency";
+            info.setTooltip (view.status.isEmpty() ? text : view.status + "\n" + text);
         }
 
         void resized() override
         {
-            auto area = getLocalBounds().reduced (0, 3);
-            auto top = area.removeFromTop (26);
-            remove.setBounds (top.removeFromRight (70).reduced (1, 1));
-            edit.setBounds (top.removeFromRight (56).reduced (1, 1));
-            on.setBounds (top.removeFromRight (48).reduced (1, 1));
-            name.setBounds (top);
+            auto area = getLocalBounds().withTrimmedBottom (8).reduced (8, 7);
+            auto top = area.removeFromTop (28);
+            on.setBounds (top.removeFromRight (58));
+            name.setBounds (top.withTrimmedRight (4));
+            area.removeFromTop (4);
+            auto middle = area.removeFromTop (30);
+            remove.setBounds (middle.removeFromRight (76));
+            middle.removeFromRight (3);
+            edit.setBounds (middle.removeFromRight (52));
+            info.setBounds (middle);
             if (point.isVisible())
             {
-                auto mid = area.removeFromTop (26);
-                point.setBounds (mid.reduced (1, 1));
+                area.removeFromTop (4);
+                pointLabel.setBounds (area.removeFromLeft (68));
+                point.setBounds (area);
             }
-            info.setBounds (area);
         }
 
         void paint (juce::Graphics& g) override
         {
             g.setColour (Palette::panelLight);
-            g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (0.0f, 1.5f), 4.0f);
+            g.fillRoundedRectangle (getLocalBounds().withTrimmedBottom (8).toFloat(), 6.0f);
         }
 
     private:
         PluginRack& rack() { return panel.host.getRack(); }
-        double sampleRate() const { return panel.sampleRate(); }
 
         PluginStripPanel& panel;
         const int slot;
-        juce::Label name, info;
+        juce::Label name, info, pointLabel;
         juce::TextButton on { "On" }, edit { "Edit" }, remove { "Remove" };
         juce::ComboBox point;
     };
@@ -366,15 +478,32 @@ private:
     void refresh()
     {
         const auto count = host.getRack().slotCount (kind, index);
-        empty.setText (PluginRack::hasInsertPoints (kind)
-                           ? "No plugins. They go before the amp, after the cab or at the end of the chain."
-                           : "No plugins.", quiet);
-        empty.setVisible (count == 0);
-        add.setEnabled (count < PluginRack::kMaxSlots);
+        const bool full = count >= PluginRack::kMaxSlots;
+        if (full)
+            browsing = false;
+        heading.setText (juce::String (count) + " of " + juce::String (PluginRack::kMaxSlots) + " slots", quiet);
+        add.setEnabled (! full);
+        add.setButtonText (browsing ? "Cancel" : full ? "Slots full" : "Add plugin");
+        add.setTooltip (browsing ? "Back to the inserts (Escape)" : full ? "Remove a plugin to free a slot"
+                                                                      : "Browse installed effect plugins");
+        search.setVisible (browsing);
+        resultCount.setVisible (browsing);
+        insert.setVisible (browsing);
+        if (browsing)
+        {
+            if (shownVersion != host.getVersion())
+                loadEffects();
+        }
+        else
+        {
+            results.setVisible (false);
+            empty.setText ("No plugins on this strip.", quiet);
+            empty.setVisible (count == 0);
+        }
         for (int i = 0; i < (int) rows.size(); ++i)
         {
-            rows[(size_t) i]->setVisible (i < count);
-            if (i < count)
+            rows[(size_t) i]->setVisible (! browsing && i < count);
+            if (! browsing && i < count)
                 rows[(size_t) i]->update();
         }
         shownVersion = host.getVersion();
@@ -396,60 +525,163 @@ private:
             return;
         if (shownVersion != host.getVersion())
             refresh();
-        else
+        else if (! browsing)
             for (int i = 0; i < host.getRack().slotCount (kind, index); ++i)
                 rows[(size_t) i]->update();
     }
 
-    void showAddMenu()
+    void showBrowser (bool show)
     {
-        auto effects = host.getLibrary().catalog.getEffects();
-        std::sort (effects.begin(), effects.end(), [] (const juce::PluginDescription& a, const juce::PluginDescription& b)
-                   {
-                       const auto m = a.manufacturerName.compareIgnoreCase (b.manufacturerName);
-                       return m != 0 ? m < 0 : a.name.compareIgnoreCase (b.name) < 0;
-                   });
-        juce::PopupMenu menu;
-        std::map<juce::String, juce::PopupMenu> byMaker;
+        browsing = show;
+        if (show)
+        {
+            search.setText ({}, false);
+            results.deselectAllRows();
+            loadEffects();
+        }
+        refresh();
+        if (isShowing())
+        {
+            if (browsing) search.grabKeyboardFocus();
+            else if (add.isEnabled()) add.grabKeyboardFocus();
+            else manage.grabKeyboardFocus();
+        }
+    }
+
+    void loadEffects()
+    {
+        const auto* previous = effectAt (results.getSelectedRow());
+        const auto keep = previous != nullptr ? previous->createIdentifierString() : juce::String();
+        effects = host.getLibrary().catalog.getEffects();
+        std::sort (effects.begin(), effects.end(), [] (const auto& a, const auto& b)
+        {
+            const auto nameOrder = a.name.compareIgnoreCase (b.name);
+            if (nameOrder != 0) return nameOrder < 0;
+            const auto makerOrder = a.manufacturerName.compareIgnoreCase (b.manufacturerName);
+            return makerOrder != 0 ? makerOrder < 0 : a.pluginFormatName < b.pluginFormatName;
+        });
+        filterEffects (keep);
+    }
+
+    void filterEffects (const juce::String& keep = {})
+    {
+        juce::StringArray words;
+        query = search.getText();
+        words.addTokens (query, false);
+        words.removeEmptyStrings();
+        matches.clearQuick();
+        int selected = 0;
         for (int i = 0; i < effects.size(); ++i)
         {
             const auto& d = effects.getReference (i);
-            byMaker[d.manufacturerName.isEmpty() ? juce::String ("Other") : d.manufacturerName]
-                .addItem (i + 1, d.name + (host.getLibrary().formatNames().size() > 1 ? "  (" + d.pluginFormatName + ")" : juce::String()));
+            if (! std::all_of (words.begin(), words.end(), [&d] (const auto& word)
+                {
+                    return d.name.containsIgnoreCase (word) || d.manufacturerName.containsIgnoreCase (word)
+                           || d.pluginFormatName.containsIgnoreCase (word);
+                }))
+                continue;
+            if (keep.isNotEmpty() && d.createIdentifierString() == keep)
+                selected = matches.size();
+            matches.add (i);
         }
-        for (auto& [maker, sub] : byMaker)
-            menu.addSubMenu (maker, sub);
-        if (effects.isEmpty())
-            menu.addItem (-1, "No effect plugins found yet", false);
-        menu.addSeparator();
-        menu.addItem (9000, ellipsis ("Plugins"));
-
-        const juce::Component::SafePointer<PluginStripPanel> safe (this);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&add), [safe, effects] (int result)
+        results.updateContent();
+        results.setVisible (! matches.isEmpty());
+        if (! matches.isEmpty())
         {
-            if (safe == nullptr || result == 0)
-                return;
-            if (result == 9000)
-                return safe->host.showManager();
-            if (result < 1 || result > effects.size())
-                return;
-            juce::String error;
-            if (! safe->host.getRack().addPlugin (safe->kind, safe->index, effects.getReference (result - 1), InsertPoint::End, error))
-            {
-                if (safe->host.onMessage) safe->host.onMessage (error);
-                return;
-            }
-            safe->changed();
-        });
+            results.selectRow (selected);
+            results.scrollToEnsureRowIsOnscreen (selected);
+        }
+        results.repaint();
+        insert.setEnabled (! matches.isEmpty());
+        resultCount.setText (juce::String (matches.size()) + (matches.size() == 1 ? " effect" : " effects"), quiet);
+        empty.setVisible (matches.isEmpty());
+        empty.setText (effects.isEmpty() ? "No effects found. Open Manage to scan your plugin folders."
+                                         : "No matches. Try another name or maker.", quiet);
+    }
+
+    const juce::PluginDescription* effectAt (int row) const
+    {
+        return juce::isPositiveAndBelow (row, matches.size()) ? &effects.getReference (matches[row]) : nullptr;
+    }
+
+    int getNumRows() override { return matches.size(); }
+
+    void selectedRowsChanged (int) override { insert.setEnabled (effectAt (results.getSelectedRow()) != nullptr); }
+
+    juce::String getNameForRow (int row) override
+    {
+        if (const auto* d = effectAt (row))
+            return d->name + "   " + d->manufacturerName + "   " + d->pluginFormatName;
+        return {};
+    }
+
+    juce::String getTooltipForRow (int row) override { return getNameForRow (row); }
+
+    void paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool selected) override
+    {
+        const auto* d = effectAt (row);
+        if (d == nullptr) return;
+        g.setColour (selected ? Palette::accent.withAlpha (0.23f) : Palette::panelLight);
+        g.fillRect (0, 0, width, height);
+        if (selected)
+        {
+            g.setColour (Palette::accent);
+            g.fillRect (0, 0, 3, height);
+        }
+        g.setColour (Palette::line);
+        g.drawHorizontalLine (height - 1, 0.0f, (float) width);
+        auto area = juce::Rectangle<int> (width, height).reduced (11, 4);
+        auto format = area.removeFromRight (70);
+        g.setColour (Palette::textDim);
+        g.setFont (uiFont (Type::caption));
+        drawFitted (g, d->pluginFormatName, format, juce::Justification::centredRight);
+        if (d->manufacturerName.isNotEmpty())
+            drawFitted (g, d->manufacturerName, area.removeFromBottom (16), juce::Justification::centredLeft);
+        g.setFont (uiFont (Type::body, true));
+        g.setColour (Palette::text);
+        drawFitted (g, d->name, area, juce::Justification::centredLeft);
+    }
+
+    void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override { insertEffect (row); }
+    void returnKeyPressed (int row) override { insertEffect (row); }
+
+    void insertEffect (int row)
+    {
+        const auto* effect = effectAt (row);
+        if (! browsing || ! isShowing() || effect == nullptr)
+            return;
+        // A plugin can run its own event loop while it loads.
+        const juce::Component::SafePointer<PluginStripPanel> safe (this);
+        const auto description = *effect;
+        const auto targetKind = kind;
+        const auto targetIndex = index;
+        juce::String error;
+        const bool added = host.getRack().addPlugin (targetKind, targetIndex, description, InsertPoint::End, error);
+        if (safe == nullptr)
+            return;
+        if (! added)
+        {
+            if (host.onMessage) host.onMessage (error);
+            return;
+        }
+        if (kind == targetKind && index == targetIndex)
+            showBrowser (false);
+        if (host.onEdited) host.onEdited();
     }
 
     PluginHost& host;
     MixerStripKind kind = MixerStripKind::Track;
     int index = 0;
-    juce::Label heading, empty;
-    juce::TextButton add { ellipsis ("Add plugin") }, manage { ellipsis ("Plugins") };
+    juce::Label heading, empty, resultCount;
+    juce::TextButton add { "Add plugin" }, manage { ellipsis ("Manage") }, insert { "Insert" };
+    Search search { *this };
+    juce::String query;
+    juce::Array<juce::PluginDescription> effects;
+    juce::Array<int> matches;
+    juce::ListBox results;
     std::vector<std::unique_ptr<Row>> rows;
     uint32_t shownVersion = 0;
+    bool browsing = false;
 
 public:
     std::function<double()> rateSource;
@@ -497,10 +729,11 @@ public:
 };
 
 //==============================================================================
-PluginLibrary::PluginLibrary()
+PluginLibrary::PluginLibrary (juce::File catalogFile) : catalog (catalogFile)
 {
     juce::addDefaultFormatsToManager (formats);
-    catalog.load();
+    if (catalogFile != juce::File())
+        catalog.load();
     scanner = std::make_unique<PluginScanner> (formats, catalog, PluginScanner::Options {});
 }
 

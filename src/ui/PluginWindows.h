@@ -15,12 +15,12 @@ namespace lm
     engine still holds while shutting down. */
 struct PluginLibrary
 {
-    PluginLibrary();
+    explicit PluginLibrary (juce::File catalogFile = PluginCatalog::defaultFile());
     ~PluginLibrary();
     juce::StringArray formatNames() const;
 
     juce::AudioPluginFormatManager formats;
-    PluginCatalog catalog { PluginCatalog::defaultFile() };
+    PluginCatalog catalog;
     std::unique_ptr<PluginScanner> scanner;
 };
 

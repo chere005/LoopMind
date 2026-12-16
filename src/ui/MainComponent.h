@@ -1,4 +1,5 @@
 #pragma once
+#include "../model/ProjectDraft.h"
 
 #include "GridComponent.h"
 #include "LoopMindLookAndFeel.h"
@@ -18,7 +19,7 @@
 #include "../model/AppModeFocus.h"
 #include "../model/AppSettings.h"
 #include "../model/FxPresets.h"
-#include "../model/Project.h"
+#include "../model/ProjectState.h"
 #include "../model/SongModel.h"
 #include "../audio/AudioReconnect.h"
 #include "../audio/AudioSetup.h"
@@ -39,6 +40,7 @@ class MainComponent : public juce::Component,
 {
 public:
     /** Open the project file `f` (project.loopmind); the --open launch option. */
+    void requestQuit();
     void openProjectFile (const juce::File& f);
 
     explicit MainComponent (bool snapshot = false);
@@ -126,7 +128,8 @@ private:
     void cycleArrangement();
     void layoutLooperPane();
     /** The footer board: shown or hidden (FooterBoard, the LoopMind menu's Board submenu). */
-    void updateFooter();
+    int rackHeight() const;
+    int footerHeight() const;
     void layoutToast();
     void installInstrumentHooks();
     void attachKeyboards();   // a profile (layout + learned map) for every connected keyboard
@@ -136,6 +139,30 @@ private:
     void prepareSnapshotDemo();
     int fillSnapshotSong();   // --panel song-demo / panes-song: a few items on the timeline
     bool canChangeProject();
+    juce::File projectsRoot() const;
+    void chooseProjectsRoot();
+    void serviceAutosave();
+    void clearDraft();
+    void confirmLeave (std::function<void()> proceed);
+    void loadProjectFile (const juce::File&);
+    ProjectHistory history;
+    std::weak_ptr<ProjectState> savedHistory;
+    std::unique_ptr<class ProjectExport> exporter;
+    uint64_t historyFingerprint = 0, historyVersion = 0;
+    bool restoringHistory = false;
+    bool checkpoint (bool report);
+    void serviceHistory();
+    void undoProject (bool redo);
+    void startExport (bool stems);
+    ProjectDraft draft;
+    std::unique_ptr<ProjectWriter> writer;
+    std::function<void (ProjectWriter&)> afterWrite;
+    std::function<void()> queuedAction;
+    void beginWrite (std::unique_ptr<ProjectWriter>, std::function<void (ProjectWriter&)>);
+    double nextAutosave = 0;
+    bool confirming = false, naming = false;
+    uint64_t lastDraftFingerprint = 0, editVersion = 0, draftVersion = 0;
+    void edited() { mixerEdited = true; ++editVersion; }
     void newProject();
     void openProject();
     void saveProject (bool saveAs, std::function<void (bool saved)> done = {});
@@ -164,6 +191,8 @@ private:
     BoardController boardController { engine, project };
     BoardStrip boardStrip { engine, boardController };
     PedalboardView pedalboard { engine, boardController };
+    PedalboardView performPedals { engine, boardController };
+    PedalboardView::PerformRack performRack { pedalboard };
     BoardMode shownMode = BoardMode::Loop;   // the board mode the panes last followed
     FbvBoardOverlay board { engine, boardController };
     TunerOverlay tuner { engine };

@@ -23,7 +23,21 @@ public:
     void resized() override;
     void refresh();
 
+    void setPerformHeight (int height)
+    {
+        if (performHeight == height) return;
+        performHeight = height;
+        diagram.setPerformHeight (height);
+        resized();
+    }
+    juce::Rectangle<int> switchBounds (BoardSlot) const;
+    void mouseEnter (const juce::MouseEvent& e) override { mouseMove (e); }
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseExit (const juce::MouseEvent&) override;
+    void mouseDown (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    void visibilityChanged() override;
+    std::function<void (BoardSlot, bool)> onBoardSlot;
 
     /** The footer choice ticked in the board menu. */
     void setFooterChoice (FooterBoard f) { footerChoice = f; }
@@ -44,6 +58,10 @@ private:
     Engine& engine;
     const BoardController& controller;
     FbvBoardDiagram diagram;
+    int performHeight = 0;
+    BoardSlot heldSlot = BoardSlot::None;
+    BoardSlot switchAt (juce::Point<int>) const;
+    void releaseSwitch();
     juce::TextButton tuner { "Tuner" };
     FooterBoard footerChoice = FooterBoard::Auto;
     juce::Rectangle<int> headline, modeBadge;

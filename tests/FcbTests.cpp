@@ -473,7 +473,7 @@ public:
             }
             mapping.fromVar (entryJson ("loopmind-7", "tapDelay"));   // this version's own file is not migrated again
             expect (tapEntry().target == Target::action (Action::TapDelay));
-            expectEquals (mapping.toVar().getProperty ("profile", {}).toString(), juce::String ("loopmind-10"));
+            expectEquals (mapping.toVar().getProperty ("profile", {}).toString(), juce::String ("loopmind-13"));
 
             // loopmind-8 (3.7.0): TAP still on the scene switch stops / plays all, HOLD FUNCTION 2 still
             // on stop / play all flips the scene switch; edited ones stay; PEDALBOARD is untouched
@@ -485,7 +485,7 @@ public:
             expect (tapEntry().loopHold == Action::ShowTuner);
             expect (function2Entry().loopHold == Action::ToggleSceneSwitch);
             expect (function2Entry().target == Target::action (Action::ToggleBoardMode));
-            expect (function2Entry().fxHold == Action::Cycle);
+            expect (function2Entry().fxHold == Action::Count);
             mapping.fromVar (juce::JSON::parse (R"({"profile":"loopmind-8","entries":[
                 {"board":"tap","target":"stopAll","fxTarget":"stompSwitch","loopHold":"showTuner","fxHold":"showTuner","valid":true,"type":1,"channel":1,"number":52},
                 {"board":"function2","target":"toggleBoardMode","fxTarget":"toggleBoardMode","loopHold":"undo","fxHold":"cycle","valid":true,"type":1,"channel":1,"number":53}]})"));

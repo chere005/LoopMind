@@ -1,4 +1,6 @@
 #include "Project.h"
+#include "ProjectState.h"
+#include <unordered_set>
 #include "LoopStack.h"
 #include "SongModel.h"
 #include "FxStackJson.h"
@@ -189,8 +191,11 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
     }
 }
 
+static thread_local PluginHooks* isolatedHooks = nullptr;
+
 PluginHooks& pluginHooks()
 {
+    if (isolatedHooks) return *isolatedHooks;
     static PluginHooks hooks;
     return hooks;
 }
@@ -210,9 +215,23 @@ static juce::String clipFileName (int t, int s, const juce::String& stamp)
 
 bool isProjectAudioPath (const juce::String& rel)
 {
-    if (! rel.startsWith ("audio/") || ! rel.endsWith (".wav"))
+    if (! rel.endsWith (".wav"))
         return false;
-    const auto name = rel.substring (6);
+    const bool legacy = rel.startsWith ("audio/");
+    const auto name = legacy ? rel.substring (6) : rel;
+    if (! legacy)
+    {
+        // Only our UUID-stamped WAVs can be managed beside the manifest.
+        const bool take = name.startsWith ("song-take-");
+        if (! take && ! (name.startsWithChar ('t') && name.contains ("_s")))
+            return false;
+        auto stem = name.dropLastCharacters (4);
+        if (! take && stem.contains ("_m"))
+            stem = stem.upToLastOccurrenceOf ("_m", false, false);
+        const auto id = stem.fromLastOccurrenceOf (take ? "-" : "_", false, false);
+        if (id.length() != 32 || ! id.containsOnly ("0123456789abcdef"))
+            return false;
+    }
     if (name.length() <= 4 || name.startsWithChar ('.') || name.contains ("..") || name.containsAnyOf ("/\\:"))
         return false;
     for (auto p = name.getCharPointer(); ! p.isEmpty(); ++p)
@@ -226,7 +245,8 @@ juce::File projectAudioFile (const juce::File& folder, const juce::String& rel)
     if (! isProjectAudioPath (rel))
         return {};
     const auto file = folder.getChildFile (rel);
-    return file.isAChildOf (folder.getChildFile ("audio")) ? file : juce::File();
+    const auto parent = rel.startsWith ("audio/") ? folder.getChildFile ("audio") : folder;
+    return file.getParentDirectory() == parent && ! parent.isSymbolicLink() && ! file.isSymbolicLink() ? file : juce::File();
 }
 
 bool isSupportedAudioFile (const juce::File& f)
@@ -709,6 +729,13 @@ static bool backupVersion1 (const juce::File& folder, const juce::StringArray& f
 
 bool save (const Engine& engine, const ProjectInfo& info, const juce::File& folder, juce::String& error)
 {
+    SaveJob job;
+    return prepareSave (engine, info, folder, job, error) && job.commit (error);
+}
+
+static bool captureProject (const Engine& engine, const ProjectInfo& info, const juce::File& folder, SaveJob& job,
+                            juce::String& error, ProjectState* memory, const ProjectState* previous) try
+{
     // A project just loaded is in the engine only after its next blocks (load posts commands).
     // Until then the engine still holds the session before it: saving that over the project
     // would empty it and delete its audio. (uint32 arithmetic: the block counter may wrap.)
@@ -717,27 +744,17 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
         error = "The loops are still loading (is the audio device running?). Nothing was saved.";
         return false;
     }
-    if (! folder.createDirectory())
-    {
-        error = "Cannot create " + folder.getFullPathName();
-        return false;
-    }
-    auto audioDir = folder.getChildFile ("audio");
-    if (! audioDir.createDirectory())
-    {
-        error = "Cannot create " + audioDir.getFullPathName();
-        return false;
-    }
-
-    const auto projectFile = folder.getChildFile (kProjectFileName);
-    const auto previouslyReferenced = referencedFiles (projectFile);
-
+    job.destination = folder;
+    job.source = info.folder;
+    const auto& audioDir = folder;
+    auto& referenced = job.referenced;
+    auto& preserved = job.preserved;
     const auto& ts = engine.transport();
     auto* root = new juce::DynamicObject();
     const juce::var rootVar (root);
     root->setProperty ("format", kFormat);
     root->setProperty ("version", kFormatVersion);
-    root->setProperty ("requires", "LoopMind 5.0 or newer");   // for whoever reads the file after an older LoopMind refused it
+    root->setProperty ("requires", "LoopMind with flat project folders (format 3)");   // for whoever reads the file after an older LoopMind refused it
     root->setProperty ("sampleRate", engine.clipRate());
     root->setProperty ("bpm", ts.bpm.load());
     root->setProperty ("numerator", ts.numerator.load());
@@ -785,45 +802,103 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
         sceneList.add (info.sceneNames[(size_t) s]);
 
     // 1. new, uniquely named WAVs (the old project still points at its own files)
-    const auto stamp = juce::String::toHexString (juce::Time::currentTimeMillis())
-                       + juce::String::toHexString (juce::Random::getSystemRandom().nextInt (0xffff));
-    juce::Array<juce::File> written;
-    juce::StringArray referenced;
-    auto rollback = [&written]
-    {
-        for (auto& f : written)
-            f.deleteFile();
-    };
-
+    const auto stamp = juce::Uuid().toString();
     std::array<std::array<bool, kMaxScenes>, kMaxTracks> occupied {};
     for (int t = 0; t < nt; ++t)
     {
         for (int s = 0; s < ns; ++s)
         {
             const auto state = engine.slotStatus (t, s).getState();
-            if (state == ClipState::Empty || state == ClipState::ArmedRecord || state == ClipState::Recording)
+            if (state == ClipState::Empty)
                 continue;
-
+            const auto& status = engine.slotStatus (t, s);
+            const auto version = status.contentVersion.load();
             ClipSnapshot snap;
-            if (! engine.readClip (t, s, snap))
-                continue;
-            occupied[(size_t) t][(size_t) s] = true;
-
-            const auto name = clipFileName (t, s, stamp);
-            const auto file = audioDir.getChildFile (name);
-            written.add (file);
-            const float* ptrs[2] = { snap.audio->channel (0), snap.audio->channel (std::min (1, snap.audio->numChannels - 1)) };
-            if (! writeWav (file, ptrs, snap.channels, snap.length, engine.clipRate(), error))
+            if (! engine.readClip (t, s, snap) || snap.state == ClipState::Recording || snap.state == ClipState::Overdubbing
+                || snap.state == ClipState::ArmedRecord || status.capturing.load())
             {
-                rollback();
+                error = "Loop is recording or changing. Try saving after the take.";
                 return false;
             }
-
+            occupied[(size_t) t][(size_t) s] = true;
+            const auto* stack = LoopStacks::find (info, t, s);
+            const auto tag = snap.audio->stackTag;
+            const bool boundStack = stack && tag != 0 && snap.layerCount <= 1 && snap.length == stack->length
+                                 && (stack->tag == tag || stack->pendingTag == tag);
+            if (memory)
+            {
+                ProjectState::Loop loop { t, s, snap.layerCount, snap.exactLength, snap.gen, version, snap.audio->printedFx, {}, {}, {} };
+                if (previous && previous->rate == memory->rate)
+                    for (const auto& old : previous->loops)
+                        if (old.track == t && old.scene == s && old.generation == snap.gen && old.version == version
+                            && (int64_t) old.audio->front().size() == snap.length)
+                        {
+                            loop.audio = old.audio;
+                            loop.motion = old.motion;
+                            break;
+                        }
+                if (! loop.audio)
+                {
+                    auto samples = std::make_shared<std::vector<std::vector<float>>>();
+                    for (int ch = 0; ch < snap.channels; ++ch)
+                        samples->emplace_back (snap.audio->channel (ch), snap.audio->channel (ch) + snap.length);
+                    loop.audio = samples;
+                    if (snap.audio->fxAutomation.count > 0)
+                        loop.motion = std::make_shared<FxAutomation> (snap.audio->fxAutomation);
+                }
+                if (boundStack)
+                {
+                    loop.stack = stack->clone();
+                    if (tag == stack->pendingTag) loop.stack->mixedRevision = stack->pendingRevision;
+                }
+                if (status.gen.load() != snap.gen || status.contentVersion.load() != version || status.capturing.load()
+                    || status.getState() == ClipState::Overdubbing)
+                {
+                    error = "The loop changed during capture. Try again.";
+                    return false;
+                }
+                memory->loops.push_back (std::move (loop));
+                continue;
+            }
+            auto name = clipFileName (t, s, stamp);
+            // Only drafts in the same folder can reuse a previously committed loop.
+            const auto cached = std::find_if (job.previousClips.begin(), job.previousClips.end(), [&] (const auto& clip)
+            {
+                return clip.track == t && clip.scene == s && clip.generation == snap.gen && clip.version == version
+                       && clip.length == snap.length && clip.rate == engine.clipRate() && snap.audio->stackTag == 0;
+            });
+            if (cached != job.previousClips.end())
+            {
+                name = cached->name;
+                job.reused.add (name);
+            }
+            else
+            {
+                const auto file = audioDir.getChildFile (name);
+                // Published clip pointers expire at service(). Never pass one to the writer.
+                auto copy = std::make_shared<std::vector<std::vector<float>>> ((size_t) snap.channels);
+                for (int channel = 0; channel < snap.channels; ++channel)
+                {
+                    const auto* data = snap.audio->channel (channel);
+                    (*copy)[(size_t) channel].assign (data, data + snap.length);
+                }
+                if (status.gen.load() != snap.gen || version != status.contentVersion.load() || status.getState() == ClipState::Overdubbing)
+                {
+                    error = "Loop changed while saving. Try again.";
+                    return false;
+                }
+                job.assets.emplace_back (file, [file, copy, rate = engine.clipRate()] (juce::String& problem)
+                {
+                    const float* data[2] = { copy->front().data(), copy->back().data() };
+                    return writeWav (file, data, (int) copy->size(), (int64_t) copy->front().size(), rate, problem);
+                });
+            }
+            job.clips.push_back ({ t, s, snap.gen, version, snap.length, engine.clipRate(), name });
             auto* c = new juce::DynamicObject();
             c->setProperty ("track", t);
             c->setProperty ("scene", s);
             c->setProperty ("name", info.clipNames[(size_t) t][(size_t) s]);
-            c->setProperty ("file", "audio/" + name);
+            c->setProperty ("file", name);
             c->setProperty ("length", (juce::int64) snap.length);
             c->setProperty ("layers", snap.layerCount);
             if (snap.audio->printedFx)
@@ -833,46 +908,50 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
                 c->setProperty ("fxChanges", fxChanges);
             if (snap.exactLength != (double) snap.length)
                 c->setProperty ("exactLength", snap.exactLength);
-            if (const auto* stack = LoopStacks::find (info, t, s);
-                stack != nullptr && stack->tag != 0 && stack->tag == snap.audio->stackTag && snap.layerCount <= 1)
+            if (boundStack)
             {
                 // the members, so the stack can be opened again (an older LoopMind ignores this and plays the mix)
                 auto saved = LoopStacks::save (*stack, audioDir, name.upToLastOccurrenceOf (".wav", false, false),
-                                               engine.clipRate(), written, referenced, error);
-                if (saved.isVoid())
-                {
-                    rollback();
-                    return false;
-                }
+                                               engine.clipRate(), job);
                 c->setProperty ("stack", saved);
             }
             clipList.add (juce::var (c));
-            referenced.add ("audio/" + name);
+            referenced.add (name);
         }
+    }
+
+    if (memory)
+    {
+        root->setProperty ("inputFx", inputFxToVar (engine, info));
+        root->setProperty ("tracks", trackList);
+        root->setProperty ("scenes", sceneList);
+        root->setProperty ("mixer", mixerToVar (engine, info));
+        auto* song = new juce::DynamicObject();
+        song->setProperty ("tracks", songTracksToVar (engine, info));
+        root->setProperty ("song", juce::var (song));
+        memory->settings = rootVar.clone();
+        memory->song = info.songItems;
+        memory->nextId = info.songNextId;
+        memory->names = info.clipNames;
+        for (const auto& entry : info.unloadedClips) memory->unloadedClips.add (entry.clone());
+        for (const auto& entry : info.unloadedSongTakes) memory->unloadedTakes.add (entry.clone());
+        memory->kept = info.keptFiles;
+        memory->track = ts.selectedTrack.load();
+        memory->scene = ts.selectedScene.load();
+        return true;
     }
 
     // 2. clips and multitrack takes that failed to load stay in the project (and their files
     //    stay on disk; Save As copies them into the new folder)
-    juce::StringArray preserved;
-    preserved.addArray (info.keptFiles);   // the members of a loop stack that could not be loaded
-    const auto keepFile = [&] (const juce::String& rel)
-    {
-        preserved.add (rel);
-        if (info.folder != juce::File() && info.folder != folder)
-        {
-            const auto src = projectAudioFile (info.folder, rel);   // never a path out of either folder
-            const auto dst = projectAudioFile (folder, rel);
-            if (src != juce::File() && dst != juce::File() && src.existsAsFile() && ! dst.existsAsFile())
-            {
-                dst.getParentDirectory().createDirectory();
-                if (src.copyFileTo (dst))
-                    written.add (dst);
-            }
-        }
-    };
+    const auto keepFile = [&] (const juce::String& rel) { preserved.addIfNotAlreadyThere (rel); };
+    for (const auto& rel : info.keptFiles)
+        keepFile (rel);
     for (const auto& u : info.unloadedClips)
     {
-        LoopStacks::referencedFiles (u.getProperty ("stack", {}), preserved);   // its stack's members too
+        juce::StringArray members;
+        LoopStacks::referencedFiles (u.getProperty ("stack", {}), members);
+        for (const auto& member : members)
+            keepFile (member);
         const auto rel = u.getProperty ("file", "").toString();
         if (rel.isEmpty())
             continue;
@@ -899,16 +978,79 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
     root->setProperty ("mixer", mixerToVar (engine, info));
     if (! info.songItems.empty() || ! info.songTracks.empty() || ! info.unloadedSongTakes.isEmpty())
     {
-        auto song = SongIO::save (info, audioDir, stamp, engine.clipRate(), written, referenced, error);
-        if (song.isVoid())
-        {
-            rollback();
-            return false;
-        }
+        auto song = SongIO::save (info, audioDir, stamp, engine.clipRate(), job);
         if (auto* object = song.getDynamicObject())
             object->setProperty ("tracks", songTracksToVar (engine, info));
         root->setProperty ("song", song);
     }
+
+    job.manifest = rootVar.clone();
+    return true;
+}
+
+catch (const std::bad_alloc&)
+{
+    error = "Not enough memory to snapshot the project. Previous save kept.";
+    return false;
+}
+
+bool prepareSave (const Engine& engine, const ProjectInfo& info, const juce::File& folder, SaveJob& job, juce::String& error)
+{
+    return captureProject (engine, info, folder, job, error, nullptr, nullptr);
+}
+
+bool SaveJob::commit (juce::String& error)
+{
+    const auto& folder = destination;
+    if ((requireNewFolder && folder.exists()) || folder.isSymbolicLink() || ! folder.createDirectory())
+    {
+        error = "Cannot create " + folder.getFullPathName();
+        return false;
+    }
+    const auto projectFile = folder.getChildFile (kProjectFileName);
+    for (const auto& name : reused)
+        if (! projectAudioFile (folder, name).existsAsFile())
+        {
+            error = "Recovery WAV missing. Retrying a full snapshot.";
+            return false;
+        }
+    const auto previouslyReferenced = referencedFiles (projectFile);
+    juce::Array<juce::File> written;
+    const auto rollback = [&written]
+    {
+        for (const auto& file : written)
+            file.deleteFile();
+    };
+    for (const auto& asset : assets)
+    {
+        if (asset.first.exists() || asset.first.isSymbolicLink())
+        {
+            error = "Audio file already exists";
+            rollback();
+            return false;
+        }
+        written.add (asset.first);
+        if (! asset.second (error))
+        {
+            rollback();
+            return false;
+        }
+    }
+    if (source != juce::File() && source != destination)
+        for (const auto& rel : preserved)
+        {
+            const auto src = projectAudioFile (source, rel);
+            const auto dst = projectAudioFile (folder, rel);
+            if (src == juce::File() || ! src.existsAsFile()) continue;
+            if (dst != juce::File() && dst.existsAsFile()) continue;
+            if (dst == juce::File() || ! dst.getParentDirectory().createDirectory() || ! src.copyFileTo (dst))
+            {
+                error = "Cannot preserve " + rel;
+                rollback();
+                return false;
+            }
+            written.add (dst);
+        }
 
     // 3. Over a version 1 project: that project first goes into its backup folder, whole (its
     //    loops are dry, the new ones are rendered through the effects they played through).
@@ -936,7 +1078,7 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
                 rollbackAll();
                 return false;
             }
-            out.writeText (juce::JSON::toString (rootVar, false), false, false, nullptr);
+            out.writeText (juce::JSON::toString (manifest, false), false, false, nullptr);
             out.flush();
             if (! out.getStatus().wasOk())
             {
@@ -953,9 +1095,14 @@ bool save (const Engine& engine, const ProjectInfo& info, const juce::File& fold
         }
     }
 
+    for (const auto& name : reused)
+        written.add (folder.getChildFile (name));
+    created = written;
+    created.add (projectFile);
+
     // 5. only now: remove the WAVs the previous save used and this one does not. Files no
     //    project file ever referenced, and clips that failed to load, are never touched.
-    //    Only audio/<name>.wav inside this folder: a hand-edited or received project file can
+    //    Only managed project WAVs: a hand-edited or received project file can
     //    name anything, and a path out of the folder must never be deleted.
     for (const auto& rel : previouslyReferenced)
         if (! referenced.contains (rel) && ! preserved.contains (rel))
@@ -1141,17 +1288,17 @@ void installSongTracks (Engine& engine, const ProjectInfo& info)
     engine.setNumSongTracks (count);
 }
 
-bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error,
-           TrackInput newTrackInput, const InputUsable& usable)
+static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error,
+                            TrackInput newTrackInput, const InputUsable& usable, const ProjectState* memory)
 {
-    const auto file = folder.getChildFile (kProjectFileName);
-    if (! file.existsAsFile())
+    const auto file = memory ? juce::File() : folder.getChildFile (kProjectFileName);
+    if (! memory && ! file.existsAsFile())
     {
         error = "No " + juce::String (kProjectFileName) + " in " + folder.getFullPathName();
         return false;
     }
 
-    const auto root = juce::JSON::parse (file.loadFileAsString());
+    const auto root = memory ? memory->settings : juce::JSON::parse (file.loadFileAsString());
     const auto format = root.getProperty ("format", "").toString();
     if (! root.isObject() || ! format.startsWith (kFormatV1))
     {
@@ -1168,6 +1315,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
         return false;
     }
 
+    engine.song().stop();
     postSimple (engine, Command::Type::ResetAll);
 
     // Older manifests without grid sizes used four tracks, even if fewer had clips.
@@ -1183,6 +1331,8 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
 
     info = ProjectInfo();
     info.folder = folder;
+    info.saveAsCopy = version1 || (int) root.getProperty ("version", 2) < kFormatVersion
+                      || folder.getFileName().startsWith ("Unsaved-");
     info.loadPending = true;   // save waits until the engine has applied what is posted here
     info.loadBlock = engine.transport().blocksProcessed.load();   // (set again when all is posted)
     resetMixer (engine, newTrackInput);   // the remembered input, until the project names its board input below
@@ -1451,7 +1601,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
             std::vector<std::vector<float>> data;
             bool ok = audioFile != juce::File();
             if (! ok)
-                err = "Clip file " + rel.quoted() + " is not a file in the project's audio folder";
+                err = "Clip file " + rel.quoted() + " is not a valid project WAV";
             else
                 ok = readAudio (audioFile, rate, data, err, opt);
             if (! ok)
@@ -1571,7 +1721,37 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
     {
         juce::StringArray problems;
         const auto songVar = root.getProperty ("song", {});
-        SongIO::load (info, songVar, folder, rate, savedRate, problems);
+        if (memory)
+        {
+            info.songItems = memory->song;
+            info.songNextId = memory->nextId;
+            info.clipNames = memory->names;
+            for (const auto& entry : memory->unloadedClips) info.unloadedClips.add (entry.clone());
+            for (const auto& entry : memory->unloadedTakes) info.unloadedSongTakes.add (entry.clone());
+            info.keptFiles = memory->kept;
+            for (const auto& loop : memory->loops)
+            {
+                const auto& samples = *loop.audio;
+                const float* data[] { samples.front().data(), samples.back().data() };
+                const auto tag = loop.stack ? LoopStacks::newTag() : 0u;
+                if (! engine.installClip (loop.track, loop.scene, data, (int) samples.size(), (int64_t) samples.front().size(),
+                                          loop.exact, loop.layers, loop.motion.get(), loop.printed, tag))
+                {
+                    error = "Could not restore loop audio. Check available memory.";
+                    return false;
+                }
+                if (loop.stack)
+                {
+                    auto copy = loop.stack->clone();
+                    copy->pendingTag = tag;
+                    copy->pendingRevision = copy->mixedRevision;
+                    copy->pendingBlock = engine.transport().blocksProcessed.load();
+                    info.loopStacks[(size_t) loop.track][(size_t) loop.scene] = std::move (copy);
+                }
+            }
+        }
+        else
+            SongIO::load (info, songVar, folder, rate, savedRate, problems);
         for (const auto& p : problems)
             error += p + "\n";
         loadSongTracks (info, songVar);
@@ -1640,6 +1820,12 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
     engine.enforceMonitorRule (nt, 0);
     info.loadBlock = engine.transport().blocksProcessed.load();   // all is posted: save counts blocks from here
     return error.isEmpty();
+}
+
+bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::String& error,
+           TrackInput newTrackInput, const InputUsable& usable)
+{
+    return restoreProject (engine, info, folder, error, newTrackInput, usable, nullptr);
 }
 
 bool resampleSession (Engine& engine, double oldRate, juce::String& error)
@@ -2006,4 +2192,87 @@ bool takeKeysInstrument (Engine& engine, ProjectInfo& info, int source, int targ
     return true;
 }
 } // namespace ProjectIO
+
+std::shared_ptr<ProjectState> ProjectState::capture (const Engine& engine, const ProjectInfo& info,
+                                                      const ProjectState* previous, juce::String& error)
+{
+    auto state = std::make_shared<ProjectState>();
+    state->rate = engine.clipRate();
+    ProjectIO::SaveJob scratch;
+    if (! ProjectIO::captureProject (engine, info, info.folder, scratch, error, state.get(), previous))
+        return {};
+    return state;
+}
+
+bool ProjectState::apply (Engine& engine, ProjectInfo& info, juce::String& error, ProjectIO::PluginHooks* isolated) const
+{
+    if (std::abs (rate - engine.getSampleRate()) > 0.5)
+    {
+        error = "Audio device rate changed. Wait for conversion.";
+        return false;
+    }
+    const juce::ScopedValueSetter<ProjectIO::PluginHooks*> scope (ProjectIO::isolatedHooks, isolated);
+    auto restored = std::make_unique<ProjectInfo>();
+    if (! ProjectIO::restoreProject (engine, *restored, info.folder, error, {}, {}, this))
+        return false;
+    restored->saveAsCopy = info.saveAsCopy;
+    info = std::move (*restored);
+    Command select;
+    select.type = Command::Type::Select;
+    select.track = track;
+    select.scene = scene;
+    engine.post (select);
+    engine.song().publish (SongSnapshot::build (info.songItems));
+    return true;
+}
+
+bool ProjectHistory::push (const Engine& engine, const ProjectInfo& info, juce::String& error)
+{
+    auto state = ProjectState::capture (engine, info, current(), error);
+    if (! state) return false;
+    if (current() && current()->rate != state->rate) reset();
+    if (! states.empty()) states.resize (cursor + 1);
+    states.push_back (std::move (state));
+    // Limit retained audio, counting a shared recording only once.
+    std::unordered_set<const void*> seen;
+    size_t bytes = 0;
+    for (size_t n = 0; n < states.size(); ++n)
+    {
+        const auto& snapshot = *states[states.size() - n - 1];
+        const auto count = [&] (const auto& audio)
+        {
+            if (! audio.empty() && seen.insert (audio.front().data()).second)
+                bytes += audio.size() * audio.front().size() * sizeof (float);
+        };
+        for (const auto& loop : snapshot.loops)
+        {
+            count (*loop.audio);
+            if (loop.stack)
+                for (const auto& member : loop.stack->members)
+                    if (member.audio) count (*member.audio);
+        }
+        for (const auto& item : snapshot.song)
+            if (item.take) count (item.take->channels);
+        if (n >= 32 || (n >= 2 && bytes > 512u * 1024 * 1024))
+        {
+            while (states.size() > n) states.pop_front();
+            break;
+        }
+    }
+    cursor = states.size() - 1;
+    return true;
+}
+
+bool ProjectHistory::step (bool redo, Engine& engine, ProjectInfo& info, juce::String& error)
+{
+    if (states.empty() || (redo ? cursor + 1 >= states.size() : cursor == 0))
+    {
+        error = redo ? "Nothing to redo" : "Nothing to undo";
+        return false;
+    }
+    const size_t next = redo ? cursor + 1 : cursor - 1;
+    if (! states[next]->apply (engine, info, error)) return false;
+    cursor = next;
+    return true;
+}
 } // namespace lm

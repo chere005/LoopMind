@@ -37,7 +37,7 @@ const char* paneArrangementName (PaneArrangement a) noexcept
 {
     switch (a)
     {
-        case PaneArrangement::Columns: return "Loops beside Pedalboard / Keys";
+        case PaneArrangement::Columns: return "Main panes beside Pedalboard / Keys";
         case PaneArrangement::Row:     return "All side by side";
         case PaneArrangement::Stack:   return "All stacked";
         case PaneArrangement::Count:   break;
@@ -122,7 +122,7 @@ void PaneLayout::applyPreset (PanePreset p, bool reset) noexcept
         // Enter on the first pane in screen order, even in a tools-only layout.
         if (focused < Pane::Count)
             return;
-        for (auto pane : { Pane::Looper, Pane::Song, Pane::Pedalboard, Pane::Keys, Pane::Edit })
+        for (auto pane : { Pane::Looper, Pane::Song, Pane::Edit, Pane::Pedalboard, Pane::Keys })
             if (isVisible (pane))
             {
                 setFocus (pane);
@@ -250,7 +250,7 @@ void PaneLayout::setPairSplit (Pane a, Pane b, double fraction) noexcept
 
 double PaneLayout::balancedMainSplit() const noexcept
 {
-    const int main = (int) isVisible (Pane::Looper) + (int) isVisible (Pane::Song);
+    const int main = (int) std::count_if (kMainGroup.begin(), kMainGroup.end(), [this] (Pane p) { return isVisible (p); });
     const int tools = visibleCount() - main;
     if (main == 0 || tools == 0)
         return 0.5;
@@ -489,7 +489,7 @@ bool footerBoardHidden (FooterBoard f, const PaneLayout& layout) noexcept
         case FooterBoard::Auto:
         case FooterBoard::Count:   break;
     }
-    return layout.preset() == PanePreset::Arrange || layout.isVisible (Pane::Pedalboard)
+    return layout.preset() == PanePreset::Arrange || layout.isVisible (Pane::Edit) || layout.isVisible (Pane::Pedalboard)
         || (layout.isVisible (Pane::Looper) && layout.isVisible (Pane::Song) && layout.visibleCount() > 2);
 }
 } // namespace lm

@@ -1,4 +1,5 @@
 #include "PerformancePanels.h"
+#include "../model/PedalboardLayout.h"
 #include "LoopMindLookAndFeel.h"
 #include "PerformanceLabels.h"
 
@@ -30,7 +31,7 @@ juce::PopupMenu BoardStrip::boardMenu() const
         return i;
     };
     menu.addItem (item (3, "Show the board full screen", "B"));
-    menu.addItem (item (4, "Tuner", "hold TAP"));
+    menu.addItem (item (4, "Tuner", "H: TAP"));
     menu.addSectionHeader ("A track press on a playing loop");
     menu.addItem (item (1, "MUTE: mute it, the next press unmutes it in phase", {}, mute));
     menu.addItem (item (2, "OVERDUB: overdub it, the next press plays it", {}, ! mute));
@@ -54,10 +55,66 @@ void BoardStrip::boardMenuChosen (int result)
     refresh();
 }
 
+juce::Rectangle<int> BoardStrip::switchBounds (BoardSlot slot) const
+{
+    return getLocalArea (&diagram, diagram.slotBounds (slot).reduced (2));
+}
+
+BoardSlot BoardStrip::switchAt (juce::Point<int> point) const
+{
+    if (onBoardSlot)
+        for (int i = 0; i < kNumBoardSlots; ++i)
+        {
+            const auto slot = (BoardSlot) i;
+            if (! boardSlotInfo (slot).continuous && switchBounds (slot).contains (point))
+                return slot;
+        }
+    return BoardSlot::None;
+}
+
+void BoardStrip::mouseMove (const juce::MouseEvent& e)
+{
+    const auto slot = switchAt (e.getPosition());
+    diagram.setHighlighted (slot);
+    const bool clickable = slot != BoardSlot::None || (onToggleBoardMode && modeBadge.contains (e.getPosition()));
+    setMouseCursor (clickable ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+}
+
+void BoardStrip::mouseExit (const juce::MouseEvent&)
+{
+    diagram.setHighlighted (BoardSlot::None);
+    setMouseCursor (juce::MouseCursor::NormalCursor);
+}
+
+void BoardStrip::mouseDown (const juce::MouseEvent& e)
+{
+    if (! e.mods.isLeftButtonDown() || e.mods.isPopupMenu() || heldSlot != BoardSlot::None)
+        return;
+    heldSlot = switchAt (e.getPosition());
+    if (heldSlot != BoardSlot::None)
+        onBoardSlot (heldSlot, true);
+}
+
+void BoardStrip::releaseSwitch()
+{
+    const auto slot = heldSlot;
+    heldSlot = BoardSlot::None;
+    if (slot != BoardSlot::None && onBoardSlot)
+        onBoardSlot (slot, false);
+}
+
+void BoardStrip::visibilityChanged()
+{
+    if (! isShowing())
+        releaseSwitch();
+}
+
 void BoardStrip::mouseUp (const juce::MouseEvent& e)
 {
-    // the mode badge switches the board mode, like Tab or a FUNCTION 2 tap
-    if (modeBadge.contains (e.getPosition()) && ! e.mouseWasDraggedSinceMouseDown() && onToggleBoardMode)
+    // Release the original switch even after dragging outside its bounds.
+    if (heldSlot != BoardSlot::None)
+        releaseSwitch();
+    else if (modeBadge.contains (e.getPosition()) && e.mouseWasClicked() && ! e.mods.isPopupMenu() && onToggleBoardMode)
         onToggleBoardMode();
 }
 
@@ -104,11 +161,16 @@ void BoardStrip::resized()
 {
     auto r = getLocalBounds().reduced (10, 6);
     auto top = r.removeFromTop (juce::jlimit (30, 46, getHeight() / 7));
+    if (performHeight > 0)
+    {
+        const auto h = PedalboardLayout::compute (getWidth(), performHeight).header;
+        top = { h.x, h.y, h.w, h.h };
+    }
     tuner.setBounds (top.removeFromRight (96).reduced (0, 3));
     top.removeFromRight (10);
     headline = top;
     r.removeFromTop (4);
-    diagram.setBounds (r);
+    diagram.setBounds (performHeight > 0 ? getLocalBounds() : r);
 }
 
 TrackInspector::TrackInspector (Engine& e, ProjectInfo& p) : engine (e), project (p)
