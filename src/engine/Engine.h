@@ -1568,7 +1568,6 @@ private:
         int bus = kMixerHardware;
         int channel = 0;
         bool audible = true;
-        bool playing = false;
         int replayScene = -1;
         float level = 1.0f;
         Smoothed gain;

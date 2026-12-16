@@ -5023,7 +5023,6 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
 
     std::array<float, kMaxDeviceChannels> power {};
     std::array<int, kMaxTracks> destinations {};
-    std::array<bool, kMaxTracks> starting {};
     destinations.fill (-1);
     for (int track = 0; track < numTracks; ++track)
     {
@@ -5034,17 +5033,15 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
         mix.channel = params.outputChannel.load (relaxed);
         // mute is a separate 10 ms fade (renderTrack): the loop runs on silently, in phase
         mix.audible = ! anySolo || params.solo.load (relaxed);
-        const auto wasPlaying = mix.playing;
-        mix.playing = false;
+        bool playing = false;
         if (running && ! stopping)
-            for (int scene = 0; scene < numScenes && ! mix.playing; ++scene)
+            for (int scene = 0; scene < numScenes && ! playing; ++scene)
             {
                 const auto& clip = slot (track, scene);
-                mix.playing = (clip.state == ClipState::Playing || clip.state == ClipState::Overdubbing) && clip.length > 0;
+                playing = (clip.state == ClipState::Playing || clip.state == ClipState::Overdubbing) && clip.length > 0;
             }
-        starting[index] = mix.playing && ! wasPlaying;
 
-        if (! mix.playing || ! mix.audible)
+        if (! playing || ! mix.audible)
             continue;
         const auto grouped = isMixerBus (mix.bus);
         const auto output = grouped ? busOutputChannels[(size_t) mix.bus] : mix.channel;
@@ -5071,8 +5068,6 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
         auto& mix = trackMix[index];
         const int output = destinations[index];
         mix.level = output >= 0 ? power[(size_t) output] : 1.0f;
-        if (starting[index] || ! mix.playing)
-            mix.gain.current = mix.level;
     }
 }
 
@@ -5646,6 +5641,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     int playingScene = -1;
     int playingCount = 0;
     bool fadingIn = false;
+    bool continuing = false;
 
     // Click-free loop edges (kLoopDeclickSeconds). A slot that played last
     // chunk and does not continue seamlessly now (stopped, cleared, a scene switch, undo, an
@@ -5678,6 +5674,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             // (a fractional loop may step two samples at its seam; a halved loop that played in
             // the half that is gone jumps)
             continues = d <= 1 && trace.length == c.length;
+            continuing = continuing || continues;
         }
         if (trace.audio != nullptr && ! continues)
         {
@@ -6007,6 +6004,11 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                 scratchReplayPhase[(size_t) i] = (tailWas[k].index + i) % tail.length;
     }
     loopFading[index] = tailsSounding || fadingIn;
+
+    // Start a fresh loop at its compensated level. A stop or a quick restart still
+    // mixes the outgoing clip through the same gain, so smooth it through the fade.
+    if (! continuing && ! tailsSounding)
+        mix.gain.current = mix.level;
 
     // 3. An instrument track's loops play through its independent playback rack, before the
     //    live monitoring is mixed in (a fading loop keeps its scene's rack while it fades). An
