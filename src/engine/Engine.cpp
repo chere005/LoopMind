@@ -1312,57 +1312,69 @@ bool Engine::installClip (int track, int scene, const float* const* data, int nu
                           double exactLength, int layerCount, const FxAutomation* automation, bool printedFx,
                           uint32_t stackTag, const ClipBuffer** posted)
 {
+    return postClip (prepareClip (track, scene, data, numChannels, length, exactLength, layerCount, automation),
+                     printedFx, stackTag, posted);
+}
+
+Engine::PreparedClip Engine::prepareClip (int track, int scene, const float* const* data, int numChannels,
+                                          int64_t length, double exactLength, int layerCount, const FxAutomation* automation)
+{
     if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes || length <= 0 || numChannels <= 0)
-        return false;
+        return {};
 
     const auto ch = std::clamp (numChannels, 1, 2);
-    ClipBuffer* a = nullptr;
-    ClipBuffer* u = nullptr;
+    PreparedClip clip;
     try
     {
-        a = new ClipBuffer (ch, length);
-        u = new ClipBuffer (ch, length);
-        // audio put on an audio track is final, like a take recorded there: only a clip given
-        // to an instrument track can still play through that track's FX
-        a->printedFx = u->printedFx = printedFx || getTrackInstrument (track) == nullptr;
-        a->stackTag = stackTag;
+        clip.audio = std::make_unique<ClipBuffer> (ch, length);
+       #if LOOPMIND_TEST_SEAMS
+        if (track == failClipUndoAllocationOnTrack) throw std::bad_alloc();
+       #endif
+        clip.undo = std::make_unique<ClipBuffer> (ch, length);
         if (automation != nullptr)
         {
-            copyFxPoints (a->fxAutomation, *automation, length);
-            if (a->fxAutomation.count > 0)
+            copyFxPoints (clip.audio->fxAutomation, *automation, length);
+            if (clip.audio->fxAutomation.count > 0)
                 ensureReplayChain (track);
-            u->fxAutomation = a->fxAutomation;
+            clip.undo->fxAutomation = clip.audio->fxAutomation;
         }
     }
     catch (const std::bad_alloc&)
     {
-        delete a;
-        delete u;
-        return false;
+        return {};
     }
     for (int c = 0; c < ch; ++c)
-        std::memcpy (a->channel (c), data[std::min (c, numChannels - 1)], sizeof (float) * (size_t) length);
+        std::memcpy (clip.audio->channel (c), data[std::min (c, numChannels - 1)], sizeof (float) * (size_t) length);
 
-    Command cmd;
+    auto& cmd = clip.command;
     cmd.type = Command::Type::Install;
     cmd.track = track;
     cmd.scene = scene;
-    cmd.a = a;
-    cmd.b = u;
     cmd.i64 = length;
     cmd.value = exactLength > 0.0 && std::abs (exactLength - (double) length) < 1.0 ? exactLength : 0.0;
     cmd.channels = ch;
     cmd.layerCount = layerCount;
+    return clip;
+}
+
+bool Engine::postClip (PreparedClip clip, bool printedFx, uint32_t stackTag, const ClipBuffer** posted)
+{
+    if (! clip) return false;
+    auto& cmd = clip.command;
+    cmd.a = clip.audio.get();
+    cmd.b = clip.undo.get();
+    // Only a clip on an instrument track can still play through that track's FX.
+    // The destination instrument may have changed since prepareClip.
+    cmd.a->printedFx = cmd.b->printedFx = printedFx || getTrackInstrument (cmd.track) == nullptr;
+    cmd.a->stackTag = stackTag;
     if (! post (cmd))
-    {
-        delete a;
-        delete u;
         return false;
-    }
+    clip.audio.release();
+    clip.undo.release();
     installed = true;
     lastInstallBlock = transportStatus.blocksProcessed.load();
     if (posted != nullptr)
-        *posted = a;
+        *posted = cmd.a;
     return true;
 }
 

@@ -309,6 +309,7 @@ public:
 
     // ---- message thread ----------------------------------------------------------
     bool post (const Command& c);
+    int freeCommandSlots() const noexcept { return commands.getFreeSpace(); }
     bool postMetronomeRoute (int index, MetronomeRoute route);
     bool postAction (Action a);
     /** Housekeeping, ~30-60 Hz: frees retired buffers/chains, prepares partial-layer
@@ -428,6 +429,20 @@ public:
     bool installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
                       double exactLength = 0.0, int layerCount = 1, const FxAutomation* automation = nullptr,
                       bool printedFx = false, uint32_t stackTag = 0, const ClipBuffer** posted = nullptr);
+    /** Allocate clips before a project restore can stop playback or replace the session.
+        Only posting transfers ownership of the buffers to the audio thread. */
+    class PreparedClip
+    {
+    public:
+        explicit operator bool() const noexcept { return audio != nullptr; }
+    private:
+        friend class Engine;
+        std::unique_ptr<ClipBuffer> audio, undo;
+        Command command;
+    };
+    PreparedClip prepareClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
+                              double exactLength, int layerCount, const FxAutomation* automation);
+    bool postClip (PreparedClip, bool printedFx, uint32_t stackTag, const ClipBuffer** posted = nullptr);
     /** Replace the audio of the playing or stopped clip on (track, scene) with `length` samples of the
         same length, in place: it keeps its state and phase and crossfades into the new audio over
         10 ms (the loop-region fade). False when the slot holds no such clip or the queue is full; the
@@ -883,6 +898,7 @@ public:
                   int64_t callbackTicks = juce::Time::getHighResolutionTicks()) noexcept;
 
 #if LOOPMIND_TEST_SEAMS
+    int failClipUndoAllocationOnTrack = -1;   // fail after allocating the first of the two buffers
     /** Tests only: a MarkPrinted waits for track `t`'s replay rack to fade out (audio thread state,
         read between blocks). */
     bool printPendingForTest (int t) const noexcept { return t >= 0 && t < kMaxTracks && printWhenDry[(size_t) t]; }

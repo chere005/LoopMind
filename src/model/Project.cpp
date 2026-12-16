@@ -1315,6 +1315,42 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         return false;
     }
 
+    // A failed undo must leave the playing session intact. The message thread is the only
+    // producer, so the audio thread can only increase the free space during this restore.
+    std::vector<Engine::PreparedClip> prepared;
+    if (memory)
+    {
+        // Reset, grid, transport (up to 16), selection, beat pattern, and each scene's mutes,
+        // loop and master. Reserve room for all of these as well as the clip installs.
+        constexpr int controls = 2 + 16 + 1 + kMetronomeBeatCount + 3 * kMaxScenes;
+        if (engine.freeCommandSlots() < controls + (int) memory->loops.size())
+        {
+            error = "The engine command queue is busy. Try again.";
+            return false;
+        }
+        try
+        {
+            prepared.reserve (memory->loops.size());
+            for (const auto& loop : memory->loops)
+            {
+                const auto& samples = *loop.audio;
+                const float* data[] { samples.front().data(), samples.back().data() };
+                prepared.push_back (engine.prepareClip (loop.track, loop.scene, data, (int) samples.size(),
+                                                        (int64_t) samples.front().size(), loop.exact, loop.layers, loop.motion.get()));
+                if (! prepared.back())
+                {
+                    error = "Could not restore loop audio. Check available memory.";
+                    return false;
+                }
+            }
+        }
+        catch (const std::bad_alloc&)
+        {
+            error = "Not enough memory to restore loops.";
+            return false;
+        }
+    }
+
     engine.song().stop();
     postSimple (engine, Command::Type::ResetAll);
 
@@ -1729,15 +1765,13 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             for (const auto& entry : memory->unloadedClips) info.unloadedClips.add (entry.clone());
             for (const auto& entry : memory->unloadedTakes) info.unloadedSongTakes.add (entry.clone());
             info.keptFiles = memory->kept;
-            for (const auto& loop : memory->loops)
+            for (size_t i = 0; i < memory->loops.size(); ++i)
             {
-                const auto& samples = *loop.audio;
-                const float* data[] { samples.front().data(), samples.back().data() };
+                const auto& loop = memory->loops[i];
                 const auto tag = loop.stack ? LoopStacks::newTag() : 0u;
-                if (! engine.installClip (loop.track, loop.scene, data, (int) samples.size(), (int64_t) samples.front().size(),
-                                          loop.exact, loop.layers, loop.motion.get(), loop.printed, tag))
+                if (! engine.postClip (std::move (prepared[i]), loop.printed, tag))
                 {
-                    error = "Could not restore loop audio. Check available memory.";
+                    error = "Engine command queue is full.";
                     return false;
                 }
                 if (loop.stack)

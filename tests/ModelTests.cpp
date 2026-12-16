@@ -121,6 +121,63 @@ public:
             expect (! history.step (true, *r.engine, *session, error));
         }
 
+        beginTest ("A failed project undo leaves playback, buffers, mixer and history intact");
+        {
+            Rig r (48000.0, 1.0, 2, 2);
+            auto info = std::make_unique<ProjectInfo>();
+            ProjectHistory history;
+            juce::String error;
+            const std::vector<float> before (4096, 0.1f), after (4096, 0.2f);
+            const float* original[] { before.data() };
+            const float* replacement[] { after.data() };
+            expect (InstrumentTracks::chooseSlot (*r.engine, *info, 1, InstrumentPresets::indexOf ("ep-tine")));
+            for (int t = 0; t < 2; ++t)
+                expect (r.engine->installClip (t, 0, original, 1, 4096));
+            r.run (512);
+            expect (history.push (*r.engine, *info, error), error);
+
+            expect (InstrumentTracks::chooseSlot (*r.engine, *info, 1, InstrumentTracks::kNoInstrument));
+            info->trackNames[0] = "Current";
+            r.engine->trackParams (0).volume.store (0.5f);
+            expect (r.engine->installClip (0, 0, replacement, 1, 4096));
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.post (Command::Type::Launch, 0, 0);
+            r.run (512);
+            expect (r.state (0, 0) == ClipState::Playing);
+            expect (history.push (*r.engine, *info, error), error);
+            const auto* current = history.current();
+            const auto checkFailure = [&] (const char* reason)
+            {
+                error.clear();
+                expect (! history.step (false, *r.engine, *info, error));
+                expect (error.contains (reason), error);
+                r.run (512);   // expose any reset or partial installs left in the queue
+                expect (history.current() == current && info->trackNames[0] == "Current");
+                expect (r.engine->getTrackInstrument (1) == nullptr);
+                expectEquals (r.engine->trackParams (0).volume.load(), 0.5f);
+                expect (r.state (0, 0) == ClipState::Playing && r.copyClip (0, 0) == after);
+                expect (r.length (1, 0) == 4096 && r.copyClip (1, 0) == before);
+            };
+            // Try a full queue and one with just enough room for ResetAll and the grid.
+            for (int remaining : { 0, 2 })
+            {
+                for (int n = r.engine->freeCommandSlots(); n > remaining; --n) r.engine->post (Command {});
+                expectEquals (r.engine->freeCommandSlots(), remaining);
+                checkFailure ("queue");
+            }
+            r.engine->failClipUndoAllocationOnTrack = 1;   // first clip already prepared
+            checkFailure ("memory");
+            r.engine->failClipUndoAllocationOnTrack = -1;
+            error.clear();
+            expect (history.step (false, *r.engine, *info, error), error);
+            r.run (512);
+            expect (r.state (0, 0) == ClipState::Stopped && r.copyClip (0, 0) == before);
+            expectEquals (r.engine->trackParams (0).volume.load(), 1.0f);
+            ClipSnapshot restored;
+            expect (r.engine->readClip (1, 0, restored) && r.engine->replaysTrackFx (1, *restored.audio),
+                    "The dry loop must use the restored instrument's effects");
+        }
+
         beginTest ("project names count up by local date and skip existing files and folders");
         {
             const auto root = folder.getChildFile ("names");
