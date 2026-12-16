@@ -396,6 +396,86 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
+        beginTest ("Stopping and restarting a compensated loop keep its fading audio continuous");
+        {
+            Rig r (48000, 0.1);
+            silenceMonitors (r);
+            r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
+            std::array<float, 512> loop;
+            loop.fill (0.25f);
+            const float* data[] { loop.data() };
+            for (int t = 0; t < 3; ++t)
+                expect (r.engine->installClip (t, 0, data, 1, (int64_t) loop.size()));
+            r.post (CommandType::LaunchScene, 0, 0);
+            r.block ((int) r.declick());
+            const auto three = 0.75f * std::sqrt (2.0f / 3.0f);
+            expectWithinAbsoluteError (r.out[0][(size_t) r.lastBlock - 1], three, 1.0e-5f);
+
+            // A constant signal isolates the gain changes. The third loop can move by at
+            // most two 5 ms fade steps per sample, including the overlap on a quick restart.
+            const auto maxStep = 2.0f * 0.25f / (float) r.declick();
+            for (auto action : { CommandType::StopTrack, CommandType::Launch })
+            {
+                const auto last = r.out[0][(size_t) r.lastBlock - 1];
+                r.post (action, 2, 0);
+                r.block ((int) r.declick() / 2);
+                expectLessThan (std::abs (r.out[0][0] - last), maxStep);
+                expect (r.state (2, 0) == (action == CommandType::Launch ? ClipState::Playing : ClipState::Stopped));
+            }
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], three, 1.0e-5f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("Dense loop compensation follows nested bus faders and counts each sending track once");
+        {
+            Rig r (48000, 0.1, 0, 8);
+            silenceMonitors (r);
+            std::array<float, 512> loop;
+            loop.fill (0.125f);
+            const float* data[] { loop.data() };
+            for (int t = 0; t < 8; ++t)
+            {
+                expect (r.engine->installClip (t, 0, data, 1, (int64_t) loop.size()));
+                if (t >= 4) r.engine->trackParams (t).outputBus.store (1);
+            }
+            expect (r.engine->setBusOutputBus (1, 2));
+            r.post (CommandType::LaunchScene, 0, 0);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.5f, 1.0e-5f);   // eight at unity
+            r.engine->busParams (2).volume.store (0.5f);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.75f * std::sqrt (2.0f / 5.0f), 1.0e-5f);
+            r.engine->busParams (2).mute.store (true);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.5f * std::sqrt (0.5f), 1.0e-5f);
+            r.engine->trackParams (0).sendBus.store (3);
+            r.engine->trackParams (0).sendLevel.store (1.0f);
+            r.run (16000);
+            expectWithinAbsoluteError (r.out[0][0], 0.625f * std::sqrt (0.5f), 1.0e-5f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("Individual loop stems keep their own level in a dense mix");
+        {
+            Engine::StemCapture stems;
+            std::array<float, 512> left {}, right {};
+            stems.channels[2] = { left.data(), right.data() };
+            Rig r (48000, 0.1);
+            silenceMonitors (r);
+            r.engine->offlineStems = &stems;
+            std::array<float, 512> loop;
+            loop.fill (0.25f);
+            const float* data[] { loop.data() };
+            for (int t = 0; t < 3; ++t)
+                expect (r.engine->installClip (t, 0, data, 1, (int64_t) loop.size()));
+            r.post (CommandType::LaunchScene, 0, 0);
+            r.block ((int) left.size());
+            expectWithinAbsoluteError (left.back(), 0.25f, 1.0e-6f);
+            expectWithinAbsoluteError (right.back(), 0.25f, 1.0e-6f);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
         beginTest ("Live monitor stays at unity above the base output trim");
         {
             const auto liveOut = [] (float headroomDb, float liftDb)
