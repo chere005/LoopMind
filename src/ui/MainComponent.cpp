@@ -2561,9 +2561,9 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                 reassigned.push_back (BoardStomps::kPluginBase + 1);
                 checkRacks (reassigned, "with a bypassed plug-in");
                 engine.setStompAssignment (BoardMode::Pedalboard, BoardSlot::B, BoardStomps::kPluginBase + 1);
-                auto assignedPlugin = initial;
-                assignedPlugin.push_back (BoardStomps::kPluginBase);
-                checkRacks (assignedPlugin, "with a plug-in on B");
+                // B now controls the second insert. Amp returns and Phaser stays in the rack.
+                checkRacks ({ TrackSlot::Amp, TrackSlot::Cab, TrackSlot::Eq1, TrackSlot::Eq2,
+                              TrackSlot::Phaser, TrackSlot::Room, BoardStomps::kPluginBase }, "with a plug-in on B");
                 engine.setInputInserts (nullptr);
                 for (auto slot : BoardStomps::kPedalboardSlots)
                     engine.setStompAssignment (BoardMode::Pedalboard, slot, BoardStomps::kNone);
