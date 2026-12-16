@@ -1572,6 +1572,7 @@ juce::var KeyboardHub::toVar (int profile) const
     auto* root = new juce::DynamicObject();
     root->setProperty ("layout", juce::String (layout.id));
     root->setProperty ("mapVersion", layout.mapVersion);
+    root->setProperty ("loopToggle", 1);
     const auto* p = get (profile);
     if (p == nullptr)
         return juce::var (root);
@@ -1645,10 +1646,11 @@ void KeyboardHub::fromVar (const juce::var& v, int profile)
     // a map saved for an older default map (the Oxygen's MK IV guess) keeps what each control
     // does, but its MIDI bindings and pads give way to the new defaults
     const bool stale = (int) v.getProperty ("mapVersion", 1) < layout.mapVersion;
-    controlsFromVar (layout, v.getProperty ("controls", {}), p->maps[0], stale ? 0 : -1);
+    const bool migrateLoop = ! v.hasProperty ("loopToggle");
+    controlsFromVar (layout, v.getProperty ("controls", {}), p->maps[0], stale ? 0 : -1, migrateLoop);
     const auto factory = p->factoryMaps.load();
     if (factory > 1)
-        controlsFromVar (layout, v.getProperty ("altControls", {}), p->maps[1], stale ? 1 : -1);
+        controlsFromVar (layout, v.getProperty ("altControls", {}), p->maps[1], stale ? 1 : -1, migrateLoop);
     // learned maps: what the hardware sends, kept even when the factory map is newer
     auto count = factory;
     if (const auto* learned = v.getProperty ("learnedMaps", {}).getArray())
@@ -1661,7 +1663,7 @@ void KeyboardHub::fromVar (const juce::var& v, int profile)
                     k.binding = {};
                     p->maps[(size_t) count][(size_t) c].store (pack (k));
                 }
-                controlsFromVar (layout, entry.getProperty ("controls", {}), p->maps[(size_t) count], -1);
+                controlsFromVar (layout, entry.getProperty ("controls", {}), p->maps[(size_t) count], -1, migrateLoop);
                 p->mapNames[(size_t) count] = entry.getProperty ("name", "").toString();
                 ++count;
             }
@@ -1689,7 +1691,7 @@ void KeyboardHub::fromVar (const juce::var& v, int profile)
 }
 
 void KeyboardHub::controlsFromVar (const KeyboardLayout& layout, const juce::var& controls, Profile::ControlMap& map,
-                                   int staleMap)
+                                   int staleMap, bool migrateLoop)
 {
     if (const auto* list = controls.getArray())
         for (const auto& entry : *list)
@@ -1724,15 +1726,15 @@ void KeyboardHub::controlsFromVar (const KeyboardLayout& layout, const juce::var
             k.binding.value = entry.hasProperty ("value") ? (uint8_t) juce::jlimit (0, 127, (int) entry.getProperty ("value", 0))
                                                           : KeyBinding::kAnyValue;
             k.binding.port = entry.getProperty ("port", "").toString() == "daw" ? KeyBinding::DawPort : KeyBinding::MainPort;
-            // Migrate the original Oxygen Loop assignment while preserving custom mappings.
-            if (juce::String (layout.id).compare ("oxygen49") == 0 && juce::String (layout.controls[(size_t) c].name).compare ("Loop") == 0
+            if (staleMap >= 0)
+                k.binding = factoryBinding (layout, staleMap, c);
+            // Maps saved before the loop toggle: the Oxygen Loop button's old default becomes it.
+            if (migrateLoop && juce::String (layout.id).compare ("oxygen49") == 0 && juce::String (layout.controls[(size_t) c].name).compare ("Loop") == 0
                 && k.target == KeyTarget::PadBankNext && k.binding == layout.controls[(size_t) c].defaults.binding)
             {
                 k.target = KeyTarget::Action;
                 k.param = (int) Action::ToggleSongLoop;
             }
-            if (staleMap >= 0)
-                k.binding = factoryBinding (layout, staleMap, c);
             map[(size_t) c].store (pack (k));
         }
 }

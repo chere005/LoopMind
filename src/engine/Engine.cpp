@@ -6641,13 +6641,16 @@ void Engine::finishSongRecording (const SongRecMsg& msg)
     // Cut the continuous, latency-compensated recording into passes, preserving short punches too.
     auto passes = m.active ? songLoopPasses (m.start, m.loopFirst, m.loopLast, msg.length) : std::vector<SongPassSpan> {};
     const bool wrapped = passes.size() > 1;
-    int newest = (int) passes.size() - 1;   // the newest whole pass sounds; earlier ones are kept muted
-    for (int i = newest; i >= 0 && passes.size() > 1; --i)
-        if (passes[(size_t) i].at + passes[(size_t) i].length == m.loopLast)
-        {
-            newest = i;
-            break;
-        }
+    // The newest pass covering the whole region sounds, the others are kept muted. A punch-in
+    // inside the region reaches the loop end without covering it: with no whole pass, the longest.
+    int newest = (int) passes.size() - 1;
+    if (passes.size() > 1)
+    {
+        const auto whole = [&m] (const SongPassSpan& p) { return p.at <= m.loopFirst && p.at + p.length == m.loopLast; };
+        for (int i = newest - 1; i >= 0 && ! whole (passes[(size_t) newest]); --i)
+            if (whole (passes[(size_t) i]) || passes[(size_t) i].length > passes[(size_t) newest].length)
+                newest = i;
+    }
     const auto endSample = passes.empty() ? msg.endSample : passes.back().at + passes.back().length;
     const auto spanEnd = wrapped ? m.loopLast : endSample;   // loops are captured during the first pass only
 

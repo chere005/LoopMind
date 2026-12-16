@@ -349,7 +349,7 @@ private:
     void applyLayout (Profile&, int layout) noexcept;
     static juce::var controlsToVar (const KeyboardLayout&, const Profile::ControlMap&);
     /** `staleMap` >= 0: the saved bindings give way to that factory map's (an older default map). */
-    static void controlsFromVar (const KeyboardLayout&, const juce::var& controls, Profile::ControlMap&, int staleMap);
+    static void controlsFromVar (const KeyboardLayout&, const juce::var& controls, Profile::ControlMap&, int staleMap, bool migrateLoop);
     /** The factory binding of a control in factory map `map` (0 defaults, 1 altBinding). */
     static KeyBinding factoryBinding (const KeyboardLayout&, int map, int control) noexcept;
     static bool identifiesMap (const KeyboardLayout&, int control) noexcept;

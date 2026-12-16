@@ -100,6 +100,22 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
+        beginTest ("a stop whose fade reaches the loop end stays in the loop");
+        {
+            Rig r;
+            auto& player = r.engine->song();
+            player.setLoop (0, 48000, true);
+            player.locate (47000);
+            player.play();
+            r.block (744);   // 256 short of the end: the fade finishes exactly on it
+            player.stop();
+            r.block (512);
+            expect (player.position() < 48000, "the playhead wrapped with the fade");
+            player.play();
+            r.block (64);
+            expect (player.position() < 48000);
+        }
+
         beginTest ("loop wraps bridge the playback discontinuity without changing the timeline");
         {
             Rig r;
@@ -230,6 +246,23 @@ public:
             }
         }
 
+        beginTest ("a punch-in just before the loop end does not beat a longer pass");
+        {
+            Rig r;
+            r.engine->setNumSongTracks (1);
+            r.engine->songTrackParams (0).monitor.store (false);
+            r.engine->song().setLoop (0, 24000, true);
+            r.engine->song().locate (21000);
+            expect (r.engine->startSongRecord (0));
+            r.run (3000 + 20000);   // the tail of one pass, most of the next
+            r.engine->stopSongRecord();
+            SongRecording rec;
+            for (int i = 0; i < 20 && ! r.engine->pollSongRecording (rec); ++i)
+                r.block (64);
+            expectEquals ((int) rec.passes.size(), 2);
+            expectEquals (rec.newestPass, 1);
+        }
+
         beginTest ("recording with the loop off, or punched in past the region, is one ordinary take");
         {
             for (const bool enabled : { false, true })
@@ -324,6 +357,66 @@ public:
             }
             expect (song.undo(), "one punch is one undo step");
             expect (song.items().empty());
+        }
+
+        beginTest ("Mute on a take stack never stacks the takes; Unmute brings back the one that sounded");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            expectEquals (song.addTrack(), 0);
+            r.engine->songTrackParams (0).monitor.store (false);
+            r.engine->song().setLoop (0, 12000, true);
+            r.engine->song().locate (0);
+            expect (r.engine->startSongRecord (0));
+            r.run (12000 * 3 + 4000);
+            r.engine->stopSongRecord();
+            for (int i = 0; i < 20 && song.items().empty(); ++i)
+            {
+                r.block (64);
+                song.serviceRecording();
+            }
+            expectEquals ((int) song.items().size(), 4);
+            if (song.items().size() == 4)
+            {
+                const auto ids = song.stackMembers (song.items()[0].stack);
+                const auto sounding = [&]
+                {
+                    std::vector<int> out;
+                    for (const auto id : ids)
+                        if (! song.find (id)->muted)
+                            out.push_back (id);
+                    return out;
+                };
+                expect (song.isTakeStack (ids));
+                expect (! song.selectionMuted (ids), "the first take is muted, the stack is not");
+                const auto before = sounding();
+                song.toggleMuted (ids);
+                expect (sounding().empty() && song.selectionMuted (ids));
+                song.toggleMuted (ids);
+                expect (sounding() == before);
+
+                // a take picked by hand comes back after Mute
+                auto first = *song.find (ids[0]);
+                auto third = *song.find (before[0]);
+                first.muted = false;
+                third.muted = true;
+                song.update (first);
+                song.update (third);
+                song.toggleMuted (ids);
+                song.toggleMuted (ids);
+                expect (sounding() == std::vector<int> { ids[0] });
+            }
+        }
+
+        beginTest ("Play goes back to the top only with no loop ahead of the playhead");
+        {
+            const SongPlayer::LoopRange loop { 2000, 3000, true };
+            expect (SongPlayer::playsFromTop (1000, 1000, true, {}));
+            expect (! SongPlayer::playsFromTop (2500, 1000, true, loop));
+            expect (! SongPlayer::playsFromTop (1500, 1000, true, loop));
+            expect (SongPlayer::playsFromTop (3000, 1000, true, loop));
+            expect (! SongPlayer::playsFromTop (1000, 1000, false, {}));
         }
 
         beginTest ("an item plays its loop's audio at its place on the timeline, and only there");

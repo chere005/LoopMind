@@ -583,6 +583,8 @@ juce::String SongView::stackLabel (const StackInfo& st) const
             scene = "Scene " + juce::String (first->sourceScene + 1);
     }
     const auto count = (int) st.ids.size();
+    if (song.isTakeStack (st.ids))
+        return "Takes" + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (count);
     const bool stems = std::any_of (st.ids.begin(), st.ids.end(), [this] (int id) { const auto* m = song.find (id); return m != nullptr && m->name.isNotEmpty(); });
     if (stems && scene == "Stack")
         return "Stems" + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (count) + " items";
@@ -1456,7 +1458,7 @@ void SongView::togglePlay()
         sp.stop();
     else
     {
-        if (stopAtEnd.getToggleState() && song.end() > 0 && shownPosition >= song.end())
+        if (SongPlayer::playsFromTop (shownPosition, song.end(), stopAtEnd.getToggleState(), sp.loop()))
             locate (0);   // at the end: play again from the top
         sp.play();
     }
@@ -2045,6 +2047,8 @@ void SongView::deleteSelection()
 
 void SongView::toggleSelected (bool toggleReverse)
 {
+    if (! toggleReverse)
+        return song.toggleMuted (selected);
     // all selected items follow the first one's new state
     bool state = false;
     bool first = true;
@@ -2055,10 +2059,10 @@ void SongView::toggleSelected (bool toggleReverse)
             auto copy = *item;
             if (first)
             {
-                state = toggleReverse ? ! item->reverse : ! item->muted;
+                state = ! item->reverse;
                 first = false;
             }
-            (toggleReverse ? copy.reverse : copy.muted) = state;
+            copy.reverse = state;
             song.update (copy);
         }
     song.endGesture();
@@ -2074,7 +2078,7 @@ void SongView::showItemMenu (int id, bool block)
     juce::PopupMenu m;
     m.addItem (1, "Split at playhead", canSplit);
     m.addItem (2, "Duplicate");
-    m.addItem (3, item->muted ? "Unmute" : "Mute");
+    m.addItem (3, song.selectionMuted (selected) ? "Unmute" : "Mute");
     m.addItem (4, "Reverse", true, item->reverse);
     if (block)
         m.addItem (5, isStackExpanded (item->stack) ? "Collapse stack" : "Expand stack");

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <set>
+
 #include "Project.h"
 
 #include <array>
@@ -102,6 +104,14 @@ public:
     int newStackId() { return nextId(); }
     /** The ids of stack `stack`'s members, in song order (empty for 0 / unknown). */
     std::vector<int> stackMembers (int stack) const;
+    /** Whether these items are passes of one loop recording, only one of them sounding. */
+    bool isTakeStack (const std::vector<int>& ids) const;
+    /** What Mute / Unmute on a selection would do: true if it would unmute. A take stack is
+        muted only when none of its takes sounds; otherwise the first item decides. */
+    bool selectionMuted (const std::vector<int>& ids) const;
+    /** Mute or unmute a selection as one undo step. Unmuting a take stack brings back only the
+        takes that sounded before, or else its longest (newest) one. */
+    void toggleMuted (const std::vector<int>& ids);
     /** Copy a whole stack: its earliest member lands at `start` (members keep their offsets
         from each other), on `track` (-1: the same lane), as a new stack. One undo step.
         Returns the new ids. */
@@ -145,6 +155,7 @@ public:
     void removeListener (int id);
 
 private:
+    std::set<int> heardBeforeMute;   // takes a Mute silenced; not saved
     /** One undo step: the items and, when the step changed the track list, the tracks as they were. */
     struct Snapshot
     {

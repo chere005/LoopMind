@@ -1106,6 +1106,31 @@ public:
             expect (b.type == KeyBinding::Note && b.number == 91 && b.port == KeyBinding::DawPort);
         }
 
+        beginTest ("the Oxygen Loop button: an old assignment migrates once, a later choice is kept");
+        {
+            const auto& layout = KeyboardLayouts::get (KeyboardLayouts::kOxygen49);
+            const auto loop = layout.find ("Loop");
+            KeyboardHub hub;
+            hub.attachDevice (1, KeyboardLayouts::kOxygen49);
+            auto config = hub.getControl (loop);
+            config.target = KeyTarget::PadBankNext;
+            config.param = 0;
+            hub.setControl (loop, config);
+
+            // chosen in this version: it survives a reload
+            KeyboardHub restored;
+            restored.fromVar (hub.toVar());
+            expect (restored.getControl (loop).target == KeyTarget::PadBankNext);
+
+            // saved by 5.3.0 (no migration marker): becomes the loop toggle
+            auto old = hub.toVar();
+            old.getDynamicObject()->removeProperty ("loopToggle");
+            KeyboardHub upgraded;
+            upgraded.fromVar (old);
+            expect (upgraded.getControl (loop).target == KeyTarget::Action
+                    && upgraded.getControl (loop).param == (int) Action::ToggleSongLoop);
+        }
+
         beginTest ("MiniLab 37: Mackie transport on the DAW port, keys and knobs on the main port");
         {
             using namespace KeyboardLayouts;

@@ -434,6 +434,65 @@ std::vector<int> SongModel::stackMembers (int stack) const
     return ids;
 }
 
+bool SongModel::isTakeStack (const std::vector<int>& ids) const
+{
+    int stack = 0;
+    for (const auto id : ids)
+    {
+        const auto* item = find (id);
+        if (item == nullptr || item->stack == 0 || (stack != 0 && item->stack != stack)
+            || item->sourceScene >= 0 || ! item->name.startsWith ("Take "))
+            return false;
+        stack = item->stack;
+    }
+    return ids.size() > 1;
+}
+
+bool SongModel::selectionMuted (const std::vector<int>& ids) const
+{
+    const auto muted = [this] (int id) { const auto* item = find (id); return item == nullptr || item->muted; };
+    if (isTakeStack (ids))
+        return std::all_of (ids.begin(), ids.end(), muted);
+    for (const auto id : ids)
+        if (const auto* item = find (id))
+            return item->muted;
+    return false;
+}
+
+void SongModel::toggleMuted (const std::vector<int>& ids)
+{
+    const bool unmute = selectionMuted (ids);
+    const bool takes = isTakeStack (ids);
+    int only = 0;   // unmuting takes none of which is remembered: the longest, newest among equals
+    if (takes && unmute
+        && std::none_of (ids.begin(), ids.end(), [this] (int id) { return heardBeforeMute.count (id) != 0; }))
+    {
+        int64_t longest = 0;
+        for (const auto id : ids)
+            if (const auto* item = find (id); item != nullptr && item->length >= longest)
+            {
+                longest = item->length;
+                only = id;
+            }
+    }
+    beginGesture();
+    for (const auto id : ids)
+        if (const auto* item = find (id))
+        {
+            auto copy = *item;
+            if (takes && ! unmute)
+            {
+                if (copy.muted)
+                    heardBeforeMute.erase (id);
+                else
+                    heardBeforeMute.insert (id);
+            }
+            copy.muted = ! unmute || (takes && (only != 0 ? id != only : heardBeforeMute.count (id) == 0));
+            update (copy);
+        }
+    endGesture();
+}
+
 std::vector<int> SongModel::duplicateStack (int stack, int64_t start, int track)
 {
     std::vector<int> ids;

@@ -159,6 +159,14 @@ public:
         bool operator== (const LoopRange&) const = default;
     };
 
+    /** Whether Play first goes back to the top: Stop at end is on, the playhead is at or past
+        the last item, and no loop lies ahead of it. */
+    static bool playsFromTop (int64_t position, int64_t end, bool stopAtEnd, const LoopRange& loop) noexcept
+    {
+        const bool loopAhead = loop.enabled && loop.length() > 0 && position < loop.last;
+        return stopAtEnd && end > 0 && position >= end && ! loopAhead;
+    }
+
     /** Publish the loop region as one consistent triple (a seqlock: the generation is odd
         while a write is in progress). One writer only: the message thread. Never blocks. */
     void setLoop (int64_t first, int64_t last, bool enabled) noexcept
@@ -346,7 +354,8 @@ public:
         // past the region plays on. limitToLoop ends chunks exactly there, so nothing is skipped
         // or repeated; the modulo keeps a caller that did not split continuous all the same.
         const auto& lp = liveLoop;
-        if (playing && lp.enabled && lp.length() > 0 && before < lp.last && pos >= lp.last)
+        // A stop whose fade ends on the loop end wraps too, so the next Play stays in the loop.
+        if (lp.enabled && lp.length() > 0 && before < lp.last && pos >= lp.last)
         {
             pos = lp.first + (pos - lp.last) % lp.length();
             ++loopWrap;
