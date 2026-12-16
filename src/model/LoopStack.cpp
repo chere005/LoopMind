@@ -260,7 +260,7 @@ bool commitDrop (Engine& engine, ProjectInfo& info, SceneDrop& d, juce::String& 
         if (p.targetMuted)
         {
             // the stack stands in for the loops that were heard: it must be heard too (SceneMerge)
-            params.mute.store (false);
+            engine.setSceneMute (d.track, d.scene, false);   // in the scene it stands in for
             bool anySolo = false;
             for (int t = 0, nt = ts.numTracks.load(); t < nt; ++t)
                 anySolo = anySolo || engine.trackParams (t).solo.load();

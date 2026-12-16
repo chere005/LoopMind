@@ -339,6 +339,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/AppModeFocusTests.cpp
         tests/StemTests.cpp
         tests/LoopStackTests.cpp
+        tests/SceneMuteTests.cpp
         tests/InputChainTests.cpp
         tests/MigrationTests.cpp
         tests/PianoLoopTests.cpp
@@ -402,6 +403,8 @@ if(LOOPMIND_BUILD_TESTS)
         LoopStackDrop
         LoopStackMembers
         LoopStackFile
+        SceneMuteEngine
+        SceneMuteModel
         CopyLoop
         MasterVolume
         AkCabs

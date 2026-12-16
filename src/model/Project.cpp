@@ -541,7 +541,14 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     o->setProperty ("name", info.trackNames[(size_t) t]);
     o->setProperty ("volume", tp.volume.load());
     o->setProperty ("pan", tp.pan.load());
-    o->setProperty ("mute", tp.mute.load());
+    o->setProperty ("mute", tp.mute.load());   // the active scene's (what an older LoopMind reads)
+    {
+        // each scene's mute of this track (5.1 and older saved one mute for every scene: "mute")
+        juce::Array<juce::var> sceneMutes;
+        for (int s = 0, ns = e.transport().numScenes.load(); s < ns; ++s)
+            sceneMutes.add (e.sceneMuted (t, s));
+        o->setProperty ("sceneMutes", sceneMutes);
+    }
     o->setProperty ("solo", tp.solo.load());
     o->setProperty ("monitor", tp.monitor.load());
     o->setProperty ("inputChannel", tp.inputChannel.load());
@@ -1250,6 +1257,31 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
         }
     }
 
+    // Every scene's mutes (posted after ResetAll and the grid size). A project from before
+    // per-scene mutes (or a scene it has no entry for) mutes in every scene what its track's
+    // "mute" muted: it plays as it did.
+    {
+        const auto* tracks = root.getProperty ("tracks", {}).getArray();
+        std::array<bool, kMaxTracks> trackMute {};
+        for (int t = 0; t < kMaxTracks; ++t)
+            trackMute[(size_t) t] = engine.trackParams (t).mute.load();   // (setSceneMutes may change it below)
+        for (int s = 0; s < kMaxScenes; ++s)
+        {
+            uint32_t mask = 0;
+            for (int t = 0; t < kMaxTracks; ++t)
+            {
+                bool muted = trackMute[(size_t) t];
+                if (tracks != nullptr && t < tracks->size())
+                    if (const auto* perScene = tracks->getReference (t).getProperty ("sceneMutes", {}).getArray();
+                        perScene != nullptr && s < perScene->size())
+                        muted = (bool) perScene->getReference (s);
+                if (muted)
+                    mask |= 1u << t;
+            }
+            engine.setSceneMutes (s, mask);
+        }
+    }
+
     // The input chain. Version 2: the project's. Version 1: the sound of the track that was
     // live when LoopMind 4 opened the project (its scene 1 chain when that scene had its own),
     // with that track's plugins, trim and input; no audio track: the app's default sound.
@@ -1756,6 +1788,7 @@ int duplicateScene (Engine& engine, ProjectInfo& info, int scene, int& copied)
         info.clipNames[(size_t) t][(size_t) target] = info.clipNames[(size_t) t][(size_t) scene];
     }
     info.sceneNames[(size_t) target] = info.sceneNames[(size_t) scene] + " 2";
+    engine.setSceneMutes (target, engine.sceneMuteMask (scene));   // the copy mutes what the original mutes
     return target;
 }
 
@@ -1932,6 +1965,8 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     grid.track = target + 1;
     grid.scene = ts.numScenes.load();
     engine.post (grid);
+    for (int scene = 0; scene < kMaxScenes; ++scene)   // the copy mutes in each scene what its source mutes there
+        engine.setSceneMute (target, scene, engine.sceneMuted (source, scene));
     Command select;
     select.type = Command::Type::Select;
     select.track = target;

@@ -839,6 +839,20 @@ public:
     /** A track's mute (TrackParams::mute: the mixer's M, the track header, a press) fades the
         track's loops over this long; the loops keep running in phase. */
     static constexpr double kMuteFadeSeconds = 0.010;
+
+    /** Per-scene mutes (docs/DESIGN.md "Model"): every scene remembers which tracks it mutes.
+        TrackParams::mute is the ACTIVE scene's (the one the transport follows): whatever sets it
+        (a press, the mixer's M, the track header, MIDI) sets it for that scene. When another scene
+        becomes active, on its launch sample, every track's mute becomes that scene's (the usual
+        kMuteFadeSeconds fade). Any thread: the active scene's is TrackParams::mute. */
+    bool sceneMuted (int track, int scene) const noexcept;
+    /** Bit t = track t muted in `scene`. Any thread. */
+    uint32_t sceneMuteMask (int scene) const noexcept;
+    /** Message thread: one track's mute in `scene` (TrackParams::mute too when it is the active one). */
+    void setSceneMute (int track, int scene, bool muted);
+    /** Message thread: a whole scene's mutes (bit t = track t muted). */
+    void setSceneMutes (int scene, uint32_t mask);
+
     static constexpr double kSongTailSeconds = 4.0;   // a song strip's chain keeps running this long after its last item
 
     /** The volume pedal's current gain on the board input (target, before smoothing). */
@@ -1520,6 +1534,11 @@ private:
     std::array<int64_t, kMaxTracks> muteAt = [] { std::array<int64_t, kMaxTracks> a {}; a.fill (-1); return a; }();   // transport position of a pending press mute, or -1
     std::array<bool, kMaxTracks> muteTo {};          // what it sets TrackParams::mute to
     std::array<int, kMaxTracks> muteScene {};        // a pending mute belongs to the scene that requested it
+    // every scene's mutes; the active scene's entry follows TrackParams::mute (syncSceneMutes)
+    std::array<std::array<std::atomic<bool>, kMaxScenes>, kMaxTracks> sceneMutes {};
+    void syncSceneMutes() noexcept;                       // audio thread: the active scene's entries = TrackParams::mute
+    void setMuteIn (int t, int scene, bool muted) noexcept;   // audio thread: a scene's mute (TrackParams::mute if active)
+    void initSceneMutes (int firstTrack, int endTrack, int firstScene, int endScene) noexcept;   // = TrackParams::mute
     std::array<Ramp, kMaxTracks> muteGain = [] { std::array<Ramp, kMaxTracks> a {}; for (auto& r : a) r.current = 1.0f; return a; }();   // 1 = audible, 0 = muted (linear, kMuteFadeSeconds)
     float muteStep = 0.002f;
 

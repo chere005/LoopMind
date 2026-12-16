@@ -1821,8 +1821,86 @@ int64_t Engine::sceneBoundaryAtOrBefore (int s, int64_t p) const noexcept
     return sceneOrigin[(size_t) s] + k * len;
 }
 
+void Engine::syncSceneMutes() noexcept
+{
+    if (activeScene < 0 || activeScene >= kMaxScenes)
+        return;
+    for (size_t t = 0; t < tracks.size(); ++t)
+        sceneMutes[t][(size_t) activeScene].store (tracks[t].mute.load (std::memory_order_relaxed), std::memory_order_relaxed);
+}
+
+void Engine::setMuteIn (int t, int scene, bool muted) noexcept
+{
+    if (t < 0 || t >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
+        return;
+    sceneMutes[(size_t) t][(size_t) scene].store (muted, std::memory_order_relaxed);
+    if (scene == activeScene)
+        tracks[(size_t) t].mute.store (muted, std::memory_order_relaxed);
+}
+
+void Engine::initSceneMutes (int firstTrack, int endTrack, int firstScene, int endScene) noexcept
+{
+    for (int t = std::max (0, firstTrack); t < std::min (endTrack, kMaxTracks); ++t)
+        for (int s = std::max (0, firstScene); s < std::min (endScene, kMaxScenes); ++s)
+            sceneMutes[(size_t) t][(size_t) s].store (tracks[(size_t) t].mute.load (std::memory_order_relaxed), std::memory_order_relaxed);
+}
+
+bool Engine::sceneMuted (int track, int scene) const noexcept
+{
+    if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
+        return false;
+    if (scene == transportStatus.activeScene.load (std::memory_order_relaxed))
+        return tracks[(size_t) track].mute.load (std::memory_order_relaxed);
+    return sceneMutes[(size_t) track][(size_t) scene].load (std::memory_order_relaxed);
+}
+
+uint32_t Engine::sceneMuteMask (int scene) const noexcept
+{
+    uint32_t mask = 0;
+    for (int t = 0; t < kMaxTracks; ++t)
+        if (sceneMuted (t, scene))
+            mask |= 1u << t;
+    return mask;
+}
+
+void Engine::setSceneMute (int track, int scene, bool muted)
+{
+    if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
+        return;
+    if (scene == transportStatus.activeScene.load (std::memory_order_relaxed))
+        tracks[(size_t) track].mute.store (muted);   // seen at once (the audio thread sets it again)
+    Command c;
+    c.type = Command::Type::SetSceneMute;
+    c.track = track;
+    c.scene = scene;
+    c.flag = muted;
+    post (c);
+}
+
+void Engine::setSceneMutes (int scene, uint32_t mask)
+{
+    if (scene < 0 || scene >= kMaxScenes)
+        return;
+    if (scene == transportStatus.activeScene.load (std::memory_order_relaxed))
+        for (int t = 0; t < kMaxTracks; ++t)
+            tracks[(size_t) t].mute.store ((mask >> t & 1u) != 0);
+    Command c;
+    c.type = Command::Type::SetSceneMutes;
+    c.scene = scene;
+    c.i64 = (int64_t) mask;
+    post (c);
+}
+
 void Engine::activateScene (int s) noexcept
 {
+    if (s != activeScene && s >= 0 && s < kMaxScenes)
+    {
+        // the scene that goes keeps its mutes; the one that comes brings its own, from this
+        // sample (renderTrack fades each track's loops to it over kMuteFadeSeconds)
+        syncSceneMutes();
+        for (size_t t = 0; t < tracks.size(); ++t)
+            tracks[t].mute.store (sceneMutes[t][(size_t) s].load (std::memory_order_relaxed), std::memory_order_relaxed);
+    }
     activeScene = s;
     if (mode != LoopMode::Free)
         return;
@@ -1963,7 +2041,10 @@ void Engine::scheduleMute (int t, int scene, bool muted, int64_t at) noexcept
     const auto index = (size_t) t;
     if (! running || stopping || at <= pos)
     {
-        tracks[index].mute.store (muted, std::memory_order_relaxed);
+        if (scene >= 0 && scene < kMaxScenes && scene != activeScene)
+            sceneMutes[index][(size_t) scene].store (muted, std::memory_order_relaxed);   // the scene that asked
+        else
+            tracks[index].mute.store (muted, std::memory_order_relaxed);
         muteAt[index] = -1;
         return;
     }
@@ -3317,6 +3398,9 @@ void Engine::resetAll() noexcept
     sceneTempo.fill (0.0);
     sceneMaster.fill (-1);
     activeScene = 0;
+    for (auto& row : sceneMutes)   // a new or loaded project: its own mutes (Project.cpp posts a loaded one's)
+        for (auto& m : row)
+            m.store (false, std::memory_order_relaxed);
     discardRegion();
     printWhenDry.fill (false);
     keysWaitUntil.fill (-1);
@@ -3386,6 +3470,8 @@ void Engine::onBoardInput (int first, int end) noexcept
         printWhenDry[(size_t) t] = false;   // (a MarkPrinted for the loops it had before is void)
         keysWaitUntil[(size_t) t] = -1;
     }
+    syncSceneMutes();
+    initSceneMutes (first, end, 0, kMaxScenes);   // every scene: the new track's mute as it is now
 }
 
 void Engine::cycleTrack (int t) noexcept
@@ -4533,7 +4619,7 @@ void Engine::handleCommand (const Command& c) noexcept
         case Command::Type::SetGridSize:
         {
             // a track that goes, or comes back, leaves no MarkPrinted waiting for its old loops
-            const auto before = numTracks;
+            const auto before = numTracks, scenesBefore = numScenes;
             numTracks = std::clamp (c.track, 1, kMaxTracks);
             for (int t = std::min (before, numTracks); t < kMaxTracks; ++t)
             {
@@ -4541,6 +4627,10 @@ void Engine::handleCommand (const Command& c) noexcept
                 keysWaitUntil[(size_t) t] = -1;
             }
             numScenes = std::clamp (c.scene, 1, kMaxScenes);
+            // a track or scene that comes (back) starts with each track's mute as it is now
+            syncSceneMutes();
+            initSceneMutes (before, numTracks, 0, kMaxScenes);
+            initSceneMutes (0, kMaxTracks, scenesBefore, numScenes);
             for (int t = 0; t < kMaxTracks; ++t)
                 for (int s = 0; s < kMaxScenes; ++s)
                     if ((t >= numTracks || s >= numScenes) && slot (t, s).state != ClipState::Empty)
@@ -4577,6 +4667,15 @@ void Engine::handleCommand (const Command& c) noexcept
         case Command::Type::SetSceneLoop:
             if (c.scene >= 0 && c.scene < kMaxScenes)
                 setSceneLoop (c.scene, c.i64, c.value);
+            break;
+        case Command::Type::SetSceneMute:
+            if (validSlot)
+                setMuteIn (c.track, c.scene, c.flag);
+            break;
+        case Command::Type::SetSceneMutes:
+            if (c.scene >= 0 && c.scene < kMaxScenes)
+                for (int t = 0; t < kMaxTracks; ++t)
+                    setMuteIn (t, c.scene, ((uint64_t) c.i64 >> t & 1u) != 0);
             break;
     }
 }
@@ -6072,7 +6171,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     auto muteTarget = tp.mute.load (std::memory_order_relaxed) ? 0.0f : 1.0f;
     if (pendingMute < n)
     {
-        tp.mute.store (muteTo[index], std::memory_order_relaxed);
+        // it lands in the scene that asked for it (another scene's mutes stay as they are)
+        setMuteIn ((int) index, muteScene[index] >= 0 ? muteScene[index] : activeScene, muteTo[index]);
         muteAt[index] = -1;
     }
     for (int i = 0; i < n; ++i)
@@ -7306,6 +7406,7 @@ void Engine::process (const float* const* inputs, int numInputs,
         learnObserving = -1;
 
     if (! wasRunning) trackButtons.fill ({});
+    syncSceneMutes();   // a mute set since the last callback (M, the header) belongs to the active scene
     Command cmd;
     while (commands.pop (cmd))
         handleCommand (cmd);

@@ -109,7 +109,7 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
     const auto dl = targetGain (true), dr = targetGain (false);
     out->targetLeft = dl;
     out->targetRight = dr;
-    out->targetMuted = target.mute.load() || (anySolo && ! target.solo.load());
+    out->targetMuted = engine.sceneMuted (out->targetTrack, scene) || (anySolo && ! target.solo.load());
 
     for (const auto t : tracks)
     {
@@ -128,7 +128,8 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
             out->clearTracks.push_back (t);
 
         const auto& params = engine.trackParams (t);
-        const bool silent = params.mute.load() || (anySolo && ! params.solo.load());
+        const bool silent = engine.sceneMuted (t, scene) ||   // its mute in this scene
+                            (anySolo && ! params.solo.load());
         if (silent && ! options.keepSilent)
             continue;   // silent in the scene: nothing to add to the mix
 
@@ -276,6 +277,9 @@ bool commit (Engine& engine, ProjectInfo& info, Prepared& p, bool newScene, int&
             post (Command::Type::SetSceneLoop, 0, dest, sourceLength, sourceBpm);
         post (Command::Type::SetSceneMaster, p.targetTrack, dest);
         info.sceneNames[(size_t) dest] = info.sceneNames[(size_t) p.scene] + " merged";
+        // the new scene mutes what the original mutes, but the merged loop is heard: it stands in
+        // for the loops that were (after the grid change duplicateTargetScene posted)
+        engine.setSceneMutes (dest, engine.sceneMuteMask (p.scene) & ~(1u << p.targetTrack));
     }
     else
     {
@@ -295,7 +299,7 @@ bool commit (Engine& engine, ProjectInfo& info, Prepared& p, bool newScene, int&
         {
             // the merged loop stands in for the loops that were heard: it must be heard too
             auto& params = engine.trackParams (p.targetTrack);
-            params.mute.store (false);
+            engine.setSceneMute (p.targetTrack, p.scene, false);   // in the merged scene
             bool anySolo = false;
             for (int t = 0, nt = ts.numTracks.load(); t < nt; ++t)
                 anySolo = anySolo || engine.trackParams (t).solo.load();

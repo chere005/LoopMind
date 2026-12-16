@@ -304,7 +304,7 @@ std::vector<int> SongModel::addSceneStack (int scene, int toTrack, int64_t start
         // it starts as the scene sounded: its source track's level and pan (muted if muted)
         item.gain = print.gain;
         item.pan = juce::jlimit (-1.0f, 1.0f, params.pan.load());
-        item.muted = params.mute.load();
+        item.muted = engine.sceneMuted (t, scene);   // its mute in that scene
         item.take = print.take;
         made.push_back (std::move (item));
     }
@@ -990,7 +990,7 @@ int SongModel::captureLoops (const SongRecording& rec)
             item.printed = true;
             item.gain = p.print.gain;
             item.pan = juce::jlimit (-1.0f, 1.0f, params.pan.load());
-            item.muted = params.mute.load();
+            item.muted = engine.sceneMuted (span.track, scene);   // its mute in that scene
             item.take = p.print.take;
             made.push_back (std::move (item));
         }

@@ -41,6 +41,19 @@ while playing. Clip editing and arrangement come later.
   clip in it. Only one scene can play. A clip or scene launch stops the previous scene
   at the launch sample. Arming a recording takes over immediately, closing previous
   takes and cancelling pending starts and mutes outside the destination scene.
+- **Mutes are per scene.** Each scene remembers which tracks it mutes
+  (`Engine::sceneMutes`, kMaxTracks × kMaxScenes atomics). `TrackParams::mute` is the
+  active scene's (the one the transport follows): whatever sets it (press, M, header, MIDI)
+  sets it for that scene (`syncSceneMutes` each callback). When another scene becomes active
+  (`activateScene`, on its launch sample, or at once when arming a take), every track takes
+  that scene's mute with the usual 10 ms fade. A beat / bar-timed press lands in the scene
+  that asked (`muteScene`). The message thread reads `Engine::sceneMuted` and writes through
+  `setSceneMute` / `setSceneMutes` (commands). A scene added, or a track added, starts
+  with each track's mute as it is; Duplicate scene copies the column, Duplicate track the
+  row, Merge / a stack in place unmutes the target in that scene only, a merge into a new
+  scene copies the column (the merged loop's track heard). The project saves each track's
+  `"sceneMutes"` (one bool per scene) beside `"mute"` (the active scene's); a file without it
+  mutes in every scene what `"mute"` muted, as before.
 - **Cell / clip slot** = track × scene. One clip per slot.
 - Clip state machine: `Empty → ArmedRecord → Recording → Playing ⇄ Overdubbing →
   Stopped`, plus `Queued*` variants while waiting for the quantize point.
@@ -69,6 +82,8 @@ while playing. Clip editing and arrangement come later.
   only); `renderTrack` multiplies the loop sum by a per-track linear ramp (`muteGain`,
   `kMuteFadeSeconds` = 10 ms), so M, the press, the board strip, the grid cell (MUTED)
   and the track header show one state, and a muted track stays silent when soloed.
+  A press's mute (and the unmute when a loop starts) is the active scene's, or the scene
+  whose loop it starts: other scenes keep theirs (see "Mutes are per scene").
   Stop and Undo are separate actions.
 - **Undo/redo of the last overdub layer** per clip (keep the pre-overdub copy in a
   preallocated buffer).
@@ -691,7 +706,7 @@ edited in the mixer and captured by FX automation like the others.
 `src/model/SceneMerge.{h,cpp}`: the scene menu's "Merge scene to one loop" and "Duplicate scene as one loop". Three steps so the slow one runs on a worker: `prepare` (message thread: reads and copies each audible loop, its replay stack for that scene as an `Engine::ReplayPrint`, the gains), `render` (any thread: `Engine::finishReplayPrint` per loop, then the sum), `commit` (message thread: re-checks each loop's `gen`, installs, clears, names, mute / solo). Nothing runs on the audio thread but the engine's own queued `Install` / `Clear` / `Launch` / `SetSceneLoop`.
 
 - Length = the scene's longest loop (its exact period is kept); a shorter loop is added again every `exactLength` samples. Free mode: the new scene is given the original's L and BPM back with `SetSceneLoop` (install alone would set L to the merged clip's length).
-- Level and pan: each loop is scaled by its track's level and balance relative to the target track's (the first track with a loop), because the clip plays on that track and its fader and pan apply again. A target whose fader or pan is below 0.05 (about -26 dB on a side) cannot be divided out: in place it goes back to 0 dB, centre; a duplicate lets the level through as it is. A muted target (or one a solo silences) is unmuted (and soloed when a solo is active) in place, so the merged loop is heard; the duplicate only says so.
+- Level and pan: each loop is scaled by its track's level and balance relative to the target track's (the first track with a loop), because the clip plays on that track and its fader and pan apply again. A target whose fader or pan is below 0.05 (about -26 dB on a side) cannot be divided out: in place it goes back to 0 dB, centre; a duplicate lets the level through as it is. A muted target (or one a solo silences) is unmuted in that scene (and soloed when a solo is active) in place, so the merged loop is heard; the duplicate scene copies the original's mutes with the target track unmuted.
 - Replay effects: every loop is printed through its own replay stack (what the SONG view prints for a dragged-in loop) and the result is installed with `printedFx`, the flag an older printed take carries, so the target track's replay rack is skipped for it. The alternative, printing the target dry and leaving its rack on, would run that rack over a mix of the other tracks. Overdubs on the merged clip are heard without replay effects, as on any printed take.
 - Not undoable: LoopMind has no scene-level undo (Clear scene and clip moves are not undoable either) and a clip's undo buffer holds overdub layers only; the in-place merge asks first and the duplicate keeps the original.
 
