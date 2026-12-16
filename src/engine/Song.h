@@ -295,6 +295,31 @@ public:
         return any;
     }
 
+    /** Smooth each track's playback across a loop wrap, before its effects. Live input and
+        recorded samples stay outside this bridge. The fixed state never allocates. */
+    void smoothLoopBoundary (int track, float* left, float* right, int n) noexcept
+    {
+        auto& state = loopTracks[(size_t) track];
+        if (state.wrap != loopWrap)
+        {
+            state.wrap = loopWrap;
+            state.fromLeft = state.lastLeft;
+            state.fromRight = state.lastRight;
+            state.remaining = kDeclickSamples;
+        }
+        for (int i = 0; i < n; ++i)
+        {
+            if (state.remaining > 0)
+            {
+                const auto old = (float) (--state.remaining) / (float) kDeclickSamples;
+                left[i] += (state.fromLeft - left[i]) * old;
+                right[i] += (state.fromRight - right[i]) * old;
+            }
+            state.lastLeft = left[i];
+            state.lastRight = right[i];
+        }
+    }
+
     /** Audio thread: the song position at the start of the current chunk (a recording's punch-in). */
     int64_t audioPosition() const noexcept { return pos; }
     /** Audio thread: while true (a take is being recorded) the song plays on past its last item. */
@@ -322,7 +347,10 @@ public:
         // or repeated; the modulo keeps a caller that did not split continuous all the same.
         const auto& lp = liveLoop;
         if (playing && lp.enabled && lp.length() > 0 && before < lp.last && pos >= lp.last)
+        {
             pos = lp.first + (pos - lp.last) % lp.length();
+            ++loopWrap;
+        }
         const bool insideLoop = lp.enabled && pos < lp.last;
         if (! insideLoop && ! holdOpen && stopAtEnd.load (std::memory_order_relaxed) && current != nullptr && pos >= current->end && fadeOutLeft == 0)
         {
@@ -371,6 +399,14 @@ private:
     std::atomic<bool> loopEnabled { false };
     std::atomic<int64_t> loopFirst { 0 }, loopLast { 0 };
     LoopRange liveLoop;   // audio thread
+    struct LoopTrack
+    {
+        uint64_t wrap = 0;
+        int remaining = 0;
+        float lastLeft = 0.0f, lastRight = 0.0f, fromLeft = 0.0f, fromRight = 0.0f;
+    };
+    uint64_t loopWrap = 0;
+    std::array<LoopTrack, kMaxSongTracks> loopTracks {};
     std::atomic<SongSnapshot*> next { nullptr };
     SpscFifo<SongSnapshot*, 64> garbage;
     std::atomic<bool> playRequest { false }, stopAtEnd { true }, published { false };

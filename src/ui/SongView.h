@@ -50,6 +50,7 @@ public:
     void togglePlay();
     void toggleLoop();
     void resetLoop();
+    void setLoopRange (int64_t first, int64_t last, bool enabled);
     /** Back to the start of the song, and of the view (Home). */
     void rewind() { locate (0); scrollTo (0); }
     /** The song changed (any edit, undo, load): prune the selection and repaint. */
@@ -212,8 +213,6 @@ private:
     Engine& engine;
     ProjectInfo& project;
     SongModel& song;
-
-
     juce::TextButton loopButton { "Loop" };
     double loopSampleRate = 0.0;
     int64_t rangeFirst = 0, rangeLast = 0;

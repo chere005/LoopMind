@@ -521,6 +521,11 @@ if(LOOPMIND_BUILD_TESTS)
         add_test(NAME ${perform_prefix}ClicksCompact COMMAND LoopMind --snapshot
             "${CMAKE_CURRENT_BINARY_DIR}/perform-clicks-compact.png" --panel perform-clicks --compact)
         set_tests_properties(${perform_prefix}Clicks ${perform_prefix}ClicksCompact PROPERTIES TIMEOUT 30)
+        add_test(NAME ${perform_prefix}SongLoop COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/song-loop.png" --panel panes-looper-song-row-loopregion)
+        add_test(NAME ${perform_prefix}SongLoopCompact COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/song-loop-compact.png" --panel panes-looper-song-row-loopregion --compact)
+        set_tests_properties(${perform_prefix}SongLoop ${perform_prefix}SongLoopCompact PROPERTIES TIMEOUT 30)
     endif()
     if(WIN32 AND TARGET LoopMind)
         add_test(NAME WindowsRecordingSnapshot COMMAND LoopMind --snapshot

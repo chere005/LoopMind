@@ -6364,6 +6364,7 @@ void Engine::renderSongTrack (int st, int off, int n) noexcept
     std::fill (b0, b0 + n, 0.0f);
     std::fill (b1, b1 + n, 0.0f);
     const bool sounded = songPlayer.renderTrack (st, b0, b1, n);
+    songPlayer.smoothLoopBoundary (st, b0, b1, n);
     if (sounded)
         strip.tailLeft = (int64_t) std::llround (kSongTailSeconds * sampleRate);
     if (auto* playback = songPlaybackChains[index].active; playback != nullptr && strip.tailLeft > 0)
@@ -6637,12 +6638,9 @@ void Engine::finishSongRecording (const SongRecMsg& msg)
         songDrainLoopEvents();
     }
     const auto group = songRecMask.load();
-    // A loop-region take is one continuous, latency-compensated timeline: cut it into passes.
-    // A punch-out a moment after a wrap leaves a sliver, not a pass of its own.
+    // Cut the continuous, latency-compensated recording into passes, preserving short punches too.
     auto passes = m.active ? songLoopPasses (m.start, m.loopFirst, m.loopLast, msg.length) : std::vector<SongPassSpan> {};
     const bool wrapped = passes.size() > 1;
-    if (passes.size() > 1 && passes.back().length < m.binSamples)
-        passes.pop_back();
     int newest = (int) passes.size() - 1;   // the newest whole pass sounds; earlier ones are kept muted
     for (int i = newest; i >= 0 && passes.size() > 1; --i)
         if (passes[(size_t) i].at + passes[(size_t) i].length == m.loopLast)
@@ -6716,7 +6714,7 @@ void Engine::finishSongRecording (const SongRecMsg& msg)
                 }
                 if (r.passes.size() == 1)
                 {
-                    r.passes.clear();   // one pass left (the sliver went): an ordinary take
+                    r.passes.clear();   // one pass is an ordinary take
                     r.newestPass = -1;
                 }
             }

@@ -288,8 +288,13 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     snapBar.setToggleState (true, juce::dontSendNotification);
     styleToggle (stopAtEnd);
     styleToggle (loopButton);
-    loopButton.setTooltip ("Loop (Ctrl+Alt+L, Oxygen Loop button): Shift-drag the ruler to set the range. "
-                           "Recording while looping keeps every pass as its own take in a stack; "
+#if JUCE_MAC
+    const juce::String loopShortcut = "Control+Option+L";
+#else
+    const juce::String loopShortcut = "Ctrl+Alt+L";
+#endif
+    loopButton.setTooltip ("Loop (" + loopShortcut + ", Oxygen Loop button). Shift-drag the ruler to set the range. "
+                           "Recording while looping keeps every pass as its own take in a stack. "
                            "the range is locked while recording.");
     loopButton.onClick = [this] { toggleLoop(); };
     stopAtEnd.setToggleState (true, juce::dontSendNotification);
@@ -859,6 +864,13 @@ void SongView::paintRuler (juce::Graphics& g)
 
     g.saveState();
     g.reduceClipRegion (rulerArea);
+    if (rangeFirst != rangeLast)
+    {
+        const float a = (float) xOf (std::min (rangeFirst, rangeLast));
+        const float b = (float) xOf (std::max (rangeFirst, rangeLast));
+        g.setColour (Palette::stopped.withAlpha (engine.song().looping() ? 0.18f : 0.08f));
+        g.fillRect (a, (float) rulerArea.getY(), b - a, (float) rulerArea.getHeight());
+    }
     const auto bar = song.barSamples(), beat = song.beatSamples();
     const auto barPx = (double) bar * pps, beatPx = (double) beat * pps;
     int step = 1;
@@ -1356,9 +1368,13 @@ void SongView::timerCallback()
         resetLoop();
     loopSampleRate = rate;
     // The engine's region is the one truth (the Oxygen Loop button and Ctrl+Alt+L land here too).
-    if (const bool on = engine.song().looping(); loopButton.getToggleState() != on)
+    const auto loop = engine.song().loop();
+    if (! drag.range && (loopButton.getToggleState() != loop.enabled
+                        || rangeFirst != loop.first || rangeLast != loop.last))
     {
-        loopButton.setToggleState (on, juce::dontSendNotification);
+        rangeFirst = loop.first;
+        rangeLast = loop.last;
+        loopButton.setToggleState (loop.enabled, juce::dontSendNotification);
         repaint();
     }
     engine.song().collectGarbage();
@@ -1788,9 +1804,7 @@ void SongView::mouseUp (const juce::MouseEvent& e)
 {
     if (drag.range)
     {
-        if (rangeFirst > rangeLast) std::swap (rangeFirst, rangeLast);
-        engine.song().setLoop (rangeFirst, rangeLast, rangeLast > rangeFirst);
-        loopButton.setToggleState (engine.song().looping(), juce::dontSendNotification);
+        setLoopRange (rangeFirst, rangeLast, true);
         drag = {};
         repaint();
         return;
@@ -2535,23 +2549,32 @@ void SongView::resetLoop()
 
 void SongView::toggleLoop()
 {
-    const auto recording = engine.songRecordStatus();
-    if (recording.active || recording.requested)
-    {
-        if (onMessage) onMessage ("Stop recording before changing the loop range");
-        loopButton.setToggleState (engine.song().looping(), juce::dontSendNotification);
-        return;
-    }
-    if (! engine.song().looping() && rangeFirst == rangeLast)
+    const auto loop = engine.song().loop();
+    if (! loop.enabled && loop.first == loop.last)
     {
         if (onMessage) onMessage ("Shift-drag the ruler to set a loop range");
         loopButton.setToggleState (false, juce::dontSendNotification);
         return;
     }
-    if (engine.song().looping())
-        engine.song().setLoop (rangeFirst, rangeLast, false);
-    else
-        engine.song().setLoop (std::min (rangeFirst, rangeLast), std::max (rangeFirst, rangeLast), true);
+    setLoopRange (loop.first, loop.last, ! loop.enabled);
+}
+
+void SongView::setLoopRange (int64_t first, int64_t last, bool enabled)
+{
+    const auto recording = engine.songRecordStatus();
+    if (recording.active || recording.requested)
+    {
+        if (onMessage) onMessage ("Stop recording before changing the loop range");
+        const auto loop = engine.song().loop();
+        rangeFirst = loop.first;
+        rangeLast = loop.last;
+        loopButton.setToggleState (loop.enabled, juce::dontSendNotification);
+        repaint();
+        return;
+    }
+    rangeFirst = std::max<int64_t> (0, std::min (first, last));
+    rangeLast = std::max<int64_t> (0, std::max (first, last));
+    engine.song().setLoop (rangeFirst, rangeLast, enabled);
     loopButton.setToggleState (engine.song().looping(), juce::dontSendNotification);
     repaint();
 }

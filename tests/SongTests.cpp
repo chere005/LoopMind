@@ -100,6 +100,35 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
+        beginTest ("loop wraps bridge the playback discontinuity without changing the timeline");
+        {
+            Rig r;
+            r.source = [] (int64_t, int) { return 0.0f; };
+            r.engine->setNumSongTracks (1);
+            r.engine->songTrackParams (0).monitor.store (false);
+            auto take = std::make_shared<SongTake>();
+            take->channels.emplace_back (8192, 0.25f);
+            std::fill (take->channels[0].begin() + 4096, take->channels[0].end(), -0.25f);
+            SongItem item;
+            item.id = 1;
+            item.length = 8192;
+            item.take = take;
+            auto& player = r.engine->song();
+            player.publish (SongSnapshot::build ({ item }));
+            player.setLoop (1024, 7168, true);
+            player.locate (1024);
+            player.play();
+            const auto out = renderSong (r, 2 * 6144 + 1024);
+            for (const int wrap : { 6144, 12288 })
+            {
+                expect (std::abs (out[(size_t) wrap] - out[(size_t) wrap - 1]) < 0.02f,
+                        "a loop wrap must not jump straight between opposite sample values");
+                expectWithinAbsoluteError (out[(size_t) wrap + 600], 0.25f, 0.02f);
+            }
+            expectEquals (player.position(), (int64_t) 2048);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
         beginTest ("the loop region publishes as one consistent triple while the UI rewrites it");
         {
             SongPlayer player;
@@ -179,6 +208,26 @@ public:
                 expectEquals (wrong, 0);
             }
             expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a short final loop pass preserves its recorded samples");
+        {
+            Rig r;
+            r.engine->setNumSongTracks (1);
+            r.engine->songTrackParams (0).monitor.store (false);
+            r.engine->song().setLoop (0, 12000, true);
+            expect (r.engine->startSongRecord (0));
+            r.run (12128);
+            r.engine->stopSongRecord();
+            SongRecording rec;
+            for (int i = 0; i < 20 && ! r.engine->pollSongRecording (rec); ++i)
+                r.block (64);
+            expectEquals ((int) rec.passes.size(), 2);
+            if (rec.passes.size() == 2)
+            {
+                expect (rec.passes[1].take->length() > 0 && rec.passes[1].take->length() < 2400);
+                expectEquals (rec.newestPass, 0);
+            }
         }
 
         beginTest ("recording with the loop off, or punched in past the region, is one ordinary take");

@@ -785,7 +785,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     const auto code = key.getKeyCode();
     const auto ch = juce::CharacterFunctions::toUpperCase (key.getTextCharacter());
 
-    if (engine.appMode() == AppMode::Song && mods.isCommandDown() && mods.isAltDown() && code == 'L'
+    if (engine.appMode() == AppMode::Song && mods.isCtrlDown() && mods.isAltDown() && code == 'L'
         && dynamic_cast<juce::TextInputTarget*> (getCurrentlyFocusedComponent()) == nullptr)
     {
         songView.toggleLoop();
@@ -2388,6 +2388,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                 }
             }
         }
+        if (which.contains ("loopregion"))
+            songView.setLoopRange (song.barSamples(), 3 * song.barSamples(), true);
         if (keysDemo)
         {
             const bool keyStep37 = requested == "keys-keystep37", keyStep = requested == "keys-keystep";
