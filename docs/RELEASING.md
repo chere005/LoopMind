@@ -181,7 +181,9 @@ sh plugins/stack/tools/release-mac.sh <v> --identity "Developer ID Application: 
 ```
 
 LoopMind Pedalboard is the same with `plugins/pedalboard/tools/` (tag `pedalboard-v<v>`, assets
-`LoopMind-Pedalboard_<v>_macOS_arm64.zip` / `..._Windows_x64.zip`, tests `^Pedalboard(Mapping|Presets|Live|Realtime)$`).
+`LoopMind-Pedalboard_<v>_macOS_universal_aarch64_x86_64.zip` and `..._Windows_x64.zip`).
+The Mac lane builds both plug-in formats for Apple Silicon and Intel and checks each binary for both architectures.
+Pedalboard runs its mapping, presets, live, realtime and effects tests as well as InputFxClicks and MixerFxStack.
 On a Mac, before releasing, check the Audio Unit: copy the built `.component` to
 `~/Library/Audio/Plug-Ins/Components` and run `auval -v aumf Lpbd Lpmd`; on Windows load the VST3 in a
 host and press a switch with host MIDI (the FBV's own port is the DAW's there).
