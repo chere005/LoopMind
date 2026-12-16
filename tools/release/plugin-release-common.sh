@@ -71,7 +71,7 @@ plugin_release_mac() {
   VST3="$ART/VST3/$PLUGIN_NAME.vst3"
   [ -d "$AU" ] && [ -d "$VST3" ] || pr_die "no AU / VST3 bundles in $ART"
   for b in "$AU" "$VST3"; do
-    lipo -verify_arch arm64 x86_64 "$b/Contents/MacOS/$PLUGIN_NAME" || pr_die "missing Apple Silicon or Intel slice in $b"
+    lipo "$b/Contents/MacOS/$PLUGIN_NAME" -verify_arch arm64 x86_64 || pr_die "missing Apple Silicon or Intel slice in $b"
     BUILT=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$b/Contents/Info.plist")
     [ "$BUILT" = "$VERSION" ] || pr_die "$(basename "$b") is $BUILT, not $VERSION (rebuild without --skip-build)"
   done
