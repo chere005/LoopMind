@@ -192,7 +192,7 @@ private:
     BoardStrip boardStrip { engine, boardController };
     PedalboardView pedalboard { engine, boardController };
     PedalboardView performPedals { engine, boardController };
-    PedalboardView::PerformRack performRack { pedalboard };
+    PedalboardView::PerformRack performRack { performPedals, true };
     BoardMode shownMode = BoardMode::Loop;   // the board mode the panes last followed
     FbvBoardOverlay board { engine, boardController };
     TunerOverlay tuner { engine };

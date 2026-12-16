@@ -2490,6 +2490,17 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         }
         if (layoutDemo && which.startsWith ("layout-perform") && which.endsWith ("-rack"))
         {
+            struct RackInsert final : FxInserts
+            {
+                void prepare (double, int) override {}
+                void processPoint (int, float* const*, int, int) noexcept override {}
+                int latencySamples() const noexcept override { return 0; }
+                int slotState (int slot) const noexcept override { return slot == 0 ? 1 : slot == 1 ? 0 : -1; }
+                juce::String slotName (int slot) const override
+                {
+                    return slot == 0 ? "Tape Echo" : slot == 1 ? "Long Stereo Echo and Modulation" : "";
+                }
+            };
             const bool pedals = which.contains ("pedalboard");
             auto& surface = pedals ? static_cast<juce::Component&> (performPedals) : static_cast<juce::Component&> (performRack);
             if (pedals)
@@ -2511,25 +2522,52 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                         return dial;
                 return nullptr;
             };
-            if (! pedals && getWidth() <= 1000)
+            if (! pedals)
             {
                 const auto sound = boardController.liveStack();
-                auto test = sound;
-                const auto apply = [&] (const FxStackConfig& stack)
+                const auto assignments = engine.stompAssignments();
+                // Compare the actual cards, including later pages. The Looper quick switches
+                // have their own assignments and must not remove effects from this list.
+                const auto checkRacks = [&] (const std::vector<int>& expected, const juce::String& step)
                 {
-                    FxPresets::applyToInput (engine, project, stack);
-                    performRack.refresh();
+                    setBoardMode (BoardMode::Pedalboard);
+                    resized();
+                    performPedals.refresh();
+                    const auto& rack = performPedals.rack();
+                    if (! performPedals.isVisible() || ! rack.isVisible() || rack.codes() != expected || ! rack.controlsFit())
+                        snapshotIssue = "Pedalboard rack failed " + step;
+                    const auto page = rack.codes (true);
+                    setBoardMode (BoardMode::Loop);
+                    resized();
+                    if (! performRack.isVisible() || performRack.codes() != expected || ! performRack.controlsFit()
+                        || page.empty() || page != performRack.codes (true))
+                        snapshotIssue = "Looper rack failed " + step;
                 };
+                auto test = sound;
                 for (auto& slot : test) slot.bypassed = true;
-                apply (test);
-                if (findDial (findDial, surface)) snapshotIssue = "Dry rack showed bypassed knobs";
+                FxPresets::applyToInput (engine, project, test);
+                engine.setStompAssignments (BoardStomps::appFromVar ({}));
+                const std::vector<int> initial { TrackSlot::Amp, TrackSlot::Cab, TrackSlot::Eq1, TrackSlot::Eq2, TrackSlot::Room };
+                checkRacks (initial, "with all effects bypassed");
                 test[TrackSlot::Amp].bypassed = false;
-                apply (test);
-                auto* amp = findDial (findDial, surface);
-                if (! amp || ! amp->getTitle().startsWith ("Amp /"))
-                    snapshotIssue = "Single active effect was missing";
-                for (auto& slot : test) slot.bypassed = false;
-                apply (test);
+                FxPresets::applyToInput (engine, project, test);
+                engine.setStompAssignment (BoardMode::Loop, BoardSlot::Stomp, TrackSlot::Room);
+                checkRacks (initial, "after a Looper assignment and an effect toggle");
+                engine.setStompAssignment (BoardMode::Pedalboard, BoardSlot::B, TrackSlot::Amp);
+                std::vector<int> reassigned { TrackSlot::Cab, TrackSlot::Eq1, TrackSlot::Eq2, TrackSlot::Phaser, TrackSlot::Room };
+                checkRacks (reassigned, "after reassigning B");
+                engine.setInputInserts (std::make_unique<RackInsert>());
+                reassigned.push_back (BoardStomps::kPluginBase);
+                reassigned.push_back (BoardStomps::kPluginBase + 1);
+                checkRacks (reassigned, "with a bypassed plug-in");
+                engine.setStompAssignment (BoardMode::Pedalboard, BoardSlot::B, BoardStomps::kPluginBase + 1);
+                auto assignedPlugin = initial;
+                assignedPlugin.push_back (BoardStomps::kPluginBase);
+                checkRacks (assignedPlugin, "with a plug-in on B");
+                engine.setInputInserts (nullptr);
+                for (auto slot : BoardStomps::kPedalboardSlots)
+                    engine.setStompAssignment (BoardMode::Pedalboard, slot, BoardStomps::kNone);
+                performRack.refresh();
                 auto* first = findDial (findDial, surface);
                 if (first)
                 {
@@ -2545,13 +2583,23 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                     };
                     scroll (*first, -1);
                     auto* second = findDial (findDial, surface);
-                    if (! second || second == first) snapshotIssue = "Wheel did not page through active FX";
+                    if (! second || second == first) snapshotIssue = "Wheel did not page through rack effects";
+                    const auto page = performRack.codes (true);
+                    checkRacks (performRack.codes(), "while paging");
+                    if (performRack.codes (true) != page) snapshotIssue = "Changing modes lost the rack page";
                     if (second) scroll (*second, 1);
                     if (findDial (findDial, surface) != first || boardController.liveStack() != before)
                         snapshotIssue = "Paging the rack changed the sound or lost the first effect";
                 }
                 else snapshotIssue = "Busy rack has no reachable knob";
-                apply (sound);
+                engine.setStompAssignments (assignments);
+                FxPresets::applyToInput (engine, project, sound);
+                performRack.refresh();
+            }
+            if (which.contains ("plugins"))
+            {
+                engine.setInputInserts (std::make_unique<RackInsert>());
+                if (pedals) performPedals.refresh(); else performRack.refresh();
             }
             if (auto* dial = findDial (findDial, surface))
             {
@@ -3519,8 +3567,7 @@ void MainComponent::resized()
     // (with several views up it keeps its readable minimum, so the views get the room;
     // hidden in Arrange and beside the Pedalboard when the footer is automatic)
     const int rack = rackHeight(), strip = footerHeight();
-    // In Perform the pedalboard already has a rack for unassigned effects.
-    // LOOPER and a hidden switch panel show the active Input FX rack.
+    // Both Perform surfaces use the Pedalboard rack and the same page geometry.
     const bool pedals = rack > 0 && strip > 0 && engine.fbv().mode() == BoardMode::Pedalboard;
     if (pedals)
         performPedals.setBounds (r.removeFromBottom (rack + strip));
@@ -3528,9 +3575,16 @@ void MainComponent::resized()
     performRack.setVisible (rack > 0 && ! pedals);
     const int total = rack + strip;
     const bool shared = rack > 0 && strip > 0;
-    const int rackSpace = shared ? total - PedalboardLayout::compute (getWidth(), total).strip.y : rack;
+    const auto layout = PedalboardLayout::compute (getWidth(), total);
+    const int rackSpace = shared ? total - layout.strip.y : rack;
     if (performRack.isVisible())
-        performRack.setBounds (r.removeFromBottom (rackSpace));
+    {
+        const auto area = r.removeFromBottom (rackSpace);
+        performRack.setBounds (shared ? juce::Rectangle<int> (layout.stripHeading.x, area.getY(),
+                                                             layout.stripHeading.w + layout.strip.w, layout.strip.h)
+                                     : area.reduced (8, 4));
+        performRack.refresh();
+    }
     boardStrip.setVisible (strip > 0 && ! pedals);
     if (boardStrip.isVisible())
     {

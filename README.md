@@ -220,7 +220,8 @@ the buffer if live monitoring crackles.
 LOOPER and PEDALBOARD must keep all thirteen footswitch tiles at identical positions
 and sizes. Use the shared `PedalboardLayout` geometry in Perform and the board pane.
 Size keyboard hints from one switch. Give each bracket its own standard keycap.
-The WindowsPerformClicks checks compare the tile rectangles across modes.
+The MacPerformClicks and WindowsPerformClicks checks compare the tile rectangles
+across modes. Both platforms also check rack order and paging at full and compact sizes.
 
 
 Choose a layout from the **Layout** dropdown below the transport. The first launch
@@ -353,9 +354,10 @@ rows with their stickers (back BANK ▲ / FUNCTION 1 / FUNCTION 2, middle BANK �
 MODULATION / DELAY / REVERB, front A / B / C / D / TAP), each with its LED and the
 effect's key knobs (a pedal target shows what the pedal moves: GAIN the drive, DLY TIME
 the time); the Input FX input and preset where the board's display is; the pedal at the
-right with its VOL / WAH position, its target (→ GAIN) and value (18.0 dB). Effects on no
-switch (Wah, Amp, Cab, EQ 1 / 2, Room and the Input FX plugins) sit in a compact **rack**
-below, with their knobs; click one to switch it, its **+** badge puts it on a switch.
+right with its VOL / WAH position, its target (→ GAIN) and value (18.0 dB). Wah sits
+under the pedal. The compact **rack** below the switches holds unassigned effects
+(Amp, Cab, EQ 1 / 2, Room and Input FX plug-ins). Click a card to switch it on or off.
+Use its **+** badge to put it on a switch.
 Clicking a switch does what pressing it does; clicking FUNCTION 2 goes to LOOPER.
 
 **In LOOPER mode**, STOMP through REVERB show scene names, playback status and their hold. The
@@ -554,9 +556,12 @@ Undo removes the split. Stem splitting is enabled on macOS and Windows x64 (CMak
 
 ### Perform rack
 
-In Looper, the rack shows active Input FX in signal order. Click **+ FX** to turn on a
-bypassed effect, jump to an active effect, or open the Input FX editor. Clicking an effect
-card bypasses it. Pedalboard keeps effects without switches in its rack.
+Looper and Pedalboard show the same Input FX cards in the same order, including
+bypassed effects. Assigning an effect to a Pedalboard switch takes it out of both
+racks. Looper quick switches leave the rack unchanged. Wah stays under the expression
+pedal in Pedalboard. In Looper, **+ FX** lets you enable any effect, find its card
+if it has one, or open the Input FX editor. Click a card to toggle bypass.
+
 When the rack fills, use the side arrows or scroll over the rack to change pages.
 Scrolling over a rack knob leaves its value alone. Drag the knob to change it.
 

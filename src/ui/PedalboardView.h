@@ -14,7 +14,7 @@ namespace lm
     TAP), each with its sticker (DLY TIME, WHAMMY, LOOPER, AUTO FUNK, TREM, CHORUS, DELAY, REVERB,
     RECORD LOOP, PHASER, COMP, DRIVE 2, DRIVE 1 by default), LED and the effect's key knobs; the
     pedal at the right with its VOL / WAH position and what it plays (the pedal target and its
-    value). Effects on no switch (Amp, Cab, EQs, Room, Wah, plugins) sit in a compact rack strip
+    value). Wah sits under the pedal. Effects on no switch (Amp, Cab, EQs, Room, plugins) sit in a rack
     below (the strip is reserved even when empty, and in LOOPER it lists the presets, so the
     switch tiles keep their size and place in both modes: PedalboardLayout). Clicking a switch
     or a rack effect switches it (a pedal target aims the pedal); a
@@ -51,52 +51,43 @@ public:
 
     /** The switches (PEDALBOARD ones, then "LOOPER STOMP"...) a stomp code sits on, e.g. "A". */
     juce::String switchesFor (int code) const;
-    /** Is a chain / plugin code on no PEDALBOARD switch (so it sits in the rack)? A WHAMMY
-        pedal target counts as the Whammy's switch. */
-    bool inRack (int code) const;
     void refresh();
     bool controlsFit() const;
     juce::Rectangle<int> switchBounds (BoardSlot) const;
 
 private:
     class Stomp;
-    // Both racks keep a whole number of cards on screen, including the last page.
-    class RackRow final : public juce::Component
+    bool inRack (int code) const;
+
+public:
+    // Both Perform modes use the Pedalboard assignments, even when the switches control loops.
+    class PerformRack final : public juce::Component
     {
     public:
-        explicit RackRow (bool activeOnly);
+        PerformRack (PedalboardView&, bool withFxMenu);
+        ~PerformRack() override;
+        void refresh();
+        void refresh (const FxStackConfig&);
         void resized() override;
         void paint (juce::Graphics&) override;
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
-        void reveal (const juce::Component&);
-        juce::Component cards;
-        juce::TextButton addFx { "+ FX" };
+        bool controlsFit() const;
+        std::vector<int> codes (bool currentPageOnly = false) const;
+
     private:
         void turn (int step);
-        juce::TextButton previous, next;
-        const bool activeOnly;
+        void showEffects();
+        void reveal (const juce::Component&);
+        PedalboardView& owner;
+        juce::Component cards;
+        juce::TextButton previous, next, addFx { "+ FX" };
+        std::array<std::unique_ptr<Stomp>, (size_t) BoardStomps::kPedalBase> effects;
         int page = 0, pages = 1, columns = 1, count = 0;
         double lastWheel = 0;
         float distance = 0;
     };
 
-public:
-    // Perform keeps the input chain accessible even when the switches control loops.
-    class PerformRack final : public juce::Component
-    {
-    public:
-        explicit PerformRack (PedalboardView&);
-        ~PerformRack() override;
-        void refresh();
-        void resized() override;
-        void paint (juce::Graphics&) override;
-
-    private:
-        PedalboardView& owner;
-        RackRow row { true };
-        void showEffects();
-        std::array<std::unique_ptr<Stomp>, (size_t) BoardStomps::kPedalBase> effects;
-    };
+    const PerformRack& rack() const { return rackRow; }
 
 private:
     class LooperSwitch;
@@ -136,8 +127,9 @@ private:
     BoardController& controller;
     std::array<std::unique_ptr<Stomp>, BoardStomps::kPedalboardSlots.size()> switches;
     std::array<std::unique_ptr<LooperSwitch>, BoardStomps::kPedalboardSlots.size()> looperCells;
-    RackRow rackRow { false };
-    std::array<std::unique_ptr<Stomp>, (size_t) BoardStomps::kPedalBase> rack;
+    int rackPage = 0;   // keep the same page when Perform changes modes
+    PerformRack rackRow { *this, false };
+    std::unique_ptr<Stomp> wahCard;
     /** LOOPER's four quick switches (STOMP / MODULATION / DELAY / REVERB), one menu. */
     MenuButton looperSwitches { "LOOPER switches", MenuButton::Glyph::Chevron };
     juce::TextButton tunerButton { "Tuner" };

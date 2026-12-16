@@ -126,7 +126,7 @@ std::vector<int> boardKnobOrder (FxType type, int numParameters)
 /** One stompbox: a footswitch (its name badge chooses what it does) or, compact, an effect
     in the rack (its badge puts it on a switch). Knobs = the chain slot's parameters
     (MixerPanel's specs); a pedal target shows the parameter the pedal moves. */
-class PedalboardView::Stomp final : public juce::Component
+class PedalboardView::Stomp final : public juce::Component, public juce::SettableTooltipClient
 {
 public:
     Stomp (PedalboardView& view, BoardSlot boardSlot, int stompCode)
@@ -257,6 +257,11 @@ public:
             badge.setInterceptsMouseClicks (slot != BoardSlot::A || code != BoardStomps::kNone, false);
         state = stompState;
         sticker = stickerText;
+        if (compact && BoardStomps::isPlugin (code) && getTooltip() != sticker)
+        {
+            setTooltip (sticker);
+            setTitle (sticker);   // keep a long plug-in name available even on narrow cards
+        }
         note = noteText;
         noteMarked = marked;
         action = actionText;
@@ -698,7 +703,7 @@ void PedalboardView::DialStyle::drawRotarySlider (juce::Graphics& g, int x, int 
                   centre.getPointOnCircumference (radius * 0.76f, angle) }, 2.0f);
 }
 
-PedalboardView::RackRow::RackRow (bool active) : activeOnly (active)
+PedalboardView::PerformRack::PerformRack (PedalboardView& view, bool withFxMenu) : owner (view)
 {
     addAndMakeVisible (cards);
     previous.setButtonText (juce::String::fromUTF8 ("\xe2\x97\x80"));
@@ -716,18 +721,26 @@ PedalboardView::RackRow::RackRow (bool active) : activeOnly (active)
         button->setMouseCursor (juce::MouseCursor::PointingHandCursor);
         addChildComponent (button);
     }
-    addFx.setVisible (activeOnly);
+    addFx.setVisible (withFxMenu);
+    addFx.onClick = [this] { showEffects(); };
+    for (int code = 0; code < (int) effects.size(); ++code)
+    {
+        if (code == TrackSlot::Wah) continue;   // its controls live under the expression pedal
+        auto& card = effects[(size_t) code];
+        card = std::make_unique<Stomp> (owner, BoardSlot::None, code);
+        cards.addChildComponent (*card);
+    }
 }
 
-void PedalboardView::RackRow::turn (int step)
+void PedalboardView::PerformRack::turn (int step)
 {
     const int target = juce::jlimit (0, pages - 1, page + step);
     if (target == page) return;
-    page = target;
+    owner.rackPage = target;
     resized();
 }
 
-void PedalboardView::RackRow::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+void PedalboardView::PerformRack::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
     if (pages == 1 || wheel.isInertial || e.mods.isAnyMouseButtonDown()) return;
     const auto delta = std::abs (wheel.deltaX) > std::abs (wheel.deltaY) ? wheel.deltaX : wheel.deltaY;
@@ -742,7 +755,7 @@ void PedalboardView::RackRow::mouseWheelMove (const juce::MouseEvent& e, const j
     }
 }
 
-void PedalboardView::RackRow::reveal (const juce::Component& effect)
+void PedalboardView::PerformRack::reveal (const juce::Component& effect)
 {
     int index = 0;
     for (auto* card : cards.getChildren())
@@ -753,7 +766,7 @@ void PedalboardView::RackRow::reveal (const juce::Component& effect)
         }
 }
 
-void PedalboardView::RackRow::resized()
+void PedalboardView::PerformRack::resized()
 {
     auto area = getLocalBounds();
     auto heading = area.removeFromLeft (PedalboardLayout::kRackHeadingWidth);
@@ -772,7 +785,7 @@ void PedalboardView::RackRow::resized()
     const int capacity = juce::jmax (1, area.getWidth() / 148);
     pages = juce::jmax (1, (count + capacity - 1) / capacity);
     columns = juce::jmax (1, (count + pages - 1) / pages);
-    page = juce::jmin (page, pages - 1);
+    page = juce::jmin (owner.rackPage, pages - 1);
     previous.setEnabled (page > 0);
     next.setEnabled (page + 1 < pages);
     cards.setBounds (area);
@@ -784,7 +797,7 @@ void PedalboardView::RackRow::resized()
             const int col = index % columns;
             const int left = col * width / columns;
             const int right = (col + 1) * width / columns;
-            // Keep inactive pages outside the clipping parent without changing the active FX list.
+            // Keep other pages outside the clipping parent without splitting any cards.
             const int x = index / columns == page ? left : left - width;
             card->setBounds (juce::Rectangle<int> (x, 0, right - left, area.getHeight()).reduced (2, 0));
             ++index;
@@ -792,34 +805,23 @@ void PedalboardView::RackRow::resized()
     repaint();
 }
 
-void PedalboardView::RackRow::paint (juce::Graphics& g)
+void PedalboardView::PerformRack::paint (juce::Graphics& g)
 {
     auto heading = getLocalBounds().removeFromLeft (PedalboardLayout::kRackHeadingWidth);
-    if (activeOnly) heading.setHeight (heading.getHeight() / 2);
+    const bool menu = addFx.isVisible();
+    if (menu) heading.setHeight (heading.getHeight() / 2);
     g.setColour (Palette::text);
     g.setFont (uiFont (Type::caption, true));
     auto title = juce::String ("RACK");
     if (pages > 1) title << "  " << page + 1 << "/" << pages;
-    if (! activeOnly) heading = heading.withSizeKeepingCentre (heading.getWidth(), 36);
-    g.drawText (title, activeOnly ? heading : heading.removeFromTop (18), juce::Justification::centred);
+    if (! menu) heading = heading.withSizeKeepingCentre (heading.getWidth(), 36);
+    g.drawText (title, menu ? heading : heading.removeFromTop (18), juce::Justification::centred);
     g.setColour (Palette::textQuiet);
     g.setFont (uiFont (Type::caption));
-    if (! activeOnly) g.drawText ("No switch", heading, juce::Justification::centred);
+    if (! menu) g.drawText ("No switch", heading, juce::Justification::centred);
     if (count == 0)
-        g.drawText (activeOnly ? "No active Input FX" : "All effects on switches", cards.getBounds().reduced (12, 0),
+        g.drawText ("All effects on switches", cards.getBounds().reduced (12, 0),
                     juce::Justification::centredLeft);
-}
-
-PedalboardView::PerformRack::PerformRack (PedalboardView& view) : owner (view)
-{
-    addAndMakeVisible (row);
-    row.addFx.onClick = [this] { showEffects(); };
-    for (int code = 0; code < (int) effects.size(); ++code)
-    {
-        auto& card = effects[(size_t) code];
-        card = std::make_unique<Stomp> (owner, BoardSlot::None, code);
-        row.cards.addChildComponent (*card);
-    }
 }
 
 void PedalboardView::PerformRack::showEffects()
@@ -832,7 +834,7 @@ void PedalboardView::PerformRack::showEffects()
         const auto state = owner.controller.stompState (code);
         if (state >= 0) menu.addItem (code + 1, owner.controller.stompName (code), true, state == 1);
     }
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (row.addFx),
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (addFx),
                         [safe = juce::Component::SafePointer<PerformRack> (this)] (int id)
     {
         if (! safe || id == 0) return;
@@ -844,7 +846,8 @@ void PedalboardView::PerformRack::showEffects()
         const int code = id - 1;
         if (safe->owner.controller.stompState (code) == 0) safe->owner.controller.toggleStomp (code);
         safe->refresh();
-        safe->row.reveal (*safe->effects[(size_t) code]);
+        if (auto& card = safe->effects[(size_t) code]; card && card->isVisible())
+            safe->reveal (*card);
     });
 }
 
@@ -852,34 +855,54 @@ PedalboardView::PerformRack::~PerformRack() = default;
 
 void PedalboardView::PerformRack::refresh()
 {
-    const auto chain = toTrackChain (owner.controller.liveStack()).chain;
-    bool changed = false;
-    for (int code = 0; code < (int) effects.size(); ++code)
+    refresh (toTrackChain (owner.controller.liveStack()).chain);
+}
+
+void PedalboardView::PerformRack::refresh (const FxStackConfig& chain)
+{
+    bool changed = page != owner.rackPage;
+    for (auto& card : effects)
     {
-        auto& box = effects[(size_t) code];
+        if (! card) continue;
+        const auto code = card->getCode();
         const bool plugin = BoardStomps::isPlugin (code);
-        const int state = plugin || code == TrackSlot::Wah ? owner.controller.stompState (code)
-                                                          : (chain[(size_t) code].bypassed ? 0 : 1);
-        if (box->isVisible() != (state == 1))
+        const int state = plugin ? owner.controller.stompState (code) : (chain[(size_t) code].bypassed ? 0 : 1);
+        // A bypassed effect keeps its place. Only empty insert slots and Pedalboard
+        // switch assignments remove cards, regardless of the current board mode.
+        const bool visible = state >= 0 && owner.inRack (code);
+        if (card->isVisible() != visible)
         {
-            box->setVisible (state == 1);
+            card->setVisible (visible);
             changed = true;
         }
-        if (state != 1) continue;
-        box->show (plugin ? nullptr : &chain[(size_t) code], state,
-                   plugin ? owner.controller.stompName (code) : BoardStomps::name (code), "+", {});
+        if (visible)
+            card->show (plugin ? nullptr : &chain[(size_t) code], state, owner.controller.stompName (code), "+", {});
     }
-    if (changed) row.resized();
+    if (changed) resized();
+    owner.rackPage = page;
 }
 
-void PedalboardView::PerformRack::paint (juce::Graphics& g)
+bool PedalboardView::PerformRack::controlsFit() const
 {
-    g.fillAll (Palette::panel);
+    for (const auto& card : effects)
+        if (card && card->isVisible())
+        {
+            const auto bounds = card->getBounds();
+            if (BoardStomps::isPlugin (card->getCode()) && card->getTooltip() != owner.controller.stompName (card->getCode()))
+                return false;
+            if (! card->controlsFit() || (cards.getLocalBounds().intersects (bounds) && ! cards.getLocalBounds().contains (bounds)))
+                return false;
+        }
+    return true;
 }
 
-void PedalboardView::PerformRack::resized()
+std::vector<int> PedalboardView::PerformRack::codes (bool currentPageOnly) const
 {
-    row.setBounds (getLocalBounds().reduced (8, 4));
+    std::vector<int> result;
+    for (const auto* card : cards.getChildren())
+        if (card->isVisible() && (! currentPageOnly || cards.getLocalBounds().contains (card->getBounds())))
+            result.push_back (static_cast<const Stomp*> (card)->getCode());
+    return result;
 }
 
 //==============================================================================
@@ -1028,12 +1051,8 @@ PedalboardView::PedalboardView (Engine& e, BoardController& c) : engine (e), con
         }
     }
     addChildComponent (rackRow);
-    for (int code = 0; code < BoardStomps::kPedalBase; ++code)
-    {
-        rack[(size_t) code] = std::make_unique<Stomp> (*this, BoardSlot::None, code);
-        auto& parent = code == TrackSlot::Wah ? static_cast<juce::Component&> (*this) : rackRow.cards;
-        parent.addChildComponent (*rack[(size_t) code]);
-    }
+    wahCard = std::make_unique<Stomp> (*this, BoardSlot::None, TrackSlot::Wah);
+    addAndMakeVisible (*wahCard);
     looperSwitches.setTooltip ("Assign scenes, effects or presets to STOMP, MODULATION, DELAY and REVERB in LOOPER mode");
     looperSwitches.onClick = [this] { showLooperSwitchesMenu(); };
     prevPage.setButtonText (juce::String::fromUTF8 ("\xe2\x97\x80"));
@@ -1429,7 +1448,8 @@ juce::Rectangle<int> PedalboardView::switchBounds (BoardSlot slot) const
 bool PedalboardView::controlsFit() const
 {
     const auto fits = [] (const auto& box) { return ! box->isVisible() || box->controlsFit(); };
-    return std::all_of (switches.begin(), switches.end(), fits) && std::all_of (rack.begin(), rack.end(), fits);
+    return std::all_of (switches.begin(), switches.end(), fits) && wahCard->controlsFit()
+        && (! rackRow.isVisible() || rackRow.controlsFit());
 }
 
 void PedalboardView::refresh()
@@ -1511,25 +1531,9 @@ void PedalboardView::refresh()
             }
     }
 
-    bool rackChanged = false;
-    for (int code = 0; code < BoardStomps::kPedalBase; ++code)
-    {
-        auto& stomp = *rack[(size_t) code];
-        const auto state = controller.stompState (code);
-        // plugin inserts only when the live track has one there; the wah always sits under
-        // the pedal (its sweep), switch or not
-        const bool underPedal = code == TrackSlot::Wah;
-        const bool visible = underPedal || (! looper && inRack (code) && (BoardStomps::isChain (code) || state >= 0));
-        if (stomp.isVisible() != visible)
-        {
-            stomp.setVisible (visible);
-            rackChanged = true;
-        }
-        if (! visible)
-            continue;
-        stomp.show (fxFor (code), state, BoardStomps::isPlugin (code) ? controller.stompName (code) : BoardStomps::name (code),
-                    "+", {});
-    }
+    wahCard->show (fxFor (TrackSlot::Wah), controller.stompState (TrackSlot::Wah), BoardStomps::name (TrackSlot::Wah), "+", {});
+    if (! looper)
+        rackRow.refresh (chain);
 
     if (looper)
     {
@@ -1580,7 +1584,6 @@ void PedalboardView::refresh()
     }
     modeLine = boardModeText (engine);
     pedal = controller.pedalReadout();
-    if (rackChanged) rackRow.resized();
     repaint (header);
     repaint (function2Box);
     repaint (displayBox);
@@ -1949,7 +1952,7 @@ void PedalboardView::resized()
 
     // the board: five columns of switches, the pedal at the right with the wah's own
     // controls right under its sweep
-    rack[(size_t) TrackSlot::Wah]->setBounds (toRect (layout.wah));
+    wahCard->setBounds (toRect (layout.wah));
     pedalBox = toRect (layout.pedal);
     for (size_t i = 0; i < switches.size(); ++i)
     {
