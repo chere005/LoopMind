@@ -43,7 +43,8 @@ plugin_release_mac() {
     [ -n "$IDENTITY" ] || pr_die "no --identity / LOOPMIND_SIGN_IDENTITY (a Developer ID Application certificate)"
     [ -n "$PROFILE" ] || pr_die "no --notary-profile / LOOPMIND_NOTARY_PROFILE (xcrun notarytool store-credentials)"
   fi
-  case "$(uname -m)" in arm64) ARCH=aarch64 ;; x86_64) ARCH=x86_64 ;; *) pr_die "unknown architecture $(uname -m)" ;; esac
+  ARCH=universal_aarch64_x86_64
+  MAC_TARGETS="-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
 
   OUT="$PLUGIN_DIR/dist/$VERSION"
   [ "$DRY" = 0 ] || OUT="$PLUGIN_DIR/dist/$VERSION-dry-run"
@@ -59,7 +60,7 @@ plugin_release_mac() {
   BUILD="$PLUGIN_DIR/build"
   if [ "$SKIP_BUILD" = 0 ]; then
     # shellcheck disable=SC2086
-    cmake -S "$PLUGIN_DIR" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release ${LOOPMIND_CMAKE_ARGS:-} >&2 || pr_die "configure failed"
+    cmake -S "$PLUGIN_DIR" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release ${LOOPMIND_CMAKE_ARGS:-} "$MAC_TARGETS" >&2 || pr_die "configure failed"
     cmake --build "$BUILD" --parallel >&2 || pr_die "build failed"
   fi
   ART="$BUILD/${PLUGIN_TARGET}_artefacts/Release"
@@ -70,6 +71,7 @@ plugin_release_mac() {
   VST3="$ART/VST3/$PLUGIN_NAME.vst3"
   [ -d "$AU" ] && [ -d "$VST3" ] || pr_die "no AU / VST3 bundles in $ART"
   for b in "$AU" "$VST3"; do
+    lipo -verify_arch arm64 x86_64 "$b/Contents/MacOS/$PLUGIN_NAME" || pr_die "missing Apple Silicon or Intel slice in $b"
     BUILT=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$b/Contents/Info.plist")
     [ "$BUILT" = "$VERSION" ] || pr_die "$(basename "$b") is $BUILT, not $VERSION (rebuild without --skip-build)"
   done
@@ -79,7 +81,7 @@ plugin_release_mac() {
     if [ ! -f "$CHECKS_DIR/CMakeCache.txt" ]; then
       # shellcheck disable=SC2086
       cmake -S "$ROOT" -B "$CHECKS_DIR" -DCMAKE_BUILD_TYPE=Release -DLOOPMIND_BUILD_APP=OFF \
-        -DLOOPMIND_BUILD_STACK=OFF -DLOOPMIND_BUILD_UPDATE_TOOL=OFF -DLOOPMIND_BUILD_RENDER=OFF ${LOOPMIND_CMAKE_ARGS:-} >&2 \
+        -DLOOPMIND_BUILD_STACK=OFF -DLOOPMIND_BUILD_UPDATE_TOOL=OFF -DLOOPMIND_BUILD_RENDER=OFF ${LOOPMIND_CMAKE_ARGS:-} "$MAC_TARGETS" >&2 \
         || pr_die "configure of the test build failed"
     fi
     cmake --build "$CHECKS_DIR" --target LoopMindTests --parallel >&2 || pr_die "test build failed"
@@ -101,6 +103,10 @@ plugin_release_mac() {
     xcrun notarytool submit "$OUT/notarize.zip" --keychain-profile "$PROFILE" --wait
     xcrun stapler staple "$PS/$PLUGIN_NAME.component"
     xcrun stapler staple "$PS/$PLUGIN_NAME.vst3"
+    for b in "$PS/$PLUGIN_NAME.component" "$PS/$PLUGIN_NAME.vst3"; do
+      xcrun stapler validate "$b"
+      codesign --verify --deep --strict "$b"
+    done
     rm -f "$OUT/notarize.zip"
   else
     pr_say "dry run: not signing, notarizing or stapling"

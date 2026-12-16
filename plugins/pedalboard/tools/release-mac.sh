@@ -25,11 +25,11 @@ PLUGIN_SLUG=pedalboard
 PLUGIN_NAME="LoopMind Pedalboard"
 PLUGIN_TARGET=LoopMindPedalboard
 PLUGIN_ASSET=LoopMind-Pedalboard
-PLUGIN_TESTS='^Pedalboard(Mapping|Presets|Live|Realtime)$'
+PLUGIN_TESTS='^Pedalboard(Mapping|Presets|Live|Realtime|Fx)$|^(InputFxClicks|MixerFxStack)$'
 
 plugin_install_text() {
   cat <<TXT
-LoopMind Pedalboard $VERSION (AU + VST3, Apple Silicon)
+LoopMind Pedalboard $VERSION (AU + VST3, Apple Silicon and Intel)
 
 Copy "LoopMind Pedalboard.component" to ~/Library/Audio/Plug-Ins/Components
 and "LoopMind Pedalboard.vst3" to ~/Library/Audio/Plug-Ins/VST3, then restart your DAW.

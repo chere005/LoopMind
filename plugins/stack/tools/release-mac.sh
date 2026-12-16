@@ -29,7 +29,7 @@ PLUGIN_TESTS='^StackPlugin$'
 
 plugin_install_text() {
   cat <<TXT
-LoopMind Stack $VERSION (AU + VST3, Apple Silicon)
+LoopMind Stack $VERSION (AU + VST3, Apple Silicon and Intel)
 
 Copy "LoopMind Stack.component" to ~/Library/Audio/Plug-Ins/Components
 and "LoopMind Stack.vst3" to ~/Library/Audio/Plug-Ins/VST3, then restart your DAW.
