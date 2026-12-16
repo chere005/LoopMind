@@ -496,6 +496,25 @@ if(LOOPMIND_BUILD_TESTS)
             "${CMAKE_CURRENT_BINARY_DIR}/add-track-routes.png" --panel add-track-routes --compact)
         set_tests_properties(AddTrackRoutes PROPERTIES TIMEOUT 60)
     endif()
+    if((APPLE OR WIN32) AND TARGET LoopMind)
+        if(APPLE)
+            set(perform_prefix MacPerform)
+        else()
+            set(perform_prefix WindowsPerform)
+        endif()
+        foreach(panel IN ITEMS layout-perform-rack layout-perform-pedalboard-rack)
+            add_test(NAME ${perform_prefix}-${panel} COMMAND LoopMind --snapshot
+                "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel} --compact)
+            add_test(NAME ${perform_prefix}-${panel}-full COMMAND LoopMind --snapshot
+                "${CMAKE_CURRENT_BINARY_DIR}/${panel}-full.png" --panel ${panel})
+            set_tests_properties(${perform_prefix}-${panel} ${perform_prefix}-${panel}-full PROPERTIES TIMEOUT 30)
+        endforeach()
+        add_test(NAME ${perform_prefix}Clicks COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/perform-clicks.png" --panel perform-clicks)
+        add_test(NAME ${perform_prefix}ClicksCompact COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/perform-clicks-compact.png" --panel perform-clicks --compact)
+        set_tests_properties(${perform_prefix}Clicks ${perform_prefix}ClicksCompact PROPERTIES TIMEOUT 30)
+    endif()
     if(WIN32 AND TARGET LoopMind)
         add_test(NAME WindowsRecordingSnapshot COMMAND LoopMind --snapshot
             "${CMAKE_CURRENT_BINARY_DIR}/recording-preview.png" --panel layout-arrange-recording --compact)
@@ -503,16 +522,6 @@ if(LOOPMIND_BUILD_TESTS)
         add_test(NAME WindowsStudioKnobs COMMAND LoopMind --snapshot
             "${CMAKE_CURRENT_BINARY_DIR}/studio-knobs.png" --panel layout-studio-pedalboard --compact)
         set_tests_properties(WindowsStudioKnobs PROPERTIES TIMEOUT 30)
-        foreach(panel IN ITEMS layout-perform-rack layout-perform-pedalboard-rack)
-            add_test(NAME WindowsPerform-${panel} COMMAND LoopMind --snapshot
-                "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel} --compact)
-            set_tests_properties(WindowsPerform-${panel} PROPERTIES TIMEOUT 30)
-        endforeach()
-        add_test(NAME WindowsPerformClicks COMMAND LoopMind --snapshot
-            "${CMAKE_CURRENT_BINARY_DIR}/perform-clicks.png" --panel perform-clicks)
-        add_test(NAME WindowsPerformClicksCompact COMMAND LoopMind --snapshot
-            "${CMAKE_CURRENT_BINARY_DIR}/perform-clicks-compact.png" --panel perform-clicks --compact)
-        set_tests_properties(WindowsPerformClicks WindowsPerformClicksCompact PROPERTIES TIMEOUT 30)
         # every + Track route pressed in the app itself (the Loops pane's button, FUNCTION 1, an
         # empty track switch): the new track is selected, monitored and records the input chain, whose
         # sound never changes
