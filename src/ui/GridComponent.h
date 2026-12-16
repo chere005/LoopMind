@@ -72,6 +72,8 @@ public:
     std::function<void (int)> onLastTrackRemoved;
     std::function<void (int)> onEditTrackFx;
     std::function<void (int)> onDuplicateTrack;
+    std::function<void (int)> onDeleteTrack;
+    bool editingLoops() const { return merging || importsInFlight > 0 || regionWindow != nullptr || importPool.getNumJobs() > 0; }
     std::function<void (SceneSwitch)> onSceneSwitchChanged;   // the scene menu changed it (saved in the settings)
     /** Show the engine's scene switch setting on the dropdown (call after Settings changed it). */
     void refreshSceneSwitch();
@@ -142,6 +144,7 @@ private:
     std::array<std::array<Wave, kMaxScenes>, kMaxTracks> waves {};
     juce::TextButton addTrack { "+ Track" }, addScene { "+ Scene" }, removeTrack { "-Track" }, removeScene { "-Scene" };
     MenuButton sceneSwitchButton { "At end", MenuButton::Glyph::Chevron };
+    int importsInFlight = 0;
     bool merging = false;   // a merge or a scene drop is rendering
     LoopStacks::Clipboard clipboard;   // Copy loop
     std::set<std::pair<int, int>> expanded;   // loop stacks shown with their members (view state)

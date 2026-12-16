@@ -208,6 +208,17 @@ public:
     {
         if (keyChar != 0 && (keyBounds.isEmpty() || keyBounds.intersects (badge.getBounds()) || keyBounds.intersects (noteBounds)))
             return false;
+        // The default Loops/Pedalboard split is only about 104 px per pedal.
+        const bool splitPane = getWidth() >= 96 && getWidth() <= 140 && getHeight() >= 178;
+        const bool smallSplit = getWidth() >= 74 && getWidth() < 96 && getHeight() >= 116;
+        if (! compact && knobCount == 4 && (splitPane || smallSplit))
+        {
+            if (! labelsShown) return false;
+            const auto bounds = labelBounds[0].getUnion (labelBounds[1]).getUnion (labelBounds[2]).getUnion (labelBounds[3]);
+            for (const auto& label : labelBounds)
+                if (label.getWidth() * 2 != bounds.getWidth() || label.getHeight() * 2 >= bounds.getHeight())
+                    return false;
+        }
         if (! compact && getHeight() >= 232 && getWidth() >= 128 && getWidth() <= 180 && knobCount == 4)
             for (int i = 0; i < knobCount; ++i)
             {
@@ -529,7 +540,7 @@ public:
                 noteBounds = pair.removeFromRight (right);
                 stickerBounds = pair.withTrimmedRight (gap);
             }
-            else if (note.isNotEmpty() && ! (tight && note == "pedal target"))
+            else if (note.isNotEmpty() && ! ((tight || (knobCount == 4 && getHeight() < 140)) && note == "pedal target"))
             {
                 holdSize = getHeight() >= 158 ? Type::body : Type::caption;
                 noteBounds = area.removeFromTop (getHeight() >= 158 ? 20 : 14);
@@ -557,16 +568,22 @@ public:
         const int minKnob = area.getHeight() < 41 ? 16 : 26;
         const auto font = uiFont (Type::caption);
         const int selectors = (int) std::count (isChoice.begin(), isChoice.begin() + knobCount, true);
-        // A tall, narrow switch can use two equally spaced rows. Keep a selector
-        // beside the last dial, even for effects whose selector parameter is first.
-        const int splitSize = juce::jmin (maxKnob, area.getWidth() / 2 - 6, (area.getHeight() - 8) / 2 - labelH);
+        // In the side-by-side workspace four controls need two columns, including
+        // the selector. Give both columns the space out to the edge of the badge.
+        const bool narrowFour = ! compact && knobCount == 4 && area.getWidth() < 144;
+        if (narrowFour && getWidth() >= 100 && ! singleRow)
+            area = area.expanded (juce::jmax (0, (getWidth() - area.getWidth()) / 2 - 5), 0);
+        const bool smallGrid = narrowFour && (area.getWidth() < 80 || area.getHeight() < 76);
+        const int splitLabelH = smallGrid ? 12 : area.getWidth() < 104 ? 14 : labelH;
+        const int splitSize = juce::jmin (maxKnob, area.getWidth() / 2 - 6, (area.getHeight() - 6) / 2 - splitLabelH);
         const int across = juce::jmin (maxKnob, area.getWidth() / knobCount - 4);
-        if (! compact && knobCount >= 3 && splitSize >= 34 && splitSize >= across + 6)
+        const bool useGrid = narrowFour ? splitSize >= 18 : splitSize >= 34 && splitSize >= across + 6;
+        if (! compact && knobCount >= 3 && useGrid)
         {
             labelsShown = true;
-            knobLabelSize = Type::body;
+            knobLabelSize = smallGrid ? Type::caption : area.getWidth() < 104 ? Type::small : Type::body;
             int dial = 0, selector = knobCount - selectors;
-            const auto rowH = splitSize + labelH;
+            const auto rowH = splitSize + splitLabelH;
             const auto gap = juce::jmin (16, (area.getHeight() - 2 * rowH) / 3);
             const auto y = area.getCentreY() - rowH - gap / 2;
             for (int k = 0; k < knobCount; ++k)
@@ -582,7 +599,7 @@ public:
                     choices[i].setBounds (cell.withSizeKeepingCentre (w - 2, juce::jmin (32, splitSize)));
                 else
                     knobs[i].setBounds (cell.withSizeKeepingCentre (splitSize, splitSize));
-                labelBounds[i] = { cell.getX(), cell.getBottom(), w, labelH };
+                labelBounds[i] = { cell.getX(), cell.getBottom(), w, splitLabelH };
                 shownLabels[i] = shortParamName (labels[i], w, uiFont (knobLabelSize));
             }
             return;
@@ -741,8 +758,9 @@ void PedalboardView::DialStyle::drawComboBox (juce::Graphics& g, int width, int 
                      .replace (" down", juce::String::fromUTF8 ("\xe2\x86\x93"));
     g.setColour (Palette::text);
     g.setFont (font);
-    drawFitted (g, value, box.getLocalBounds().withTrimmedLeft (2).withTrimmedRight (14), juce::Justification::centred, 1);
-    const float x = (float) width - 8.0f, y = (float) height * 0.5f;
+    const bool small = width < 40;
+    drawFitted (g, value, box.getLocalBounds().withTrimmedLeft (2).withTrimmedRight (small ? 10 : 14), juce::Justification::centred, 1);
+    const float x = (float) width - (small ? 5.5f : 8.0f), y = (float) height * 0.5f;
     g.drawLine (x - 3, y - 1.5f, x, y + 1.5f, 1.5f);
     g.drawLine (x, y + 1.5f, x + 3, y - 1.5f, 1.5f);
 }

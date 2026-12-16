@@ -154,6 +154,7 @@ private:
     bool checkpoint (bool report);
     void serviceHistory();
     void undoProject (bool redo);
+    void deleteLoopTrack (int track, bool confirmed = false);
     void startExport (bool stems);
     ProjectDraft draft;
     std::unique_ptr<ProjectWriter> writer;

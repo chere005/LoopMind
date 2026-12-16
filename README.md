@@ -632,6 +632,8 @@ Effect types: Gain, High-pass, Drive, Chorus, Delay, Reverb, Wah, Amp, Cab, Comp
 
 **Presets** in the Effects header sets the chain to a factory preset (Clean, Crunch, Lead, Ambient) or one of yours, and saves the current chain as a preset in `%APPDATA%\LoopMind\presets`. On the FBV, hold STOMP, MODULATION, DELAY or REVERB (either mode) to choose one of the four presets on the page or hold BANK ▲ / ▼ in PEDALBOARD to step through the factory presets and then yours. A preset saved before the fixed chain is mapped onto it; what has no slot is left out and named. Projects that used a removed factory preset (Funk, Blues, Modern High Gain, Slapback, Acoustic-ish, Bass-ish) still open with their sound: the project stores the effects themselves.
 
+Right-click a track name in **Loops** or open its **…** menu and choose **Delete track**. Confirm to remove a track with loops. **Undo** restores the track and its recordings. At least one track stays in the grid.
+
 **Duplicate track** (under **Instrument** in the mixer, or right-click a track header, or MIDI-learn "Duplicate selected track") adds a track with the same input, routing, levels and monitoring and no clips. The copy keeps the source's recording input, playback FX override and any instrument with its live settings.
 
 Overdub layers share their stack's playback level. The Looper balances playing tracks per main output pair, excluding muted tracks and tracks silenced by solo. The hardware outputs end in a soft limiter, transparent up to -1 dBFS, so a hot sum is rounded off instead of clipping. The click and live input monitor retain separate levels.

@@ -146,6 +146,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onError = [this] (const juce::String& m) { showError (m); };
     grid.onEditTrackFx = [this] (int track) { openMixer (MixerStripKind::Track, track, true); };
     grid.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
+    grid.onDeleteTrack = [this] (int track) { deleteLoopTrack (track); };
     grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     grid.onProjectEdited = [this] { edited(); };
@@ -1723,6 +1724,33 @@ void MainComponent::checkAddTrackRoutes()
     }
 
     FxPresets::pluginHooks() = savedHooks;
+    // Invoke the second row's real context-menu action while a different row
+    // is selected. The empty row is removable without a modal question.
+    engine.post (Command { Command::Type::StopAll });
+    run (8);
+    grid.refresh();
+    project.trackNames[1] = "Remove me";
+    project.trackNames[2] = "Keep me";
+    edited();
+    const auto oldCount = engine.transport().numTracks.load();
+    int row = 0;
+    for (auto* child : grid.getChildren())
+        if (auto* header = dynamic_cast<TrackHeader*> (child); header && row++ == 1)
+        {
+            auto menu = header->trackMenu();
+            for (juce::PopupMenu::MenuItemIterator it (menu); it.next();)
+                if (const auto& item = it.getItem(); item.text == "Delete track" && item.isEnabled && item.action)
+                    item.action();
+            break;
+        }
+    run (4);
+    serviceHistory();
+    if (engine.transport().numTracks.load() != oldCount - 1 || project.trackNames[1] != "Keep me")
+        problems.add ("Delete track missed the clicked row");
+    undoProject (false);
+    run (4);
+    if (engine.transport().numTracks.load() != oldCount || project.trackNames[1] != "Remove me")
+        problems.add ("Undo did not restore the deleted row");
     snapshotIssue = problems.joinIntoString ("; ");
 }
 
@@ -1978,7 +2006,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         timerCallback();
         return createComponentSnapshot (getLocalBounds());
     }
-    if (which == "pedalboard" || which == "pedalboard-looper" || which == "pedalboard-tall")
+    if (which == "pedalboard" || which == "pedalboard-looper" || which == "pedalboard-tall" || which == "pedalboard-split")
     {
         ProjectIO::installTrackChains (engine, project);
         boardController.projectChanged();
@@ -1993,17 +2021,22 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         }
         engine.setBoardMode (which == "pedalboard-looper" ? BoardMode::Loop : BoardMode::Pedalboard);
         showModeView();
-        // Keep this fixture on the Pedalboard alone, independent of the startup workspace.
-        {
-            auto layout = panes.getLayout();
+        PaneLayout layout;
+        if (which == "pedalboard-split")
+            layout.toggle (Pane::Pedalboard);  // default half-width column beside Loops
+        else
             layout.showOnly (Pane::Pedalboard);
-            setPanes (layout);
-        }
+        setPanes (layout);
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
         pedalboard.refresh();   // the snapshot precedes the board's first timer tick
         resized();
         if (! pedalboard.controlsFit()) snapshotIssue = "Pedalboard controls do not fit";
+        if (which == "pedalboard-split")
+        {
+            auto pedals = pedalboard.switchBounds (BoardSlot::BankDown).getUnion (pedalboard.switchBounds (BoardSlot::Stomp));
+            return pedalboard.createComponentSnapshot (pedals.expanded (2), true, 2.0f);
+        }
         if (which == "pedalboard-tall")
             return pedalboard.createComponentSnapshot (pedalboard.getLocalBounds());
         return createComponentSnapshot (getLocalBounds());
@@ -3091,6 +3124,67 @@ void MainComponent::serviceHistory()
     if (history.current() && juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown()) return;
     const bool first = ! history.current();
     if (checkpoint (false) && first && ! mixerEdited) savedHistory = history.mark();
+}
+
+void MainComponent::deleteLoopTrack (int track, bool confirmed)
+{
+    const auto& ts = engine.transport();
+    const int count = ts.numTracks.load();
+    if (count <= 1 || track < 0 || track >= count || confirming || naming || ! canChangeProject()) return;
+    if (grid.editingLoops() || ! project.pendingMoves.empty() || pendingMixerTrack >= 0)
+    {
+        showError ("Finish the loop edit before deleting a track.");
+        return;
+    }
+    serviceHistory();
+    if (! checkpoint (true)) return;
+
+    const auto name = project.trackNames[(size_t) track];
+    int clips = 0;
+    for (int s = 0; s < ts.numScenes.load(); ++s)
+        if (engine.slotStatus (track, s).getState() != ClipState::Empty) ++clips;
+    for (const auto& entry : project.unloadedClips)
+        if ((int) entry.getProperty ("track", -1) == track) ++clips;
+
+    // The last empty row needs no renumbering. Keep the live transport and
+    // the pedalboard running just as the original remove-last action did.
+    if (clips == 0 && track == count - 1)
+    {
+        grid.removeLastTrack();
+        return;
+    }
+    const bool playing = updateSession().transportRunning;
+    if (! confirmed && (clips > 0 || playing))
+    {
+        confirming = true;
+        juce::String message = "Delete " + name.quoted();
+        if (clips > 0) message << " and " << clips << (clips == 1 ? " loop" : " loops");
+        message << "?";
+        if (playing) message << " Playback will stop.";
+        message << " Undo restores the track.";
+        const juce::Component::SafePointer<MainComponent> safe (this);
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                        .withTitle ("Delete track?").withMessage (message)
+                                        .withButton ("Delete").withButton ("Cancel").withAssociatedComponent (this),
+            [safe, track, count, name, before = clipFingerprint(), version = editVersion] (int result)
+            {
+                if (! safe) return;
+                safe->confirming = false;
+                if (result != 1) return;
+                if (safe->engine.transport().numTracks.load() != count || safe->project.trackNames[(size_t) track] != name
+                    || safe->editVersion != version || safe->clipFingerprint() != before)
+                    return safe->showError ("The project changed. Choose Delete track again.");
+                safe->deleteLoopTrack (track, true);
+            });
+        return;
+    }
+    juce::String error;
+    if (! history.deleteLoopTrack (track, engine, project, error)) return showError (error);
+    restoringHistory = true;
+    selectMixerTrack (history.current()->track);
+    edited();
+    historyVersion = editVersion;
+    showError ("Deleted " + name + ". Undo restores it.");
 }
 
 void MainComponent::undoProject (bool redo)

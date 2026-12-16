@@ -132,8 +132,7 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
         if (onEdited) onEdited();
     };
     addAndMakeVisible (name);
-    if (song)
-        name.addMouseListener (this, false);   // a click on the name selects the track too
+    name.addMouseListener (this, false);   // the track name also opens the row menu on right-click
     source.onClick = [this] { selectTrack(); showTrackMenu (&source); };
     convert.onClick = [this]
     {
@@ -195,7 +194,7 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
     mute.setTooltip ("Mute");
     solo.setTooltip ("Solo");
     more.setTooltip (song ? "Edit FX, input and output, rename, delete (or right-click the track)"
-                          : "Input and output, duplicate, instruments (or right-click the track)");
+                          : "Input and output, instruments, duplicate, delete (or right-click the track)");
 
     monitor.onClick = [this]
     {
@@ -584,7 +583,11 @@ juce::PopupMenu TrackHeader::trackMenu()
     InstrumentUi::addPresetItems (add, kAddBase);
     menu.addSubMenu ("Add a new instrument track with...", add, canAdd);
     menu.addSeparator();
-    menu.addItem (7, "Remove the last track (when empty)", engine.transport().numTracks.load() > 1);
+    const juce::Component::SafePointer<TrackHeader> safe (this);
+    menu.addItem ("Delete track", engine.transport().numTracks.load() > 1, false, [safe]
+    {
+        if (safe != nullptr && safe->onDelete) safe->onDelete();
+    });
     return menu;
 }
 
@@ -621,8 +624,6 @@ void TrackHeader::trackMenuChosen (int result, int last)
         replay.store (! replay.load());
         if (onEdited) onEdited();
     }
-    if (result == 7 && onRemoveLast)
-        onRemoveLast();
     if (result == 8)
         beginRename();
     if (result == 9 && onDelete)

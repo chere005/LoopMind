@@ -2279,6 +2279,12 @@ bool ProjectHistory::push (const Engine& engine, const ProjectInfo& info, juce::
 {
     auto state = ProjectState::capture (engine, info, current(), error);
     if (! state) return false;
+    append (std::move (state));
+    return true;
+}
+
+void ProjectHistory::append (std::shared_ptr<ProjectState> state)
+{
     if (current() && current()->rate != state->rate) reset();
     if (! states.empty()) states.resize (cursor + 1);
     states.push_back (std::move (state));
@@ -2309,6 +2315,104 @@ bool ProjectHistory::push (const Engine& engine, const ProjectInfo& info, juce::
         }
     }
     cursor = states.size() - 1;
+}
+
+bool ProjectHistory::deleteLoopTrack (int removed, Engine& engine, ProjectInfo& info, juce::String& error)
+{
+    const auto& transport = engine.transport();
+    const int count = transport.numTracks.load();
+    if (! current() || count <= 1 || removed < 0 || removed >= count || info.loadPending
+        || ! engine.installsApplied() || ! info.pendingMoves.empty())
+    {
+        error = "Track unavailable or still changing.";
+        return false;
+    }
+
+    // Capture live settings too (a fader, pedal or selection may have moved since
+    // the checkpoint). Unchanged recordings share the undo snapshot's samples.
+    auto next = ProjectState::capture (engine, info, current(), error);
+    if (! next) return false;
+    auto* tracks = next->settings["tracks"].getArray();
+    if (tracks == nullptr || tracks->size() != count)
+    {
+        error = "The track list changed. Try again.";
+        return false;
+    }
+
+    const int selected = next->track == removed ? (removed + 1 < count ? removed + 1 : removed - 1) : next->track;
+    if (engine.trackParams (removed).monitor.load())
+    {
+        const int successor = engine.monitorSuccessor (removed, count, selected);
+        if (successor >= 0)
+            tracks->getReference (successor).getDynamicObject()->setProperty ("monitor", true);
+    }
+    next->track = selected > removed ? selected - 1 : selected;
+    tracks->remove (removed);
+    next->settings.getDynamicObject()->setProperty ("numTracks", count - 1);
+    for (int t = removed; t < count - 1; ++t)
+    {
+        auto* row = tracks->getReference (t).getDynamicObject();
+        if (row->getProperty ("name").toString() == "Track " + juce::String (t + 2))
+            row->setProperty ("name", "Track " + juce::String (t + 1));
+        next->names[(size_t) t] = std::move (next->names[(size_t) t + 1]);
+    }
+    next->names[(size_t) count - 1] = {};
+
+    std::array<bool, kMaxScenes> affected {};
+    std::erase_if (next->loops, [&] (const auto& loop)
+    {
+        if (loop.track != removed) return false;
+        affected[(size_t) loop.scene] = true;
+        return true;
+    });
+    for (auto& loop : next->loops)
+        if (loop.track > removed) --loop.track;
+    for (int i = next->unloadedClips.size(); --i >= 0;)
+    {
+        auto& entry = next->unloadedClips.getReference (i);
+        const int t = entry.getProperty ("track", -1);
+        if (t == removed)
+        {
+            // Unreadable files remain protected on disk even after a save.
+            const auto file = entry.getProperty ("file", {}).toString();
+            if (file.isNotEmpty()) next->kept.addIfNotAlreadyThere (file);
+            LoopStacks::referencedFiles (entry.getProperty ("stack", {}), next->kept);
+            next->unloadedClips.remove (i);
+        }
+        else if (t > removed)
+            entry.getDynamicObject()->setProperty ("track", t - 1);
+    }
+
+    for (const auto& entry : next->unloadedClips)
+    {
+        const int scene = entry.getProperty ("scene", -1);
+        if (scene >= 0 && scene < kMaxScenes) affected[(size_t) scene] = false;
+    }
+    // An empty scene becomes free. Otherwise keep its timing and move the
+    // authority to trim it with its master, or to the first remaining loop.
+    if (auto* scenes = next->settings["sceneLoops"].getArray())
+        for (int s = 0; s < scenes->size(); ++s)
+        {
+            auto* scene = scenes->getReference (s).getDynamicObject();
+            const int master = scene->getProperty ("master");
+            const auto first = std::find_if (next->loops.begin(), next->loops.end(), [s] (const auto& loop) { return loop.scene == s; });
+            if (first == next->loops.end() && affected[(size_t) s])
+            {
+                scene->setProperty ("length", 0);
+                scene->setProperty ("bpm", 0.0);
+                scene->setProperty ("master", -1);
+            }
+            else if (master == removed)
+                scene->setProperty ("master", first == next->loops.end() ? -1 : first->track);
+            else if (master > removed)
+                scene->setProperty ("master", master - 1);
+        }
+    if (next->loops.empty() && next->unloadedClips.isEmpty())
+        next->settings.getDynamicObject()->setProperty ("masterLength", 0);
+
+    // The same preflight as Undo reserves all clip buffers before a reset.
+    if (! next->apply (engine, info, error)) return false;
+    append (std::move (next));
     return true;
 }
 

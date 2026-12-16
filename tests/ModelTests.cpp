@@ -121,6 +121,80 @@ public:
             expect (! history.step (true, *r.engine, *session, error));
         }
 
+        beginTest ("Deleting a Loops row keeps its neighbours together and supports undo and redo");
+        {
+            Rig r (48000.0, 2.0, 8, 3);
+            auto& engine = *r.engine;
+            auto info = std::make_unique<ProjectInfo>();
+            ProjectHistory history;
+            juce::String error;
+            const auto settle = [&] { r.run (1024); info->loadPending = false; };
+            info->trackNames[1] = "Guitar";
+            info->trackNames[2] = "Keys";
+            info->clipNames[2][0] = "Verse";
+            expect (InstrumentTracks::chooseSlot (engine, *info, 2, InstrumentPresets::indexOf ("ep-tine")));
+            engine.trackParams (2).pan.store (0.25f);
+            engine.setSceneMute (2, 1, true);
+            engine.setTrackMonitor (1, true);
+            auto fx = trackChain();
+            fx[TrackSlot::Delay].bypassed = false;
+            info->setPlaybackFx (engine, 2, fx);
+            const std::vector<float> first (2400, 0.1f), middle (3600, 0.2f), last (4800, 0.3f);
+            const float* samples[] { first.data(), middle.data(), last.data() };
+            for (int i = 0; i < 3; ++i)
+                expect (engine.installClip (i, 0, samples + i, 1, 2400 + 1200 * i));
+            expect (engine.installClip (1, 1, samples + 1, 1, 3600));
+            r.post (Command::Type::SetSceneMaster, 2, 0);
+            r.post (Command::Type::SetSceneLoop, 0, 2, 6400, 120.0);
+            r.post (Command::Type::Select, 2, 0);
+            for (int i = 1; i < 3; ++i)
+            {
+                juce::var missing (new juce::DynamicObject());
+                missing.getDynamicObject()->setProperty ("track", i);
+                missing.getDynamicObject()->setProperty ("scene", 2);
+                missing.getDynamicObject()->setProperty ("file", juce::String (i) + ".wav");
+                info->unloadedClips.add (missing);
+            }
+            settle();
+            expect (history.push (engine, *info, error), error);
+            engine.failClipUndoAllocationOnTrack = 1;
+            expect (! history.deleteLoopTrack (1, engine, *info, error));
+            engine.failClipUndoAllocationOnTrack = -1;
+            settle();
+            expect (engine.transport().numTracks.load() == 3 && r.copyClip (1, 0) == middle);
+            error.clear();
+            expect (history.deleteLoopTrack (1, engine, *info, error), error);
+            settle();
+            const auto check = [&]
+            {
+                expectEquals (engine.transport().numTracks.load(), 2);
+                expectEquals (engine.transport().selectedTrack.load(), 1);
+                expectEquals (engine.transport().sceneMasterTrack[0].load(), 1);
+                expect (engine.transport().sceneLength[1].load() == 0 && engine.transport().sceneLength[2].load() == 6400,
+                        "Only a scene emptied by the deletion should lose its timing");
+                expect (engine.trackParams (0).monitor.load());
+                expect (r.copyClip (0, 0) == first && r.copyClip (1, 0) == last);
+                expect (r.state (1, 1) == ClipState::Empty && engine.sceneMuted (1, 1));
+                expect (info->trackNames[1] == "Keys" && info->clipNames[1][0] == "Verse");
+                expect (engine.getTrackInstrument (1) != nullptr && info->playbackFx[1] == fx && info->playbackFx[2].empty());
+                expectEquals (engine.trackParams (1).pan.load(), 0.25f);
+                expect (info->keptFiles.contains ("1.wav") && info->unloadedClips.size() == 1
+                        && (int) info->unloadedClips[0].getProperty ("track", -1) == 1);
+            };
+            check();
+            expect (history.step (false, engine, *info, error), error);
+            settle();
+            expect (engine.transport().numTracks.load() == 3 && r.copyClip (1, 1) == middle);
+            expect (info->trackNames[1] == "Guitar" && info->playbackFx[2] == fx && info->unloadedClips.size() == 2);
+            expect (history.step (true, engine, *info, error), error);
+            settle();
+            check();
+            expect (history.deleteLoopTrack (0, engine, *info, error), error);
+            settle();
+            expect (engine.transport().numTracks.load() == 1 && r.copyClip (0, 0) == last);
+            expect (! history.deleteLoopTrack (0, engine, *info, error));
+        }
+
         beginTest ("A failed project undo leaves playback, buffers, mixer and history intact");
         {
             Rig r (48000.0, 1.0, 2, 2);

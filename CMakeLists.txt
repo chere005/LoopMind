@@ -510,6 +510,10 @@ if(LOOPMIND_BUILD_TESTS)
                 "${CMAKE_CURRENT_BINARY_DIR}/${panel}-full.png" --panel ${panel})
             set_tests_properties(${perform_prefix}-${panel} ${perform_prefix}-${panel}-full PROPERTIES TIMEOUT 30)
         endforeach()
+        add_test(NAME ${perform_prefix}SplitPedals COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/pedalboard-split.png" --panel pedalboard-split)
+        add_test(NAME ${perform_prefix}SplitPedalsCompact COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/pedalboard-split-compact.png" --panel pedalboard-split --compact)
         add_test(NAME ${perform_prefix}TallPedals COMMAND LoopMind --snapshot
             "${CMAKE_CURRENT_BINARY_DIR}/pedalboard-tall.png" --panel pedalboard-tall)
         add_test(NAME ${perform_prefix}Clicks COMMAND LoopMind --snapshot

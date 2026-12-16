@@ -147,7 +147,7 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
         headers[(size_t) t]->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
         headers[(size_t) t]->onEditFx = [this, t] { if (onEditTrackFx) onEditTrackFx (t); };
         headers[(size_t) t]->onDuplicate = [this, t] { if (onDuplicateTrack) onDuplicateTrack (t); };
-        headers[(size_t) t]->onRemoveLast = [this] { removeTrack.triggerClick(); };
+        headers[(size_t) t]->onDelete = [this, t] { if (onDeleteTrack) onDeleteTrack (t); };
         headers[(size_t) t]->onInputChosen = [this] (int channel, bool stereo)
         {
             if (onTrackInputChosen) onTrackInputChosen (channel, stereo);
@@ -178,8 +178,7 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
         if (numScenes > 1 && columnIsEmpty (numScenes - 1)) setGridSize (numTracks, numScenes - 1);
         else if (onError) onError ("Clear the last scene's clips before removing it.");
     };
-    // + Track and + Scene on screen; removing the last one is in the track's and the scene's
-    // menus (right-click), which use these hidden buttons
+    // Only + Track and + Scene are visible. The menus act on the clicked row or scene.
     for (auto* b : { &addTrack, &addScene, &removeTrack, &removeScene })
     {
         b->setWantsKeyboardFocus (false);
@@ -194,7 +193,7 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     sceneSwitchButton.onClick = [this] { showSceneSwitchMenu(); };
     addAndMakeVisible (sceneSwitchButton);
     refreshSceneSwitch();
-    addTrack.setTooltip ("Add a track (right-click a track: remove the last one)");
+    addTrack.setTooltip ("Add a track. Right-click a track name to duplicate or delete it.");
     addScene.setTooltip ("Add a scene (right-click a scene: remove the last one)");
     removeTrack.setTooltip ("Remove last track");
     removeScene.setTooltip ("Remove last scene");
@@ -260,6 +259,7 @@ void GridComponent::importInBackground (Cell target, const juce::File& file)
     const auto maxLen = (int64_t) (engine.getMaxClipSeconds() * rate);
     juce::Component::SafePointer<GridComponent> safe (this);
 
+    ++importsInFlight;
     importPool.addJob ([safe, target, file, rate, maxLen]
     {
         auto data = std::make_shared<std::vector<std::vector<float>>>();
@@ -275,6 +275,7 @@ void GridComponent::importInBackground (Cell target, const juce::File& file)
             auto* self = safe.getComponent();
             if (self == nullptr)
                 return;
+            --self->importsInFlight;
             if (! ok)
             {
                 if (self->onError) self->onError (err);

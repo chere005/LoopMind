@@ -38,7 +38,10 @@ public:
     std::weak_ptr<ProjectState> mark() const { return states.empty() ? std::weak_ptr<ProjectState>() : states[cursor]; }
     bool push (const Engine&, const ProjectInfo&, juce::String&);
     bool step (bool redo, Engine&, ProjectInfo&, juce::String&);
+    /** Remove one Loops row as a single edit, after checkpointing the current project. */
+    bool deleteLoopTrack (int track, Engine&, ProjectInfo&, juce::String&);
 private:
+    void append (std::shared_ptr<ProjectState>);
     std::deque<std::shared_ptr<ProjectState>> states;
     size_t cursor = 0;
 };

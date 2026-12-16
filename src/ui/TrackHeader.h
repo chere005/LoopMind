@@ -42,13 +42,11 @@ public:
     std::function<void()> onEdited;
     std::function<void()> onEditFx;
     std::function<void()> onDuplicate;
-    /** "Remove last track" (the grid checks the track is the last and empty). */
-    std::function<void()> onRemoveLast;
+    std::function<void()> onDelete;    // the track whose header opened the menu
     std::function<void (int channel, bool stereo)> onInputChosen;   // the user picked an input
     // SONG track headers
     std::function<void (const juce::String&)> onRename;   // the name was edited (the model owns the name)
     std::function<void()> onSelect;                        // a click on the header
-    std::function<void()> onDelete;                        // "Delete track"
     std::function<bool()> isSelected;
     std::function<bool()> isArmed;
     std::function<void()> onToggleArm;
