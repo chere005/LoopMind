@@ -482,6 +482,7 @@ bool BoardController::handle (const Engine::UiRequest& request)
             onPluginSwitched (request);
         else
             status ("Plugin " + juce::String (request.instance + 1) + onOff (! request.bypassed));
+        if (onFxChanged) onFxChanged();
         return true;
     }
     if (request.effect == Engine::kPedalAimEffect)

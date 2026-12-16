@@ -7,6 +7,7 @@
 #include "plugins/PluginRack.h"
 #include "plugins/PluginScanner.h"
 #include "midi/MidiDevices.h"
+#include "model/BoardController.h"
 #include "model/FxPresets.h"
 #include "model/InstrumentTracks.h"
 
@@ -633,11 +634,20 @@ public:
             expectEquals (set->slotState (0), 0);
             expectEquals (r.engine->getTrackInserts (1)->slotState (0), trackSlotBefore);   // not the track's
             expectEquals (r.engine->getReplayInserts (1)->slotState (0), trackSlotBefore);
-            Engine::UiRequest switched;
+            ProjectInfo info;
+            BoardController board (*r.engine, info, fx.dir.getChildFile ("presets"));
+            int edits = 0;
             bool reported = false;
-            while (r.engine->popUiRequest (switched))
-                reported = reported || (switched.effect == Engine::kPluginEffect && switched.instance == 0 && switched.done && switched.bypassed);
+            board.onFxChanged = [&] { ++edits; };
+            board.onPluginSwitched = [&] (const Engine::UiRequest& switched)
+            {
+                reported = switched.instance == 0 && switched.done && switched.bypassed;
+            };
+            board.update();
             expect (reported, "the message thread hears which plugin went off");
+            expectEquals (edits, 1, "the FBV bypass change belongs in project history");
+            board.toggleStomp (BoardStomps::kPluginBase + 3);
+            expectEquals (edits, 1, "an empty insert leaves the project alone");
             r.engine->setBoardMode (BoardMode::Loop);
 
             beginTest ("edits in the editor follow to loop playback");
@@ -652,7 +662,6 @@ public:
             expectEquals (FxPresets::pluginHooks().count(), 1);
             rack.removePlugin (MixerStripKind::Input, 0, 0);
             expectEquals (FxPresets::pluginHooks().count(), 0);
-            ProjectInfo info;
             FxPresets::applyPreset (*r.engine, info, *preset);
             expectEquals (rack.slot (MixerStripKind::Input, 0, 0).name, juce::String ("Crunch"));
             expectEquals (rack.slotCount (MixerStripKind::Track, 3), 0);   // never a track
