@@ -497,7 +497,6 @@ void TrackHeader::paint (juce::Graphics& g)
     g.setFont (uiFont (Type::caption));
     g.drawText ("VOL", volume.getBounds().withX (10).withWidth (25), juce::Justification::centredLeft);
     g.drawText ("PAN", pan.getBounds().translated (-26, 0).withWidth (26), juce::Justification::centred);
-
 }
 
 void TrackHeader::selectTrack()
@@ -702,6 +701,5 @@ void TrackHeader::resized()
     mix.removeFromRight (26);  // PAN label
     mix.removeFromLeft (26);  // VOL label
     volume.setBounds (mix);
-
 }
 } // namespace lm

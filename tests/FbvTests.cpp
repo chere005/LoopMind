@@ -625,7 +625,8 @@ public:
             expectEquals ((int) Action::ToggleFcbScenePage, 74);
             expectEquals ((int) Action::ToggleSceneSwitch, 75);
             expectEquals ((int) Action::PagePreset1, 76);
-            expectEquals (kNumActions, 80);
+            expectEquals ((int) Action::ToggleSongLoop, 80);
+            expectEquals (kNumActions, 81);
             expectEquals ((int) Continuous::LiveTrackFader, 7);
             expectEquals ((int) Continuous::MasterFader, 8);
             expectEquals (juce::String (actionId (Action::ToggleSceneSwitch)), juce::String ("toggleSceneSwitch"));

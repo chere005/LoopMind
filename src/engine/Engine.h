@@ -552,8 +552,21 @@ public:
         and the calibration, exactly like LOOPER recording. Message thread. */
     bool startSongRecord (int st);
     /** One punch for all set bits (bit 0 = track 0). Reject empty masks or any missing
-        strip without starting a partial group. Message thread. */
+        strip without starting a partial group. Message thread.
+        With the Multitrack loop region on, the take keeps recording across every wrap and is
+        delivered as one take per pass (SongRecording::passes), latency-compensated: input that
+        arrives after the wrap still belongs to the pass it was played in. Refused while the
+        region is shorter than songLoopRecordMinimum(). The region must not change while the
+        take runs (the UI blocks it); if it does anyway, the take ends there (Located). */
     bool startSongRecordMask (uint32_t mask);
+    /** The shortest loop region that can be recorded pass by pass (a quarter second). */
+    int64_t songLoopRecordMinimum() const noexcept { return std::max<int64_t> (1, (int64_t) std::ceil (getSampleRate() * 0.25)); }
+    /** The loop region is on and too short to record over. Message thread. */
+    bool songLoopTooShortToRecord() const noexcept
+    {
+        const auto lp = songPlayer.loop();
+        return lp.enabled && lp.length() < songLoopRecordMinimum();
+    }
     /** Punch out at the song position (the take keeps capturing for the latency, then ends).
         Message thread. */
     void stopSongRecord();
@@ -1811,12 +1824,18 @@ private:
     std::atomic<uint32_t> songRecMask { 0 };   // one immutable group from request through delivery
     uint64_t songRecEpoch = 0;                // invalidate queued commands on device restart
     std::atomic<int64_t> songRecStartStatus { 0 }, songRecLengthStatus { 0 };
+    std::atomic<int64_t> songRecLoopFirstStatus { 0 }, songRecLoopLastStatus { 0 };
     // audio thread
     struct SongRecAudio
     {
         enum class State : uint8_t { Idle, Armed, Recording } state = State::Idle;
         uint32_t mask = 0, stereoMask = 0;
+        // captured: samples written = the take's continuous timeline (it keeps running across
+        // loop wraps); stopAt: the timeline sample of the punch-out
         int64_t start = 0, expected = 0, captured = 0, stopAt = 0;
+        // the loop region the take records passes over, frozen at punch-in (first == last: none)
+        SongPlayer::LoopRange loop;
+        bool wrapped = false;   // the playhead has wrapped at least once
         std::array<int64_t, kMaxSongTracks> latency {};
         int64_t longestLatency = 0;
         int64_t length() const noexcept { return std::max<int64_t> (0, captured - longestLatency); }
@@ -1845,6 +1864,7 @@ private:
         bool active = false;
         uint32_t stereoMask = 0;
         int64_t start = 0;
+        int64_t loopFirst = 0, loopLast = 0;   // the running take's loop region (equal: none)
         struct Lane
         {
             int64_t skip = 0;  // input latency still to trim from the head

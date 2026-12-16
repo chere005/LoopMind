@@ -150,22 +150,70 @@ public:
     /** Is a snapshot waiting? Tests: no audio thread runs. */
     void adoptForTest() { swapIn(); collectGarbage(); }
 
-    // Loop bounds are published independently. Disable while changing them.
+    /** The Multitrack loop region [first, last). Session-only: never saved with the project. */
+    struct LoopRange
+    {
+        int64_t first = 0, last = 0;
+        bool enabled = false;
+        int64_t length() const noexcept { return last - first; }
+        bool operator== (const LoopRange&) const = default;
+    };
+
+    /** Publish the loop region as one consistent triple (a seqlock: the generation is odd
+        while a write is in progress). One writer only: the message thread. Never blocks. */
     void setLoop (int64_t first, int64_t last, bool enabled) noexcept
     {
-        loopEnabled.store (false, std::memory_order_release);
-        loopFirst.store (std::max<int64_t> (0, first), std::memory_order_relaxed);
+        first = std::max<int64_t> (0, first);
+        const auto g = loopGeneration.load (std::memory_order_relaxed);
+        loopGeneration.store (g + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence (std::memory_order_release);
+        loopFirst.store (first, std::memory_order_relaxed);
         loopLast.store (last, std::memory_order_relaxed);
-        loopEnabled.store (enabled && last > std::max<int64_t> (0, first), std::memory_order_release);
+        loopEnabled.store (enabled && last > first, std::memory_order_relaxed);
+        loopGeneration.store (g + 2, std::memory_order_release);
     }
-    bool looping() const noexcept { return loopEnabled.load (std::memory_order_acquire); }
-    int64_t loopStart() const noexcept { return loopFirst.load (std::memory_order_relaxed); }
-    int64_t loopEnd() const noexcept { return loopLast.load (std::memory_order_relaxed); }
-    int limitToLoop (int n) const noexcept
+    /** A consistent copy of the loop region; false (out untouched) while a write is in progress.
+        Wait-free: any thread, the audio thread included. */
+    bool tryReadLoop (LoopRange& out) const noexcept
     {
-        if (! looping() || ! playing) return n;
-        const auto end = loopEnd();
-        return pos < end ? (int) std::min<int64_t> (n, end - pos) : n;
+        for (int attempt = 0; attempt < 4; ++attempt)
+        {
+            const auto g = loopGeneration.load (std::memory_order_acquire);
+            if ((g & 1u) != 0)
+                continue;
+            LoopRange r;
+            r.first = loopFirst.load (std::memory_order_relaxed);
+            r.last = loopLast.load (std::memory_order_relaxed);
+            r.enabled = loopEnabled.load (std::memory_order_relaxed);
+            std::atomic_thread_fence (std::memory_order_acquire);
+            if (loopGeneration.load (std::memory_order_relaxed) == g)
+            {
+                out = r;
+                return true;
+            }
+        }
+        return false;
+    }
+    /** The loop region as published. Message thread (the writer itself: always consistent). */
+    LoopRange loop() const noexcept
+    {
+        LoopRange r;
+        while (! tryReadLoop (r)) {}
+        return r;
+    }
+    bool looping() const noexcept { return loop().enabled; }
+    int64_t loopStart() const noexcept { return loop().first; }
+    int64_t loopEnd() const noexcept { return loop().last; }
+
+    /** Audio thread: the loop region this chunk plays with (refreshed at every block and chunk). */
+    const LoopRange& audioLoop() const noexcept { return liveLoop; }
+    /** Audio thread, at the start of each chunk: refresh the loop region and cut the chunk so
+        it ends exactly at the loop end (the wrap then falls between two chunks). */
+    int limitToLoop (int n) noexcept
+    {
+        syncLoop();
+        if (! liveLoop.enabled || ! playing) return n;
+        return pos < liveLoop.last ? (int) std::min<int64_t> (n, liveLoop.last - pos) : n;
     }
 
     // ---- any thread
@@ -185,12 +233,14 @@ public:
         fadeInLeft = fadeOutLeft = 0;
         playing = true;
         playRequest.store (true);
+        syncLoop();
     }
 
     /** Start of a block: take the newest song, a locate, a play / stop. */
     void beginBlock() noexcept
     {
         swapIn();
+        syncLoop();
         if (const auto at = locateRequest.exchange (-1); at >= 0)
         {
             if (playing)
@@ -265,12 +315,16 @@ public:
                 playing = false;
             }
         }
+        const auto before = pos;
         pos += n;
-        if (playing && looping() && pos >= loopEnd() && loopEnd() > loopStart())
-        {
-            pos = loopStart();
-        }
-        if (! looping() && ! holdOpen && stopAtEnd.load (std::memory_order_relaxed) && current != nullptr && pos >= current->end && fadeOutLeft == 0)
+        // Wrap only when this chunk reached the loop end from before it: a playhead started
+        // past the region plays on. limitToLoop ends chunks exactly there, so nothing is skipped
+        // or repeated; the modulo keeps a caller that did not split continuous all the same.
+        const auto& lp = liveLoop;
+        if (playing && lp.enabled && lp.length() > 0 && before < lp.last && pos >= lp.last)
+            pos = lp.first + (pos - lp.last) % lp.length();
+        const bool insideLoop = lp.enabled && pos < lp.last;
+        if (! insideLoop && ! holdOpen && stopAtEnd.load (std::memory_order_relaxed) && current != nullptr && pos >= current->end && fadeOutLeft == 0)
         {
             playRequest.store (false, std::memory_order_relaxed);
             playing = false;
@@ -306,8 +360,17 @@ private:
         return g;
     }
 
+    void syncLoop() noexcept
+    {
+        LoopRange r;
+        if (tryReadLoop (r))
+            liveLoop = r;   // mid-write: keep the previous region for one more chunk
+    }
+
+    std::atomic<uint32_t> loopGeneration { 0 };
     std::atomic<bool> loopEnabled { false };
     std::atomic<int64_t> loopFirst { 0 }, loopLast { 0 };
+    LoopRange liveLoop;   // audio thread
     std::atomic<SongSnapshot*> next { nullptr };
     SpscFifo<SongSnapshot*, 64> garbage;
     std::atomic<bool> playRequest { false }, stopAtEnd { true }, published { false };

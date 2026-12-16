@@ -6452,6 +6452,8 @@ void Engine::resetSongRecorder()
     songRecMask.store (0);
     songRecStartStatus.store (0);
     songRecLengthStatus.store (0);
+    songRecLoopFirstStatus.store (0);
+    songRecLoopLastStatus.store (0);
     songRecLiveCount.store (0);
 }
 
@@ -6502,7 +6504,7 @@ bool Engine::startSongRecord (int st)
 
 bool Engine::startSongRecordMask (uint32_t mask)
 {
-    if (songPlayer.looping() || mask == 0 || (mask >> getNumSongTracks()) != 0 || songRecRequested.load() || songRecMsg.chunkSamples == 0)
+    if (songLoopTooShortToRecord() || mask == 0 || (mask >> getNumSongTracks()) != 0 || songRecRequested.load() || songRecMsg.chunkSamples == 0)
         return false;
 
     songRecTopUp();
@@ -6511,6 +6513,8 @@ bool Engine::startSongRecordMask (uint32_t mask)
     songRecMask.store (mask);
     songRecStartStatus.store (0);
     songRecLengthStatus.store (0);
+    songRecLoopFirstStatus.store (0);
+    songRecLoopLastStatus.store (0);
     songRecRequested.store (true);
     Command c;
     c.type = Command::Type::SongRecordStart;
@@ -6575,6 +6579,8 @@ void Engine::serviceSongRecorder()
             case SongRecMsg::Type::Started:
                 m.active = true;
                 m.start = msg.start;
+                m.loopFirst = msg.loopFirst;
+                m.loopLast = msg.loopLast;
                 m.stereoMask = msg.stereoMask;
                 for (size_t i = 0; i < m.lanes.size(); ++i)
                 {
@@ -6631,6 +6637,22 @@ void Engine::finishSongRecording (const SongRecMsg& msg)
         songDrainLoopEvents();
     }
     const auto group = songRecMask.load();
+    // A loop-region take is one continuous, latency-compensated timeline: cut it into passes.
+    // A punch-out a moment after a wrap leaves a sliver, not a pass of its own.
+    auto passes = m.active ? songLoopPasses (m.start, m.loopFirst, m.loopLast, msg.length) : std::vector<SongPassSpan> {};
+    const bool wrapped = passes.size() > 1;
+    if (passes.size() > 1 && passes.back().length < m.binSamples)
+        passes.pop_back();
+    int newest = (int) passes.size() - 1;   // the newest whole pass sounds; earlier ones are kept muted
+    for (int i = newest; i >= 0 && passes.size() > 1; --i)
+        if (passes[(size_t) i].at + passes[(size_t) i].length == m.loopLast)
+        {
+            newest = i;
+            break;
+        }
+    const auto endSample = passes.empty() ? msg.endSample : passes.back().at + passes.back().length;
+    const auto spanEnd = wrapped ? m.loopLast : endSample;   // loops are captured during the first pass only
+
     for (auto bits = group; bits != 0; bits &= bits - 1)
     {
         SongRecording r;
@@ -6638,15 +6660,15 @@ void Engine::finishSongRecording (const SongRecMsg& msg)
         r.moreTracks = (bits & (bits - 1)) != 0;
         r.start = m.active ? m.start : 0;
         r.end = msg.end;
-        r.endSample = msg.endSample;
+        r.endSample = endSample;
         if (m.active && bits == group)
         {
             r.loopsDropped = msg.loopsDropped;
             for (auto span : m.loops)
             {
-                if (span.end < 0 || span.end > r.endSample)
-                    span.end = r.endSample;
-                span.start = std::max (span.start, r.start);
+                if (span.end < 0 || span.end > spanEnd)
+                    span.end = spanEnd;
+                span.start = std::max (span.start, m.start);
                 if (span.end > span.start)
                     r.loops.push_back (span);
             }
@@ -6654,23 +6676,50 @@ void Engine::finishSongRecording (const SongRecMsg& msg)
         auto& lane = m.lanes[(size_t) r.songTrack];
         if (m.active && msg.length > 0)
         {
-            auto take = std::make_shared<SongTake>();
             const auto channels = (m.stereoMask & songTrackBit (r.songTrack)) != 0 ? 2u : 1u;
             for (size_t ch = 0; ch < channels; ++ch)
-            {
-                // Faster inputs have an extra tail while we wait for the slowest one.
-                lane.data[ch].resize ((size_t) msg.length);
-                take->channels.push_back (std::move (lane.data[ch]));
-            }
+                lane.data[ch].resize ((size_t) msg.length);   // faster inputs have an extra tail while we wait for the slowest one
             if (const auto tail = msg.length % m.binSamples; tail != 0)
             {
                 float peak = 0.0f;
-                for (const auto& channel : take->channels)
+                for (size_t ch = 0; ch < channels; ++ch)
                     for (auto i = msg.length - tail; i < msg.length; ++i)
-                        peak = std::max (peak, std::abs (channel[(size_t) i]));
+                        peak = std::max (peak, std::abs (lane.data[ch][(size_t) i]));
                 lane.peaks.push_back (peak);
             }
-            r.take = std::move (take);
+            if (passes.size() == 1 && passes.front().length == msg.length)
+            {
+                auto take = std::make_shared<SongTake>();
+                for (size_t ch = 0; ch < channels; ++ch)
+                    take->channels.push_back (std::move (lane.data[ch]));
+                r.take = std::move (take);
+            }
+            else
+            {
+                for (const auto& pass : passes)
+                {
+                    auto take = std::make_shared<SongTake>();
+                    for (size_t ch = 0; ch < channels; ++ch)
+                    {
+                        const auto from = lane.data[ch].begin() + (std::ptrdiff_t) pass.offset;
+                        take->channels.emplace_back (from, from + (std::ptrdiff_t) pass.length);
+                    }
+                    r.passes.push_back ({ pass.at, std::move (take) });
+                }
+                for (size_t ch = 0; ch < channels; ++ch)
+                    lane.data[ch] = {};
+                if (! r.passes.empty())
+                {
+                    r.newestPass = newest;
+                    r.start = r.passes[(size_t) newest].start;
+                    r.take = r.passes[(size_t) newest].take;
+                }
+                if (r.passes.size() == 1)
+                {
+                    r.passes.clear();   // one pass left (the sliver went): an ordinary take
+                    r.newestPass = -1;
+                }
+            }
         }
         m.finished.push_back (std::move (r));
     }
@@ -6727,6 +6776,8 @@ SongRecordStatus Engine::songRecordStatus (int st) const noexcept
     s.songTrack = st;
     s.start = songRecStartStatus.load();
     s.length = songRecLengthStatus.load();
+    s.loopFirst = songRecLoopFirstStatus.load();
+    s.loopLast = songRecLoopLastStatus.load();
     return s;
 }
 
@@ -6808,6 +6859,8 @@ void Engine::songCaptureScan (int64_t songSample) noexcept
         cap.dropped = false;
         cap.on = {};   // loops already playing count as starting at the punch-in
     }
+    if (songRec.wrapped)
+        return;   // a loop-region take captures the LOOPER loops of its first pass only
     for (int t = 0; t < numTracks; ++t)
         for (int s = 0; s < numScenes; ++s)
         {
@@ -6847,22 +6900,48 @@ void Engine::songRecordChunk (int n) noexcept
             songRec.latency[index] = instrument ? keyboardBuffer + std::max (0, latency.outputSamples) : latencySamples;
             songRec.longestLatency = std::max (songRec.longestLatency, songRec.latency[index]);
         }
+        // Freeze the loop region for this take. A punch-in at or past its end never wraps:
+        // an ordinary take.
+        const auto& lp = songPlayer.audioLoop();
+        if (lp.enabled && lp.length() > 0 && p0 < lp.last)
+            songRec.loop = lp;
         songRecLiveCount.store (0, std::memory_order_release);
         songRecStartStatus.store (p0);
         songRecLengthStatus.store (0);
+        songRecLoopFirstStatus.store (songRec.loop.first);
+        songRecLoopLastStatus.store (songRec.loop.last);
         songRecActive.store (true);
         SongRecMsg m;
         m.type = SongRecMsg::Type::Started;
         m.start = p0;
+        m.loopFirst = songRec.loop.first;
+        m.loopLast = songRec.loop.last;
         m.stereoMask = songRec.stereoMask;
         m.latency = songRec.latency;
         songRecMsgs.push (m);
     }
 
-    if (p0 != songRec.expected)
+    // A loop-region take keeps recording across the wrap: the playhead jumping from the loop
+    // end to its start continues the take's timeline (no samples lost or repeated: the input
+    // still in flight lands in the pass it was played in when the message thread cuts the
+    // timeline into passes). Any other jump, or a changed region, ends the take.
+    if (songRec.loop.enabled && songPlayer.audioLoop() != songRec.loop)
     {
         endSongRecord (SongRecordEnd::Located);
         return;
+    }
+    if (p0 != songRec.expected)
+    {
+        if (songRec.loop.enabled && songRec.expected == songRec.loop.last && p0 == songRec.loop.first)
+        {
+            songRec.wrapped = true;
+            songRec.expected = p0;
+        }
+        else
+        {
+            endSongRecord (SongRecordEnd::Located);
+            return;
+        }
     }
     if (! songPlayer.audioPlaying())
     {
@@ -6872,12 +6951,13 @@ void Engine::songRecordChunk (int n) noexcept
     if (! songRec.stopRequested && (songRec.stopPending || ! songPlayer.isPlaying()))
     {
         songRec.stopRequested = true;
-        songRec.stopAt = p0;
+        songRec.stopAt = songRec.captured;   // timeline, not song position: wraps keep it growing
     }
 
     // Store all lanes in the same physical chunk. Their shared timeline advances only as
     // far as the slowest input has arrived. The message thread trims the heads and tails.
-    const auto remaining = songRec.stopRequested ? songRec.stopAt + songRec.longestLatency - p0 : (int64_t) n;
+    // Until the punch-out every chunk is written whole, so `captured` is this chunk's timeline sample.
+    const auto remaining = songRec.stopRequested ? songRec.stopAt + songRec.longestLatency - songRec.captured : (int64_t) n;
     const int toWrite = (int) std::clamp<int64_t> (remaining, 0, n);
     for (int off = 0; off < toWrite;)
     {

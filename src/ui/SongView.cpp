@@ -288,7 +288,9 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     snapBar.setToggleState (true, juce::dontSendNotification);
     styleToggle (stopAtEnd);
     styleToggle (loopButton);
-    loopButton.setTooltip ("Shift-drag the ruler to set the loop range. Ctrl+Alt+L toggles looping.");
+    loopButton.setTooltip ("Loop (Ctrl+Alt+L, Oxygen Loop button): Shift-drag the ruler to set the range. "
+                           "Recording while looping keeps every pass as its own take in a stack; "
+                           "the range is locked while recording.");
     loopButton.onClick = [this] { toggleLoop(); };
     stopAtEnd.setToggleState (true, juce::dontSendNotification);
 
@@ -990,7 +992,9 @@ void SongView::paintCaptureSpans (juce::Graphics& g)
         return;
     const auto& peaks = engine.songRecordPeaks();
     const auto bin = std::max (1, engine.songRecordPeakBinSamples());
-    const auto now = status.start + std::max<int64_t> (status.length, (int64_t) peaks.size() * bin);
+    auto now = status.start + std::max<int64_t> (status.length, (int64_t) peaks.size() * bin);
+    if (status.loopLast > status.loopFirst && status.start < status.loopLast)
+        now = std::min (now, status.loopLast);   // loops are captured during the first pass only
     g.saveState();
     g.reduceClipRegion (laneArea);
     for (const auto& span : spans)
@@ -1018,9 +1022,13 @@ void SongView::paintRecording (juce::Graphics& g, int track)
         return;
     const auto& peaks = engine.songRecordPeaks (track);
     const auto bin = (double) std::max (1, engine.songRecordPeakBinSamples());
-    const auto length = std::max<int64_t> (status.length, (int64_t) ((double) peaks.size() * bin));
-    const auto x0 = xOf (status.start);
-    const auto x1 = std::max (x0 + 6.0, xOf (status.start + length));
+    const auto total = std::max<int64_t> (status.length, (int64_t) ((double) peaks.size() * bin));
+    // A loop-region take shows the pass being recorded, inside the region.
+    const auto pass = songCurrentPass (status.start, status.loopFirst, status.loopLast, total);
+    const auto length = pass.length;
+    const auto peakBase = (double) pass.offset;   // the pass's first sample in the take's peaks
+    const auto x0 = xOf (pass.at);
+    const auto x1 = std::max (x0 + 6.0, xOf (pass.at + length));
     const juce::Rectangle<float> r ((float) x0, (float) laneTopOf (status.songTrack) + 4.0f, (float) (x1 - x0), (float) laneHeight - 8.0f);
     g.saveState();
     g.reduceClipRegion (laneArea);
@@ -1035,7 +1043,7 @@ void SongView::paintRecording (juce::Graphics& g, int track)
     const auto first = std::max (0, (int) std::floor (x0)), last = (int) std::ceil (x1);
     for (int x = std::max (first, timeLeft); x < std::min (last, timeRight); ++x)
     {
-        const auto s0 = ((double) x - x0) / pps, s1 = ((double) x + 1.0 - x0) / pps;
+        const auto s0 = peakBase + ((double) x - x0) / pps, s1 = peakBase + ((double) x + 1.0 - x0) / pps;
         const auto b0 = (size_t) std::max (0.0, std::floor (s0 / bin)), b1 = (size_t) std::max (0.0, std::floor (s1 / bin));
         float peak = 0.0f;
         for (auto b = b0; b <= b1 && b < peaks.size(); ++b)
@@ -1347,6 +1355,12 @@ void SongView::timerCallback()
     if (loopSampleRate > 0.0 && rate != loopSampleRate)
         resetLoop();
     loopSampleRate = rate;
+    // The engine's region is the one truth (the Oxygen Loop button and Ctrl+Alt+L land here too).
+    if (const bool on = engine.song().looping(); loopButton.getToggleState() != on)
+    {
+        loopButton.setToggleState (on, juce::dontSendNotification);
+        repaint();
+    }
     engine.song().collectGarbage();
     if (numTracks() != shownTracks)
         resized();

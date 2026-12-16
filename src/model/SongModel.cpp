@@ -862,6 +862,31 @@ void SongModel::serviceRecording()
             {
                 if (! part.take)
                     continue;
+                if (! part.passes.empty())
+                {
+                    // Loop-region recording: every pass is its own take, all in one stack on the
+                    // track. The newest whole pass sounds; the earlier ones are kept, muted.
+                    const auto stack = nextId();
+                    for (size_t i = 0; i < part.passes.size(); ++i)
+                    {
+                        const auto& pass = part.passes[i];
+                        if (pass.take == nullptr || pass.take->length() <= 0)
+                            continue;
+                        SongItem item;
+                        item.id = nextId();
+                        item.track = part.songTrack;
+                        item.start = std::max<int64_t> (0, pass.start);
+                        item.length = pass.take->length();
+                        item.take = pass.take;
+                        item.stack = stack;
+                        item.muted = (int) i != part.newestPass;
+                        item.name = "Take " + juce::String ((int) i + 1);
+                        if ((int) i == part.newestPass)
+                            finished.itemIds[(size_t) item.track] = item.id;
+                        info.songItems.push_back (std::move (item));
+                    }
+                    continue;
+                }
                 SongItem item;
                 item.id = nextId();
                 item.track = part.songTrack;
@@ -1031,7 +1056,19 @@ bool SongModel::undoLastTake (int track)
          || ! redoStack.empty())
         return false;
     // A pedal hold addresses one lane. Only a normal Undo takes a whole multitrack punch back.
-    return take.multitrack ? remove (id) : undo();
+    if (! take.multitrack)
+        return undo();
+    // That lane's loop-region passes went in together, as one stack: they go together.
+    const auto* item = find (id);
+    if (item == nullptr || item->stack == 0)
+        return remove (id);
+    const auto members = stackMembers (item->stack);
+    beginGesture();
+    bool removed = false;
+    for (const auto member : members)
+        removed = remove (member) || removed;
+    endGesture();
+    return removed;
 }
 
 void SongModel::projectLoaded()

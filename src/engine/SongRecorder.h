@@ -61,6 +61,50 @@ struct SongLoopEvent
     bool start = true;
 };
 
+/** One pass of a loop-region take: `length` samples starting `offset` samples into the take's
+    continuous timeline, played at song position `at`. */
+struct SongPassSpan
+{
+    int64_t offset = 0, length = 0, at = 0;
+};
+
+/** Split a take of `length` timeline samples, punched in at song position `start`, into its
+    passes over the loop region [first, last). The first pass runs from the punch-in to the loop
+    end, every later one from `first` for at most last - first samples. A take that never
+    reaches the loop end (no region, or punched in at or past its end) is one pass. Because the
+    timeline is already latency-compensated, input that arrived late (after the wrap) is part
+    of the pass it was played in. Message thread / UI (allocates). */
+inline std::vector<SongPassSpan> songLoopPasses (int64_t start, int64_t first, int64_t last, int64_t length)
+{
+    std::vector<SongPassSpan> passes;
+    if (length <= 0)
+        return passes;
+    const auto period = last - first;
+    if (period <= 0 || start >= last || length <= last - start)
+    {
+        passes.push_back ({ 0, length, start });
+        return passes;
+    }
+    passes.push_back ({ 0, last - start, start });
+    for (auto offset = last - start; offset < length; offset += period)
+        passes.push_back ({ offset, std::min (period, length - offset), first });
+    return passes;
+}
+
+/** The pass a loop-region take is in after `length` samples (the last of songLoopPasses),
+    without allocating. */
+inline SongPassSpan songCurrentPass (int64_t start, int64_t first, int64_t last, int64_t length)
+{
+    const auto period = last - first;
+    length = std::max<int64_t> (0, length);
+    if (period <= 0 || start >= last || length <= last - start)
+        return { 0, length, start };
+    const auto later = length - (last - start);   // > 0
+    const auto done = (later - 1) / period;       // whole later passes before the current one
+    const auto offset = last - start + done * period;
+    return { offset, length - offset, first };
+}
+
 /** A finished take: it belongs on `songTrack` at song position `start` (the punch-in sample).
     `take` is null when nothing was recorded (`end` says why). The take holds dry input with
     the song track's input trim applied, aligned for input / output latency (recording and
@@ -78,6 +122,17 @@ struct SongRecording
     bool loopsDropped = false;    // the event queue overflowed: some loop edges are missing
     /** One result per recorded strip in ascending order. Only the first carries loop captures. */
     bool moreTracks = false;
+
+    /** Loop-region recording: every pass over the region, oldest first, each its own take at
+        its own song position (`take` and `start` above are then the newest whole pass, the one
+        meant to sound: passes[newestPass]). Empty for an ordinary take (one pass). */
+    struct Pass
+    {
+        int64_t start = 0;
+        std::shared_ptr<SongTake> take;
+    };
+    std::vector<Pass> passes;
+    int newestPass = -1;
 };
 
 /** Progress of the take being recorded, any thread. */
@@ -88,6 +143,8 @@ struct SongRecordStatus
     int songTrack = -1;
     int64_t start = 0;         // punch-in song position
     int64_t length = 0;        // samples recorded so far (updated about every 50 ms)
+    /** The loop region the take records passes over (songLoopPasses); equal when it does not loop. */
+    int64_t loopFirst = 0, loopLast = 0;
 };
 
 constexpr double kSongChunkSeconds = 10.0;
@@ -114,6 +171,7 @@ struct SongRecMsg
     int64_t start = 0;                            // Started: punch-in song position
     uint32_t stereoMask = 0;                      // Started: strips that record two channels
     std::array<int64_t, kMaxSongTracks> latency {}; // Started: samples to skip at each input
+    int64_t loopFirst = 0, loopLast = 0;          // Started: the loop region it records passes over (equal: none)
     SongRecordEnd end = SongRecordEnd::Punched;   // Ended
     int64_t length = 0;                           // Ended: samples in the take
     int64_t endSample = 0;                        // Ended: song sample the take ended at (start + length)

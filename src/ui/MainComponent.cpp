@@ -1348,9 +1348,9 @@ void MainComponent::songRecordToggle (int track)
         engine.stopSongRecord();   // punch out (also when the press was on another track)
         return;
     }
-    if (engine.song().looping())
+    if (engine.songLoopTooShortToRecord())
     {
-        showError ("Turn off Loop before recording");
+        showError ("The loop range is too short to record (a quarter second at least)");
         return;
     }
     if (song.numTracks() == 0)

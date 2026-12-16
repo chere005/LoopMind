@@ -807,6 +807,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | ← → | previous / next scene |
 | Enter | launch selected scene |
 | Home | Multitrack mode: back to the start of the song |
+| Ctrl+Alt+L | Multitrack mode: loop region on / off (also the Oxygen 49 Loop button; Shift-drag the ruler to set the range). Recording while it loops keeps every pass as its own take in a stack on the track; the range is locked while recording |
 | Tab | Switch the board between LOOPER and PEDALBOARD |
 | B | show / hide the FBV board |
 | F12 | Switch the transport between Loops and Multitrack and reveal its target |

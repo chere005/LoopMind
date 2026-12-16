@@ -9,6 +9,9 @@
 
 #include <juce_core/juce_core.h>
 
+#include <atomic>
+#include <thread>
+
 namespace
 {
 using namespace lmtest;
@@ -83,6 +86,195 @@ public:
             expectEquals (player.position(), (int64_t) 131);
             r.block (6);
             expectEquals (player.position(), (int64_t) 100);
+
+            // a region shorter than one block wraps sample-exactly, chunk by chunk
+            player.setLoop (100, 103, true);
+            player.locate (100);
+            r.block (64);
+            expectEquals (player.position(), (int64_t) (100 + 64 % 3));
+            // a playhead started past the region plays on (it only wraps when it reaches the end)
+            player.setLoop (100, 137, true);
+            player.locate (200);
+            r.block (64);
+            expectEquals (player.position(), (int64_t) 264);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the loop region publishes as one consistent triple while the UI rewrites it");
+        {
+            SongPlayer player;
+            std::atomic<bool> done { false };
+            std::thread writer ([&]
+            {
+                for (int i = 0; i < 200000; ++i)
+                    i % 2 == 0 ? player.setLoop (100, 200, true) : player.setLoop (1000, 5000, false);
+                done.store (true);
+            });
+            int torn = 0, reads = 0;
+            while (! done.load())
+            {
+                SongPlayer::LoopRange lp;
+                if (! player.tryReadLoop (lp))
+                    continue;
+                ++reads;
+                const bool a = lp.first == 100 && lp.last == 200 && lp.enabled;
+                const bool b = lp.first == 1000 && lp.last == 5000 && ! lp.enabled;
+                const bool initial = lp.first == 0 && lp.last == 0 && ! lp.enabled;
+                if (! (a || b || initial))
+                    ++torn;
+            }
+            writer.join();
+            expectEquals (torn, 0);
+            expect (reads > 0);
+        }
+
+        beginTest ("recording over the loop region keeps every pass as its own latency-aligned take");
+        {
+            Rig r;   // 48 kHz; the source is the clock ramp (sample at clock c has value c + 1)
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 37, 0.0, 53);   // 90 samples in all
+            r.block (64);
+            r.engine->setNumSongTracks (1);
+            r.engine->song().publish (SongSnapshot::build ({}));
+            r.engine->songTrackParams (0).monitor.store (false);
+            constexpr int64_t a = 20000, b = 32000, punchIn = 25000;   // a 0.25 s region
+            r.engine->song().setLoop (a, b, true);
+            r.engine->song().locate (punchIn);
+            expect (r.engine->startSongRecord (0));
+            r.block (64);
+            const auto c0 = r.clock - 64;   // the clock at the punch-in: timeline k is clock c0 + k
+            expect (r.engine->songRecordStatus().active);
+            expectEquals (r.engine->songRecordStatus().loopLast, b);
+            r.sizes = { 17, 333, 5, 64, 1000, 128 };   // irregular blocks: the loop end falls inside them
+            r.run ((b - punchIn) + 2 * (b - a) + 6000 - 64);
+            expect (r.engine->song().position() >= a && r.engine->song().position() < b);
+            r.engine->stopSongRecord();
+            SongRecording rec;
+            for (int i = 0; i < 20 && ! r.engine->pollSongRecording (rec); ++i)
+                r.block (64);
+            expect (rec.end == SongRecordEnd::Punched);
+            expectEquals ((int) rec.passes.size(), 4);
+            if (rec.passes.size() == 4)
+            {
+                const int64_t offsets[] { 0, b - punchIn, b - punchIn + (b - a), b - punchIn + 2 * (b - a) };
+                expectEquals (rec.passes[0].start, punchIn);
+                expectEquals (rec.passes[0].take->length(), b - punchIn);
+                for (int p = 1; p < 4; ++p)
+                    expectEquals (rec.passes[(size_t) p].start, a);
+                expectEquals (rec.passes[1].take->length(), b - a);
+                expectEquals (rec.passes[2].take->length(), b - a);
+                expect (rec.passes[3].take->length() > 5000 && rec.passes[3].take->length() < b - a);
+                expectEquals (rec.newestPass, 2);   // the newest whole pass
+                expect (rec.take == rec.passes[2].take);
+                expectEquals (rec.start, a);
+                int wrong = 0;
+                // pass p sample j = the input that arrived at timeline offsets[p] + j + 90: the
+                // latency tail of a pass comes from after the wrap and still lands in that pass
+                for (int p = 0; p < 4; ++p)
+                {
+                    const auto& take = *rec.passes[(size_t) p].take;
+                    for (int64_t j = 0; j < take.length(); ++j)
+                        if (take.channels[0][(size_t) j] != (float) (c0 + offsets[p] + j + 90 + 1))
+                            ++wrong;
+                }
+                expectEquals (wrong, 0);
+            }
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("recording with the loop off, or punched in past the region, is one ordinary take");
+        {
+            for (const bool enabled : { false, true })
+            {
+                Rig r;
+                r.engine->setNumSongTracks (1);
+                r.engine->song().publish (SongSnapshot::build ({}));
+                r.engine->songTrackParams (0).monitor.store (false);
+                r.engine->song().setLoop (20000, 32000, enabled);
+                r.engine->song().locate (enabled ? 40000 : 25000);   // on: start past the region
+                expect (r.engine->startSongRecord (0));
+                r.block (64);
+                const auto c0 = r.clock - 64;
+                r.sizes = { 17, 333, 5, 64, 1000, 128 };
+                r.run (30000);
+                r.engine->stopSongRecord();
+                SongRecording rec;
+                for (int i = 0; i < 20 && ! r.engine->pollSongRecording (rec); ++i)
+                    r.block (64);
+                expect (rec.end == SongRecordEnd::Punched && rec.take != nullptr && rec.passes.empty());
+                if (rec.take != nullptr)
+                {
+                    expectEquals (rec.start, (int64_t) (enabled ? 40000 : 25000));
+                    expect (rec.take->length() >= 30000 && rec.take->length() < 30000 + 1100);
+                    int wrong = 0;
+                    for (int64_t j = 0; j < rec.take->length(); ++j)
+                        if (rec.take->channels[0][(size_t) j] != (float) (c0 + j + 1))
+                            ++wrong;
+                    expectEquals (wrong, 0);
+                }
+                expectEquals (r.callbackAllocations, 0LL);
+            }
+        }
+
+        beginTest ("a loop edit while recording ends the take at the change; a too-short region is refused");
+        {
+            Rig r;
+            r.engine->setNumSongTracks (1);
+            r.engine->song().publish (SongSnapshot::build ({}));
+            r.engine->songTrackParams (0).monitor.store (false);
+            r.engine->song().setLoop (20000, 20000 + r.engine->songLoopRecordMinimum() - 1, true);
+            expect (r.engine->songLoopTooShortToRecord());
+            expect (! r.engine->startSongRecord (0), "a region under a quarter second is refused");
+            r.engine->song().setLoop (20000, 32000, true);
+            r.engine->song().locate (20000);
+            expect (r.engine->startSongRecord (0));
+            r.run (20000);   // into the second pass
+            r.engine->song().setLoop (20000, 40000, true);   // the UI blocks this; the engine stays safe
+            r.run (2048);
+            SongRecording rec;
+            expect (r.engine->pollSongRecording (rec));
+            expect (rec.end == SongRecordEnd::Located);
+            expectEquals ((int) rec.passes.size(), 2);
+            if (rec.passes.size() == 2)
+            {
+                expectEquals (rec.passes[0].take->length(), (int64_t) 12000);
+                expect (rec.passes[1].take->length() > 7000);
+            }
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the passes land in one stack on the track: the newest whole pass sounds, the rest are kept muted");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            expectEquals (song.addTrack(), 0);
+            r.engine->songTrackParams (0).monitor.store (false);
+            r.engine->song().setLoop (0, 12000, true);
+            r.engine->song().locate (0);
+            expect (r.engine->startSongRecord (0));
+            r.run (12000 * 3 + 4000);
+            r.engine->stopSongRecord();
+            for (int i = 0; i < 20 && song.items().empty(); ++i)
+            {
+                r.block (64);
+                song.serviceRecording();
+            }
+            const auto items = song.items();
+            expectEquals ((int) items.size(), 4);
+            int sounding = 0, stack = items.empty() ? 0 : items.front().stack;
+            for (const auto& item : items)
+            {
+                expect (item.stack != 0 && item.stack == stack && item.track == 0 && item.start == 0);
+                sounding += item.muted ? 0 : 1;
+            }
+            expectEquals (sounding, 1);
+            if (items.size() == 4)
+            {
+                expect (! items[2].muted && items[2].length == 12000 && items[2].name == "Take 3");
+                expect (items[3].muted && items[3].length < 12000);
+            }
+            expect (song.undo(), "one punch is one undo step");
+            expect (song.items().empty());
         }
 
         beginTest ("an item plays its loop's audio at its place on the timeline, and only there");
