@@ -68,7 +68,7 @@ public:
     bool clear()
     {
         const auto path = location;
-        location = {};
+        location = juce::File();
         clips.clear();
         if (path == juce::File())
             return true;
