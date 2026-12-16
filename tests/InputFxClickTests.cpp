@@ -1359,15 +1359,26 @@ public:
 
     void runTest() override
     {
-        struct Session { int seed; int latency; bool tempo; };
+        struct Session { int seed; int latency; bool tempo; bool latencyFirst = false; };
         std::vector<Session> sessions { { 11, 0, false },   { 23, 138, false },  { 37, 600, false },  { 41, 138, true },
                                         { 59, 0, true },    { 73, 64, false },   { 1070, 194, false }, { 1147, 97, true },
                                         { 2507, 244, false }, { 2793, 61, false }, { 9527, 123, false }, { 10547, 0, false },
                                         { 25529, 111, false }, { 25871, 111, false }, { 34383, 37, false } };
+        // Both arguments of plugin() used to draw random numbers. Clang drew the gain
+        // first and MSVC drew latency first, producing different actions for the same seed.
+        // Keep both sets of sessions reproducible on either platform.
+        const auto gainFirstCount = sessions.size();
+        for (size_t i = 0; i < gainFirstCount; ++i)
+        {
+            auto other = sessions[i];
+            other.latencyFirst = true;
+            sessions.push_back (other);
+        }
         for (const auto& session : sessions)
         {
             beginTest ("a random session, seed " + juce::String (session.seed) + ", latency " + juce::String (session.latency)
-                       + (session.tempo ? ", Tempo mode" : ", Free mode"));
+                       + (session.tempo ? ", Tempo mode" : ", Free mode")
+                       + (session.latencyFirst ? ", latency first" : ", gain first"));
             constexpr int kTracks = 4, kScenes = 2;
             Rig r (48000.0, 3.0, 0, kTracks);
             r.autoService = false;
@@ -1543,7 +1554,12 @@ public:
                         for (int i = 0; i < count; ++i)
                         {
                             if (rack.size() < 6 || rng.nextInt (4) == 0)
-                                rack.push_back (plugin (rng.nextBool() ? 0.7f : 1.2f, rng.nextBool() ? 0 : 32 * (1 + rng.nextInt (4))));
+                            {
+                                const auto drawLatency = [&] { return rng.nextBool() ? 0 : 32 * (1 + rng.nextInt (4)); };
+                                const auto latency = session.latencyFirst ? drawLatency() : 0;
+                                const auto gain = rng.nextBool() ? 0.7f : 1.2f;
+                                rack.push_back (plugin (gain, session.latencyFirst ? latency : drawLatency()));
+                            }
                             auto next = rack[(size_t) rng.nextInt ((int) rack.size())];
                             if (std::find (set.begin(), set.end(), next) == set.end())
                                 set.push_back (next);
