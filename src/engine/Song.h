@@ -150,6 +150,24 @@ public:
     /** Is a snapshot waiting? Tests: no audio thread runs. */
     void adoptForTest() { swapIn(); collectGarbage(); }
 
+    // Loop bounds are published independently. Disable while changing them.
+    void setLoop (int64_t first, int64_t last, bool enabled) noexcept
+    {
+        loopEnabled.store (false, std::memory_order_release);
+        loopFirst.store (std::max<int64_t> (0, first), std::memory_order_relaxed);
+        loopLast.store (last, std::memory_order_relaxed);
+        loopEnabled.store (enabled && last > std::max<int64_t> (0, first), std::memory_order_release);
+    }
+    bool looping() const noexcept { return loopEnabled.load (std::memory_order_acquire); }
+    int64_t loopStart() const noexcept { return loopFirst.load (std::memory_order_relaxed); }
+    int64_t loopEnd() const noexcept { return loopLast.load (std::memory_order_relaxed); }
+    int limitToLoop (int n) const noexcept
+    {
+        if (! looping() || ! playing) return n;
+        const auto end = loopEnd();
+        return pos < end ? (int) std::min<int64_t> (n, end - pos) : n;
+    }
+
     // ---- any thread
     void play() noexcept { playRequest.store (true); }
     void stop() noexcept { playRequest.store (false); }
@@ -248,7 +266,11 @@ public:
             }
         }
         pos += n;
-        if (! holdOpen && stopAtEnd.load (std::memory_order_relaxed) && current != nullptr && pos >= current->end && fadeOutLeft == 0)
+        if (playing && looping() && pos >= loopEnd() && loopEnd() > loopStart())
+        {
+            pos = loopStart();
+        }
+        if (! looping() && ! holdOpen && stopAtEnd.load (std::memory_order_relaxed) && current != nullptr && pos >= current->end && fadeOutLeft == 0)
         {
             playRequest.store (false, std::memory_order_relaxed);
             playing = false;
@@ -284,6 +306,8 @@ private:
         return g;
     }
 
+    std::atomic<bool> loopEnabled { false };
+    std::atomic<int64_t> loopFirst { 0 }, loopLast { 0 };
     std::atomic<SongSnapshot*> next { nullptr };
     SpscFifo<SongSnapshot*, 64> garbage;
     std::atomic<bool> playRequest { false }, stopAtEnd { true }, published { false };

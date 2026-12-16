@@ -54,6 +54,37 @@ public:
 
     void runTest() override
     {
+        beginTest ("loop playback splits at the exact sample and wraps to the start");
+        {
+            SongPlayer player;
+            player.setLoop (100, 137, true);
+            player.startOffline();
+            expectEquals (player.limitToLoop (256), 137);
+            player.advance (137);
+            expectEquals (player.audioPosition(), (int64_t) 100);
+            expectEquals (player.limitToLoop (256), 37);
+            player.advance (37);
+            expectEquals (player.audioPosition(), (int64_t) 100);
+            player.setLoop (100, 100, true);
+            expect (! player.looping());
+            expectEquals (player.limitToLoop (256), 256);
+        }
+
+        beginTest ("engine wraps a loop across irregular audio blocks");
+        {
+            Rig r;
+            auto& player = r.engine->song();
+            player.setLoop (100, 137, true);
+            player.locate (100);
+            player.play();
+            r.block (17);
+            expectEquals (player.position(), (int64_t) 117);
+            r.block (51);
+            expectEquals (player.position(), (int64_t) 131);
+            r.block (6);
+            expectEquals (player.position(), (int64_t) 100);
+        }
+
         beginTest ("an item plays its loop's audio at its place on the timeline, and only there");
         {
             Rig r;

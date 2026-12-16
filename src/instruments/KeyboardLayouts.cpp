@@ -172,7 +172,7 @@ KeyboardLayout makeOxygen49()
         auto& control = l.controls[(size_t) c];
         control.identifiesMap = control.kind == KeyControlKind::Fader || control.underFaders;
     }
-    b.addDawNote ("Loop", KeyTarget::PadBankNext, 0, 86);
+    b.addDawNote ("Loop", KeyTarget::Action, (int) Action::ToggleSongLoop, 86);
     b.addDawNote ("Stop", KeyTarget::Action, (int) Action::StopAll, 93);
     b.addDawNote ("Play", KeyTarget::Action, (int) Action::PlayStopAll, 94);
     b.addDawNote ("Rec", KeyTarget::Action, (int) Action::Cycle, 95);

@@ -4031,6 +4031,9 @@ void Engine::doAction (Action a) noexcept
             uiRequests.push (request);
             break;
         }
+        case Action::ToggleSongLoop:
+            uiRequests.push ({ a, selTrack, selScene });
+            break;
         case Action::Count: break;
     }
 }
@@ -6499,7 +6502,7 @@ bool Engine::startSongRecord (int st)
 
 bool Engine::startSongRecordMask (uint32_t mask)
 {
-    if (mask == 0 || (mask >> getNumSongTracks()) != 0 || songRecRequested.load() || songRecMsg.chunkSamples == 0)
+    if (songPlayer.looping() || mask == 0 || (mask >> getNumSongTracks()) != 0 || songRecRequested.load() || songRecMsg.chunkSamples == 0)
         return false;
 
     songRecTopUp();
@@ -7298,7 +7301,7 @@ void Engine::render (int offset, int numSamples) noexcept
     int done = 0;
     while (done < numSamples)
     {
-        const auto n = std::min (kChunk, numSamples - done);
+        const auto n = songPlayer.limitToLoop (std::min (kChunk, numSamples - done));
         const auto off = offset + done;
 
         if (tunerInput != nullptr)

@@ -785,6 +785,13 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     const auto code = key.getKeyCode();
     const auto ch = juce::CharacterFunctions::toUpperCase (key.getTextCharacter());
 
+    if (engine.appMode() == AppMode::Song && mods.isCommandDown() && mods.isAltDown() && code == 'L'
+        && dynamic_cast<juce::TextInputTarget*> (getCurrentlyFocusedComponent()) == nullptr)
+    {
+        songView.toggleLoop();
+        return true;
+    }
+
     if (mods.isCommandDown())
     {
         // Record and the track arm buttons leave keyboard focus where it was.
@@ -852,6 +859,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
         }
         if (code == juce::KeyPress::spaceKey || ch == 'P') { songView.togglePlay(); return true; }
         if (code == juce::KeyPress::escapeKey)              { engine.song().stop(); return true; }
+
         if (ch == 'R')                                      { songRecordToggle(); return true; }
     }
     if (code == juce::KeyPress::spaceKey)       { postAction (Action::Cycle); return true; }
@@ -1196,7 +1204,9 @@ void MainComponent::handleUiRequests()
     // preset recall and bank steps on the input chain; duplicate requests come back here
     boardController.update ([this] (const Engine::UiRequest& request)
     {
-        if (request.action == Action::DuplicateTrack)
+        if (request.action == Action::ToggleSongLoop)
+            songView.toggleLoop();
+        else if (request.action == Action::DuplicateTrack)
             duplicateTrack (request.track);
         else if (request.effect == Engine::kPadsTrackEffect)
             createPadsTrack (request.done);
@@ -1336,6 +1346,11 @@ void MainComponent::songRecordToggle (int track)
     if (status.active || status.requested)
     {
         engine.stopSongRecord();   // punch out (also when the press was on another track)
+        return;
+    }
+    if (engine.song().looping())
+    {
+        showError ("Turn off Loop before recording");
         return;
     }
     if (song.numTracks() == 0)
@@ -3364,6 +3379,7 @@ void MainComponent::newProject()
     {
         if (! canChangeProject()) return;
         engine.song().stop();
+        songView.resetLoop();
         Command c;
         c.type = Command::Type::ResetAll;
         engine.post (c);
@@ -3441,6 +3457,7 @@ void MainComponent::loadProjectFile (const juce::File& f)
     const auto usable = [this] (TrackInput input) { return inputUsable (input); };
     const bool complete = ProjectIO::load (engine, *loaded, f.getParentDirectory(), err,
                                            settings.newTrackInput ({ -1, false }, usable), usable);
+    if (loaded->folder != juce::File()) songView.resetLoop();
     if (loaded->folder == juce::File())
     {
         showError ("Open: " + err);

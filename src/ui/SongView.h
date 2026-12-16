@@ -48,6 +48,8 @@ public:
 
     /** Play / stop the song transport (Space in the SONG view; the top bar's Play and Space in Song mode). */
     void togglePlay();
+    void toggleLoop();
+    void resetLoop();
     /** Back to the start of the song, and of the view (Home). */
     void rewind() { locate (0); scrollTo (0); }
     /** The song changed (any edit, undo, load): prune the selection and repaint. */
@@ -114,7 +116,7 @@ private:
     struct Drag
     {
         Part part = Part::None;
-        bool scrub = false, moved = false, gesture = false, copy = false, addedToSelection = false;
+        bool range = false, scrub = false, moved = false, gesture = false, copy = false, addedToSelection = false;
         bool block = false, member = false;   // the press was on a stack block / on a member's sub-row
         int anchor = 0, pressLane = 0;
         juce::Point<int> start, last;   // the press and the latest mouse position
@@ -211,6 +213,10 @@ private:
     ProjectInfo& project;
     SongModel& song;
 
+
+    juce::TextButton loopButton { "Loop" };
+    double loopSampleRate = 0.0;
+    int64_t rangeFirst = 0, rangeLast = 0;
     juce::TextButton snapBar { "Bar" }, snapBeat { "Beat" }, snapOff { "Off" },
         zoomOut { "-" }, zoomIn { "+" }, stopAtEnd { "Stop at end" };
     juce::ScrollBar hbar { false }, vbar { true };

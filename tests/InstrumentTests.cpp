@@ -1080,9 +1080,11 @@ public:
                 expect (! host.actions.empty() && host.actions.back() == action, "note " + juce::String (note));
             }
             expectEquals ((int) host.actions.size(), 3);
-            send (hub, host, 0x90, 86, 127, 2);   // Loop: next pad sounds (no pads track: nothing)
+            send (hub, host, 0x90, 86, 127, 2);   // Loop: toggle Multitrack looping
             send (hub, host, 0x90, 86, 0, 2);
             expectEquals ((int) hub.getControlHits (control ("Loop")), 2);
+            expectEquals ((int) host.actions.size(), 4);
+            expect (host.actions.back() == Action::ToggleSongLoop);
             send (hub, host, 0x90, 60, 100, 2);   // any other note on the DAW port
             send (hub, host, 0xb0, 64, 127, 2);
             expectEquals (host.instruments[0]->activeVoices(), 0, "the DAW port never plays");
@@ -1096,7 +1098,7 @@ public:
             // the same note numbers on the main port are keys
             send (hub, host, 0x90, 94, 100, 1);
             expectEquals (host.instruments[0]->activeVoices(), 1);
-            expectEquals ((int) host.actions.size(), 3);
+            expectEquals ((int) host.actions.size(), 4);
             // a DAW-port control is learnable on that port
             hub.beginControlLearn (control ("Stop"));
             send (hub, host, 0x90, 91, 127, 2);

@@ -272,7 +272,7 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     setTitle ("Multitrack");
     setWantsKeyboardFocus (true);
 
-    for (auto* b : { &snapBar, &snapBeat, &snapOff, &zoomOut, &zoomIn, &stopAtEnd })
+    for (auto* b : { &snapBar, &snapBeat, &snapOff, &zoomOut, &zoomIn, &stopAtEnd, &loopButton })
     {
         b->setWantsKeyboardFocus (false);   // the space bar and Delete stay with the timeline
         addAndMakeVisible (*b);
@@ -287,6 +287,9 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     snapOff.setConnectedEdges (juce::Button::ConnectedOnLeft);
     snapBar.setToggleState (true, juce::dontSendNotification);
     styleToggle (stopAtEnd);
+    styleToggle (loopButton);
+    loopButton.setTooltip ("Shift-drag the ruler to set the loop range. Ctrl+Alt+L toggles looping.");
+    loopButton.onClick = [this] { toggleLoop(); };
     stopAtEnd.setToggleState (true, juce::dontSendNotification);
 
     snapBar.setTooltip ("Snap moves and trims to bar lines");
@@ -758,6 +761,8 @@ void SongView::layoutHeader (juce::Rectangle<int> inner)
     snapOff.setBounds (row.removeFromLeft (44));
     row.removeFromLeft (14);
     stopAtEnd.setBounds (row.removeFromLeft (104));
+    row.removeFromLeft (8);
+    loopButton.setBounds (row.removeFromLeft (64));
 }
 
 void SongView::resized()
@@ -880,6 +885,15 @@ void SongView::paintRuler (juce::Graphics& g)
                 g.setColour (Palette::stopped.withAlpha (0.45f));
                 g.fillRect ((float) xOf (b * bar + k * beat), (float) rulerArea.getBottom() - 6.0f, 1.0f, 5.0f);
             }
+    }
+    if (rangeFirst != rangeLast)
+    {
+        const float a = (float) xOf (std::min (rangeFirst, rangeLast));
+        const float b = (float) xOf (std::max (rangeFirst, rangeLast));
+        g.setColour (Palette::stopped.withAlpha (engine.song().looping() ? 0.8f : 0.4f));
+        g.fillRect (a, (float) rulerArea.getBottom() - 3.0f, b - a, 3.0f);
+        g.fillRect (a, (float) rulerArea.getY(), 2.0f, (float) rulerArea.getHeight());
+        g.fillRect (b - 2.0f, (float) rulerArea.getY(), 2.0f, (float) rulerArea.getHeight());
     }
     g.restoreState();
 }
@@ -1329,6 +1343,10 @@ int SongView::edgeScroll (int x) const noexcept
 
 void SongView::timerCallback()
 {
+    const auto rate = engine.getSampleRate();
+    if (loopSampleRate > 0.0 && rate != loopSampleRate)
+        resetLoop();
+    loopSampleRate = rate;
     engine.song().collectGarbage();
     if (numTracks() != shownTracks)
         resized();
@@ -1487,6 +1505,21 @@ void SongView::mouseDown (const juce::MouseEvent& e)
     drag.start = drag.last = e.getPosition();
     drag.viewStart = viewStart;
 
+    if (rulerArea.contains (e.getPosition()) && e.mods.isShiftDown())
+    {
+        const auto recording = engine.songRecordStatus();
+        if (recording.active || recording.requested)
+        {
+            if (onMessage) onMessage ("Stop recording before changing the loop range");
+            return;
+        }
+        drag.range = true;
+        rangeFirst = rangeLast = snapped (sampleAt ((double) e.x));
+        engine.song().setLoop (rangeFirst, rangeLast, false);
+        loopButton.setToggleState (false, juce::dontSendNotification);
+        repaint();
+        return;
+    }
     if (rulerArea.contains (e.getPosition()))
     {
         drag.scrub = true;
@@ -1689,6 +1722,12 @@ void SongView::applyDrag (int mx, int my)
 
 void SongView::mouseDrag (const juce::MouseEvent& e)
 {
+    if (drag.range)
+    {
+        rangeLast = snapped (sampleAt ((double) e.x));
+        repaint();
+        return;
+    }
     if (drag.scrub)
     {
         locateAt ((double) e.x);
@@ -1733,6 +1772,15 @@ void SongView::mouseDrag (const juce::MouseEvent& e)
 
 void SongView::mouseUp (const juce::MouseEvent& e)
 {
+    if (drag.range)
+    {
+        if (rangeFirst > rangeLast) std::swap (rangeFirst, rangeLast);
+        engine.song().setLoop (rangeFirst, rangeLast, rangeLast > rangeFirst);
+        loopButton.setToggleState (engine.song().looping(), juce::dontSendNotification);
+        drag = {};
+        repaint();
+        return;
+    }
     if (drag.gesture)
         song.endGesture();
     if (! drag.moved && drag.part == Part::Body && ! drag.addedToSelection && ! e.mods.isPopupMenu()
@@ -2460,3 +2508,37 @@ void SongView::paintOverChildren (juce::Graphics& g)
     g.drawRoundedRectangle (laneArea.toFloat().reduced (1.0f), 6.0f, 2.0f);
 }
 } // namespace lm
+
+namespace lm
+{
+void SongView::resetLoop()
+{
+    rangeFirst = rangeLast = 0;
+    engine.song().setLoop (0, 0, false);
+    loopButton.setToggleState (false, juce::dontSendNotification);
+    repaint();
+}
+
+void SongView::toggleLoop()
+{
+    const auto recording = engine.songRecordStatus();
+    if (recording.active || recording.requested)
+    {
+        if (onMessage) onMessage ("Stop recording before changing the loop range");
+        loopButton.setToggleState (engine.song().looping(), juce::dontSendNotification);
+        return;
+    }
+    if (! engine.song().looping() && rangeFirst == rangeLast)
+    {
+        if (onMessage) onMessage ("Shift-drag the ruler to set a loop range");
+        loopButton.setToggleState (false, juce::dontSendNotification);
+        return;
+    }
+    if (engine.song().looping())
+        engine.song().setLoop (rangeFirst, rangeLast, false);
+    else
+        engine.song().setLoop (std::min (rangeFirst, rangeLast), std::max (rangeFirst, rangeLast), true);
+    loopButton.setToggleState (engine.song().looping(), juce::dontSendNotification);
+    repaint();
+}
+}

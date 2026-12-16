@@ -493,6 +493,11 @@ void TrackHeader::paint (juce::Graphics& g)
     g.drawRoundedRectangle (r, 8.0f, 1.0f);
     g.setColour (colour());
     g.fillRoundedRectangle (r.withWidth (3.0f).reduced (0.0f, 7.0f), 1.5f);
+    g.setColour (Palette::textQuiet);
+    g.setFont (uiFont (Type::caption));
+    g.drawText ("VOL", volume.getBounds().withX (10).withWidth (25), juce::Justification::centredLeft);
+    g.drawText ("PAN", pan.getBounds().translated (-26, 0).withWidth (26), juce::Justification::centred);
+
 }
 
 void TrackHeader::selectTrack()
@@ -667,28 +672,36 @@ void TrackHeader::resized()
 {
     if (getWidth() <= 0 || getHeight() <= 0) return;
 
-    // Keep the live source and R in the same place even on the shortest lanes.
-    auto r = getLocalBounds().reduced (10, 5);
-    const auto rowHeight = juce::jmin (28, r.getHeight() / 4);
-    auto top = r.removeFromTop (rowHeight);
-    more.setBounds (top.removeFromRight (29));
-    name.setBounds (top);
+    auto area = getLocalBounds().reduced (10, 6);
+    const int row = juce::jlimit (21, 28, (area.getHeight() - 6) / 4);
+    auto title = area.removeFromTop (row);
+    more.setBounds (title.removeFromRight (28));
+    title.removeFromRight (4);
+    name.setBounds (title);
 
-    auto inputs = r.removeFromTop (juce::jmax (24, rowHeight)).withSizeKeepingCentre (r.getWidth(), 24);
-    convert.setBounds (inputs.removeFromRight (34).reduced (1, 0));
-    source.setBounds (inputs.reduced (1, 0));
+    auto inputRow = area.removeFromTop (row);
+    convert.setBounds (inputRow.removeFromRight (30).reduced (0, 1));
+    inputRow.removeFromRight (5);
+    source.setBounds (inputRow.reduced (0, 1));
+    area.removeFromTop (3);
 
-    // The lane shows REC over the waveform. Keep the arm control the same size throughout a take.
-    auto buttons = r.removeFromTop (rowHeight).withSizeKeepingCentre (r.getWidth(), juce::jmin (kToggleHeight, rowHeight));
-    monitor.setBounds (buttons.removeFromLeft (42).reduced (1, 0));
-    for (auto* button : { &solo, &mute, &arm })
+    auto switches = area.removeFromTop (row).withHeight (kToggleHeight);
+    const int gaps = song ? 4 : 3;
+    const int unit = (switches.getWidth() - gaps * 4 - 12) / (song ? 5 : 4);
+    monitor.setBounds (switches.removeFromLeft (unit + 12));
+    for (auto* button : { &solo, &mute, &arm, &fxButton })
         if (button != &arm || song)
-            button->setBounds (buttons.removeFromLeft (kToggleWidth + 2).reduced (1, 0));
-    fxButton.setBounds (buttons.removeFromRight (46).reduced (1, 0));
+        {
+            switches.removeFromLeft (4);
+            button->setBounds (button == &fxButton ? switches : switches.removeFromLeft (unit));
+        }
+    area.removeFromTop (3);
 
-    auto row = r.removeFromTop (juce::jmin (24, r.getHeight()));
-    pan.setBounds (row.removeFromRight (24));
-    row.removeFromRight (4);
-    volume.setBounds (row);
+    auto mix = area.removeFromTop (juce::jmin (28, area.getHeight()));
+    pan.setBounds (mix.removeFromRight (26));
+    mix.removeFromRight (26);  // PAN label
+    mix.removeFromLeft (26);  // VOL label
+    volume.setBounds (mix);
+
 }
 } // namespace lm

@@ -1724,6 +1724,13 @@ void KeyboardHub::controlsFromVar (const KeyboardLayout& layout, const juce::var
             k.binding.value = entry.hasProperty ("value") ? (uint8_t) juce::jlimit (0, 127, (int) entry.getProperty ("value", 0))
                                                           : KeyBinding::kAnyValue;
             k.binding.port = entry.getProperty ("port", "").toString() == "daw" ? KeyBinding::DawPort : KeyBinding::MainPort;
+            // Migrate the original Oxygen Loop assignment while preserving custom mappings.
+            if (juce::String (layout.id).compare ("oxygen49") == 0 && juce::String (layout.controls[(size_t) c].name).compare ("Loop") == 0
+                && k.target == KeyTarget::PadBankNext && k.binding == layout.controls[(size_t) c].defaults.binding)
+            {
+                k.target = KeyTarget::Action;
+                k.param = (int) Action::ToggleSongLoop;
+            }
             if (staleMap >= 0)
                 k.binding = factoryBinding (layout, staleMap, c);
             map[(size_t) c].store (pack (k));

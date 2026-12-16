@@ -94,6 +94,7 @@ enum class Action : uint8_t
     PagePreset2,
     PagePreset3,
     PagePreset4,
+    ToggleSongLoop,
     Count
 };
 
@@ -259,6 +260,7 @@ inline const char* actionName (Action a)
         case Action::PagePreset2: return "Preset 2 of page (Input FX)";
         case Action::PagePreset3: return "Preset 3 of page (Input FX)";
         case Action::PagePreset4: return "Preset 4 of page (Input FX)";
+        case Action::ToggleSongLoop: return "Toggle Multitrack loop";
         case Action::Count:           break;
     }
     return "?";
@@ -348,6 +350,7 @@ inline const char* actionId (Action a)
         case Action::PagePreset2: return "pagePreset2";
         case Action::PagePreset3: return "pagePreset3";
         case Action::PagePreset4: return "pagePreset4";
+        case Action::ToggleSongLoop: return "toggleSongLoop";
         case Action::Count:           break;
     }
     return "";
