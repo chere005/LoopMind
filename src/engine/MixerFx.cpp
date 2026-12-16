@@ -1397,6 +1397,12 @@ void MixerFxStack::prepare (double sampleRate, int maxBlock)
     latency = (int) std::lround (total);
 }
 
+void MixerFxStack::resetHistory() noexcept
+{
+    for (auto& slot : impl->slots)
+        slot->resetHistory();
+}
+
 int MixerFxStack::signalLatencySamples() const noexcept
 {
     float total = 0.0f;

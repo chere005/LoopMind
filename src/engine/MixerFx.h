@@ -163,6 +163,8 @@ public:
     /** That delay only while the Amp is on: a slot that is off passes the signal undelayed. */
     int signalLatencySamples() const noexcept override;
 
+    /** Audio thread. Drop delay lines and filter history between unrelated clips. */
+    void resetHistory() noexcept;
     bool updateSlot (int index, const FxSlotConfig& slot) noexcept;
     bool updateConfig (const FxStackConfig& config) noexcept;
     std::optional<FxSlotConfig> readSlot (int index) const noexcept;

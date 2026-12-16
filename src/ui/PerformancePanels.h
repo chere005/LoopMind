@@ -67,17 +67,4 @@ private:
     juce::Rectangle<int> headline, modeBadge;
 };
 
-class TrackInspector : public juce::Component
-{
-public:
-    TrackInspector (Engine& e, ProjectInfo& p);
-    void paint (juce::Graphics&) override;
-    void resized() override;
-    std::function<void()> onEdit;
-
-private:
-    Engine& engine;
-    ProjectInfo& project;
-    juce::TextButton edit { "Edit FX" };
-};
 } // namespace lm

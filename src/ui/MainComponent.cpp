@@ -144,7 +144,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     addAndMakeVisible (transportBar);
 
     grid.onError = [this] (const juce::String& m) { showError (m); };
-    grid.onEditTrackFx = [this] (int track) { showMixer (track); };
+    grid.onEditTrackFx = [this] (int track) { openMixer (MixerStripKind::Track, track, true); };
     grid.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
     grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
@@ -156,7 +156,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
             resized();   // give a tall stack room before the grid scrolls it into view
         layoutGrid();
     };
-    songView.onEditSongTrackFx = [this] (int songTrack) { showMixerSongTrack (songTrack); };
+    songView.onEditSongTrackFx = [this] (int track) { openMixer (MixerStripKind::SongTrack, track, true); };
     songView.onProjectEdited = [this] { edited(); };
     song.onMessage = [this] (const juce::String& m) { showError (m); };
     panes.onPaneMouseDown = [this] (Pane pane)
@@ -174,7 +174,6 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     gridViewport.setViewedComponent (&grid, false);
     gridViewport.setScrollBarsShown (true, true);
     looperPane.addAndMakeVisible (gridViewport);
-    looperPane.addAndMakeVisible (inspector);
     looperPane.onResized = [this] { layoutLooperPane(); };
     pedalboard.onAssignmentsChanged = [this]
     {
@@ -187,15 +186,6 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     {
         settings.boardStomps = engine.stompAssignments();
         saveSettings();
-    };
-    // an instrument track's own FX, or the looper's one input chain
-    inspector.onEdit = [this]
-    {
-        const auto track = engine.transport().selectedTrack.load();
-        if (engine.getTrackInstrument (track) != nullptr)
-            showMixer (track);
-        else
-            showInputFx();
     };
     pedalboard.onEditInputFx = [this] { showInputFx(); };
 
@@ -231,7 +221,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     {
         edited();
         if (mixerWindow != nullptr)
-            static_cast<MixerPanel*> (mixerWindow->getContentComponent())->refreshFromProject();
+            if (auto* panel = static_cast<MixerPanel*> (mixerWindow->getContentComponent()); ! panel->isStackOnly())
+                panel->refreshFromProject();
     };
     board.onClose = [this] { board.setVisible (false); };
     tuner.onClose = [this] { postAction (Action::DismissTuner); };
@@ -767,7 +758,6 @@ void MainComponent::timerCallback()
     }
     if (gridTracks != engine.transport().numTracks.load() || gridScenes != engine.transport().numScenes.load())
         layoutGrid();
-    inspector.repaint();
     boardStrip.refresh();
     if (performRack.isVisible())
         performRack.refresh();
@@ -1093,29 +1083,47 @@ bool MainComponent::isMixerToggleKey (const juce::KeyPress& key)
     return dynamic_cast<juce::TextInputTarget*> (focused) == nullptr;
 }
 
-void MainComponent::showMixer (int track)
+void MainComponent::showMixer()
 {
-    const bool multitrack = track < 0 && engine.appMode() == AppMode::Song;
-    const auto initialKind = multitrack ? MixerStripKind::SongTrack : MixerStripKind::Track;
-    const int selected = multitrack ? engine.selectedSongTrack()
-                                    : track >= 0 ? track : engine.transport().selectedTrack.load();
+    const bool multitrack = engine.appMode() == AppMode::Song;
+    openMixer (multitrack ? MixerStripKind::SongTrack : MixerStripKind::Track,
+               multitrack ? engine.selectedSongTrack() : engine.transport().selectedTrack.load(), false);
+}
+
+void MainComponent::openMixer (MixerStripKind kind, int index, bool stackOnly)
+{
+    const int minWidth = stackOnly ? 380 : 704;
+    const int minHeight = stackOnly ? 360 : 510;
+    const auto title = stackOnly ? "LoopMind FX" : "LoopMind Mixer";
+    const auto available = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds());
+    auto& bounds = stackOnly ? stackBounds : fullMixerBounds;
+    if (bounds.isEmpty())
+        bounds = getScreenBounds().withSizeKeepingCentre (stackOnly ? 444 : 1260, stackOnly ? 418 : 744);
+    if (available != nullptr)
+        bounds = bounds.constrainedWithin (available->userBounds.toNearestInt().reduced (12, 30));
     if (mixerWindow != nullptr)
     {
-        if (track >= 0 || ! mixerWindow->isVisible())
-            static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (initialKind, selected);
+        auto* panel = static_cast<MixerPanel*> (mixerWindow->getContentComponent());
+        const bool changingView = panel->isStackOnly() != stackOnly;
+        if (changingView)
+        {
+            (stackOnly ? fullMixerBounds : stackBounds) = mixerWindow->getBounds();
+            panel->setStackOnly (stackOnly);
+            mixerWindow->setName (title);
+            mixerWindow->setResizeLimits (minWidth, minHeight, 8192, 8192);
+            mixerWindow->setBounds (bounds);
+        }
+        if (changingView || stackOnly || kind == MixerStripKind::Input || ! mixerWindow->isVisible())
+            panel->selectStrip (kind, index);
         mixerWindow->setVisible (true);
         mixerWindow->toFront (true);
         return;
     }
 
     auto* panel = new MixerPanel (engine, project, deviceManager);
-    if (const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getScreenBounds()))
-    {
-        const auto available = display->userBounds.toNearestInt();
-        panel->setSize (juce::jlimit (704, panel->getWidth(), available.getWidth() - 24),
-                        juce::jlimit (510, panel->getHeight(), available.getHeight() - 60));
-    }
-    panel->selectStrip (initialKind, selected);
+    panel->setStackOnly (stackOnly);
+    panel->setSize (bounds.getWidth(), bounds.getHeight());
+    panel->selectStrip (kind, index);
     panel->onAudioSettings = [this] { showSettings(); };
     panel->onEdited = [this] { edited(); };
     panel->onStackChanged = [this] (MixerStripKind kind, int index)
@@ -1134,13 +1142,14 @@ void MainComponent::showMixer (int track)
 
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned (panel);
-    options.dialogTitle = "LoopMind Mixer";
+    options.dialogTitle = title;
     options.dialogBackgroundColour = Palette::background;
     options.escapeKeyTriggersCloseButton = true;
     options.useNativeTitleBar = true;
     options.resizable = true;
     mixerWindow = options.create();
-    mixerWindow->setResizeLimits (704, 510, 8192, 8192);
+    mixerWindow->setResizeLimits (minWidth, minHeight, 8192, 8192);
+    mixerWindow->setBounds (bounds);
     mixerKeys.onKey = [this] (const juce::KeyPress& k)
     {
         if (k.getModifiers().isCommandDown() && (k.getKeyCode() == 'Z' || k.getKeyCode() == 'Y'))
@@ -1163,16 +1172,7 @@ void MainComponent::selectMixerTrack (int track)
 
 void MainComponent::showInputFx()
 {
-    showMixer (engine.transport().selectedTrack.load());
-    if (mixerWindow != nullptr)
-        static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (MixerStripKind::Input, 0);
-}
-
-void MainComponent::showMixerSongTrack (int songTrack)
-{
-    showMixer (engine.transport().selectedTrack.load());
-    if (mixerWindow != nullptr)
-        static_cast<MixerPanel*> (mixerWindow->getContentComponent())->selectStrip (MixerStripKind::SongTrack, songTrack);
+    openMixer (MixerStripKind::Input, 0, false);
 }
 
 void MainComponent::duplicateTrack (int track)
@@ -1485,12 +1485,7 @@ void MainComponent::showLayoutMenu (juce::Component& target)
 
 void MainComponent::layoutLooperPane()
 {
-    // the track inspector beside the grid when the Looper pane is wide enough
-    auto r = looperPane.getLocalBounds();
-    const bool inspectorFits = r.getWidth() >= 1180;
-    inspector.setVisible (inspectorFits);
-    inspector.setBounds (r.removeFromRight (inspectorFits ? 254 : 0));
-    gridViewport.setBounds (r.reduced (9, 5));
+    gridViewport.setBounds (looperPane.getLocalBounds().reduced (9, 5));
     layoutGrid();
 }
 
@@ -1760,6 +1755,19 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         tick();
         tick();
         juce::StringArray errors;
+        // Hit the actual audio-track FX button without opening a desktop window.
+        const auto editTrack = grid.onEditTrackFx;
+        int fxTrack = -1;
+        grid.onEditTrackFx = [&] (int t) { fxTrack = t; };
+        for (auto* header : grid.getChildren())
+            if (dynamic_cast<TrackHeader*> (header) != nullptr)
+                for (auto* control : header->getChildren())
+                    if (auto* b = dynamic_cast<juce::Button*> (control); b && b->getTitle() == "Track FX 1"
+                        && getComponentAt (getLocalPoint (b, b->getLocalBounds().getCentre())) == b && b->onClick)
+                        b->onClick();
+        grid.onEditTrackFx = editTrack;
+        if (fxTrack != 0 || gridViewport.getWidth() < looperPane.getWidth() - 20)
+            errors.add ("Track FX unreachable or the grid still reserves an inspector");
         bool mixerRequested = false;
         const auto openMixer = transportBar.onMixer;
         transportBar.onMixer = [&] { mixerRequested = true; };
@@ -1970,12 +1978,20 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         timerCallback();
         return createComponentSnapshot (getLocalBounds());
     }
-    if (which == "pedalboard" || which == "pedalboard-looper")
+    if (which == "pedalboard" || which == "pedalboard-looper" || which == "pedalboard-tall")
     {
         ProjectIO::installTrackChains (engine, project);
         boardController.projectChanged();
         boardController.loadStartupSound (true);
-        engine.setBoardMode (which == "pedalboard" ? BoardMode::Pedalboard : BoardMode::Loop);
+        if (which == "pedalboard-tall")
+        {
+            setSize (900, 1080);
+            Command reset;
+            reset.type = Command::Type::ResetAll;
+            engine.post (reset);
+            boardController.recallPresetAt (0);
+        }
+        engine.setBoardMode (which == "pedalboard-looper" ? BoardMode::Loop : BoardMode::Pedalboard);
         showModeView();
         // Keep this fixture on the Pedalboard alone, independent of the startup workspace.
         {
@@ -1987,6 +2003,9 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         timerCallback();
         pedalboard.refresh();   // the snapshot precedes the board's first timer tick
         resized();
+        if (! pedalboard.controlsFit()) snapshotIssue = "Pedalboard controls do not fit";
+        if (which == "pedalboard-tall")
+            return pedalboard.createComponentSnapshot (pedalboard.getLocalBounds());
         return createComponentSnapshot (getLocalBounds());
     }
     if (which == "split-demo")
@@ -2692,6 +2711,47 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             }
             button->onClick();
         };
+        if (which.startsWith ("mixer-playback"))
+        {
+            auto check = [&] (bool ok, const char* problem)
+            {
+                if (! ok && snapshotIssue.isEmpty()) snapshotIssue = problem;
+            };
+            const auto input = project.inputFx;
+            project.trackNames[0] = "Fingerpicked guitar with a very long track name";
+            const auto openStack = [&]
+            {
+                preview->setStackOnly (true);
+                preview->setSize (getWidth() <= 1000 ? 380 : 444, getWidth() <= 1000 ? 380 : 418);
+                preview->selectStrip (MixerStripKind::Track, 0);
+            };
+            openStack();
+            check (control ("Show group buses") == nullptr && control ("Track instrument") == nullptr
+                   && control ("Effect plugins") == nullptr && control ("Input FX trim") == nullptr,
+                   "Playback editor exposed the live mixer");
+            press ("Edit Delay");
+            check (project.playbackFx[0].empty(), "Inspecting an effect changed playback");
+            press ("Enable Delay");
+            check (! project.playbackFx[0].empty() && ! project.playbackFx[0][TrackSlot::Delay].bypassed
+                   && project.inputFx == input, "Delay escaped the playback stack");
+            const auto editedStack = project.playbackFx[0];
+            preview->selectStrip (MixerStripKind::Track, 1);
+            check (project.playbackFx[1].empty() && control ("Edit Whammy") != nullptr, "Playback FX followed the selection");
+            preview->selectStrip (MixerStripKind::Track, 0);
+            check (project.playbackFx[0] == editedStack && control ("Edit Whammy") == nullptr, "Playback override was lost");
+            press ("Reset playback FX");
+            check (project.playbackFx[0].empty() && project.inputFx == input, "Reset changed the input sound");
+            preview->setStackOnly (false);
+            preview->setSize (920, 640);
+            preview->selectStrip (MixerStripKind::Track, 0);
+            check (control ("Show group buses") != nullptr && control ("Track instrument") != nullptr, "Mixer did not return");
+            openStack();
+            if (which == "mixer-playback")
+            {
+                press ("Enable Delay");
+                press ("Edit Delay");
+            }
+        }
         if (which == "mixer" || which == "mixer-compact")
         {
             if (which == "mixer-compact")

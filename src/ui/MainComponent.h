@@ -95,8 +95,9 @@ private:
     void trackInputChosen (int channel, bool stereo);
     void showSettings();
     void showMidiPanel();
-    void showMixer (int track = -1);
-    void showMixerSongTrack (int songTrack);
+    void showMixer();
+    void openMixer (MixerStripKind, int index, bool stackOnly);
+    juce::Rectangle<int> fullMixerBounds, stackBounds;
     void showInputFx();   // the mixer on the looper's input chain
     void selectMixerTrack (int track);
     void duplicateTrack (int track);
@@ -187,7 +188,6 @@ private:
     TransportBar transportBar { engine };
     GridComponent grid { engine, project };
     juce::Viewport gridViewport;
-    TrackInspector inspector { engine, project };
     BoardController boardController { engine, project };
     BoardStrip boardStrip { engine, boardController };
     PedalboardView pedalboard { engine, boardController };
@@ -210,7 +210,7 @@ private:
     bool loopDragMove (const juce::var& what, juce::Point<int> screenPos);
     void loopDragEnd (const juce::var& what, juce::Point<int> screenPos, bool drop);
     StemEditor stemEditor { engine, project, song };
-    PaneSlot looperPane;   // the grid's viewport and the track inspector
+    PaneSlot looperPane;   // the grid's viewport
     PaneArea panes;        // Looper, Song | Pedalboard, Keys, Edit with draggable dividers
     uint32_t keyboardConfigSeen = 0;
     std::array<uint32_t, KeyboardHub::kMaxKeyDevices> keyboardMapSeen {};   // KeyboardHub::getMapStatusVersion

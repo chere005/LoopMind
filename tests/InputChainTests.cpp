@@ -727,6 +727,117 @@ public:
             expectEquals (s.rig.callbackAllocations, 0LL);
         }
 
+        beginTest ("Playback overrides affect only the recorded loop, survive save, and clear without rewriting the take");
+        {
+            Stage s (2);
+            auto& rig = s.rig;
+            auto& e = *rig.engine;
+            const auto board = s.input();
+            e.setTrackMonitor (1, false);
+            rig.cycle (0, 0);
+            rig.run (24000);
+            rig.cycle (0, 0);
+            rig.run (4800);
+            e.setTrackMonitor (0, false);
+            rig.run (4800);
+            const auto original = rig.copyClip (0, 0);
+            const auto before = outputPeak (rig, 24000);
+            expect (before > 0.001f);
+            auto stack = trackChain();
+            auto& drive = stack[TrackSlot::Drive1];
+            drive.bypassed = false;
+            drive.mix = 1.0f;
+            s.project.setPlaybackFx (e, 0, stack);
+            rig.run (4800);
+            const auto wet = outputPeak (rig, 24000);
+            expectGreaterThan (std::abs (wet - before), 0.001f, "Printed audio did not pass through the override");
+            std::vector<float> wetL, wetR;
+            expect (e.renderReplayPrint (0, 0, {}, wetL, wetR));
+            select (rig, s.controller, 1);
+            expect (s.input() == board && s.project.playbackFx[1].empty());
+            expectWithinAbsoluteError (outputPeak (rig, 24000), wet, 0.001f, "Selecting another track changed the loop");
+            expect (rig.copyClip (0, 0) == original);
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getNonexistentChildFile ("LoopMindPlayback", "");
+            juce::String error;
+            expect (folder.createDirectory().wasOk());
+            expect (ProjectIO::save (e, s.project, folder, error), error);
+            {
+                Stage loaded;
+                expect (ProjectIO::load (*loaded.rig.engine, loaded.project, folder, error), error);
+                loaded.settle();
+                expect (loaded.project.playbackFx[0] == stack && loaded.project.playbackFx[1].empty(), "Playback settings did not round trip");
+                expect (loaded.input() == board);
+            }
+            folder.deleteRecursively();
+            s.project.setPlaybackFx (e, 0, {});
+            rig.run (4800);
+            expectWithinAbsoluteError (outputPeak (rig, 24000), before, 0.001f, "Reset missed the original level");
+            std::vector<float> expectedL, expectedR;
+            expect (e.renderReplayPrint (0, 0, stack, expectedL, expectedR));
+            expect (! wetL.empty() && wetL == expectedL && wetR == expectedR, "A transferred loop missed its playback effects");
+            expect (s.input() == board && rig.copyClip (0, 0) == original);
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("A playback override cannot change live monitoring or what the next recording captures");
+        {
+            Stage s;
+            auto& rig = s.rig;
+            auto& e = *rig.engine;
+            FxPresets::applyToInput (e, s.project, trackChain());
+            rig.source = [] (int64_t, int) { return 0.15f; };
+            rig.run (48000);
+            const auto clear = outputPeak (rig, 1024);
+            expectGreaterThan (clear, 0.01f);
+            s.project.setPlaybackFx (e, 0, factoryStack ("Lead"));
+            rig.run (4800);
+            expectWithinAbsoluteError (outputPeak (rig, 1024), clear, 0.0001f, "Live input changed");
+            rig.cycle (0, 0);
+            rig.run (24000);
+            rig.cycle (0, 0);
+            rig.run (4800);
+            expectWithinAbsoluteError (rig.sample (0, 0, 8000), 0.15f, 0.0001f, "The playback stack was recorded");
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("Instrument playback can replace the live rack and a stopped loop leaves no delay in the next scene");
+        {
+            Stage s;
+            auto& rig = s.rig;
+            auto& e = *rig.engine;
+            s.makeInstrument (0);
+            e.setTrackMonitor (0, false);
+            const auto instrument = s.fx (0);
+            const auto input = s.input();
+            std::vector<float> signal (24000, 0.1f);
+            const float* data[] { signal.data() };
+            expect (e.installClip (0, 0, data, 1, (int64_t) signal.size()));
+            std::fill (signal.begin(), signal.end(), 0.0f);
+            expect (e.installClip (0, 1, data, 1, (int64_t) signal.size()));
+            s.settle();
+            rig.post (Command::Type::Launch, 0, 0);
+            rig.run (4800);
+            const auto dry = outputPeak (rig, 1024);
+            auto fx = trackChain();
+            auto& delay = fx[TrackSlot::Delay];
+            delay.bypassed = false;
+            delay.mix = 0.8f;
+            delay.values[DelayParam::Time] = 100;
+            delay.values[DelayParam::Feedback] = 0.65f;
+            s.project.setPlaybackFx (e, 0, fx);
+            rig.run (48000);
+            expectGreaterThan (std::abs (outputPeak (rig, 1024) - dry), 0.01f);
+            expect (s.fx (0) == instrument && s.input() == input);
+            rig.post (Command::Type::StopAll);
+            rig.run (2400);
+            rig.post (Command::Type::Launch, 0, 1);
+            rig.run (480);
+            expect (rig.state (0, 1) == ClipState::Playing);
+            expectWithinAbsoluteError (outputPeak (rig, 12000), 0.0f, 1.0e-5f, "The previous scene's delay leaked");
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
         beginTest ("giving the selected guitar track an instrument leaves the input chain and the other audio tracks alone");
         {
             Stage s (2);

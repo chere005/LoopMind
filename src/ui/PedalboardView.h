@@ -144,7 +144,7 @@ private:
     std::vector<PresetChip> presetChips;
     int presetCount = 0, livePreset = -1, presetPage = 0, presetPages = 1;
     juce::String headline, sound, modeLine;
-    // the display: is the live sound a preset; where it sits ("▶ H: REVERB", "on page 2"), marked on the gold
+    // the display: is the live sound a preset; where it sits ("REVERB", "on page 2"), marked on the gold
     bool soundIsPreset = false, presetMarked = false;
     juce::String presetWhere;
     BoardController::PedalReadout pedal;

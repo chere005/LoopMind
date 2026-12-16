@@ -25,6 +25,14 @@ ProjectInfo::ProjectInfo()
     trackFx.fill (trackChain());
 }
 
+void ProjectInfo::setPlaybackFx (Engine& engine, int track, FxStackConfig stack)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    playbackFx[(size_t) track] = std::move (stack);
+    engine.setPlaybackFx (track, playbackFx[(size_t) track]);
+}
+
 void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index) const
 {
     using GetChain = InputProcessor* (Engine::*) (int) const noexcept;
@@ -125,6 +133,7 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
         // thread then holds the FX while the instrument fades out (Engine::snapshotTrackFx)
         InstrumentTracks::clearInstrument (engine, t);
         if (engine.getTrackChain (t) != nullptr) engine.setTrackChain (t, nullptr);
+        engine.setPlaybackFx (t, {});
         auto& track = engine.trackParams (t);
         track.volume.store (defaults.volume.load());
         track.pan.store (defaults.pan.load());
@@ -578,7 +587,9 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     o->setProperty ("outputBus", tp.outputBus.load());
     o->setProperty ("sendBus", tp.sendBus.load());
     o->setProperty ("sendLevel", tp.sendLevel.load());
-    // only an instrument track has FX of its own: its chain, its plugins, its four FX switches
+    if (! info.playbackFx[(size_t) t].empty())
+        o->setProperty ("playbackFx", fxStackToVar (info.playbackFx[(size_t) t], nullptr));
+    // Only instrument tracks save a separate live chain.
     if (const auto instrument = InstrumentTracks::toVar (e, info, t); instrument.isObject())
     {
         o->setProperty ("instrument", instrument);
@@ -1399,6 +1410,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             tp.outputBus.store (readBus (v.getProperty ("outputBus", kMixerHardware)));
             tp.sendBus.store (readBus (v.getProperty ("sendBus", kMixerHardware)));
             tp.sendLevel.store (mixerValue (v.getProperty ("sendLevel", {}), 0.5f, 0.0f, 1.0f));
+            if (const auto playback = v.getProperty ("playbackFx", {}); playback.isArray() && playback.size() > 0)
+                info.playbackFx[(size_t) t] = trackChainFromVar (playback, info, t, -1);
             InstrumentTracks::fromVar (engine, info, t, v.getProperty ("instrument", {}));
             const bool instrument = engine.getTrackInstrument (t) != nullptr;
             // Only an instrument track has FX of its own: its chain (a stack saved before the
@@ -2016,7 +2029,10 @@ void installTrackChains (Engine& engine, const ProjectInfo& info)
 {
     info.applyFxStack (engine, MixerStripKind::Input, 0);
     for (int t = 0; t < kMaxTracks; ++t)
-        info.applyFxStack (engine, MixerStripKind::Track, t);   // an audio track: none
+    {
+        info.applyFxStack (engine, MixerStripKind::Track, t);
+        engine.setPlaybackFx (t, info.playbackFx[(size_t) t]);
+    }
 }
 
 juce::var fxStackToJson (const FxStackConfig& stack)
@@ -2171,8 +2187,7 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     const auto sourceName = info.trackNames[s].isEmpty() ? "Track " + juce::String (source + 1) : info.trackNames[s];
     info.trackNames[t] = sourceName + " copy";
     info.clipNames[t] = {};
-    // an instrument track's copy plays the same instrument through the same FX and plugins; an
-    // audio track has none to copy (it records the input chain like its source)
+    info.setPlaybackFx (engine, target, info.playbackFx[s]);
     info.trackFx[t] = withLiveSettings (info.trackFx[s], engine.getTrackChain (source));
     info.audioMonitorBeforeInstrument[t] = info.audioMonitorBeforeInstrument[s];
     InstrumentTracks::copy (engine, info, source, target);

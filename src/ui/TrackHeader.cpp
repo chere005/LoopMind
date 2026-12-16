@@ -209,9 +209,13 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
     mute.onClick = [this] { params().mute.store (mute.getToggleState()); };
     solo.onClick = [this] { params().solo.store (solo.getToggleState()); };
     more.onClick = [this] { showTrackMenu (&more); };
-    // LOOPER: only an instrument track has effects of its own (docs/INPUT-FX.md)
-    fxButton.setTooltip (song ? "Edit this track's effects" : "Edit this instrument's effects");
-    fxButton.onClick = [this] { if (onEditFx) onEditFx(); };
+    fxButton.setTitle ("Track FX " + juce::String (track + 1));
+    fxButton.setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.4f));
+    fxButton.onClick = [this]
+    {
+        if (! song) selectTrack();
+        if (onEditFx) onEditFx();
+    };
     for (auto* b : std::initializer_list<juce::Button*> { &monitor, &solo, &mute })
         addAndMakeVisible (b);
     if (song)
@@ -412,10 +416,13 @@ void TrackHeader::refresh()
     refreshInputSelection();
 
     const auto instrument = instrumentName().isNotEmpty();
+    const bool overridden = ! song && ! project.playbackFx[(size_t) track].empty();
     const auto effects = song ? (track < (int) project.songTracks.size() ? fxActiveCount (project.songTracks[(size_t) track].fx) : 0)
-                              : instrument ? fxActiveCount (project.trackFx[(size_t) track]) : 0;
+                              : overridden ? fxActiveCount (project.playbackFx[(size_t) track])
+                              : instrument && params().replayFx.load() ? fxActiveCount (project.trackFx[(size_t) track]) : 0;
     fxButton.setButtonText (effects == 0 ? juce::String ("FX") : "FX " + juce::String (effects));
-    fxButton.setVisible (hasOwnFx());
+    fxButton.setToggleState (overridden, juce::dontSendNotification);
+    fxButton.setTooltip ((song ? "Edit effects for " : "Edit loop playback effects for ") + storedName());
 
     const auto locked = sourceLocked();
     const auto channel = tp.inputChannel.load();
@@ -556,16 +563,11 @@ juce::PopupMenu TrackHeader::trackMenu()
     juce::PopupMenu menu, outputs;
     addComboItems (outputs, output, kOutputBase);
     menu.addSectionHeader (storedName());
+    menu.addItem (2, song ? "Edit FX" : "Edit playback FX");
     if (song)
-    {
-        menu.addItem (2, "Edit FX (Mixer)");
         menu.addItem (8, juce::String::fromUTF8 ("Rename\xe2\x80\xa6"));
-    }
     else if (hasOwnFx())
-    {
-        menu.addItem (2, "Edit instrument FX (Mixer)");
-        menu.addItem (6, "Replay FX on loop playback (off: hear the dry recording)", true, params().replayFx.load());
-    }
+        menu.addItem (6, "Replay instrument FX on loops", project.playbackFx[(size_t) track].empty(), params().replayFx.load());
     menu.addSubMenu ("Source: " + input.getText().replace ("  ", " "), sourceMenu(), ! sourceLocked());
     menu.addSubMenu ("Output: " + output.getText(), outputs, outputs.getNumItems() > 0);
     menu.addSeparator();
@@ -605,8 +607,8 @@ void TrackHeader::trackMenuChosen (int result, int last)
 {
     if (result == 1 && onDuplicate)
         onDuplicate();
-    if (result == 2 && onEditFx)
-        onEditFx();
+    if (result == 2 && fxButton.onClick)
+        fxButton.onClick();
     if (result == 3)
         showInstrumentPanel();
     if (result == 4)

@@ -680,6 +680,7 @@ void BoardController::lastTrackRemoved (int track)
     InstrumentTracks::clearInstrument (engine, track);
     project.trackMidiInputs[t].clear();
     project.audioMonitorBeforeInstrument[t].reset();
+    project.setPlaybackFx (engine, track, {});
     project.trackFx[t] = trackChain();
     project.applyFxStack (engine, MixerStripKind::Track, track);
     if (const auto& hooks = ProjectIO::pluginHooks(); hooks.load)

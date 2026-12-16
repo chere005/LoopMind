@@ -33,6 +33,8 @@ public:
     ~MixerPanel() override;
 
     void selectStrip (MixerStripKind, int index);
+    void setStackOnly (bool);
+    bool isStackOnly() const noexcept { return stackOnly; }
     void setPreviewChannels (const juce::String& inputDeviceName, const juce::StringArray& inputs,
                              const juce::StringArray& outputs, const juce::BigInteger& enabledInputs);
 
@@ -111,6 +113,12 @@ private:
     mixer::Chain chain;
     mixer::Library fxLibrary;
     Page page = Page::Effects;
+    bool stackOnly = false;
+    bool editingPlayback() const { return stackOnly && selectedKind == MixerStripKind::Track; }
+    void readPlaybackFx();
+    int lastSelectedLoopTrack = -1;
+    FxStackConfig playbackDraft;
+    juce::TextButton resetPlayback { "Reset FX" };
     int selectedEffect = -1;
     bool browsing = false, sharedInput = false, streamSelected = false;
     int messageTicks = 0;

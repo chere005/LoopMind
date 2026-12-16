@@ -156,7 +156,10 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
             for (auto& v : *channel)
                 v *= layers;   // as the loop plays: its overdub layers averaged
 
-        const bool replay = engine.replaysTrackFx (t, *snap.audio);   // an instrument track's loop: through its FX
+        // The destination's own override remains on its output after a merge.
+        // Only print overrides on tracks that leave that output path.
+        const bool replay = info.playbackFx[(size_t) t].empty() ? engine.replaysTrackFx (t, *snap.audio)
+                                                                : t != out->targetTrack;
         if (replay)
         {
             source.print = engine.beginReplayPrint (t, scene, ProjectIO::liveTrackFx (engine, info, t));

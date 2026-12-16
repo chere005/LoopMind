@@ -379,6 +379,7 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     prepareChains (songMonitorChains);
     prepareChains (songPlaybackChains);
     prepareChains (replayChains);
+    prepareChains (playbackFx);
     prepareChains (busChains);
     prepareChains (outputChains);
     prepareChains (instrumentSlots);
@@ -455,6 +456,24 @@ void Engine::setTrackChain (int track, std::unique_ptr<InputProcessor> chain)
     if (dynamic_cast<MixerFxStack*> (chain.get()) != nullptr)
         ensureReplayChain (track);
     setChain (trackChains[(size_t) track], std::move (chain));
+}
+
+void Engine::setPlaybackFx (int track, const FxStackConfig& stack)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    const auto i = (size_t) track;
+    if (stack.empty())
+    {
+        // Let the callback fade back to the original playback. The next edit starts
+        // with fresh history, even if this track number has since been reused.
+        playbackFxEnabled[i].store (false);
+        return;
+    }
+    auto* current = static_cast<MixerFxStack*> (playbackFx[i].owned.get());
+    if (! playbackFxEnabled[i].load() || current == nullptr || ! current->updateConfig (stack))
+        setChain (playbackFx[i], std::make_unique<MixerFxStack> (stack));
+    playbackFxEnabled[i].store (true);
 }
 
 void Engine::setInputChain (std::unique_ptr<InputProcessor> chain)
@@ -6022,16 +6041,34 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     if (! continuing && ! tailsSounding)
         mix.gain.current = mix.level;
 
-    // 3. An instrument track's loops play through its independent playback rack, before the
-    //    live monitoring is mixed in (a fading loop keeps its scene's rack while it fades). An
-    //    audio track's loops play as recorded. (Song items play on the SONG tracks: renderSongTrack.)
-    //    A loop that plays on while the rack comes or goes (the instrument put in or taken out,
-    //    Replay FX switched) crossfades between the rack and its dry sound (kLoopDeclickSeconds).
+    // 3. The override takes only loop audio, before live monitoring. During a change
+    //    render both paths from the same samples, so the two stacks never run in series.
+    const auto replayScene = playingScene >= 0 ? playingScene : tailScene;
+    auto* playback = static_cast<MixerFxStack*> (playbackFx[index].active);
+    auto& playbackMix = playbackFxMix[index];
+    const float playbackTarget = playback != nullptr && playbackFxEnabled[index].load() ? 1.0f : 0.0f;
+    if (playingScene < 0 && ! tailsSounding)
+        playbackMix.current = playbackTarget;
+    const bool usePlayback = playback != nullptr && (playbackTarget > 0.0f || playbackMix.current > 0.0f)
+                          && (playingScene >= 0 || tailsSounding);
+    if (usePlayback && mix.playbackScene != replayScene)
+        playback->resetHistory();
+    mix.playbackScene = usePlayback ? replayScene : -1;
+    if (usePlayback)
+    {
+        std::copy_n (b0, n, scratchPlayback[0].data());
+        std::copy_n (b1, n, scratchPlayback[1].data());
+        float* channels[] { scratchPlayback[0].data(), scratchPlayback[1].data() };
+        playback->process (channels, 2, n);
+    }
+
+    //    The default path replays an instrument rack on unprinted takes only.
+    //    Turning it on or off crossfades between the rack and dry sound.
     //    What goes into the rack fades with it: a rack that comes back (cleared while it rested)
     //    takes the loop in on a fade, so no echo or chorus starts on a step.
-    const auto replayScene = playingScene >= 0 ? playingScene : tailScene;
     const auto* playing = playingScene >= 0 ? slot (t, playingScene).audio : tailAudio;
-    const bool rackable = replayScene >= 0 && playing != nullptr && ! playing->printedFx;
+    const bool rackable = replayScene >= 0 && playing != nullptr && ! playing->printedFx
+                       && ! (usePlayback && playbackMix.current == 1.0f && playbackTarget == 1.0f);
     auto& rackMix = replayFxMix[index];
     const auto rackTarget = replayFx && ! holdsFx (index) ? 1.0f : 0.0f;
     if (! rackable)
@@ -6069,6 +6106,13 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         selectReplayScene (t, -1);
         dropFreeze (t);
     }
+    if (usePlayback)
+        for (int i = 0; i < n; ++i)
+        {
+            const auto amount = playbackMix.next (playbackTarget, declickStep);
+            b0[i] += amount * (scratchPlayback[0][(size_t) i] - b0[i]);
+            b1[i] += amount * (scratchPlayback[1][(size_t) i] - b1[i]);
+        }
     // An emptied instrument slot: the loops it left are final once its rack has faded out, as a
     // reopened project has them (an audio track's loops load printed). A next instrument plays
     // them as recorded, and a copy or move takes them as they sound.
@@ -6083,7 +6127,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     {
         auto& envelope = loopEnvelope[index];
         const auto target = playingScene >= 0 ? 1.0f : 0.0f;
-        const bool declick = instrumentTrack || tailsSounding || fadeL != nullptr
+        const bool declick = instrumentTrack || usePlayback || tailsSounding || fadeL != nullptr
                              || (playingScene >= 0 && slot (t, playingScene).fromInstrument);
         // (a rise that has begun runs to its end: a loop started again inside the fade-out of
         // the last one is not let go at once when that fade is over)
@@ -7343,6 +7387,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     inputChain.active = inputChain.current.load (std::memory_order_acquire);
     inputInserts.active = inputInserts.current.load (std::memory_order_acquire);
     snapshotChains (replayChains);
+    snapshotChains (playbackFx);
     snapshotChains (busChains);
     snapshotChains (outputChains);
     snapshotChains (instrumentSlots);
@@ -7405,6 +7450,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     if (inputInserts.active != nullptr)
         inputInserts.active->setHostTempo (bpm);
     hostTempo (replayChains);
+    hostTempo (playbackFx);
     hostTempo (busChains);
     hostTempo (outputChains);
     hostTempo (instrumentSlots);

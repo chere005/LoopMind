@@ -81,10 +81,12 @@ struct ProjectInfo
         version 1 project when it had an audio track). Unset, the app starts the chain from the
         saved default sound, else Clean (BoardController::loadStartupSound). */
     bool inputFxLoaded = false;
-    /** An INSTRUMENT track's own FX (the full track chain as well): on its monitor and, through
-        the replay rack, on its loops. An audio track's entry is the chain all off and is not
-        used: audio tracks have no FX. */
+    /** Instrument settings for live playing and default instrument replay. */
     std::array<FxStackConfig, kMaxTracks> trackFx;
+    /** A Loops track's independent playback stack. Empty follows the recorded sound
+        or normal instrument replay. A populated but bypassed stack plays the raw take. */
+    std::array<FxStackConfig, kMaxTracks> playbackFx;
+    void setPlaybackFx (Engine&, int track, FxStackConfig);
     std::array<FxStackConfig, kMixerBusCount> busFx;
     std::array<FxStackConfig, kMixerOutputCount> outputFx;
     /** Instrument tracks: the keyboard (MIDI device group) that plays the track; empty = all. */

@@ -8,8 +8,7 @@
 
 namespace lm
 {
-/** A plain container that tells its owner when it was resized (the Looper pane: the grid's
-    viewport and the track inspector, laid out by MainComponent). */
+/** A plain container that tells its owner when its viewport needs layout. */
 class PaneSlot : public juce::Component
 {
 public:

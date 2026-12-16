@@ -178,9 +178,8 @@ SongModel::Print SongModel::printLoop (int track, int scene, const ClipSnapshot&
     Print out;
     out.take = std::make_shared<SongTake>();
     const auto& params = engine.trackParams (track);
-    // An audio loop carries its sound (it was recorded through the input chain): it moves as it
-    // is. An instrument track's loop plays through that track's FX in the LOOPER and is printed.
-    const bool replay = engine.replaysTrackFx (track, *snap.audio);
+    // A playback override also processes audio whose input effects are already in the take.
+    const bool replay = ! info.playbackFx[(size_t) track].empty() || engine.replaysTrackFx (track, *snap.audio);
     std::vector<float> wetL, wetR;
     if (replay && engine.renderReplayPrint (track, scene, ProjectIO::liveTrackFx (engine, info, track), wetL, wetR))
     {

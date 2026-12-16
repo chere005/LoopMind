@@ -79,7 +79,7 @@ struct TrackParams
     std::atomic<bool> solo { false };
     std::atomic<bool> monitor { true };      // software monitoring of its input (default on)
     // The four FX switches belong to an INSTRUMENT track (its own chain, docs/INPUT-FX.md). An
-    // audio track has no FX: it records the input chain's output and plays its loops as recorded.
+    // audio track records the input chain's output. Playback overrides are separate from both.
     std::atomic<bool> liveFx { true };       // apply the instrument's rack to live monitoring
     std::atomic<bool> replayFx { true };     // apply an independent rack to its loops' playback
     std::atomic<bool> replayFxChanges { true };
@@ -373,6 +373,9 @@ public:
     /** Swap an INSTRUMENT track's FX chain (nullptr = none): its monitor rack; the engine adds
         the replay rack its loops play through. An audio track never runs it. Same swap rules. */
     void setTrackChain (int track, std::unique_ptr<InputProcessor> chain);
+    /** Message thread. A nonempty stack replaces the default loop playback sound on
+        this track. Empty restores it. Neither the monitor nor recording uses this stack. */
+    void setPlaybackFx (int track, const FxStackConfig&);
     void setBusChain (int bus, std::unique_ptr<InputProcessor> chain);
     void setOutputChain (int pair, std::unique_ptr<InputProcessor> chain);
     InputProcessor* getTrackChain (int track) const noexcept;
@@ -1584,7 +1587,7 @@ private:
         int bus = kMixerHardware;
         int channel = 0;
         bool audible = true;
-        int replayScene = -1;
+        int replayScene = -1, playbackScene = -1;
         float level = 1.0f;
         Smoothed gain;
     };
@@ -1608,6 +1611,9 @@ private:
     ChainSlot inputChain, inputInserts;              // the looper's one pedalboard (docs/INPUT-FX.md)
     std::array<ChainSlot, kMaxTracks> trackChains {};   // instrument tracks: their own FX
     std::array<ChainSlot, kMaxTracks> replayChains {};
+    std::array<ChainSlot, kMaxTracks> playbackFx {};
+    std::array<std::atomic<bool>, kMaxTracks> playbackFxEnabled {};
+    std::array<Ramp, kMaxTracks> playbackFxMix {};
 
     // ---- frozen replay (EngineFreeze.cpp)
     /** One loop rendered through a copy of its replay rack: left/right indexed like the clip. */
@@ -1741,6 +1747,7 @@ private:
     std::array<int, kMaxDeviceChannels> outMap {};
     using StereoBuffer = std::array<std::array<float, kChunk>, 2>;
     StereoBuffer scratchIn {}, scratchLive {}, scratchBus {}, scratchInstrument {}, scratchFading {}, scratchFaded {};
+    StereoBuffer scratchPlayback {};   // the loop alone, before the instrument replay rack
     StereoBuffer scratchReplayDry {};   // a loop's dry sound while the replay rack fades in or out
     std::array<float, kChunk> scratchFxMix {};   // liveFxMix / replayFxMix a sample, while they fade
     StereoBuffer scratchBoard {};   // the input chain's output: what board tracks monitor and record

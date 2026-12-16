@@ -1,0 +1,42 @@
+{
+  "format": "agentsuite-palette",
+  "version": 1,
+  "roles": {
+    "background":            { "light": "#ffffff", "dark": "#0b0c0f" },
+    "surface":               { "light": "#f4f4f6", "dark": "#171a20" },
+    "border":                { "light": "#d5d6d8", "dark": "#23262f" },
+    "text":                  { "light": "#1c1c1e", "dark": "#e8eaf0" },
+    "text-muted":            { "light": "#5f6368", "dark": "#a3a9b8" },
+    "heading-1":             { "light": "#23408e", "dark": "#f7f8fb" },
+    "heading-2":             { "light": "#1f6378", "dark": "#e8eaf0" },
+    "heading-3":             { "light": "#5b4a9e", "dark": "#a3a9b8" },
+    "link":                  { "light": "#1d64c4", "dark": "#5b8cff" },
+    "accent":                { "light": "#2d7dd2", "dark": "#5b8cff" },
+    "code-text":             { "light": "#1c1c1e", "dark": "#e8eaf0" },
+    "code-background":       { "light": "#eef0f3", "dark": "#15171c" },
+    "highlight-background":  { "light": "#fff1a8", "dark": "#23262f" },
+    "selection-background":  { "light": "#e6effc", "dark": "#1a2338" },
+    "panel":                 { "light": "#f4f4f6", "dark": "#121419" },
+    "text-quiet":            { "light": "#5f6368", "dark": "#8a90a0" },
+    "stopped":               { "light": "#5f6368", "dark": "#7d8597" }
+  },
+  "colors": {
+    "black":                 { "light": "#1c1c1e", "dark": "#e8eaf0" },
+    "gray":                  { "light": "#5f6368", "dark": "#a3a9b8" },
+    "red":                   { "light": "#c62828", "dark": "#ff4d5e" },
+    "orange":                { "light": "#b54708", "dark": "#f59e6b" },
+    "amber":                 { "light": "#8a6100", "dark": "#ffb547" },
+    "green":                 { "light": "#1e7b45", "dark": "#3ddc97" },
+    "blue":                  { "light": "#1d64c4", "dark": "#5b8cff" },
+    "purple":                { "light": "#7b3fb0", "dark": "#a98bff" },
+    "pink":                  { "light": "#b0306a", "dark": "#f59ac4" }
+  },
+  "ink": {
+    "black":                 { "light": "#1C1C1E", "dark": "#e8eaf0" },
+    "red":                   { "light": "#F2542D", "dark": "#ff4d5e" },
+    "amber":                 { "light": "#F5B700", "dark": "#ffb547" },
+    "green":                 { "light": "#2FBF71", "dark": "#3ddc97" },
+    "blue":                  { "light": "#2D7DD2", "dark": "#5b8cff" },
+    "purple":                { "light": "#8E44AD", "dark": "#a98bff" }
+  }
+}

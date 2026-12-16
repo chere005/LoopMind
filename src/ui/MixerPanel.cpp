@@ -1245,7 +1245,7 @@ private:
     };
 
     // Native file choosers can return after the user has switched channel or slot.
-    auto currentTarget() const { return std::make_tuple (owner.fxKind(), owner.fxIndex(), index); }
+    auto currentTarget() const { return std::make_tuple (owner.fxKind(), owner.fxIndex(), index, owner.editingPlayback()); }
 
     void showIrMenu()
     {
@@ -1503,6 +1503,16 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     inputFx.setTooltip ("The looper's one effects chain: on the live input, before the looper. Loops are recorded through it.");
     inputFx.onClick = [this] { selectStrip (MixerStripKind::Input, 0); };
 
+    resetPlayback.setTitle ("Reset playback FX");
+    resetPlayback.setTooltip ("Restore the original loop playback for this track");
+    resetPlayback.onClick = [this]
+    {
+        if (! editingPlayback()) return;
+        project.setPlaybackFx (engine, selectedIndex, {});
+        refreshFromProject();
+        if (onEdited) onEdited();
+    };
+    addChildComponent (resetPlayback);
     presets.setTitle ("FX presets");
     presets.setTooltip ("Replace this stack with a factory or saved preset, or save this stack as a preset");
     presets.onClick = [this] { showPresetMenu(); };
@@ -1611,8 +1621,9 @@ void MixerPanel::selectStrip (MixerStripKind kind, int index)
     if (kind == MixerStripKind::SongTrack || kind == MixerStripKind::Track)
     {
         const bool wantSong = kind == MixerStripKind::SongTrack;
-        if (wantSong != showSong)
+        if (wantSong != showSong || (stackOnly && ! wantSong && index >= visibleTracks))
         {
+            visibleTracks = juce::jlimit (0, kMaxTracks, engine.transport().numTracks.load());
             showSong = wantSong;   // the strips of the other kind step aside
             visibleSongTracks = engine.getNumSongTracks();
             layoutStrips();
@@ -1630,10 +1641,17 @@ void MixerPanel::selectStrip (MixerStripKind kind, int index)
     streamSelected = false;
     selectedKind = kind;
     selectedIndex = inputChain ? 0 : index;
+    lastSelectedLoopTrack = engine.transport().selectedTrack.load();
+    if (stackOnly)
+    {
+        shownSongMode = showSong;
+        if (messageTicks > 0) setRouteMessage ({});
+    }
+    readPlaybackFx();
     fxViewport.setViewPosition (0, 0);
     refreshFx();
     timerCallback();
-    if (strip != nullptr && kind != MixerStripKind::Master)
+    if (! stackOnly && strip != nullptr && kind != MixerStripKind::Master)
     {
         const auto view = stripViewport.getViewArea();
         if (strip->getX() < view.getX())
@@ -1667,9 +1685,30 @@ void MixerPanel::paint (juce::Graphics& g)
     g.drawRoundedRectangle (area, 8.0f, 1.0f);
 }
 
+void MixerPanel::setStackOnly (bool enabled)
+{
+    if (stackOnly == enabled)
+        return;
+    stackOnly = enabled;
+    for (auto* component : std::initializer_list<juce::Component*> {
+             &title, &goToTracks, &goToBuses, &goToOutputs, &goToStream, &inputFx,
+             &audioInputs, &inputDevice, &inputCount, &stripViewport, master.get() })
+        component->setVisible (! stackOnly);
+    resized();
+}
+
 void MixerPanel::resized()
 {
     auto area = getLocalBounds().reduced (10, 10);
+    if (stackOnly)
+    {
+        routeMessage.setVisible (messageTicks > 0);
+        if (routeMessage.isVisible())
+            routeMessage.setBounds (area.removeFromBottom (26));
+        fxBounds = area;
+        layoutFx();
+        return;
+    }
     auto header = area.removeFromTop (36);
     area.removeFromTop (9);
     title.setBounds (header.removeFromLeft (78));
@@ -1712,7 +1751,7 @@ void MixerPanel::changeListenerCallback (juce::ChangeBroadcaster*)
 void MixerPanel::timerCallback()
 {
     // Song mode shows the SONG track strips instead of the LOOPER track strips
-    const bool songMode = engine.appMode() == AppMode::Song;
+    const bool songMode = stackOnly ? showSong : engine.appMode() == AppMode::Song;
     const auto songCount = engine.getNumSongTracks();
     if (songMode != shownSongMode || (showSong && songCount != visibleSongTracks))
     {
@@ -1734,6 +1773,16 @@ void MixerPanel::timerCallback()
         }
     }
     const auto count = juce::jlimit (0, kMaxTracks, engine.transport().numTracks.load());
+    if (editingPlayback() && count > 0)
+    {
+        const auto current = juce::jlimit (0, count - 1, engine.transport().selectedTrack.load());
+        if ((current != lastSelectedLoopTrack && current != selectedIndex) || selectedIndex >= count)
+        {
+            selectStrip (MixerStripKind::Track, current);
+            return;
+        }
+        lastSelectedLoopTrack = current;
+    }
     if (visibleTracks != count)
     {
         visibleTracks = count;
@@ -1766,11 +1815,9 @@ void MixerPanel::timerCallback()
     goToStream.setToggleState (streamSelected, quiet);
     streamStrip->refresh();
     if (selectedKind == MixerStripKind::Track
-        && (instrumentTrackSelected() != shownInstrumentTrack || engine.recordsBoardInput (selectedIndex) != sharedInput))
+        && (instrumentTrackSelected() != shownInstrumentTrack || (! stackOnly && engine.recordsBoardInput (selectedIndex) != sharedInput)))
     {
-        selectedEffect = -1;
-        chain.retainBypassed (-1);
-        refreshFx();
+        refreshFromProject();
     }
     syncLiveFx (true);
     if (messageTicks > 0 && --messageTicks == 0)
@@ -2018,11 +2065,11 @@ void MixerPanel::refreshFx()
     const bool song = selectedKind == MixerStripKind::SongTrack;
     shownInstrumentTrack = instrumentTrackSelected();
     // A looper audio strip can expose the shared input chain. It never owns a copy.
-    sharedInput = track && engine.recordsBoardInput (selectedIndex);
+    sharedInput = ! stackOnly && track && engine.recordsBoardInput (selectedIndex);
     const bool fixed = track || song || input;
     const auto* stack = selectedStack();
     const int count = stack == nullptr ? 0 : std::min (kMaxFxSlots, (int) stack->size());
-    const bool plugins = stack != nullptr && pluginView != nullptr && ! song;
+    const bool plugins = ! stackOnly && stack != nullptr && pluginView != nullptr && ! song;
     if (stack == nullptr)
         page = track ? Page::Instrument : Page::Effects;
     else if ((page == Page::Plugins && ! plugins) || (page == Page::Instrument && ! track))
@@ -2030,7 +2077,7 @@ void MixerPanel::refreshFx()
 
     const bool effects = page == Page::Effects && stack != nullptr;
     const bool instrument = page == Page::Instrument;
-    const bool showTabs = stack != nullptr && (track || plugins);
+    const bool showTabs = ! stackOnly && stack != nullptr && (track || plugins);
     effectsTab.setButtonText (sharedInput || input ? "Input FX" : "Effects");
     effectsTab.setVisible (showTabs);
     pluginsTab.setVisible (plugins);
@@ -2041,7 +2088,8 @@ void MixerPanel::refreshFx()
     presets.setVisible (effects);
     browsing = effects && browsing && (fixed || count < kMaxFxSlots);
     fxLibrary.setVisible (browsing && ! fixed);
-    addFx.setVisible (effects);
+    // A new audio track opens directly on the choices. There is no empty stack to go back to.
+    addFx.setVisible (effects && ! (editingPlayback() && browsing && fxStackIsDry (playbackDraft) && selectedEffect < 0));
     addFx.setEnabled (fixed || count < kMaxFxSlots);
     addFx.setButtonText (browsing ? "Back" : ! fixed && count == kMaxFxSlots ? "Stack full" : "+ FX");
     chainHeading.setVisible (effects);
@@ -2068,8 +2116,10 @@ void MixerPanel::refreshFx()
     replayMoves.setVisible (instrument && shownInstrumentTrack
                             && engine.slotStatus (selectedIndex, engine.transport().selectedScene.load()).hasFxAutomation.load());
 
-    scope.setVisible (sharedInput && ! instrument);
-    scope.setText ("Shared input FX apply to new takes on this input.", quiet);
+    resetPlayback.setVisible (editingPlayback());
+    resetPlayback.setEnabled (editingPlayback() && ! project.playbackFx[(size_t) selectedIndex].empty());
+    scope.setVisible (editingPlayback() || (sharedInput && ! instrument));
+    scope.setText (editingPlayback() ? "Loop playback only" : "Shared input FX apply to new takes on this input.", quiet);
     const bool emptyStack = effects && ! browsing && (count == 0 || (fixed && ! chain.hasRows()));
     fxEmpty.setVisible (emptyStack || (stack == nullptr && ! streamSelected));
     fxEmpty.setText (emptyStack ? "No effects active. Choose + FX to add one." : track ? "This input records dry. Choose Input FX to set up the shared recording input."
@@ -2109,7 +2159,12 @@ void MixerPanel::layoutFx()
         area.removeFromTop (6);
     }
     if (scope.isVisible())
-        scope.setBounds (area.removeFromTop (20));
+    {
+        auto line = area.removeFromTop (editingPlayback() ? 32 : 20);
+        if (resetPlayback.isVisible())
+            resetPlayback.setBounds (line.removeFromRight (94).reduced (0, 2));
+        scope.setBounds (line);
+    }
     fxViewport.setBounds (area);
     const int width = std::max (0, fxViewport.getWidth() - fxViewport.getScrollBarThickness() - 3);
     int y = 0;
@@ -2171,8 +2226,21 @@ void MixerPanel::layoutFx()
     fxList.setSize (width, y);
 }
 
+void MixerPanel::readPlaybackFx()
+{
+    if (! editingPlayback())
+        return;
+    // Opening the editor, inspecting a bypassed effect and browsing must not create an override.
+    playbackDraft = project.playbackFx[(size_t) selectedIndex];
+    if (playbackDraft.empty())
+        playbackDraft = instrumentTrackSelected() && engine.trackParams (selectedIndex).replayFx.load()
+                          ? ProjectIO::liveTrackFx (engine, project, selectedIndex) : trackChain();
+    browsing = fxStackIsDry (playbackDraft);
+}
+
 void MixerPanel::syncLiveFx (bool refreshControls)
 {
+    if (editingPlayback()) return;
     auto* stack = selectedStack();
     if (stack == nullptr || stack->empty())
         return;
@@ -2208,7 +2276,12 @@ void MixerPanel::syncLiveFx (bool refreshControls)
 
 void MixerPanel::notifyFxChange()
 {
-    if (onStackChanged)
+    if (editingPlayback())
+    {
+        project.setPlaybackFx (engine, selectedIndex, playbackDraft);
+        resetPlayback.setEnabled (true);
+    }
+    else if (onStackChanged)
         onStackChanged (fxKind(), fxIndex());
     if (onEdited)
         onEdited();
@@ -2225,6 +2298,7 @@ void MixerPanel::refreshFromProject()
     chain.retainBypassed (-1);
     selectedEffect = -1;
     browsing = false;
+    readPlaybackFx();
     refreshFx();
 }
 
@@ -2260,9 +2334,9 @@ void MixerPanel::showPresetMenu()
 
     const juce::Component::SafePointer<MixerPanel> safe (this);
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presets).withMinimumWidth (310),
-                        [safe, all, kind = fxKind(), strip = fxIndex()] (int result)
+                        [safe, all, kind = fxKind(), strip = fxIndex(), playback = editingPlayback()] (int result)
     {
-        if (safe == nullptr || result == 0 || safe->fxKind() != kind || safe->fxIndex() != strip)
+        if (safe == nullptr || result == 0 || safe->fxKind() != kind || safe->fxIndex() != strip || safe->editingPlayback() != playback)
             return;
         if (result == 9001)
             return safe->saveUserPreset();
@@ -2299,7 +2373,10 @@ void MixerPanel::showPresetMenu()
             return;
         }
         const auto& chosen = all[index].stack;
-        stack->assign (chosen.begin(), chosen.begin() + std::min<size_t> (chosen.size(), (size_t) kMaxFxSlots));
+        if (playback)
+            *stack = toTrackChain (chosen).chain;
+        else
+            stack->assign (chosen.begin(), chosen.begin() + std::min<size_t> (chosen.size(), (size_t) kMaxFxSlots));
         safe->setRouteMessage ("Preset: " + all[index].name);
         safe->commitFx();
         // a user preset saved with plugins brings them back on the input chain (presets are its sounds)
@@ -2402,6 +2479,7 @@ bool MixerPanel::instrumentTrackSelected() const
 
 FxStackConfig* MixerPanel::selectedStack()
 {
+    if (editingPlayback()) return &playbackDraft;
     switch (fxKind())
     {
         case MixerStripKind::Input:

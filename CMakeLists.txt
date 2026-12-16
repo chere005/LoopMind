@@ -483,8 +483,9 @@ if(LOOPMIND_BUILD_TESTS)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()
+    add_test(NAME Palette COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/Palette.cmake")
     if(TARGET LoopMind)
-        foreach(panel IN ITEMS mixer mixer-compact mixer-bus mixer-inserts mixer-plugins mixer-instrument mixer-stream mixer-song mixer-input)
+        foreach(panel IN ITEMS mixer mixer-compact mixer-bus mixer-inserts mixer-plugins mixer-instrument mixer-stream mixer-song mixer-input mixer-playback mixer-playback-empty)
             add_test(NAME MixerUI-${panel} COMMAND LoopMind --snapshot
                 "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel})
             set_tests_properties(MixerUI-${panel} PROPERTIES TIMEOUT 30)
@@ -509,6 +510,8 @@ if(LOOPMIND_BUILD_TESTS)
                 "${CMAKE_CURRENT_BINARY_DIR}/${panel}-full.png" --panel ${panel})
             set_tests_properties(${perform_prefix}-${panel} ${perform_prefix}-${panel}-full PROPERTIES TIMEOUT 30)
         endforeach()
+        add_test(NAME ${perform_prefix}TallPedals COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/pedalboard-tall.png" --panel pedalboard-tall)
         add_test(NAME ${perform_prefix}Clicks COMMAND LoopMind --snapshot
             "${CMAKE_CURRENT_BINARY_DIR}/perform-clicks.png" --panel perform-clicks)
         add_test(NAME ${perform_prefix}ClicksCompact COMMAND LoopMind --snapshot

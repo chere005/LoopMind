@@ -564,6 +564,7 @@ if it has one, or open the Input FX editor. Click a card to toggle bypass.
 
 When the rack fills, use the side arrows or scroll over the rack to change pages.
 Scrolling over a rack knob leaves its value alone. Drag the knob to change it.
+Tall pedal tiles spread their controls over two rows. The display names the current sound and the switch to hold to recall it.
 
 ### Project history and audio export
 
@@ -609,15 +610,19 @@ beside the layout controls.
 the same master level as the mixer's **Master** strip and fader 9 on an Oxygen keyboard.
 Double-click it for 0 dB, or raise it up to +12 dB. The project stores the master level.
 
-**Input FX.** The looper has one effects chain, on the input, like a pedalboard in front of a hardware looper: amp, cab, drives, modulation, delay, reverb and up to four plugins. The board's presets, switches, TAP and pedal always act on it, whatever track is selected. Loops are recorded through it, so a loop keeps the sound it was recorded with: changing the preset afterwards changes what you play next, never what is already recorded. Open it with **Input FX** in the Mixer, the pedalboard's display or **Edit FX** on the performance screen; pick its input and trim there. A track on another input (a microphone) records that input as it comes in.
+**Input FX.** Open **Input FX** in the Mixer or click the pedalboard display to choose an input, adjust trim or change the live sound. The board's presets, switches, TAP and expression pedal control this shared chain. Tracks on that input record the processed sound. Changing a preset later affects the next take. A track on another input records that input dry.
 
-Looper audio tracks have no effects of their own. An **instrument track** (the built-in instruments or a plugin instrument) keeps its own chain: click **FX** on it. **Live FX** in the mixer controls what you hear while playing it and **Replay FX** how its loops play. Tracks in the **Multitrack** keep their own effects as before; a loop moved there arrives with its sound.
+**Loop playback FX.** Click **FX** on a track in Loops to open its effects stack. Pick an effect and switch it on or choose a preset. The first edit creates a playback override for all loops on that track. Its **FX** button lights up. The editor follows track selection and the project remembers each track's settings. **Reset FX** restores normal playback.
+
+- An audio loop keeps any effects recorded into it. Playback FX process that recording without rewriting it.
+- An instrument loop normally uses its instrument's replay settings. A playback override replaces those settings, including captured moves, until you reset it.
+- Live monitoring, the pedalboard and new recordings stay unchanged. Open the full **Mixer** to change live instrument effects. In **Multitrack**, **FX** opens the timeline track's own chain.
 
 Projects from LoopMind 4 are converted when they open: each loop is rendered once through the effects it played through, so it sounds the same. The first save keeps the LoopMind 4 project, with its dry recordings, in `backup-before-5.0` inside the project folder. LoopMind 4 does not open a project saved by LoopMind 5.
 
 On an instrument track, enable **Capture FX changes** before a new take to save moves such as bypass switches with that loop. The raw audio is saved separately. **Replay captured moves** switches between those moves and the track's current chain. The board's pedal (wah position) sweeps the Wah of the Input FX, and the sweep is in what you record.
 
-Select **Input FX**, an instrument track, a Multitrack track, a group bus, or an output to edit its effects. Click a channel name or its FX button to open the editor. A looper audio track on the shared input opens **Input FX**. Those settings affect new takes on every track recording that input. Existing loops keep their sound. The **Instrument** tab holds sound selection, monitoring and capture options, and **Duplicate track**. Use **Edit FX** on the performance screen to open the shared chain or the selected instrument track's effects.
+In the full **Mixer**, click a channel name or its FX button to edit its effects. An audio channel on the pedalboard input opens **Input FX**. The **Instrument** tab holds sound selection, monitoring, capture options and **Duplicate track**.
 
 **The Input FX, every instrument track and every Multitrack track have the same chain, always loaded, in this fixed order:** Whammy → Wah → Auto-Funk → Compressor → Drive 1 → Drive 2 → Amp → Cab → EQ 1 → EQ 2 → Phaser → Chorus → Tremolo → Delay → Room → Reverb. The FX stack opens with details collapsed and shows active effects in signal order. Click an effect name again to collapse its controls. Choose **+ FX** to see all slots. Click a name to inspect its controls without changing the sound, even while bypassed. The arrow keys move between slots. Use the power icon or the editor's **On / Off** switch to change what you hear. Green power icons indicate active effects and the outline marks the one being edited. A new Multitrack track starts with all effects off. Group buses and outputs have a freely ordered chain. Pick an effect from the grouped library, use **+ FX** to add another, and use the editor's arrows to move the selected effect earlier or later. Projects from before the fixed chain are rebuilt into it when opened; anything with no slot (a High-pass, a third Drive ...) is named in the status line. Track, bus, output settings, and their effects save with the project.
 
@@ -627,7 +632,7 @@ Effect types: Gain, High-pass, Drive, Chorus, Delay, Reverb, Wah, Amp, Cab, Comp
 
 **Presets** in the Effects header sets the chain to a factory preset (Clean, Crunch, Lead, Ambient) or one of yours, and saves the current chain as a preset in `%APPDATA%\LoopMind\presets`. On the FBV, hold STOMP, MODULATION, DELAY or REVERB (either mode) to choose one of the four presets on the page or hold BANK ▲ / ▼ in PEDALBOARD to step through the factory presets and then yours. A preset saved before the fixed chain is mapped onto it; what has no slot is left out and named. Projects that used a removed factory preset (Funk, Blues, Modern High Gain, Slapback, Acoustic-ish, Bass-ish) still open with their sound: the project stores the effects themselves.
 
-**Duplicate track** (under **Instrument** in the mixer, or right-click a track header, or MIDI-learn "Duplicate selected track") adds a track with the same input, routing, levels and monitoring and no clips. A looper audio track has no sound of its own, so its duplicate records what it records (the Input FX, or its own input as it comes in); an instrument track's duplicate gets its instrument and its FX.
+**Duplicate track** (under **Instrument** in the mixer, or right-click a track header, or MIDI-learn "Duplicate selected track") adds a track with the same input, routing, levels and monitoring and no clips. The copy keeps the source's recording input, playback FX override and any instrument with its live settings.
 
 Overdub layers share their stack's playback level. The Looper balances playing tracks per main output pair, excluding muted tracks and tracks silenced by solo. The hardware outputs end in a soft limiter, transparent up to -1 dBFS, so a hot sum is rounded off instead of clipping. The click and live input monitor retain separate levels.
 
