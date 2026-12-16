@@ -10,6 +10,7 @@
 #include "model/FxPresets.h"
 #include "model/InstrumentTracks.h"
 #include "model/Project.h"
+#include "model/ProjectDraft.h"
 #include "model/ProjectMigration.h"
 
 #include <juce_core/juce_core.h>
@@ -1099,6 +1100,68 @@ public:
         }
 
         genuineVersion1();
+        version2Copy();
+    }
+
+    void version2Copy()
+    {
+        beginTest ("LoopMind 5.2 opens without modifying its files and saves a separate flat project");
+        const auto root = tempFolder ("LoopMindMigrationV2");
+        const auto source = root.getChildFile ("Original");
+        const auto audio = source.getChildFile ("audio");
+        const auto manifest = source.getChildFile (ProjectIO::kProjectFileName);
+        // Format 2 used a shared audio subfolder for loops and Multitrack takes.
+        expect (audio.createDirectory().wasOk());
+        juce::String error;
+        const auto loop = plucks (4800, 1, 0.2f), take = plucks (7200, 2, 0.3f);
+        const float* loopData[] { loop.data() };
+        const float* takeData[] { take.data() };
+        expect (ProjectIO::writeWav (audio.getChildFile ("t1_s1_abc123.wav"), loopData, 1, 4800, kRate, error), error);
+        expect (ProjectIO::writeWav (audio.getChildFile ("song-take-1-abc123.wav"), takeData, 1, 7200, kRate, error), error);
+        expect (manifest.replaceWithText (R"({
+            "format": "LoopMind2", "version": 2, "requires": "LoopMind 5.0 or newer",
+            "sampleRate": 48000, "numTracks": 1, "numScenes": 2,
+            "tracks": [{"name": "Guitar", "sceneMutes": [false, true]}],
+            "clips": [{"track": 0, "scene": 0, "file": "audio/t1_s1_abc123.wav", "length": 4800, "printedFx": true}],
+            "song": {"tracks": [{"name": "Keys"}],
+                     "takes": [{"id": 1, "file": "audio/song-take-1-abc123.wav", "length": 7200}],
+                     "items": [{"id": 1, "track": 0, "take": 1, "start": 123, "length": 7200}]}
+        })"));
+        const auto original = manifest.loadFileAsString();
+        const auto recordings = audioFiles (source);
+        Rig rig (kRate, 1.0, 2, 1);
+        ProjectInfo info;
+        const auto open = [&] (const juce::File& folder, bool copyRequired)
+        {
+            expect (ProjectIO::load (*rig.engine, info, folder, error), error);
+            rig.run (1024);
+            expect (info.folder == folder && info.saveAsCopy == copyRequired, folder.getFileName());
+            expect (rig.length (0, 0) == 4800 && rig.copyClip (0, 0) == loop);
+            expect (! rig.engine->sceneMuted (0, 0) && rig.engine->sceneMuted (0, 1));
+            expect (info.songItems.size() == 1 && info.songItems[0].start == 123 && info.songItems[0].take
+                    && info.songItems[0].take->channels == Audio { take });
+        };
+        open (source, true);
+        ProjectDraft draft;
+        expect (draft.capture (*rig.engine, info, root, error), error);
+        const auto recovery = draft.folder();
+        const auto copy = root.getChildFile ("New project");
+        ProjectIO::SaveJob save;
+        expect (ProjectIO::prepareSave (*rig.engine, info, copy, save, error), error);
+        save.requireNewFolder = true;
+        expect (save.commit (error), error);
+        open (recovery, true);
+        expect (draft.clear() && ! recovery.exists());
+        expect (! copy.getChildFile ("audio").exists());
+        expectEquals (copy.findChildFiles (juce::File::findFiles, false, "*.wav").size(), 2);
+        const auto saved = juce::JSON::parse (copy.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+        expectEquals ((int) saved.getProperty ("version", 0), ProjectIO::kFormatVersion);
+        open (copy, false);
+        expectEquals (manifest.loadFileAsString(), original);
+        expect (audioFiles (source) == recordings);
+        expectEquals (audio.getNumberOfChildFiles (juce::File::findFiles), 2);
+        expectEquals (source.getNumberOfChildFiles (juce::File::findFilesAndDirectories), 2);
+        root.deleteRecursively();
     }
 
     /** tests/data/v4-project: written by LoopMind 4.0.2's own ProjectIO::save (v4.0.2 built
