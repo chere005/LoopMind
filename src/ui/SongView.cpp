@@ -2084,6 +2084,8 @@ void SongView::showItemMenu (int id, bool block)
         m.addItem (5, isStackExpanded (item->stack) ? "Collapse stack" : "Expand stack");
     else
         m.addItem (5, "Edit...", ! many);
+    if (item->midi != nullptr)
+        m.addItem (11, "Edit MIDI...", ! many && ! block);
     m.addSeparator();
    #if LOOPMIND_STEMS
     m.addItem (10, "Split stems", ! many && ! block && item->take != nullptr && item->take->length() > 0 && ! stemWorkRunning());
@@ -2120,9 +2122,67 @@ void SongView::showItemMenu (int id, bool block)
             case 8: self->cutSelection(); break;
             case 9: self->paste (-1, self->snapped (self->shownPosition)); break;
             case 10: self->splitStems (id); break;
+            case 11: self->openMidiEditor (id); break;
             default: break;
         }
     });
+}
+
+void SongView::openMidiEditor (int id)
+{
+    if (midiWindow != nullptr && midiItem == id)
+    {
+        midiWindow->toFront (true);
+        return;
+    }
+    if (midiWindow != nullptr)
+    {
+        if (auto* open = midiWindow->getEditor())
+            open->requestClose();   // another item: that one closes once its last edit plays, then this one opens
+        juce::Component::SafePointer<SongView> safe (this);
+        juce::Timer::callAfterDelay (250, [safe, id]
+        {
+            if (auto* self = safe.getComponent())
+            {
+                if (self->midiWindow == nullptr)
+                    self->openMidiEditor (id);
+                else if (self->onMessage)
+                    self->onMessage ("The MIDI editor is still applying the other item's edit: choose Edit MIDI again in a moment.");
+            }
+        });
+        return;
+    }
+    juce::String error;
+    auto target = MidiEditTarget::forSongItem (engine, song, id, error);
+    if (target == nullptr)
+    {
+        if (onMessage) onMessage (error);
+        return;
+    }
+    auto editor = std::make_unique<MidiEditor> (std::move (target));
+    editor->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
+    auto* editorPtr = editor.get();
+    auto window = std::make_unique<MidiEditWindow> ("LoopMind - Edit MIDI", editor.release());
+    auto* windowPtr = window.get();
+    juce::Component::SafePointer<SongView> safe (this);
+    editorPtr->onClose = [safe, windowPtr]
+    {
+        juce::MessageManager::callAsync ([safe, windowPtr]
+        {
+            if (auto* self = safe.getComponent())
+                if (self->midiWindow.get() == windowPtr)
+                {
+                    self->midiWindow.reset();
+                    self->midiItem = 0;
+                }
+        });
+    };
+    midiWindow = std::move (window);
+    midiItem = id;
+    midiWindow->centreAroundComponent (getTopLevelComponent(), midiWindow->getWidth(), midiWindow->getHeight());
+    midiWindow->setVisible (true);
+    midiWindow->toFront (true);
+    editorPtr->grabKeyboardFocus();
 }
 
 bool SongView::keyPressed (const juce::KeyPress& key)

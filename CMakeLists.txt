@@ -192,6 +192,7 @@ target_sources(LoopMind PRIVATE
     src/ui/MainComponent.cpp
     src/ui/GridComponent.cpp
     src/ui/LoopRegionEditor.cpp
+    src/ui/MidiEditor.cpp
     src/ui/TrackHeader.cpp
     src/ui/TransportBar.cpp
     src/ui/SettingsPanel.cpp
@@ -497,6 +498,14 @@ if(LOOPMIND_BUILD_TESTS)
             add_test(NAME MixerUI-${panel} COMMAND LoopMind --snapshot
                 "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel})
             set_tests_properties(MixerUI-${panel} PROPERTIES TIMEOUT 30)
+        endforeach()
+        # the MIDI editor at the compact and the wide window size (exit 1 when its layout check fails)
+        foreach(panel IN ITEMS midi-edit midi-edit-song midi-edit-plugin)
+            add_test(NAME MidiEditUI-${panel}-compact COMMAND LoopMind --snapshot
+                "${CMAKE_CURRENT_BINARY_DIR}/${panel}-compact.png" --panel ${panel} --compact)
+            add_test(NAME MidiEditUI-${panel}-wide COMMAND LoopMind --snapshot
+                "${CMAKE_CURRENT_BINARY_DIR}/${panel}-wide.png" --panel ${panel} --wide)
+            set_tests_properties(MidiEditUI-${panel}-compact MidiEditUI-${panel}-wide PROPERTIES TIMEOUT 30)
         endforeach()
     endif()
     if(APPLE AND TARGET LoopMind)

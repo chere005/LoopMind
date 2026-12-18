@@ -1068,6 +1068,8 @@ void GridComponent::showCellMenu (Cell c)
     m.addItem (4, "Double length", hasClip && state != ClipState::Overdubbing);
     m.addItem (5, "Rename...", state != ClipState::Empty);
     m.addItem (8, "Fix loop region...", state == ClipState::Playing || state == ClipState::Stopped);
+    if (project.loopMidi[(size_t) c.track][(size_t) c.scene] != nullptr)
+        m.addItem (13, "Edit MIDI...", state == ClipState::Playing || state == ClipState::Stopped);
     m.addSeparator();
     {
         juce::PopupMenu::Item copy ("Copy loop"), paste ("Paste loop");
@@ -1161,6 +1163,7 @@ void GridComponent::showCellMenu (Cell c)
             case 10: copyLoop (c); return;
             case 11: pasteLoop (c); return;   // marks the project edited once it pasted
             case 12: setStackExpanded (c.track, c.scene, ! isStackExpanded (c.track, c.scene)); return;
+            case 13: openMidiEditor (c); return;   // marks the project edited once an edit plays
             default: break;
         }
         if (result != 0 && onProjectEdited)
@@ -1210,6 +1213,66 @@ void GridComponent::openRegionEditor (Cell c)
     regionWindow->centreAroundComponent (getTopLevelComponent(), regionWindow->getWidth(), regionWindow->getHeight());
     regionWindow->setVisible (true);
     regionWindow->toFront (true);
+}
+
+void GridComponent::openMidiEditor (Cell c)
+{
+    if (midiWindow != nullptr)
+    {
+        if (midiCell == std::make_pair (c.track, c.scene))
+        {
+            midiWindow->toFront (true);
+            return;
+        }
+        if (auto* open = midiWindow->getEditor())
+        {
+            // another loop: that one closes once its last edit plays, then this one opens
+            open->requestClose();
+            juce::Component::SafePointer<GridComponent> safe (this);
+            juce::Timer::callAfterDelay (250, [safe, c]
+            {
+                if (auto* self = safe.getComponent())
+                {
+                    if (self->midiWindow == nullptr)
+                        self->openMidiEditor (c);
+                    else if (self->onError)
+                        self->onError ("The MIDI editor is still applying the other loop's edit: choose Edit MIDI again in a moment.");
+                }
+            });
+            return;
+        }
+    }
+    juce::String error;
+    auto target = MidiEditTarget::forLoop (engine, project, c.track, c.scene, error);
+    if (target == nullptr)
+    {
+        if (onError) onError (error);
+        return;
+    }
+    auto editor = std::make_unique<MidiEditor> (std::move (target));
+    editor->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
+    auto* editorPtr = editor.get();
+    auto window = std::make_unique<MidiEditWindow> ("LoopMind - Edit MIDI", editor.release());
+    auto* windowPtr = window.get();
+    juce::Component::SafePointer<GridComponent> safe (this);
+    editorPtr->onClose = [safe, windowPtr]
+    {
+        juce::MessageManager::callAsync ([safe, windowPtr]
+        {
+            if (auto* self = safe.getComponent())
+                if (self->midiWindow.get() == windowPtr)
+                {
+                    self->midiWindow.reset();
+                    self->midiCell = { -1, -1 };
+                }
+        });
+    };
+    midiWindow = std::move (window);
+    midiCell = { c.track, c.scene };
+    midiWindow->centreAroundComponent (getTopLevelComponent(), midiWindow->getWidth(), midiWindow->getHeight());
+    midiWindow->setVisible (true);
+    midiWindow->toFront (true);
+    editorPtr->grabKeyboardFocus();
 }
 
 void GridComponent::showSceneMenu (int scene)

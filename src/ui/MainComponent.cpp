@@ -2,6 +2,7 @@
 #include "../model/ProjectExport.h"
 #include "../model/PedalboardLayout.h"
 #include "../model/LoopStack.h"
+#include "../model/MidiTakes.h"
 #include "../midi/BoardKeys.h"
 #include "../midi/MidiDuplicateFilter.h"
 #include "MidiLearnPanel.h"
@@ -11,6 +12,7 @@
 #include "LoopMindAssets.h"
 #include "SettingsPanel.h"
 #include "InstrumentPanel.h"
+#include "MidiEditor.h"
 #include "../audio/AudioSetup.h"
 #include "../stems/StemModelFile.h"
 #include "../stems/StemSplitter.h"
@@ -612,6 +614,7 @@ void MainComponent::timerCallback()
     engine.service();
     engine.song().collectGarbage();
     song.serviceRecording();   // finished takes become items
+    MidiTakes::service (engine, project);   // instrument takes' MIDI follows its loops
     for (Engine::SongPadEvent pad; engine.pollSongPad (pad);)
         handleSongPad (pad);
     convertClipsAfterRateChange();
@@ -2687,6 +2690,67 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                 snapshotIssue = "No reachable knob in the Perform rack";
         }
         return createComponentSnapshot (getLocalBounds());
+    }
+    if (which == "midi-edit" || which == "midi-edit-song" || which == "midi-edit-plugin")
+    {
+        // the piano roll at the window's size: a two-bar loop (a chord held over its end, a melody of
+        // mixed velocities), an eight-bar Multitrack take, or a take played on a plugin (read-only)
+        const bool loop = which != "midi-edit-song";
+        const double beat = 24000.0;
+        auto clip = std::make_shared<MidiClip>();
+        clip->cyclic = loop;
+        clip->length = (int64_t) (beat * (loop ? 8 : 32));
+        clip->instrument = which == "midi-edit-plugin" ? juce::String() : juce::String ("ep-tine");
+        clip->instrumentName = which == "midi-edit-plugin" ? juce::String ("Analog Poly") : juce::String ("Tine EP");
+        std::vector<uint32_t> chosen;
+        const int chord[] = { 48, 55, 60, 64 };
+        for (int bar = 0; bar < (loop ? 2 : 8); ++bar)
+        {
+            const auto at = (int64_t) (beat * 4 * bar);
+            for (int k = 0; k < 4; ++k)
+                MidiEdit::addNote (*clip, at + (loop && bar == 1 ? (int64_t) (beat * 2) : 0), (int64_t) (beat * 3.5),
+                                   chord[k] + (bar % 4 == 1 ? 5 : bar % 4 == 2 ? 7 : bar % 4 == 3 ? 2 : 0), 70 + 8 * k);
+            const int melody[] = { 72, 74, 76, 79, 76, 74 };
+            for (int k = 0; k < 6; ++k)
+            {
+                const auto id = MidiEdit::addNote (*clip, at + (int64_t) (beat * 0.5 * (k + 1) + (k == 3 ? 900 : 0)),
+                                                   (int64_t) (beat * (k == 5 ? 1.0 : 0.45)), melody[k] + (bar % 2), 40 + 14 * k);
+                if (bar == 0 && (k == 2 || k == 3))
+                    chosen.push_back (id);
+            }
+        }
+        auto target = std::make_unique<MidiEditTarget>();
+        target->title = loop ? juce::String ("Keys / Verse") : juce::String ("Tine piano with a long track name");
+        target->rate = 48000.0;
+        target->grid.beat = beat;
+        target->load = [clip] { return std::make_shared<MidiClip> (*clip); };
+        target->blocked = [] { return juce::String(); };
+        target->revision = [] { return (uint64_t) 1; };
+        target->apply = [] (std::shared_ptr<const MidiClip>, std::vector<float>&, std::vector<float>&, juce::String&) { return true; };
+        const auto playhead = clip->length * 3 / 8;
+        target->playhead = [playhead] { return playhead; };
+        MidiEditor editor (std::move (target));
+        editor.setVisible (true);
+        editor.setSize (getWidth(), getHeight());
+        editor.select (chosen);
+        if (const auto problem = editor.layoutProblem(); problem.isNotEmpty())
+            snapshotIssue = which + ": " + problem;
+        // the keys: Delete removes the selection (nothing on a read-only take), Cmd/Ctrl+Z brings it back
+        const auto count = editor.clip().notes.size();
+        const auto pitch = editor.clip().find (chosen.front())->pitch;
+        editor.keyPressed (juce::KeyPress (juce::KeyPress::upKey));
+        const bool readOnly = which == "midi-edit-plugin";
+        if (editor.clip().find (chosen.front())->pitch != (readOnly ? pitch : pitch + 1))
+            snapshotIssue = which + ": the up arrow did not transpose the selection";
+        editor.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier, 0));
+        editor.keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+        if (editor.clip().notes.size() != (readOnly ? count : count - chosen.size()))
+            snapshotIssue = which + ": Delete did not remove the selection";
+        editor.keyPressed (juce::KeyPress ('Z', juce::ModifierKeys::commandModifier, 0));
+        if (editor.clip().notes.size() != count || editor.clip().find (chosen.front())->pitch != pitch)
+            snapshotIssue = which + ": undo did not bring the notes back";
+        editor.select (chosen);
+        return editor.createComponentSnapshot (editor.getLocalBounds());
     }
     if (which == "board" || which == "tuner")
     {

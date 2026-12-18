@@ -3,6 +3,7 @@
 #include "TrackHeader.h"
 #include "LoopMindLookAndFeel.h"
 #include "LoopRegionEditor.h"
+#include "MidiEditor.h"
 #include "../engine/Engine.h"
 #include "../model/Project.h"
 #include "../model/LoopStack.h"
@@ -73,7 +74,7 @@ public:
     std::function<void (int)> onEditTrackFx;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (int)> onDeleteTrack;
-    bool editingLoops() const { return merging || importsInFlight > 0 || regionWindow != nullptr || importPool.getNumJobs() > 0; }
+    bool editingLoops() const { return merging || importsInFlight > 0 || regionWindow != nullptr || midiWindow != nullptr || importPool.getNumJobs() > 0; }
     std::function<void (SceneSwitch)> onSceneSwitchChanged;   // the scene menu changed it (saved in the settings)
     /** Show the engine's scene switch setting on the dropdown (call after Settings changed it). */
     void refreshSceneSwitch();
@@ -115,6 +116,7 @@ private:
     void showCellMenu (Cell c);
     void showSceneMenu (int scene);
     void openRegionEditor (Cell c);
+    void openMidiEditor (Cell c);
     void renameDialog (const juce::String& title, const juce::String& current, std::function<void (juce::String)> apply);
     void post (Command::Type type, int t = 0, int s = 0);
     void setGridSize (int tracks, int scenes);
@@ -176,5 +178,7 @@ private:
 
     juce::ThreadPool importPool { 1 };   // file decoding / resampling, off the message thread
     std::unique_ptr<LoopRegionWindow> regionWindow;   // "Fix loop region" (one at a time, non-modal)
+    std::unique_ptr<MidiEditWindow> midiWindow;       // "Edit MIDI" (one at a time, non-modal)
+    std::pair<int, int> midiCell { -1, -1 };
 };
 } // namespace lm

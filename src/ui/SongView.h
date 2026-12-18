@@ -8,6 +8,7 @@
 #include "../stems/StemModelFile.h"
 #include "../stems/StemSplitter.h"
 #include "TrackHeader.h"
+#include "MidiEditor.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
@@ -102,6 +103,8 @@ public:
 
     /** "Split stems" for item `id`: a one-time model download if needed, then the split. */
     void splitStems (int id);
+    /** "Edit MIDI": the piano roll of an instrument take (one window at a time). */
+    void openMidiEditor (int id);
     bool stemWorkRunning() const noexcept { return stemJob != nullptr || modelDownload != nullptr; }
 
 private:
@@ -262,6 +265,8 @@ private:
     std::unique_ptr<StemJob> stemJob;
     std::unique_ptr<DropLoader> dropLoader;
     bool filesOver = false;
+    std::unique_ptr<MidiEditWindow> midiWindow;
+    int midiItem = 0;
 
     int hoverId = 0;
     bool recordingShown = false;
