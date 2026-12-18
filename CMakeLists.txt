@@ -76,6 +76,8 @@ set(LOOPMIND_CORE_SOURCES
     src/model/SongModel.cpp
     src/model/SceneMerge.cpp
     src/model/LoopStack.cpp
+    src/model/MidiClip.cpp
+    src/model/MidiTakes.cpp
     src/instruments/Instrument.cpp
     src/instruments/PianoInstrument.cpp
     src/instruments/ConcertGrand.cpp
@@ -339,6 +341,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/AppModeFocusTests.cpp
         tests/StemTests.cpp
         tests/LoopStackTests.cpp
+        tests/MidiEditTests.cpp
         tests/SceneMuteTests.cpp
         tests/InputChainTests.cpp
         tests/MigrationTests.cpp
@@ -403,6 +406,11 @@ if(LOOPMIND_BUILD_TESTS)
         LoopStackDrop
         LoopStackMembers
         LoopStackFile
+        MidiEditModel
+        MidiEditRender
+        MidiCaptureLoop
+        MidiEditLoop
+        MidiSongTake
         SceneMuteEngine
         SceneMuteModel
         CopyLoop

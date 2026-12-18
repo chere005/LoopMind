@@ -1,5 +1,6 @@
 #pragma once
 #include "Project.h"
+#include "MidiClip.h"
 #include <deque>
 
 namespace lm
@@ -17,6 +18,7 @@ struct ProjectState
         std::shared_ptr<const std::vector<std::vector<float>>> audio;
         std::shared_ptr<const FxAutomation> motion;
         std::shared_ptr<LoopStack> stack;
+        std::shared_ptr<const MidiClip> midi;   // an instrument take's MIDI (model/MidiTakes.h)
     };
     juce::var settings;
     std::vector<Loop> loops;

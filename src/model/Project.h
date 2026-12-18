@@ -47,6 +47,7 @@ struct SongTrackInfo
 };
 
 struct LoopStack;   // model/LoopStack.h
+struct LoopMidi;    // model/MidiTakes.h
 
 /** Names and other non-audio project data owned by the message thread. */
 struct ProjectInfo
@@ -72,6 +73,11 @@ struct ProjectInfo
         uint32_t block = 0;
     };
     std::vector<PendingMove> pendingMoves;
+    /** The MIDI of each cell's instrument take (null: none). MidiTakes::service keeps it bound to the
+        engine's clip by ClipBuffer::midiTag; the project saves it beside the clip ("midi"). */
+    std::array<std::array<std::shared_ptr<LoopMidi>, kMaxScenes>, kMaxTracks> loopMidi;
+    /** Multitrack MIDI captured for takes not delivered yet (MidiTakes::drain). Not saved. */
+    std::vector<Engine::MidiCaptureEvent> songMidiPending;
     std::array<juce::String, kMixerBusCount> busNames;
     /** The looper's input chain (docs/INPUT-FX.md): the full track chain (MixerFx.h trackChain),
         fixed slots in a fixed order, switched on and off. The board's presets, switches, TAP

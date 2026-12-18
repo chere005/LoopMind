@@ -130,9 +130,12 @@ struct SongRecording
     {
         int64_t start = 0;
         std::shared_ptr<SongTake> take;
+        int64_t offset = 0;   // where the pass begins on the take's continuous timeline (its MIDI times)
     };
     std::vector<Pass> passes;
     int newestPass = -1;
+    /** The take's MIDI capture events carry this (Engine::MidiCaptureEvent::serial). */
+    uint32_t serial = 0;
 };
 
 /** Progress of the take being recorded, any thread. */
@@ -176,5 +179,6 @@ struct SongRecMsg
     int64_t length = 0;                           // Ended: samples in the take
     int64_t endSample = 0;                        // Ended: song sample the take ended at (start + length)
     bool loopsDropped = false;                    // Ended: the loop event queue overflowed
+    uint32_t serial = 0;                          // Started: names the take's MIDI (Engine::MidiCaptureEvent)
 };
 } // namespace lm

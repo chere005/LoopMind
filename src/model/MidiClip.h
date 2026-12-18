@@ -1,0 +1,164 @@
+#pragma once
+
+#include "../instruments/Instrument.h"
+
+#include <juce_core/juce_core.h>
+#include <array>
+#include <climits>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace lm
+{
+/** One note of a recorded instrument take (docs/DESIGN.md "MIDI editing"). Times are samples at
+    the clip rate: a loop's from its phase 0 (start in [0, length); a note may ring past the loop
+    end, into the next pass), a Multitrack take's from its first sample. */
+struct MidiNote
+{
+    uint32_t id = 0;        // stable inside its clip (the editor's selection)
+    int64_t start = 0;
+    int64_t length = 0;     // 0 while the key is still held during a take
+    uint8_t pitch = 60;
+    uint8_t velocity = 100; // 1..127
+    uint8_t channel = 0;
+    int layer = 1;          // the loop layer that recorded it: 1 = the take, 2.. = overdubs
+
+    int64_t end() const noexcept { return start + length; }
+};
+
+/** Any other performance message the take recorded (sustain, mod wheel, pitch bend, aftertouch). */
+struct MidiControl
+{
+    int64_t at = 0;
+    std::array<uint8_t, 3> data {};
+    uint8_t size = 0;
+    int layer = 1;
+};
+
+/** The MIDI of one instrument take: what was played, and the sound that plays it. The take's
+    audio is this rendered by `instrument` (MidiRender); an edit renders it again. */
+struct MidiClip
+{
+    std::vector<MidiNote> notes;          // by start, then pitch
+    std::vector<MidiControl> controls;    // by time
+    int64_t length = 0;                   // a loop's clip length / a Multitrack take's length
+    double exactLength = 0.0;             // a loop's period when fractional (0: length)
+    bool cyclic = false;                  // a loop: what rings past its end plays over its start
+    juce::String instrument;              // built-in preset id; empty: a plugin (not rendered here)
+    juce::String instrumentName;          // for the editor ("Concert Grand", a plugin's name)
+    std::array<float, kInstrumentMacros> macros {};
+    float trim = 1.0f;                    // the track's input trim it was recorded at (linear)
+    uint32_t nextId = 1;
+
+    double period() const noexcept { return exactLength > 0.0 ? exactLength : (double) length; }
+    bool renderable() const noexcept { return length > 0 && InstrumentPresets::indexOf (instrument.toRawUTF8()) >= 0; }
+    MidiNote* find (uint32_t id) noexcept;
+    const MidiNote* find (uint32_t id) const noexcept;
+    /** Adds `n` under a fresh id (returned) and keeps the order. */
+    uint32_t add (MidiNote n);
+    void sort();
+    /** Only what the loop's `layers` layers recorded (an overdub undone in the engine is hidden). */
+    MidiClip visible (int layers) const;
+    /** Every note on layer 1 (an edit's render replaced the layers with one sound). */
+    void flatten();
+    /** Times scaled by `ratio` (a sample-rate change). */
+    void rescale (double ratio);
+    /** Notes still held (length 0) end at `at` (time on the clip's own axis: a loop's linear take time is
+        not folded here). */
+    void closeHeld (int64_t at);
+};
+
+/** A time on a loop of `period` samples folded into [0, period). */
+int64_t foldLoopTime (int64_t at, double period) noexcept;
+
+/** The editor's grid: beats of `beat` samples from `origin` (a bar is `beatsPerBar` beats). */
+struct MidiGrid
+{
+    double beat = 24000.0;
+    int beatsPerBar = 4;
+    double origin = 0.0;
+    /** Divisions of a beat the editor snaps to (4: sixteenths in 4/4). */
+    int division = 4;
+    double step() const noexcept { return beat / std::max (1, division); }
+    /** `t` on the nearest step. */
+    int64_t snap (double t) const noexcept;
+};
+
+/** Edits on a clip. Each works on notes by id and returns false when nothing changed. A loop keeps
+    every start inside [0, length) (moved past an end it wraps); a Multitrack take clamps. */
+namespace MidiEdit
+{
+    constexpr int64_t kMinLength = 16;   // samples
+    uint32_t addNote (MidiClip&, int64_t start, int64_t length, int pitch, int velocity);
+    bool remove (MidiClip&, const std::vector<uint32_t>& ids);
+    /** Moves by `dt` samples and `dPitch` semitones (the group keeps its shape: the pitch shift is
+        limited so no note leaves 0..127). */
+    bool move (MidiClip&, const std::vector<uint32_t>& ids, int64_t dt, int dPitch);
+    /** Changes every length by `dLength` (at least kMinLength). */
+    bool resize (MidiClip&, const std::vector<uint32_t>& ids, int64_t dLength);
+    bool setLength (MidiClip&, const std::vector<uint32_t>& ids, int64_t length);
+    bool setVelocity (MidiClip&, const std::vector<uint32_t>& ids, int velocity);
+    bool changeVelocity (MidiClip&, const std::vector<uint32_t>& ids, int delta);
+    /** Starts to the nearest grid step; `ends`: lengths to whole steps too (at least one). */
+    bool quantize (MidiClip&, const std::vector<uint32_t>& ids, const MidiGrid&, bool ends);
+    std::vector<uint32_t> allIds (const MidiClip&);
+}
+
+/** Undo / redo of an editor visit: the clip before each edit. */
+class MidiHistory
+{
+public:
+    static constexpr size_t kMaxSteps = 200;
+    /** Call before an edit with the clip as it is. Clears redo. */
+    void push (const MidiClip& before);
+    bool undo (MidiClip& clip);
+    bool redo (MidiClip& clip);
+    bool canUndo() const noexcept { return ! undoStack.empty(); }
+    bool canRedo() const noexcept { return ! redoStack.empty(); }
+    void clear() { undoStack.clear(); redoStack.clear(); }
+
+private:
+    std::vector<MidiClip> undoStack, redoStack;
+};
+
+/** Builds a clip from messages in the order they were played (the engine's MIDI capture). */
+class MidiRecorder
+{
+public:
+    /** `at`: the message's time on the take's own axis. On a loop that is the linear time from the
+        take's phase 0 until `folded` is set, then each new start is folded into the loop. A note-on
+        before 0 (played before the take started) is ignored, and so is its note-off. */
+    void message (MidiClip&, int64_t at, const uint8_t* data, int size, int layer);
+    /** A loop's length became known: fold the starts recorded so far. */
+    void fold (MidiClip&);
+    /** Keys still down end at `at` (linear time). */
+    void release (MidiClip&, int64_t at);
+    bool holding() const noexcept;
+    bool folded = false;
+
+private:
+    struct Open { uint32_t id; int64_t start; };
+    std::array<std::vector<Open>, 16 * 128> open;
+};
+
+namespace MidiRender
+{
+    /** The take's dry stereo sound: its instrument (preset and macros) playing its notes and controls,
+        times its trim. A cyclic clip is `length` samples with what rings on past the end (up to
+        `tailSeconds`) added over its start, as the loop sounds once it is playing; otherwise exactly
+        `length` samples. False (with `error`) when the clip names no built-in instrument. Any thread
+        but the audio thread (it allocates). */
+    bool render (const MidiClip&, double sampleRate, std::vector<float>& left, std::vector<float>& right,
+                 juce::String& error, double tailSeconds = 4.0);
+}
+
+namespace MidiJson
+{
+    /** {"instrument", "name", "macros", "trim", "cyclic", "length", "exactLength", "notes": [[start,
+        length, pitch, velocity, channel]...], "controls": [[at, status, data1, data2]...]}. */
+    juce::var toVar (const MidiClip&);
+    /** Null when `v` is not such an object (an older project has no "midi": its takes are audio only). */
+    std::shared_ptr<MidiClip> fromVar (const juce::var& v);
+}
+} // namespace lm

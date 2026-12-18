@@ -71,6 +71,9 @@ struct KeyboardHost
     /** True if a live Song instrument takes this performance event instead of a loop instrument.
         Key-up and pedal releases still reach the original note owners after a mode change. */
     virtual bool songPerformance (const uint8_t*, int, bool) noexcept { return false; }
+    /** A performance message was handed to the instrument of LOOPER `track` (after handleMidi):
+        the engine keeps the MIDI of the takes that record it. */
+    virtual void delivered (int /*track*/, const uint8_t*, int) noexcept {}
     /** CC / program change no keyboard control claimed: only learned board mappings (or a
         running MIDI learn) may use it. The built-in FBV profile never sees keyboard traffic. */
     virtual void boardMidi (const uint8_t* data, int size) noexcept = 0;

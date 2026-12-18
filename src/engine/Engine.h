@@ -431,7 +431,8 @@ public:
         given, gets the new clip's audio (for clearMovedClip). */
     bool installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
                       double exactLength = 0.0, int layerCount = 1, const FxAutomation* automation = nullptr,
-                      bool printedFx = false, uint32_t stackTag = 0, const ClipBuffer** posted = nullptr);
+                      bool printedFx = false, uint32_t stackTag = 0, const ClipBuffer** posted = nullptr,
+                      uint32_t midiTag = 0);
     /** Allocate clips before a project restore can stop playback or replace the session.
         Only posting transfers ownership of the buffers to the audio thread. */
     class PreparedClip
@@ -445,13 +446,13 @@ public:
     };
     PreparedClip prepareClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
                               double exactLength, int layerCount, const FxAutomation* automation);
-    bool postClip (PreparedClip, bool printedFx, uint32_t stackTag, const ClipBuffer** posted = nullptr);
+    bool postClip (PreparedClip, bool printedFx, uint32_t stackTag, const ClipBuffer** posted = nullptr, uint32_t midiTag = 0);
     /** Replace the audio of the playing or stopped clip on (track, scene) with `length` samples of the
         same length, in place: it keeps its state and phase and crossfades into the new audio over
         10 ms (the loop-region fade). False when the slot holds no such clip or the queue is full; the
         audio thread also refuses it (dropping the new audio) when the clip changed meanwhile. */
     bool fadeSwapClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                       uint32_t stackTag);
+                       uint32_t stackTag, uint32_t midiTag = 0);
     bool copyClip (int srcTrack, int srcScene, int dstTrack, int dstScene, const ClipBuffer** posted = nullptr);
     /** A copy, then clearMovedClip: the source goes only once the copy is in, and only as it was copied. */
     bool moveClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
@@ -576,6 +577,31 @@ public:
     /** A finished take, oldest first (false: none). Message thread. A take that ended on its own
         (transport stop, locate, starvation) arrives here too; `end` says how. */
     bool pollSongRecording (SongRecording& out);
+    /** The MIDI of instrument takes (docs/DESIGN.md "MIDI editing"), audio thread -> message thread.
+        A LOOPER take on an instrument track gets a tag (ClipBuffer::midiTag, kMidiTagEngine set) and a
+        TakeBegin; every message its instrument plays while the take or an overdub records follows as
+        a LoopMessage at `at` = its loop index before folding (transport position less the record
+        latency less the anchor: where its sound lands in the clip), on `layer` (1 = the take). A note
+        held when the window closes still sends its note-off. An overdub that starts a new layer sends
+        LayerBegin first. A Multitrack take on a song track with an instrument sends SongMessage, `at`
+        = the take sample its sound lands on, `serial` = SongRecording::serial. Message thread:
+        MidiTakes::drain. A full queue drops events and counts them (midiCaptureDrops). */
+    struct MidiCaptureEvent
+    {
+        enum class Kind : uint8_t { TakeBegin, LoopMessage, LayerBegin, SongMessage };
+        Kind kind = Kind::LoopMessage;
+        uint8_t size = 0;
+        std::array<uint8_t, 3> data {};
+        int16_t track = 0, scene = 0;
+        int32_t layer = 1;
+        uint32_t tag = 0;       // loops
+        uint32_t serial = 0;    // songs
+        int64_t at = 0;
+    };
+    static constexpr uint32_t kMidiTagEngine = 0x80000000u;
+    bool popMidiCapture (MidiCaptureEvent& out) noexcept { return midiCapture.pop (out); }
+    uint32_t midiCaptureDrops() const noexcept { return midiCaptureDropped.load (std::memory_order_relaxed); }
+
     /** A board A-D press while the app is in Song mode (TRACKS): the audio thread hands it to the
         message thread, which punches the song track in / out (Press) or takes its last take back
         (HoldUndo). `songTrack` is the paged track (A = 4 * page + 1). */
@@ -1015,6 +1041,12 @@ private:
         uint32_t tailNotes = 0;
         const void* tailInstrument = nullptr;
         bool tailOpen() const noexcept { return tailEnd > tailFrom; }
+
+        // MIDI capture (MidiCaptureEvent): keys this take or overdub caught down, whose note-off is
+        // still owed, and the latency they were placed with
+        std::array<uint64_t, 32> midiHeld {};   // 16 channels x 128 keys
+        bool midiSustain = false;
+        int64_t midiLatency = 0;
 
         bool fractional() const noexcept { return exactLen != (double) length || phase != (double) anchor; }
     };
@@ -1742,6 +1774,7 @@ private:
         void trackButton (int track, bool down) noexcept override { e.trackButton (track, down); }
         bool requestPadsTrack() noexcept override;
         bool songPerformance (const uint8_t*, int size, bool pad) noexcept override;
+        void delivered (int track, const uint8_t* data, int size) noexcept override { e.captureLoopMidi (track, data, size); }
         void boardMidi (const uint8_t* data, int size) noexcept override;
         Engine& e;
     };
@@ -1849,6 +1882,14 @@ private:
     // loops that play while a take runs (audio thread: the audible flags; message thread: the spans)
     static constexpr int kSongLoopEvents = 1024;
     SpscFifo<SongLoopEvent, kSongLoopEvents> songLoopEvents;   // audio -> message
+    // MIDI of instrument takes (MidiCaptureEvent): audio -> message
+    SpscFifo<MidiCaptureEvent, 4096> midiCapture;
+    std::atomic<uint32_t> midiCaptureDropped { 0 };
+    uint32_t midiTagCounter = 0;          // audio thread
+    uint32_t songRecSerial = 0;           // audio thread: the take being recorded
+    void pushMidiCapture (const MidiCaptureEvent&) noexcept;
+    void captureLoopMidi (int track, const uint8_t* data, int size) noexcept;
+    void captureSongMidi (int st, const uint8_t* data, int size) noexcept;
     struct SongCaptureAudio
     {
         bool active = false, dropped = false;
@@ -1875,6 +1916,7 @@ private:
         int64_t liveHave = 0;
         std::vector<SongRecording> finished;                // oldest first
         std::vector<SongLoopSpan> loops;                    // spans of the running take (open ones end at -1)
+        uint32_t serial = 0;                                // the running take's MIDI serial
     };
     SongRecMessageSide songRecMsg;
     void songRecTopUp();

@@ -122,6 +122,11 @@ public:
         undo. `bake`: the item's offset, fades, gain and reverse were rendered into `take`, so
         they reset; the item keeps its place and length. */
     bool replaceTake (int id, std::shared_ptr<const SongTake> take, bool bake = true);
+    /** An edit of item `id`'s MIDI (docs/DESIGN.md "MIDI editing"): `take` is `midi` rendered, as long as
+        the item's take. One undo step; undo brings back the old take and its MIDI. */
+    bool replaceMidi (int id, std::shared_ptr<const MidiClip> midi, std::shared_ptr<const SongTake> take);
+    /** Why item `id`'s MIDI cannot be edited, or empty. */
+    juce::String midiEditBlocked (int id) const;
     /** Remove every item, those of takes kept unread at open included (their files are never
         deleted); one undo step. */
     void clear();

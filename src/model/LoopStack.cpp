@@ -1,4 +1,5 @@
 #include "LoopStack.h"
+#include "MidiTakes.h"
 #include "ProjectMigration.h"
 
 #include "../engine/VolumeLaw.h"
@@ -443,6 +444,7 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
     c.name = info.clipNames[(size_t) track][(size_t) scene];
     if (const auto* st = find (info, track, scene); st != nullptr && st->tag == snap.audio->stackTag && st->tag != 0)
         c.stack = st->clone();
+    c.midi = MidiTakes::loopClip (engine, info, track, scene);
     if (engine.replaysTrackFx (track, *snap.audio))
     {
         c.replaysSourceFx = true;
@@ -517,16 +519,20 @@ bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, in
     }
     const auto& audio = print ? printed : c.audio;
     const auto tag = c.stack != nullptr && ! print ? newTag() : 0u;
+    const auto midiTag = c.midi != nullptr && c.stack == nullptr && ! print && c.length == c.midi->length ? MidiTakes::newTag() : 0u;
     const float* ptrs[2] = { audio[0].data(), audio[std::min<size_t> (1, audio.size() - 1)].data() };
     const auto* motion = ! print && c.automation != nullptr && c.automation->count > 0 ? c.automation.get() : nullptr;
     if (! engine.installClip (track, scene, ptrs, (int) audio.size(), c.length, c.exactLength, c.layers, motion,
-                              c.printedFx || print, tag, posted))
+                              c.printedFx || print, tag, posted, midiTag))
     {
         error = "Not enough memory (or the engine is busy) - " + juce::String (notDone) + ".";
         return false;
     }
     info.clipNames[(size_t) track][(size_t) scene] = c.name;
     info.loopStacks[(size_t) track][(size_t) scene] = nullptr;
+    info.loopMidi[(size_t) track][(size_t) scene] = nullptr;
+    if (midiTag != 0)
+        MidiTakes::restoreLoop (info, track, scene, c.midi, midiTag);
     if (c.stack != nullptr && ! print)
     {
         auto st = c.stack->clone();

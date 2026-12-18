@@ -1,6 +1,7 @@
 #include "SongModel.h"
 #include "../engine/VolumeLaw.h"
 #include "../instruments/Instrument.h"
+#include "MidiTakes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -362,6 +363,7 @@ std::vector<int> SongModel::addStems (int sourceId, const std::array<std::shared
         item.muted = false;
         item.stack = stackId;
         item.take = takes[i];
+        item.midi = nullptr;   // a stem is audio
         item.name = names[i];
         ids.push_back (item.id);
         info.songItems.push_back (std::move (item));
@@ -557,6 +559,7 @@ bool SongModel::replaceTake (int id, std::shared_ptr<const SongTake> take, bool 
         {
             remember();
             item.take = std::move (take);
+            item.midi = nullptr;   // a bounce: the audio is no longer its MIDI played
             if (bake)
             {
                 item.offset = 0;
@@ -570,6 +573,38 @@ bool SongModel::replaceTake (int id, std::shared_ptr<const SongTake> take, bool 
             return true;
         }
     return false;
+}
+
+bool SongModel::replaceMidi (int id, std::shared_ptr<const MidiClip> midi, std::shared_ptr<const SongTake> take)
+{
+    if (midi == nullptr || take == nullptr || take->length() <= 0)
+        return false;
+    for (auto& item : info.songItems)
+        if (item.id == id)
+        {
+            if (item.take == nullptr || item.take->length() != take->length())
+                return false;
+            remember();
+            item.take = std::move (take);
+            item.midi = std::move (midi);
+            changed();
+            return true;
+        }
+    return false;
+}
+
+juce::String SongModel::midiEditBlocked (int id) const
+{
+    const auto* item = find (id);
+    if (item == nullptr)
+        return "The item is gone.";
+    if (item->midi == nullptr)
+        return "This item has no MIDI: only takes recorded on an instrument track keep it.";
+    if (item->reverse)
+        return "Turn Reverse off to edit the MIDI.";
+    if (item->take == nullptr || item->take->length() <= 0)
+        return "The item has no audio.";
+    return {};
 }
 
 void SongModel::clear()
@@ -877,6 +912,7 @@ void SongModel::serviceRecording()
 {
     if (gestureDepth != 0)
         return;   // finish a drag first, so the punch gets its own undo step
+    MidiTakes::drain (engine, info);   // the takes' MIDI, up to their last message
     SongRecording rec;
     while (engine.pollSongRecording (rec))
     {
@@ -888,6 +924,12 @@ void SongModel::serviceRecording()
             group.push_back (std::move (rec));
         }
         while (group.back().moreTracks && engine.pollSongRecording (rec));
+        struct ForgetMidi
+        {
+            ProjectInfo& info;
+            uint32_t serial;
+            ~ForgetMidi() { MidiTakes::forgetSong (info, serial); }
+        } forgetMidi { info, group.front().serial };
         if (discardPreviousProject)
         {
             discardPreviousProject = false;
@@ -940,6 +982,7 @@ void SongModel::serviceRecording()
                         item.stack = stack;
                         item.muted = (int) i != part.newestPass;
                         item.name = "Take " + juce::String ((int) i + 1);
+                        item.midi = MidiTakes::songTake (engine, info, part, pass.offset, pass.take->length());
                         if ((int) i == part.newestPass)
                             finished.itemIds[(size_t) item.track] = item.id;
                         info.songItems.push_back (std::move (item));
@@ -952,6 +995,7 @@ void SongModel::serviceRecording()
                 item.start = std::max<int64_t> (0, part.start);
                 item.length = part.take->length();
                 item.take = part.take;
+                item.midi = MidiTakes::songTake (engine, info, part, 0, part.take->length());
                 finished.itemIds[(size_t) item.track] = item.id;
                 info.songItems.push_back (std::move (item));
             }
@@ -1194,6 +1238,14 @@ void SongModel::rescaleItems (std::vector<SongItem>& items, double ratio)
             }
             item.take = fresh;
         }
+        if (item.midi != nullptr)
+        {
+            auto m = std::make_shared<MidiClip> (*item.midi);
+            m->rescale (ratio);
+            if (item.take != nullptr)
+                m->length = item.take->length();
+            item.midi = std::move (m);
+        }
         item.start = scale (item.start);
         item.length = std::max<int64_t> (1, scale (item.length));
         item.offset = scale (item.offset);
@@ -1337,6 +1389,8 @@ juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce:
             o->setProperty ("printed", true);
         if (item.name.isNotEmpty())
             o->setProperty ("name", item.name);
+        if (item.midi != nullptr)
+            o->setProperty ("midi", MidiJson::toVar (*item.midi));   // an older LoopMind ignores it
         items.add (juce::var (o));
     }
     // takes that could not be read at open: back in as they were, under fresh take ids
@@ -1453,6 +1507,13 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
             item.sourceTrack = juce::jlimit (-1, kMaxTracks - 1, (int) o.getProperty ("sourceTrack", -1));
             item.printed = (bool) o.getProperty ("printed", false);
             item.name = o.getProperty ("name", {}).toString();
+            if (auto midi = MidiJson::fromVar (o.getProperty ("midi", {})))
+            {
+                midi->cyclic = false;
+                midi->rescale (ratio);
+                midi->length = item.take->length();
+                item.midi = std::move (midi);
+            }
             maxId = std::max (maxId, item.id);
             info.songItems.push_back (item);
         }

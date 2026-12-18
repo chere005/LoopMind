@@ -2,6 +2,7 @@
 
 #include "Project.h"
 #include "SceneMerge.h"
+#include "MidiClip.h"
 
 #include <memory>
 #include <vector>
@@ -118,6 +119,7 @@ namespace LoopStacks
         std::shared_ptr<FxAutomation> automation;
         bool printedFx = false;
         std::shared_ptr<LoopStack> stack;
+        std::shared_ptr<const MidiClip> midi;   // an instrument take's MIDI (pasted with it unless printed)
         juce::String name;
         /** Copied from an instrument track that plays it through its FX: pasted on an audio
             track (where audio is final) it is printed through these first, so it keeps its sound. */

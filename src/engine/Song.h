@@ -24,6 +24,8 @@ namespace lm
     its next block and hands the old one back through a FIFO; the message thread deletes it
     (collectGarbage). Nothing on the audio thread allocates, locks or frees. */
 
+struct MidiClip;   // model/MidiClip.h
+
 /** One recording an item plays: immutable once published, shared by items that copy it. */
 struct SongTake
 {
@@ -60,6 +62,10 @@ struct SongItem
         thread only: the audio thread never copies items, so this never allocates there. */
     juce::String name;
     std::shared_ptr<const SongTake> take;
+    /** The MIDI the take was played from (an instrument take, docs/DESIGN.md "MIDI editing"), on the
+        take's axis; its audio is this rendered. Null: an audio take, or one changed since (a bounce, a
+        stem). Message thread only, like `name`. */
+    std::shared_ptr<const MidiClip> midi;
 
     int64_t end() const noexcept { return start + length; }
 

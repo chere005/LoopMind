@@ -52,6 +52,12 @@ struct ClipBuffer
     /** Nonzero: this audio is the mix of a loop stack (model/LoopStack.h), which knows it by this
         tag. Copies of the clip keep it; anything that changes the audio drops it. */
     uint32_t stackTag = 0;
+    /** Nonzero: this is an instrument take whose MIDI the model keeps (model/MidiTakes.h), known by
+        this tag. Takes started on the audio thread get one with the high bit set (Engine::kMidiTagEngine),
+        the model's own (a load, an edit's render) have it clear. Copies keep it, and so do buffer
+        swaps of the same audio (compaction, the overshoot fold, layer undo); a changed loop (a region
+        edit, a stack remix) does not. */
+    uint32_t midiTag = 0;
 
 private:
     std::vector<std::vector<float>> data;

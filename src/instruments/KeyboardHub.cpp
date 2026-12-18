@@ -354,6 +354,7 @@ void KeyboardHub::sendToMask (KeyboardHost& host, uint16_t mask, const uint8_t* 
                 if (noteOn)
                     inst->countNoteOn();
                 inst->handleMidi (data, size);
+                host.delivered (t, data, size);
             }
 }
 

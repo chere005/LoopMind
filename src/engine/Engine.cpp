@@ -782,7 +782,10 @@ bool Engine::KeysHost::songPerformance (const uint8_t* data, int size, bool pad)
             continue;
         const bool target = songMode && (targets & songTrackBit (st)) != 0;
         if (release || target)
+        {
             inst->handleMidi (data, size);
+            e.captureSongMidi (st, data, size);
+        }
         routed = routed || target;
     }
     return routed;
@@ -1087,6 +1090,7 @@ void Engine::serviceUndo()
         catch (const std::bad_alloc&) { ++it; continue; }
         copyFxPoints (na->fxAutomation, it->audio->fxAutomation, len);
         na->printedFx = it->audio->printedFx.load();
+        na->midiTag = it->audio->midiTag;   // the same take, one layer more or less
 
         const auto start = std::clamp<int64_t> (it->start, 0, len - 1);
         const auto written = std::clamp<int64_t> (it->written, 0, len);
@@ -1168,6 +1172,7 @@ void Engine::serviceWrap()
         }
         copyFxPoints (na->fxAutomation, it->audio->fxAutomation, len);
         na->printedFx = it->audio->printedFx.load();
+        na->midiTag = nu->midiTag = it->audio->midiTag;   // the take, its overshoot folded in
         const auto* u = it->undo;
         if (u != nullptr)
         {
@@ -1248,6 +1253,7 @@ void Engine::serviceCompaction()
             nu->fxAutomation = na->fxAutomation;
             na->printedFx = nu->printedFx = a->printedFx.load();
             na->stackTag = a->stackTag;   // the same audio, shorter buffer
+            na->midiTag = nu->midiTag = a->midiTag;
             for (int c = 0; c < ch; ++c)
             {
                 std::memcpy (na->channel (c), a->channel (c), sizeof (float) * (size_t) len);
@@ -1329,10 +1335,10 @@ bool Engine::readClip (int t, int s, ClipSnapshot& out) const noexcept
 
 bool Engine::installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
                           double exactLength, int layerCount, const FxAutomation* automation, bool printedFx,
-                          uint32_t stackTag, const ClipBuffer** posted)
+                          uint32_t stackTag, const ClipBuffer** posted, uint32_t midiTag)
 {
     return postClip (prepareClip (track, scene, data, numChannels, length, exactLength, layerCount, automation),
-                     printedFx, stackTag, posted);
+                     printedFx, stackTag, posted, midiTag);
 }
 
 Engine::PreparedClip Engine::prepareClip (int track, int scene, const float* const* data, int numChannels,
@@ -1376,7 +1382,7 @@ Engine::PreparedClip Engine::prepareClip (int track, int scene, const float* con
     return clip;
 }
 
-bool Engine::postClip (PreparedClip clip, bool printedFx, uint32_t stackTag, const ClipBuffer** posted)
+bool Engine::postClip (PreparedClip clip, bool printedFx, uint32_t stackTag, const ClipBuffer** posted, uint32_t midiTag)
 {
     if (! clip) return false;
     auto& cmd = clip.command;
@@ -1386,6 +1392,7 @@ bool Engine::postClip (PreparedClip clip, bool printedFx, uint32_t stackTag, con
     // The destination instrument may have changed since prepareClip.
     cmd.a->printedFx = cmd.b->printedFx = printedFx || getTrackInstrument (cmd.track) == nullptr;
     cmd.a->stackTag = stackTag;
+    cmd.a->midiTag = cmd.b->midiTag = midiTag;
     if (! post (cmd))
         return false;
     clip.audio.release();
@@ -1414,11 +1421,12 @@ bool Engine::copyClip (int st, int ss, int dt, int ds, const ClipBuffer** posted
     auto* a = snap.audio;
     const float* ptrs[2] = { a->channel (0), a->channel (std::min (1, a->numChannels - 1)) };
     return installClip (dt, ds, ptrs, snap.channels, snap.length, snap.exactLength, snap.layerCount,
-                        &snap.audio->fxAutomation, snap.audio->printedFx, snap.audio->stackTag, posted);
+                        &snap.audio->fxAutomation, snap.audio->printedFx, snap.audio->stackTag, posted,
+                        snap.audio->midiTag);
 }
 
 bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                           uint32_t stackTag)
+                           uint32_t stackTag, uint32_t midiTag)
 {
     ClipSnapshot snap;
     if (! readClip (track, scene, snap) || numChannels <= 0 || length != snap.length)
@@ -1444,6 +1452,7 @@ bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int n
     copyFxPoints (a->fxAutomation, snap.audio->fxAutomation, length);
     u->fxAutomation = a->fxAutomation;
     a->stackTag = stackTag;
+    a->midiTag = u->midiTag = midiTag;
     for (int c = 0; c < ch; ++c)
         std::memcpy (a->channel (c), data[std::min (c, numChannels - 1)], sizeof (float) * (size_t) length);
 
@@ -1533,6 +1542,7 @@ bool Engine::doubleClipLength (int track, int scene)
     }
     nu->fxAutomation = na->fxAutomation;
     na->printedFx = nu->printedFx = snap.audio->printedFx.load();
+    na->midiTag = nu->midiTag = snap.audio->midiTag;   // two passes of the take: its MIDI doubles with it
     for (int c = 0; c < snap.channels; ++c)
     {
         const auto* src = snap.audio->channel (c);
@@ -2212,10 +2222,33 @@ void Engine::startRecord (int t, int s) noexcept
     // its dry output, and its track's own FX play on it (the replay rack, its captured moves).
     c.audio->fxAutomation.count = 0;
     c.audio->printedFx = ! instrumentTake;
+    // An instrument take keeps its MIDI (MidiCaptureEvent): a fresh tag names it.
+    uint32_t midiTag = 0;
+    if (instrumentTake)
+    {
+        midiTagCounter = (midiTagCounter + 1) & ~kMidiTagEngine;
+        if (midiTagCounter == 0)
+            midiTagCounter = 1;
+        midiTag = kMidiTagEngine | midiTagCounter;
+    }
+    c.audio->midiTag = midiTag;
+    c.midiHeld.fill (0);
+    c.midiSustain = false;
+    c.midiLatency = lat;
     if (c.undo != nullptr)
     {
         c.undo->fxAutomation.count = 0;
         c.undo->printedFx = ! instrumentTake;
+        c.undo->midiTag = midiTag;
+    }
+    if (midiTag != 0)
+    {
+        MidiCaptureEvent e;
+        e.kind = MidiCaptureEvent::Kind::TakeBegin;
+        e.track = (int16_t) t;
+        e.scene = (int16_t) s;
+        e.tag = midiTag;
+        pushMidiCapture (e);
     }
     c.capturingFx = instrumentTake && tracks[(size_t) t].captureFxChanges.load (std::memory_order_relaxed);
     c.fxPointSpacing = std::max<int64_t> (1, (int64_t) (sampleRate / 60.0));
@@ -2513,6 +2546,18 @@ void Engine::startOverdub (Slot& c) noexcept
     c.dubStart = pos + lat;
     c.dubEnd = kForever;
     c.dubLatency = lat;
+    if (c.audio != nullptr && c.audio->midiTag != 0)
+    {
+        // a new layer: the MIDI of a layer undone before it is gone for good
+        MidiCaptureEvent e;
+        e.kind = MidiCaptureEvent::Kind::LayerBegin;
+        e.tag = c.audio->midiTag;
+        const auto t = trackOfSlot (c);
+        e.track = (int16_t) t;
+        e.scene = (int16_t) ((&c - &slots[0][0]) % kMaxScenes);
+        e.layer = c.layerCount + 1;
+        pushMidiCapture (e);
+    }
     c.dubFadeFrom = c.dubStart;
     c.dubFadeOut = 0;
     // An instrument tail still recording runs on under the overdub's first samples, fading out as
@@ -6593,6 +6638,7 @@ void Engine::serviceSongRecorder()
                 }
                 m.liveHave = 0;
                 m.loops.clear();
+                m.serial = msg.serial;
                 break;
             case SongRecMsg::Type::Chunk:
                 if (auto* chunk = msg.chunk)
@@ -6662,6 +6708,7 @@ void Engine::finishSongRecording (const SongRecMsg& msg)
         r.start = m.active ? m.start : 0;
         r.end = msg.end;
         r.endSample = endSample;
+        r.serial = m.active ? m.serial : 0;
         if (m.active && bits == group)
         {
             r.loopsDropped = msg.loopsDropped;
@@ -6705,7 +6752,7 @@ void Engine::finishSongRecording (const SongRecMsg& msg)
                         const auto from = lane.data[ch].begin() + (std::ptrdiff_t) pass.offset;
                         take->channels.emplace_back (from, from + (std::ptrdiff_t) pass.length);
                     }
-                    r.passes.push_back ({ pass.at, std::move (take) });
+                    r.passes.push_back ({ pass.at, std::move (take), pass.offset });
                 }
                 for (size_t ch = 0; ch < channels; ++ch)
                     lane.data[ch] = {};
@@ -6883,6 +6930,102 @@ void Engine::songCaptureScan (int64_t songSample) noexcept
         }
 }
 
+//==============================================================================
+// MIDI of instrument takes (MidiCaptureEvent, docs/DESIGN.md "MIDI editing"). Audio thread.
+namespace
+{
+    enum class MidiKind { None, On, Off, Control };
+    MidiKind midiKind (const uint8_t* data, int size) noexcept
+    {
+        if (data == nullptr || size < 1)
+            return MidiKind::None;
+        const auto status = data[0] & 0xf0;
+        if ((status == 0x90 || status == 0x80) && size >= 3)
+            return status == 0x90 && data[2] > 0 ? MidiKind::On : MidiKind::Off;
+        if ((status == 0xb0 || status == 0xe0 || status == 0xa0) && size >= 3)
+            return MidiKind::Control;
+        if (status == 0xd0 && size >= 2)
+            return MidiKind::Control;
+        return MidiKind::None;
+    }
+}
+
+void Engine::pushMidiCapture (const MidiCaptureEvent& e) noexcept
+{
+    if (! midiCapture.push (e))
+        midiCaptureDropped.fetch_add (1, std::memory_order_relaxed);
+}
+
+void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
+{
+    const auto kind = midiKind (data, size);
+    if (kind == MidiKind::None || t < 0 || t >= kMaxTracks || ! running)
+        return;
+    const auto key = (size_t) ((data[0] & 0x0f) * 128 + (data[1] & 0x7f));
+    const auto bit = uint64_t (1) << (key & 63);
+    const bool pedal = kind == MidiKind::Control && (data[0] & 0xf0) == 0xb0 && data[1] == 64;
+    const bool pedalUp = pedal && data[2] < 64;
+    MidiCaptureEvent e;
+    e.kind = MidiCaptureEvent::Kind::LoopMessage;
+    e.size = (uint8_t) std::min (3, size);
+    for (int i = 0; i < e.size; ++i)
+        e.data[(size_t) i] = data[i];
+    e.track = (int16_t) t;
+    for (int s = 0; s < kMaxScenes; ++s)
+    {
+        auto& c = slot (t, s);
+        if (c.audio == nullptr || c.audio->midiTag == 0 || c.state == ClipState::Empty || c.state == ClipState::ArmedRecord)
+            continue;
+        // where the take or the overdub writes what the instrument plays now
+        const bool dub = c.dubEnd > c.dubStart && pos >= c.dubStart && pos < c.dubEnd;
+        const bool take = ! dub && pos >= c.recStart && pos < c.recEnd;
+        auto& held = c.midiHeld[key >> 6];
+        bool keep = false;
+        if (take || dub)
+        {
+            c.midiLatency = take ? c.recLatency : c.dubLatency;
+            e.layer = take ? 1 : (c.layerWritten > 0 ? c.layerCount : c.layerCount + 1);
+            keep = kind != MidiKind::Off || (held & bit) != 0;
+            if (kind == MidiKind::On)
+                held |= bit;
+            if (pedal)
+                c.midiSustain = ! pedalUp;
+        }
+        else if (kind == MidiKind::Off && (held & bit) != 0)
+            keep = true;   // a key the take caught down: its note-off is owed
+        else if (pedalUp && c.midiSustain)
+            keep = true;
+        if (kind == MidiKind::Off)
+            held &= ~bit;
+        if (pedalUp)
+            c.midiSustain = c.midiSustain && ! keep;
+        if (! keep)
+            continue;
+        e.scene = (int16_t) s;
+        e.tag = c.audio->midiTag;
+        e.at = pos - c.midiLatency - c.anchor;
+        pushMidiCapture (e);
+    }
+}
+
+void Engine::captureSongMidi (int st, const uint8_t* data, int size) noexcept
+{
+    const auto kind = midiKind (data, size);
+    if (kind == MidiKind::None || st < 0 || st >= kMaxSongTracks || songRec.state != SongRecAudio::State::Recording
+        || (songRec.mask & songTrackBit (st)) == 0)
+        return;
+    MidiCaptureEvent e;
+    e.kind = MidiCaptureEvent::Kind::SongMessage;
+    e.size = (uint8_t) std::min (3, size);
+    for (int i = 0; i < e.size; ++i)
+        e.data[(size_t) i] = data[i];
+    e.track = (int16_t) st;
+    e.serial = songRecSerial;
+    // the take sample its sound lands on: the timeline sample about to be captured, less the lane's latency
+    e.at = songRec.captured - songRec.latency[(size_t) st];
+    pushMidiCapture (e);
+}
+
 void Engine::songRecordChunk (int n) noexcept
 {
     const int64_t p0 = songPlayer.audioPosition();
@@ -6890,6 +7033,7 @@ void Engine::songRecordChunk (int n) noexcept
     {
         songRec.state = SongRecAudio::State::Recording;
         songRec.start = songRec.expected = p0;
+        ++songRecSerial;
         for (auto bits = songRec.mask; bits != 0; bits &= bits - 1)
         {
             const auto st = std::countr_zero (bits);
@@ -6919,6 +7063,7 @@ void Engine::songRecordChunk (int n) noexcept
         m.loopLast = songRec.loop.last;
         m.stereoMask = songRec.stereoMask;
         m.latency = songRec.latency;
+        m.serial = songRecSerial;
         songRecMsgs.push (m);
     }
 

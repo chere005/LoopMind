@@ -2,6 +2,7 @@
 #include "ProjectState.h"
 #include <unordered_set>
 #include "LoopStack.h"
+#include "MidiTakes.h"
 #include "SongModel.h"
 #include "FxStackJson.h"
 #include "InstrumentTracks.h"
@@ -862,6 +863,7 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
                     loop.stack = stack->clone();
                     if (tag == stack->pendingTag) loop.stack->mixedRevision = stack->pendingRevision;
                 }
+                loop.midi = MidiTakes::loopClip (engine, info, t, s);
                 if (status.gen.load() != snap.gen || status.contentVersion.load() != version || status.capturing.load()
                     || status.getState() == ClipState::Overdubbing)
                 {
@@ -926,6 +928,9 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
                                                engine.clipRate(), job);
                 c->setProperty ("stack", saved);
             }
+            // the take's MIDI, so it can be edited again (an older LoopMind ignores this and plays the audio)
+            if (const auto midi = MidiTakes::saveLoop (engine, info, t, s); midi.isObject())
+                c->setProperty ("midi", midi);
             clipList.add (juce::var (c));
             referenced.add (name);
         }
@@ -1567,6 +1572,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         std::unique_ptr<FxAutomation> motion;
         bool printed = false;
         std::shared_ptr<LoopStack> stack;
+        juce::var midi;            // its MIDI ("midi"; void: an audio take or an older project)
+        double midiRatio = 1.0;    // loaded length / saved length (a rate change)
         juce::String fileName;
         bool unrendered = false;   // it had to be rendered through its effects (2) and could not be
     };
@@ -1690,6 +1697,11 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 }
             }
             clip.data = std::move (data);
+            if (! convertIt && clip.stack == nullptr && c.hasProperty ("midi"))
+            {
+                clip.midi = c.getProperty ("midi", {});
+                clip.midiRatio = savedLength > 0 ? (double) length / (double) savedLength : 1.0;
+            }
 
             if (convertIt)
             {
@@ -1752,8 +1764,9 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
         const auto length = (int64_t) data[0].size();
         const auto tag = clip.stack != nullptr ? LoopStacks::newTag() : 0u;
+        const auto midiTag = clip.midi.isObject() ? MidiTakes::newTag() : 0u;
         if (! engine.installClip (clip.track, clip.scene, ptrs, (int) data.size(), length, clip.exact, clip.layers,
-                                  clip.motion->count > 0 ? clip.motion.get() : nullptr, clip.printed, tag))
+                                  clip.motion->count > 0 ? clip.motion.get() : nullptr, clip.printed, tag, nullptr, midiTag))
         {
             error += "Engine command queue is full (or not enough memory): " + clip.fileName + "\n";
             info.unloadedClips.add (clip.entry);   // kept in the project, file never deleted
@@ -1764,6 +1777,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             clip.stack->pendingBlock = engine.transport().blocksProcessed.load();
             info.loopStacks[(size_t) clip.track][(size_t) clip.scene] = std::move (clip.stack);
         }
+        else if (midiTag != 0)
+            MidiTakes::loadLoop (info, clip.track, clip.scene, clip.midi, midiTag, clip.midiRatio);
         clip.data = {};   // the engine has its copy
     }
 
@@ -1782,11 +1797,14 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             {
                 const auto& loop = memory->loops[i];
                 const auto tag = loop.stack ? LoopStacks::newTag() : 0u;
-                if (! engine.postClip (std::move (prepared[i]), loop.printed, tag))
+                const auto midiTag = loop.midi ? MidiTakes::newTag() : 0u;
+                if (! engine.postClip (std::move (prepared[i]), loop.printed, tag, nullptr, midiTag))
                 {
                     error = "Engine command queue is full.";
                     return false;
                 }
+                if (loop.midi)
+                    MidiTakes::restoreLoop (info, loop.track, loop.scene, loop.midi, midiTag);
                 if (loop.stack)
                 {
                     auto copy = loop.stack->clone();
@@ -1927,7 +1945,8 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
                 const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
                 const auto motion = rescaleFxAutomation (snap.audio->fxAutomation, snap.length, len);
                 if (! engine.installClip (t, s, ptrs, snap.channels, len, exact, snap.layerCount,
-                                          motion->count > 0 ? motion.get() : nullptr, snap.audio->printedFx))
+                                          motion->count > 0 ? motion.get() : nullptr, snap.audio->printedFx, 0, nullptr,
+                                          snap.audio->midiTag))   // the same take: its MIDI follows (MidiTakes::service)
                 {
                     error += "Could not convert track " + juce::String (t + 1) + " scene " + juce::String (s + 1) + "\n";
                     ok = false;
