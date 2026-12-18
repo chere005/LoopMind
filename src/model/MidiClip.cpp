@@ -296,12 +296,14 @@ bool MidiHistory::redo (MidiClip& clip)
 }
 
 //==============================================================================
-void MidiRecorder::message (MidiClip& c, int64_t at, const uint8_t* data, int size, int layer)
+void MidiRecorder::message (MidiClip& c, int64_t at, const uint8_t* data, int size, int layer, int64_t windowEnd)
 {
     if (data == nullptr || size < 1)
         return;
     const auto status = data[0] & 0xf0;
     const auto channel = data[0] & 0x0f;
+    if (at >= 0)
+        flushBefore (c);
     const auto foldNow = [&] (int64_t t) { return folded && c.cyclic ? foldLoopTime (t, c.period()) : t; };
     if ((status == 0x90 || status == 0x80) && size >= 3)
     {
@@ -330,21 +332,75 @@ void MidiRecorder::message (MidiClip& c, int64_t at, const uint8_t* data, int si
     }
     if (status == 0xb0 || status == 0xe0 || status == 0xd0 || status == 0xa0)
     {
-        if (at < 0)
-            return;
         MidiControl m;
-        m.at = foldNow (at);
         m.size = (uint8_t) std::min (3, size);
         for (int i = 0; i < m.size; ++i)
             m.data[(size_t) i] = data[i];
         m.layer = layer;
+        if (at < 0)
+        {
+            if (status == 0xa0)
+                return;   // a key's pressure: no state of its own
+            const auto same = [&m] (const MidiControl& k)
+            {
+                return k.data[0] == m.data[0] && ((m.data[0] & 0xf0) != 0xb0 || k.data[1] == m.data[1]);
+            };
+            if (beforeDone)
+            {
+                // late in the stream: straight onto 0
+                std::erase_if (c.controls, [&] (const MidiControl& k) { return k.at == 0 && same (k); });
+                if (! midiControlAtRest (m.data.data(), m.size))
+                {
+                    c.controls.push_back (m);
+                    c.sort();
+                }
+                return;
+            }
+            std::erase_if (before, same);
+            before.push_back (m);
+            return;
+        }
+        if (windowEnd >= 0 && at >= windowEnd && c.cyclic)
+        {
+            if (layer <= 1 && ! folded)
+            {
+                m.at = at;   // the fold keeps it where it is (takeLateFrom)
+                takeLateFrom = takeLateFrom < 0 ? windowEnd : std::min (takeLateFrom, windowEnd);
+            }
+            else if (layer <= 1 || ! (c.period() > 0.0))
+                m.at = at;   // the take's axis is the loop's first pass: past its end as it is
+            else
+                m.at = foldLoopTime (windowEnd - 1, c.period()) + 1 + (at - windowEnd);
+        }
+        else
+            m.at = foldNow (at);
         c.controls.push_back (m);
         c.sort();
     }
 }
 
+void MidiRecorder::flushBefore (MidiClip& c)
+{
+    if (beforeDone)
+        return;
+    beforeDone = true;
+    bool any = false;
+    for (auto m : before)
+        if (! midiControlAtRest (m.data.data(), m.size))
+        {
+            m.at = 0;
+            c.controls.push_back (m);
+            any = true;
+        }
+    before.clear();
+    before.shrink_to_fit();
+    if (any)
+        c.sort();
+}
+
 void MidiRecorder::fold (MidiClip& c)
 {
+    flushBefore (c);
     if (folded)
         return;
     folded = true;
@@ -353,12 +409,14 @@ void MidiRecorder::fold (MidiClip& c)
     for (auto& n : c.notes)
         n.start = foldLoopTime (n.start, c.period());
     for (auto& m : c.controls)
-        m.at = foldLoopTime (m.at, c.period());
+        if (takeLateFrom < 0 || m.at < takeLateFrom)
+            m.at = foldLoopTime (m.at, c.period());
     c.sort();
 }
 
 void MidiRecorder::release (MidiClip& c, int64_t at)
 {
+    flushBefore (c);
     for (auto& keys : open)
     {
         for (const auto& o : keys)
@@ -382,7 +440,7 @@ bool render (const MidiClip& clip, double sampleRate, std::vector<float>& left, 
     const auto preset = InstrumentPresets::indexOf (clip.instrument.toRawUTF8());
     if (preset < 0)
     {
-        error = clip.instrumentName.isNotEmpty() ? "This take was played on " + clip.instrumentName + ": only a built-in instrument can play an edit."
+        error = clip.instrumentName.isNotEmpty() ? "This take was played on " + clip.instrumentName + ": only a take on one built-in instrument can play an edit."
                                                  : juce::String ("This take names no built-in instrument.");
         return false;
     }

@@ -31,6 +31,13 @@ namespace
         c.trim = std::isfinite (inputTrim) ? std::clamp (inputTrim, 0.0f, 4.0f) : 1.0f;
     }
 
+    /** The same sound: preset (or plugin), macros and trim. */
+    bool sameSound (const MidiClip& a, const MidiClip& b)
+    {
+        return a.instrument == b.instrument && a.macros == b.macros && a.trim == b.trim
+            && (a.instrument.isNotEmpty() || a.instrumentName == b.instrumentName);
+    }
+
     std::shared_ptr<LoopMidi> findTag (const ProjectInfo& info, uint32_t tag, int track, int scene)
     {
         if (tag == 0)
@@ -45,8 +52,10 @@ namespace
         return {};
     }
 
-    /** The cell's notes follow the clip's length (the take closed, double, halve, a rate change). */
-    void follow (LoopMidi& m, const SlotStatus& st)
+    /** The cell's notes follow the clip's length (the take closed, double, halve, a rate change).
+        `rate`: Engine::clipRate now. A length change that comes with a new rate is a conversion,
+        whatever its ratio (48 to 96 kHz is not Double length). */
+    void follow (LoopMidi& m, const SlotStatus& st, double rate)
     {
         m.layers = std::max (1, st.layerCount.load());
         const auto length = st.length.load();
@@ -63,13 +72,17 @@ namespace
             m.recorder.fold (m.clip);
             m.lengthSeen = length;
             m.exactSeen = exact;
+            m.rateSeen = rate;
             return;
         }
         if (length == m.lengthSeen)
             return;
         auto& c = m.clip;
         const auto oldPeriod = m.exactSeen > 0.0 ? m.exactSeen : (double) m.lengthSeen;
-        if (std::abs (exact - 2.0 * oldPeriod) < 2.0)
+        const bool converted = m.rateSeen > 0.0 && rate > 0.0 && std::abs (rate - m.rateSeen) >= 0.5;
+        if (converted)
+            c.rescale (exact / oldPeriod);   // the same loop at another rate
+        else if (std::abs (exact - 2.0 * oldPeriod) < 2.0)
         {
             // double length: the second pass plays the notes again
             const auto shift = (int64_t) std::llround (oldPeriod);
@@ -99,6 +112,7 @@ namespace
         c.sort();
         m.lengthSeen = length;
         m.exactSeen = exact;
+        m.rateSeen = rate;
     }
 
     /** The slot's tag now (while a take records, from the buffer it writes). */
@@ -142,13 +156,28 @@ void drain (Engine& engine, ProjectInfo& info)
             }
             case Kind::LoopMessage:
                 if (auto cell = findTag (info, e.tag, e.track, e.scene))
-                    cell->recorder.message (cell->clip, e.at, e.data.data(), e.size, e.layer);
+                    cell->recorder.message (cell->clip, e.at, e.data.data(), e.size, e.layer, e.end);
                 break;
             case Kind::LayerBegin:
                 if (auto cell = findTag (info, e.tag, e.track, e.scene))
                 {
                     std::erase_if (cell->clip.notes, [&e] (const MidiNote& n) { return n.layer >= e.layer; });
                     std::erase_if (cell->clip.controls, [&e] (const MidiControl& k) { return k.layer >= e.layer; });
+                    // the loop's audio holds this layer as the track sounds now: another preset (or
+                    // macros, or trim) than the take's makes the notes unrenderable by one instrument
+                    if (cell->otherSoundLayer >= e.layer)
+                    {
+                        cell->otherSoundLayer = 0;
+                        cell->otherSoundName = {};
+                    }
+                    MidiClip now;
+                    describeInstrument (now, e.track >= 0 && e.track < kMaxTracks ? engine.getTrackInstrument (e.track) : nullptr,
+                                        e.track >= 0 && e.track < kMaxTracks ? engine.trackParams (e.track).inputTrim.load() : 1.0f);
+                    if (cell->otherSoundLayer == 0 && ! sameSound (cell->clip, now))
+                    {
+                        cell->otherSoundLayer = e.layer;
+                        cell->otherSoundName = now.instrumentName.isNotEmpty() ? now.instrumentName : juce::String ("another sound");
+                    }
                 }
                 break;
             case Kind::SongMessage:
@@ -165,6 +194,7 @@ void service (Engine& engine, ProjectInfo& info)
 {
     drain (engine, info);
     const auto blocks = engine.transport().blocksProcessed.load();
+    const auto rate = engine.clipRate();
     std::map<uint32_t, std::shared_ptr<LoopMidi>> byTag;
 
     // 1. each cell against its slot
@@ -175,10 +205,17 @@ void service (Engine& engine, ProjectInfo& info)
             if (cell == nullptr)
                 continue;
             auto& m = *cell;
+            if (m.pendingFresh)
+            {
+                // a restored loop's clip was posted since the last tick: its wait starts now (a
+                // stopped device runs no block, so it waits as long as the device does)
+                m.pendingFresh = false;
+                m.pendingBlock = blocks;
+            }
             const auto tag = slotTag (engine, t, s);
             if (m.pendingTag != 0 && tag == m.pendingTag)
             {
-                // an edit's render is in: its notes are the loop's, all on one layer now
+                // an edit's render (or a restored loop) is in: its notes are the loop's, all on one layer now
                 if (m.pendingClip != nullptr)
                 {
                     m.clip = *m.pendingClip;
@@ -187,10 +224,14 @@ void service (Engine& engine, ProjectInfo& info)
                 m.tag = m.pendingTag;
                 m.pendingTag = 0;
                 m.pendingClip = nullptr;
+                m.restoring = false;
                 m.recorder = {};
                 m.recorder.folded = true;
                 m.lengthSeen = m.clip.length;
                 m.exactSeen = m.clip.exactLength > 0.0 ? m.clip.exactLength : (double) m.clip.length;
+                m.rateSeen = rate;
+                m.otherSoundLayer = 0;
+                m.otherSoundName = {};
             }
             if (m.tag != 0 && tag == m.tag)
             {
@@ -199,7 +240,7 @@ void service (Engine& engine, ProjectInfo& info)
                     m.pendingTag = 0;   // the engine refused the edit's render (the loop changed meanwhile)
                     m.pendingClip = nullptr;
                 }
-                follow (m, engine.slotStatus (t, s));
+                follow (m, engine.slotStatus (t, s), rate);
                 byTag[m.tag] = cell;
                 continue;
             }
@@ -211,6 +252,7 @@ void service (Engine& engine, ProjectInfo& info)
             }
             m.pendingTag = 0;   // a render the engine refused (the loop changed meanwhile)
             m.pendingClip = nullptr;
+            m.restoring = false;
             if (m.tag != 0 && tag == 0 && engine.slotStatus (t, s).getState() == ClipState::Empty)
                 byTag.emplace (m.tag, cell);   // cleared, or moved away: a copy elsewhere may hold it
             else if (m.tag != 0)
@@ -240,8 +282,11 @@ void service (Engine& engine, ProjectInfo& info)
             copy->tag = tag;
             copy->lengthSeen = it->second->lengthSeen;
             copy->exactSeen = it->second->exactSeen;
+            copy->rateSeen = it->second->rateSeen;
             copy->layers = it->second->layers;
-            follow (*copy, engine.slotStatus (t, s));
+            copy->otherSoundLayer = it->second->otherSoundLayer;
+            copy->otherSoundName = it->second->otherSoundName;
+            follow (*copy, engine.slotStatus (t, s), rate);
             cell = std::move (copy);
         }
 }
@@ -251,10 +296,28 @@ std::shared_ptr<MidiClip> loopClip (const Engine& engine, const ProjectInfo& inf
     if (t < 0 || t >= kMaxTracks || s < 0 || s >= kMaxScenes)
         return {};
     const auto& cell = info.loopMidi[(size_t) t][(size_t) s];
-    if (cell == nullptr || cell->tag == 0 || cell->lengthSeen <= 0 || slotTag (engine, t, s) != cell->tag)
+    if (cell == nullptr)
+        return {};
+    const auto tag = slotTag (engine, t, s);
+    if (cell->pendingTag != 0 && cell->pendingClip != nullptr && tag == cell->pendingTag)
+    {
+        // the slot holds the posted clip and the UI has not ticked yet: its notes are the loop's
+        auto c = std::make_shared<MidiClip> (*cell->pendingClip);
+        c->flatten();
+        c->closeHeld (c->length);
+        return c;
+    }
+    if (cell->tag == 0 || cell->lengthSeen <= 0 || tag != cell->tag)
         return {};
     auto c = std::make_shared<MidiClip> (cell->clip.visible (cell->layers));
     c->closeHeld (c->length);
+    if (cell->otherSoundLayer > 0 && cell->otherSoundLayer <= cell->layers)
+    {
+        // an overdub on another sound: no one preset renders the loop again
+        c->instrumentName = (c->instrumentName.isNotEmpty() ? c->instrumentName : juce::String ("a plugin"))
+                          + " and " + cell->otherSoundName;
+        c->instrument = {};
+    }
     return c;
 }
 
@@ -267,14 +330,14 @@ juce::String loopEditBlocked (const Engine& engine, const ProjectInfo& info, int
     if (state == ClipState::Empty)
         return "The cell is empty.";
     const auto& cell = info.loopMidi[(size_t) t][(size_t) s];
+    if (cell != nullptr && cell->pendingTag != 0)
+        return cell->restoring ? "The loop is still loading." : "The last edit is still being applied.";
     if (cell == nullptr || cell->tag == 0 || slotTag (engine, t, s) != cell->tag)
         return "This loop has no MIDI: only takes recorded on an instrument track keep it.";
     if (state != ClipState::Playing && state != ClipState::Stopped)
         return "Wait for the take or overdub to finish.";
     if (st.capturing.load() || st.wrapPending.load() || st.undoPending.load() || cell->lengthSeen <= 0)
         return "Wait for the take to finish.";
-    if (cell->pendingTag != 0)
-        return "The last edit is still being applied.";
     return {};
 }
 
@@ -344,13 +407,17 @@ void restoreLoop (ProjectInfo& info, int t, int s, std::shared_ptr<const MidiCli
 {
     if (t < 0 || t >= kMaxTracks || s < 0 || s >= kMaxScenes || clip == nullptr || tag == 0)
         return;
+    // The engine takes the clip at its next block; a UI tick may come first (a 30 Hz timer, a large
+    // buffer, a stopped device): the cell waits for its tag like an edit's render (service).
+    auto pending = std::make_shared<MidiClip> (*clip);
+    pending->flatten();
     auto cell = std::make_shared<LoopMidi>();
-    cell->clip = *clip;
-    cell->clip.flatten();
+    cell->clip = *pending;
     cell->recorder.folded = true;
-    cell->tag = tag;
-    cell->lengthSeen = clip->length;
-    cell->exactSeen = clip->exactLength > 0.0 ? clip->exactLength : (double) clip->length;
+    cell->pendingTag = tag;
+    cell->pendingFresh = true;
+    cell->restoring = true;
+    cell->pendingClip = std::move (pending);
     info.loopMidi[(size_t) t][(size_t) s] = std::move (cell);
 }
 

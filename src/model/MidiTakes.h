@@ -18,12 +18,17 @@ struct LoopMidi
     MidiClip clip;                 // starts folded into the loop once its length is known
     MidiRecorder recorder;         // the take and its overdubs as they are played
     uint32_t tag = 0;              // ClipBuffer::midiTag of the clip it belongs to
-    uint32_t pendingTag = 0;       // an edit's render posted to the engine, not in the slot yet
-    uint32_t pendingBlock = 0;
-    std::shared_ptr<const MidiClip> pendingClip;
+    uint32_t pendingTag = 0;       // a clip posted to the engine (an edit's render, a restored or
+    uint32_t pendingBlock = 0;     // opened loop), not in the slot yet: pendingClip becomes the
+    std::shared_ptr<const MidiClip> pendingClip;   // cell's once it is
+    bool pendingFresh = false;     // pendingBlock starts at the next service (restoreLoop)
+    bool restoring = false;        // the pending clip is a restored loop, not an edit
     int64_t lengthSeen = 0;        // the loop length the notes are on (0: the take still records)
     double exactSeen = 0.0;
+    double rateSeen = 0.0;         // the clip rate lengthSeen is at (a change is a conversion)
     int layers = 1;                // the slot's layer count (an undone overdub's notes are hidden)
+    int otherSoundLayer = 0;       // the first overdub played on another sound than the take (0: none)
+    juce::String otherSoundName;
 };
 
 namespace MidiTakes
@@ -41,7 +46,9 @@ namespace MidiTakes
     void service (Engine&, ProjectInfo&);
 
     /** The MIDI of the loop on (track, scene) as it sounds now: notes of the layers it plays, keys
-        still down ending at the loop end. Null when it has none (an audio take, an older project). */
+        still down ending at the loop end. Null when it has none (an audio take, an older project).
+        While an overdub played on another sound than the take is one of them, it names no built-in
+        instrument (MidiClip::renderable is false): one preset cannot render it again. */
     std::shared_ptr<MidiClip> loopClip (const Engine&, const ProjectInfo&, int track, int scene);
 
     /** Why (track, scene) cannot take an edit now, or empty: it must be a playing or stopped loop
@@ -60,7 +67,9 @@ namespace MidiTakes
     juce::var saveLoop (const Engine&, const ProjectInfo&, int track, int scene);
     /** A loaded clip's "midi": installed with `tag` (Engine::installClip's midiTag), bound by service. */
     void loadLoop (ProjectInfo&, int track, int scene, const juce::var& midi, uint32_t tag, double ratio);
-    /** A cell's MIDI kept in a project state (undo), bound to the clip posted with `tag`. */
+    /** A cell's MIDI kept in a project state (undo) or a clipboard, for the clip just posted with
+        `tag`: kept until the slot holds that clip (however many UI ticks come first), then bound.
+        Dropped if the engine never takes the clip. */
     void restoreLoop (ProjectInfo&, int track, int scene, std::shared_ptr<const MidiClip>, uint32_t tag);
 
     /** The MIDI that Multitrack take `r` captured on `[offset, offset + length)` of its timeline (a pass

@@ -5,6 +5,7 @@
 #include "TestRig.h"
 #include "instruments/Instrument.h"
 #include "model/MidiClip.h"
+#include "model/LoopStack.h"
 #include "model/MidiTakes.h"
 #include "model/Project.h"
 #include "model/ProjectState.h"
@@ -87,7 +88,7 @@ private:
 /** An instrument track (track 0, the Tine EP or a Blip) and the model, ticked like the app's UI timer. */
 struct KeysRig
 {
-    explicit KeysRig (int outputLatency = 0, bool blip = false) : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f)
+    explicit KeysRig (int outputLatency = 0, bool blip = false, double rate = 48000.0) : r (rate, 20.0, 0, 4, false, true, 0.0f, 0.0f)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         for (int t = 0; t < kMaxTracks; ++t)
@@ -142,9 +143,44 @@ struct KeysRig
         settle (2 * kSecond);   // the ring-out recorded on into the loop start (Engine::kTailMaxSeconds, at most the loop)
         return { onAt, offAt };
     }
+    /** An overdub on (0, 0): `note` from `at` samples into it for `held` samples, then `after` more. */
+    void overdub (int note, int64_t at, int64_t held = 4800, int64_t after = kSecond)
+    {
+        r.post (Command::Type::Overdub, 0, 0);
+        r.block (1);
+        run (at);
+        key (0x90, note, 70);
+        run (held);
+        key (0x80, note, 0);
+        run (after);
+        r.post (Command::Type::Overdub, 0, 0);
+        r.block (1);
+        settle (2 * kSecond);
+    }
+    /** The device restarts at `rate` and the session's loops are converted from `from`. */
+    bool convertTo (double rate, double from, juce::String& error)
+    {
+        e().audioStopped();
+        e().prepare (rate, 4096, r.numIn, r.numOut);
+        r.post (Command::Type::StopAll);
+        e().process (nullptr, 0, nullptr, 0, 0, nullptr);
+        run (2048);
+        const auto ok = ProjectIO::resampleSession (e(), from, error);
+        settle (2048);
+        settle();
+        return ok;
+    }
     Rig r;
     ProjectInfo info;
 };
+
+const MidiControl* findControl (const MidiClip& c, uint8_t status, uint8_t data1)
+{
+    for (const auto& k : c.controls)
+        if (k.data[0] == status && k.data[1] == data1)
+            return &k;
+    return nullptr;
+}
 } // namespace
 
 //==============================================================================
@@ -299,6 +335,50 @@ public:
             expect (! rec.holding());
             expectEquals (c.find (2)->length, (int64_t) (97000 - 50100));
             expectEquals ((int) c.visible (1).notes.size(), 2, "an undone overdub's notes are hidden");
+        }
+
+        beginTest ("controllers set before a take are its state at its first sample; a late pedal-up is not folded");
+        {
+            MidiClip c;
+            c.length = 10000;
+            MidiRecorder rec;
+            const uint8_t down[3] { 0xb0, 64, 127 }, up[3] { 0xb0, 64, 0 }, half[3] { 0xb0, 64, 100 };
+            const uint8_t bend[3] { 0xe0, 0, 80 }, mod0[3] { 0xb0, 1, 0 }, on[3] { 0x90, 60, 90 };
+            rec.message (c, -50, down, 3, 1);
+            rec.message (c, -45, bend, 3, 1);
+            rec.message (c, -40, mod0, 3, 1);   // at rest: nothing to keep
+            rec.message (c, -30, up, 3, 1);
+            rec.message (c, -20, half, 3, 1);
+            rec.message (c, 100, on, 3, 1);
+            expectEquals ((int) c.controls.size(), 2);
+            const auto* pedal = findControl (c, 0xb0, 64);
+            expect (pedal != nullptr && pedal->at == 0 && pedal->data[2] == 100, "the pedal as it was at the start");
+            const auto* bent = findControl (c, 0xe0, 0);
+            expect (bent != nullptr && bent->at == 0 && bent->data[2] == 80);
+            expect (findControl (c, 0xb0, 1) == nullptr);
+
+            MidiClip empty;
+            empty.length = 10000;
+            MidiRecorder only;
+            only.message (empty, -10, down, 3, 1);
+            only.release (empty, 10000);
+            expect (findControl (empty, 0xb0, 64) != nullptr, "kept when nothing else was played");
+
+            auto loop = loopOf (0);
+            MidiRecorder lr;
+            lr.message (loop, 500, down, 3, 1);
+            lr.message (loop, 1000, on, 3, 1);
+            loop.length = 48000;
+            lr.fold (loop);
+            lr.message (loop, 60000, up, 3, 1, 48000);   // 12000 samples after the take closed
+            const auto* late = loop.controls.empty() ? nullptr : &loop.controls.back();
+            expect (late != nullptr && late->data[2] == 0 && late->at == 60000, "after the loop end, where the ring-out is");
+            lr.message (loop, 96000 + 700, down, 3, 2);   // an overdub's own pedal folds as before
+            expect (findControl (loop, 0xb0, 64) != nullptr);
+            bool folded = false;
+            for (const auto& k : loop.controls)
+                folded = folded || (k.layer == 2 && k.at == 700);
+            expect (folded);
         }
     }
 };
@@ -485,6 +565,87 @@ public:
             expect (MidiTakes::loopClip (k.e(), k.info, 2, 0) == nullptr);
             expect (MidiTakes::loopEditBlocked (k.e(), k.info, 2, 0).contains ("no MIDI"));
         }
+
+        beginTest ("a sustain pedal held down before the take is in its MIDI: the unedited render sounds like the take");
+        {
+            KeysRig k;
+            k.key (0xb0, 64, 127);
+            k.r.block (64);
+            k.recordTake (0, 12000, 13000, 60, 100);   // a short key the pedal holds
+            k.key (0xb0, 64, 0);
+            k.settle();
+            const auto clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (clip != nullptr);
+            if (clip == nullptr) return;
+            const auto* pedal = findControl (*clip, 0xb0, 64);
+            expect (pedal != nullptr && pedal->at == 0 && pedal->data[2] == 127, "the pedal is down from the first sample");
+            const auto* up = clip->controls.empty() ? nullptr : &clip->controls.back();
+            expect (up != nullptr && up->data[2] == 0 && up->at > clip->length, "its release came after the take, past the loop end");
+            std::vector<float> l, r;
+            juce::String error;
+            expect (MidiRender::render (*clip, k.e().clipRate(), l, r, error), error);
+            const auto take = k.r.copyClip (0, 0);
+            const auto held = rms (take, 20000, 40000);
+            expectGreaterThan (held, 1.0e-3f);
+            expectGreaterThan (rms (l, 20000, 40000), held * 0.5f, "an unedited render sounds like the take");
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("an overdub played on another sound makes the loop read-only until it is undone");
+        {
+            KeysRig k;
+            k.recordTake (0, 12000, 24000, 60);
+            k.overdub (64, 30000);
+            auto clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (clip != nullptr && clip->renderable(), "an overdub on the same sound can be edited");
+            k.e().setTrackInstrument (0, createInstrument (presetIndex ("organ-jazz")));
+            k.settle();
+            k.overdub (67, 1000);
+            clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (clip != nullptr && clip->notes.size() == 3);
+            if (clip == nullptr) return;
+            expect (! clip->renderable(), "the take's preset cannot play the organ's notes");
+            expect (clip->instrumentName.contains ("Organ"), clip->instrumentName);
+            juce::String error;
+            expect (! MidiTakes::applyLoop (k.e(), k.info, 0, 0, *clip, error));
+            expect (error.isNotEmpty());
+            auto state = ProjectState::capture (k.e(), k.info, nullptr, error);
+            expect (state != nullptr && state->loops.size() == 1 && state->loops.front().midi != nullptr
+                        && ! state->loops.front().midi->renderable(), "undo keeps it read-only");
+
+            k.r.post (Command::Type::Undo, 0, 0);
+            k.settle();
+            k.settle();
+            clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (clip != nullptr && clip->renderable() && clip->notes.size() == 2, "the organ's layer undone");
+            expectEquals (clip->instrument, juce::String ("ep-tine"));
+            k.overdub (69, 2000);   // the organ again, replacing the undone layer
+            clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (clip != nullptr && ! clip->renderable());
+        }
+
+        beginTest ("undo and redo of an overdub shorter than the loop keep the MIDI");
+        {
+            KeysRig k (0, true);
+            k.recordTake (0, 12000, 24000, 60);
+            k.overdub (67, 1000, 4800, 2000);   // about 8000 samples of a 48000-sample loop
+            expectEquals (k.r.slot (0, 0).layerCount.load(), 2);
+            expectEquals ((int) MidiTakes::loopClip (k.e(), k.info, 0, 0)->notes.size(), 2);
+            k.r.post (Command::Type::Undo, 0, 0);
+            k.settle();
+            k.settle();
+            k.settle();
+            expectEquals (k.r.slot (0, 0).layerCount.load(), 1);
+            auto clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (clip != nullptr && clip->notes.size() == 1, "the undone layer's note is hidden");
+            k.r.post (Command::Type::Redo, 0, 0);
+            k.settle();
+            k.settle();
+            k.settle();
+            clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (clip != nullptr && clip->notes.size() == 2);
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
     }
 };
 
@@ -591,6 +752,104 @@ public:
                 expectEquals (restored->notes.front().start, before->loops.front().midi->notes.front().start);
             expect (k.r.copyClip (0, 0) == audioBefore);
         }
+
+        beginTest ("a restored, opened or pasted loop keeps its MIDI when the UI ticks before the audio does");
+        {
+            KeysRig k;
+            k.recordTake (0, 12000, 24000, 60);
+            juce::String error;
+            auto before = ProjectState::capture (k.e(), k.info, nullptr, error);
+            expect (before != nullptr, error);
+            if (before == nullptr) return;
+            const auto start = before->loops.front().midi->notes.front().start;
+            auto clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            MidiEdit::move (*clip, MidiEdit::allIds (*clip), 9600, 0);
+            expect (MidiTakes::applyLoop (k.e(), k.info, 0, 0, *clip, error), error);
+            k.settle();
+            k.settle();
+            expect (before->apply (k.e(), k.info, error), error);
+            MidiTakes::service (k.e(), k.info);   // before the next audio block
+            k.settle();
+            k.settle();
+            auto restored = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (restored != nullptr && restored->notes.size() == 1, "the restored loop keeps its MIDI");
+            if (restored != nullptr && ! restored->notes.empty())
+                expectEquals (restored->notes.front().start, start);
+
+            const auto folder = tempProject ("tick");
+            expect (ProjectIO::save (k.e(), k.info, folder, error), error);
+            KeysRig o;
+            expect (ProjectIO::load (o.e(), o.info, folder, error), error);
+            MidiTakes::service (o.e(), o.info);
+            o.settle();
+            o.settle();
+            expect (MidiTakes::loopClip (o.e(), o.info, 0, 0) != nullptr, "the opened loop keeps its MIDI");
+            expect (ProjectIO::save (o.e(), o.info, folder, error), error);
+            const auto json = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+            expect (json.getProperty ("clips", {})[0].hasProperty ("midi"), "and saves it again");
+            folder.deleteRecursively();
+
+            LoopStacks::Clipboard board;
+            expect (LoopStacks::copyLoop (k.e(), k.info, 0, 0, board, error), error);
+            expect (board.midi != nullptr);
+            expect (LoopStacks::pasteLoop (k.e(), k.info, board, 0, 3, error), error);
+            MidiTakes::service (k.e(), k.info);
+            k.settle();
+            k.settle();
+            const auto pasted = MidiTakes::loopClip (k.e(), k.info, 0, 3);
+            expect (pasted != nullptr && pasted->notes.size() == 1, "the pasted loop keeps its MIDI");
+            if (pasted != nullptr && ! pasted->notes.empty())
+                expectEquals (pasted->notes.front().start, start);
+            expect (MidiTakes::loopEditBlocked (k.e(), k.info, 0, 3).isEmpty());
+        }
+
+        beginTest ("a capture or a save right after an edit's audio is in keeps the edited notes");
+        {
+            KeysRig k;
+            k.recordTake (0, 12000, 24000, 60);
+            auto clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            MidiEdit::move (*clip, MidiEdit::allIds (*clip), 4800, 0);
+            const auto moved = clip->notes.front().start;
+            juce::String error;
+            expect (MidiTakes::applyLoop (k.e(), k.info, 0, 0, *clip, error), error);
+            k.r.block (64);   // the swap is in; the UI has not ticked
+            const auto state = ProjectState::capture (k.e(), k.info, nullptr, error);
+            expect (state != nullptr && state->loops.size() == 1 && state->loops.front().midi != nullptr,
+                    "the captured state keeps the loop's MIDI");
+            if (state != nullptr && ! state->loops.empty() && state->loops.front().midi != nullptr)
+                expectEquals (state->loops.front().midi->notes.front().start, moved);
+            expect (MidiTakes::saveLoop (k.e(), k.info, 0, 0).isObject(), "a save at this moment keeps the MIDI");
+        }
+
+        beginTest ("a sample-rate conversion scales the notes, also at exactly twice or half the rate");
+        {
+            KeysRig k;
+            k.recordTake (0, 12000, 24000, 60);
+            const auto before = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (before != nullptr && before->notes.size() == 1);
+            if (before == nullptr || before->notes.empty()) return;
+            juce::String error;
+            expect (k.convertTo (96000.0, 48000.0, error), error);
+            auto after = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (after != nullptr && after->notes.size() == 1, "one note, not doubled");
+            if (after == nullptr || after->notes.empty()) return;
+            expectEquals (after->length, k.r.length (0, 0));
+            expect (std::abs (after->length - 2 * before->length) <= 2);
+            expect (std::abs (after->notes.front().start - 2 * before->notes.front().start) <= 2, juce::String (after->notes.front().start));
+            expect (std::abs (after->notes.front().length - 2 * before->notes.front().length) <= 2);
+
+            KeysRig h (0, false, 96000.0);
+            h.recordTake (0, 30000, 36000, 60);   // a note in the second half of the take
+            const auto high = MidiTakes::loopClip (h.e(), h.info, 0, 0);
+            expect (high != nullptr && high->notes.size() == 1);
+            if (high == nullptr || high->notes.empty()) return;
+            expect (h.convertTo (48000.0, 96000.0, error), error);
+            after = MidiTakes::loopClip (h.e(), h.info, 0, 0);
+            expect (after != nullptr && after->notes.size() == 1, "the note is kept, not halved away");
+            if (after == nullptr || after->notes.empty()) return;
+            expectEquals (after->length, h.r.length (0, 0));
+            expect (std::abs (after->notes.front().start - high->notes.front().start / 2) <= 2, juce::String (after->notes.front().start));
+        }
     }
 };
 
@@ -689,6 +948,84 @@ public:
             expect (song.replaceTake (item.id, bounced));
             expect (song.find (item.id)->midi == nullptr, "a bounce is audio");
             expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a Multitrack take and each loop-region pass start with the controllers as they were");
+        {
+            Rig r;
+            r.source = [] (int64_t, int) { return 0.0f; };
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            auto& engine = *r.engine;
+            expectEquals (song.addTrack ("Keys"), 0);
+            expect (song.setInstrumentPreset (0, presetIndex ("ep-tine")));
+            engine.setAppMode (AppMode::Song);
+            engine.setSelectedSongTrack (0);
+            r.block (64);
+            const uint8_t down[3] { 0xb0, 64, 127 }, up[3] { 0xb0, 64, 0 };
+            const uint8_t on[3] { 0x90, 60, 100 }, off[3] { 0x80, 60, 0 };
+            engine.pushKeyboardMidi (3, down, 3);   // the pedal is down before the take
+            r.run (512);
+            expect (engine.startSongRecord (0));
+            r.run (4800);
+            engine.pushKeyboardMidi (3, on, 3);
+            r.run (2400);
+            engine.pushKeyboardMidi (3, off, 3);
+            r.run (24000);
+            engine.stopSongRecord();
+            for (int i = 0; i < 50 && song.items().empty(); ++i)
+            {
+                r.block (64);
+                song.serviceRecording();
+            }
+            engine.pushKeyboardMidi (3, up, 3);
+            r.block (64);
+            expectEquals ((int) song.items().size(), 1);
+            if (song.items().empty()) return;
+            const auto midi = song.items().front().midi;
+            expect (midi != nullptr && midi->notes.size() == 1);
+            if (midi == nullptr) return;
+            const auto* pedal = findControl (*midi, 0xb0, 64);
+            expect (pedal != nullptr && pedal->at == 0 && pedal->data[2] == 127, "the pedal is down from the first sample");
+
+            // the passes of a loop-region take: each starts with the state the one before left
+            SongRecording rec;
+            rec.songTrack = 0;
+            rec.serial = 0x7777;
+            const auto event = [&info, &rec] (int64_t at, std::array<uint8_t, 3> data)
+            {
+                Engine::MidiCaptureEvent e;
+                e.kind = Engine::MidiCaptureEvent::Kind::SongMessage;
+                e.size = 3;
+                e.data = data;
+                e.track = 0;
+                e.serial = rec.serial;
+                e.at = at;
+                info.songMidiPending.push_back (e);
+            };
+            event (-1, { 0xb0, 64, 127 });       // the engine's snapshot: down before the take
+            event (1000, { 0x90, 60, 100 });
+            event (2000, { 0x80, 60, 0 });
+            event (5000, { 0xb0, 64, 0 });
+            event (9000, { 0xb0, 64, 127 });     // down again before the pass boundary
+            event (9500, { 0xe0, 0, 90 });
+            event (12000, { 0x90, 62, 100 });
+            event (13000, { 0x80, 62, 0 });
+            event (15000, { 0xb0, 64, 0 });
+            const auto first = MidiTakes::songTake (engine, info, rec, 0, 10000);
+            const auto second = MidiTakes::songTake (engine, info, rec, 10000, 10000);
+            expect (first != nullptr && second != nullptr);
+            if (first == nullptr || second == nullptr) return;
+            expectEquals ((int) first->notes.size(), 1);
+            expectEquals ((int) first->controls.size(), 4);
+            expect (first->controls.front().at == 0 && first->controls.front().data[2] == 127);
+            expectEquals ((int) second->notes.size(), 1);
+            expectEquals (second->notes.front().start, (int64_t) 2000);
+            const auto* held = findControl (*second, 0xb0, 64);
+            expect (held != nullptr && held->at == 0 && held->data[2] == 127, "the pedal pass 1 left down");
+            const auto* bent = findControl (*second, 0xe0, 0);
+            expect (bent != nullptr && bent->at == 0 && bent->data[2] == 90);
+            MidiTakes::forgetSong (info, rec.serial);
         }
     }
 };

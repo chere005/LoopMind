@@ -21,6 +21,7 @@
 #include "FxInserts.h"
 #include "../instruments/Instrument.h"
 #include "../instruments/KeyboardHub.h"
+#include "../midi/MidiControllerState.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -597,6 +598,8 @@ public:
         uint32_t tag = 0;       // loops
         uint32_t serial = 0;    // songs
         int64_t at = 0;
+        int64_t end = -1;       // loops: a message owed after its take or overdub stopped recording
+                                // (a late pedal-up): where that recording ended, on the same axis
     };
     static constexpr uint32_t kMidiTagEngine = 0x80000000u;
     bool popMidiCapture (MidiCaptureEvent& out) noexcept { return midiCapture.pop (out); }
@@ -1046,6 +1049,8 @@ private:
         // still owed, and the latency they were placed with
         std::array<uint64_t, 32> midiHeld {};   // 16 channels x 128 keys
         bool midiSustain = false;
+        bool midiStateSent = false;   // the controllers' state at the window's start went out
+        bool midiLastDub = false;     // the last window was an overdub (else the take)
         int64_t midiLatency = 0;
 
         bool fractional() const noexcept { return exactLen != (double) length || phase != (double) anchor; }
@@ -1890,6 +1895,10 @@ private:
     void pushMidiCapture (const MidiCaptureEvent&) noexcept;
     void captureLoopMidi (int track, const uint8_t* data, int size) noexcept;
     void captureSongMidi (int st, const uint8_t* data, int size) noexcept;
+    // the controllers each instrument was last sent (a take records those held at its start)
+    std::array<MidiControllerState, kMaxTracks> loopControllers;
+    std::array<MidiControllerState, kMaxSongTracks> songControllers;
+    std::array<uint32_t, kMaxSongTracks> songControllersSent {};   // songRecSerial whose start state went out
     struct SongCaptureAudio
     {
         bool active = false, dropped = false;

@@ -256,7 +256,7 @@ void MidiEditor::reload (const juce::String& why)
         editable = current.renderable();
         if (! editable)
             setStatus ("Played on " + (current.instrumentName.isNotEmpty() ? current.instrumentName : juce::String ("a plugin"))
-                           + ": only takes on a built-in instrument can be re-rendered, so the notes are read-only.",
+                           + ": only takes on one built-in instrument can be re-rendered, so the notes are read-only.",
                        Palette::overdubbing);
         else
             setStatus (why, Palette::overdubbing);

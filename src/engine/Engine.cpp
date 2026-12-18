@@ -2234,6 +2234,8 @@ void Engine::startRecord (int t, int s) noexcept
     c.audio->midiTag = midiTag;
     c.midiHeld.fill (0);
     c.midiSustain = false;
+    c.midiStateSent = false;
+    c.midiLastDub = false;
     c.midiLatency = lat;
     if (c.undo != nullptr)
     {
@@ -2557,6 +2559,7 @@ void Engine::startOverdub (Slot& c) noexcept
         e.scene = (int16_t) ((&c - &slots[0][0]) % kMaxScenes);
         e.layer = c.layerCount + 1;
         pushMidiCapture (e);
+        c.midiStateSent = false;   // the layer starts with the controllers as they are then
     }
     c.dubFadeFrom = c.dubStart;
     c.dubFadeOut = 0;
@@ -6959,8 +6962,15 @@ void Engine::pushMidiCapture (const MidiCaptureEvent& e) noexcept
 void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
 {
     const auto kind = midiKind (data, size);
-    if (kind == MidiKind::None || t < 0 || t >= kMaxTracks || ! running)
+    if (kind == MidiKind::None || t < 0 || t >= kMaxTracks)
         return;
+    auto& controllers = loopControllers[(size_t) t];
+    if (! running)
+    {
+        if (kind == MidiKind::Control)
+            controllers.update (data, size);
+        return;
+    }
     const auto key = (size_t) ((data[0] & 0x0f) * 128 + (data[1] & 0x7f));
     const auto bit = uint64_t (1) << (key & 63);
     const bool pedal = kind == MidiKind::Control && (data[0] & 0xf0) == 0xb0 && data[1] == 64;
@@ -6981,10 +6991,30 @@ void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
         const bool take = ! dub && pos >= c.recStart && pos < c.recEnd;
         auto& held = c.midiHeld[key >> 6];
         bool keep = false;
+        e.end = -1;
         if (take || dub)
         {
             c.midiLatency = take ? c.recLatency : c.dubLatency;
+            c.midiLastDub = dub;
             e.layer = take ? 1 : (c.layerWritten > 0 ? c.layerCount : c.layerCount + 1);
+            if (! c.midiStateSent)
+            {
+                // the first message of this take or layer: the controllers held since before it
+                // started (a sustain pedal already down) go first, just before its first sample
+                c.midiStateSent = true;
+                MidiCaptureEvent state = e;
+                state.scene = (int16_t) s;
+                state.tag = c.audio->midiTag;
+                state.at = (dub ? c.dubStart : c.recStart) - c.midiLatency - c.anchor - 1;
+                controllers.forEachAway ([this, &state, &c] (const uint8_t* m, int n)
+                {
+                    state.size = (uint8_t) n;
+                    state.data = { m[0], m[1], n > 2 ? m[2] : (uint8_t) 0 };
+                    pushMidiCapture (state);
+                    if ((m[0] & 0xf0) == 0xb0 && m[1] == 64 && m[2] >= 64)
+                        c.midiSustain = true;
+                });
+            }
             keep = kind != MidiKind::Off || (held & bit) != 0;
             if (kind == MidiKind::On)
                 held |= bit;
@@ -6994,7 +7024,10 @@ void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
         else if (kind == MidiKind::Off && (held & bit) != 0)
             keep = true;   // a key the take caught down: its note-off is owed
         else if (pedalUp && c.midiSustain)
-            keep = true;
+        {
+            keep = true;   // so is the release of a pedal it caught down, after the window's end
+            e.end = (c.midiLastDub ? c.dubEnd : c.recEnd) - c.midiLatency - c.anchor;
+        }
         if (kind == MidiKind::Off)
             held &= ~bit;
         if (pedalUp)
@@ -7006,24 +7039,48 @@ void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
         e.at = pos - c.midiLatency - c.anchor;
         pushMidiCapture (e);
     }
+    if (kind == MidiKind::Control)
+        controllers.update (data, size);
 }
 
 void Engine::captureSongMidi (int st, const uint8_t* data, int size) noexcept
 {
     const auto kind = midiKind (data, size);
-    if (kind == MidiKind::None || st < 0 || st >= kMaxSongTracks || songRec.state != SongRecAudio::State::Recording
-        || (songRec.mask & songTrackBit (st)) == 0)
+    if (kind == MidiKind::None || st < 0 || st >= kMaxSongTracks)
         return;
+    auto& controllers = songControllers[(size_t) st];
+    if (songRec.state != SongRecAudio::State::Recording || (songRec.mask & songTrackBit (st)) == 0)
+    {
+        if (kind == MidiKind::Control)
+            controllers.update (data, size);
+        return;
+    }
     MidiCaptureEvent e;
     e.kind = MidiCaptureEvent::Kind::SongMessage;
-    e.size = (uint8_t) std::min (3, size);
-    for (int i = 0; i < e.size; ++i)
-        e.data[(size_t) i] = data[i];
     e.track = (int16_t) st;
     e.serial = songRecSerial;
     // the take sample its sound lands on: the timeline sample about to be captured, less the lane's latency
     e.at = songRec.captured - songRec.latency[(size_t) st];
+    if (songControllersSent[(size_t) st] != songRecSerial)
+    {
+        // the take's first message: the controllers held since before it started go first, before
+        // its first sample (MidiRecorder makes them the state the take starts in)
+        songControllersSent[(size_t) st] = songRecSerial;
+        MidiCaptureEvent state = e;
+        state.at = std::min<int64_t> (e.at, 0) - 1;
+        controllers.forEachAway ([this, &state] (const uint8_t* m, int n)
+        {
+            state.size = (uint8_t) n;
+            state.data = { m[0], m[1], n > 2 ? m[2] : (uint8_t) 0 };
+            pushMidiCapture (state);
+        });
+    }
+    e.size = (uint8_t) std::min (3, size);
+    for (int i = 0; i < e.size; ++i)
+        e.data[(size_t) i] = data[i];
     pushMidiCapture (e);
+    if (kind == MidiKind::Control)
+        controllers.update (data, size);
 }
 
 void Engine::songRecordChunk (int n) noexcept

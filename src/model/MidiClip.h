@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../instruments/Instrument.h"
+#include "../midi/MidiControllerState.h"
 
 #include <juce_core/juce_core.h>
 #include <array>
@@ -128,8 +129,12 @@ class MidiRecorder
 public:
     /** `at`: the message's time on the take's own axis. On a loop that is the linear time from the
         take's phase 0 until `folded` is set, then each new start is folded into the loop. A note-on
-        before 0 (played before the take started) is ignored, and so is its note-off. */
-    void message (MidiClip&, int64_t at, const uint8_t* data, int size, int layer);
+        before 0 (played before the take started) is ignored, and so is its note-off. A controller
+        before 0 is the state the take starts in: the last value of each one away from rest is put
+        at 0. `windowEnd` (>= 0): the message came after the take or overdub stopped recording at
+        `windowEnd` (a pedal released late): it keeps its distance from that end instead of folding
+        into the loop, so what the pedal held rings on past the loop end as it did. */
+    void message (MidiClip&, int64_t at, const uint8_t* data, int size, int layer, int64_t windowEnd = -1);
     /** A loop's length became known: fold the starts recorded so far. */
     void fold (MidiClip&);
     /** Keys still down end at `at` (linear time). */
@@ -140,6 +145,10 @@ public:
 private:
     struct Open { uint32_t id; int64_t start; };
     std::array<std::vector<Open>, 16 * 128> open;
+    std::vector<MidiControl> before;   // the controllers' state before 0, one entry each
+    bool beforeDone = false;
+    int64_t takeLateFrom = -1;          // a late message of the take recorded before the fold
+    void flushBefore (MidiClip&);
 };
 
 namespace MidiRender
