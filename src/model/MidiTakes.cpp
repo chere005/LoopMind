@@ -194,6 +194,11 @@ void service (Engine& engine, ProjectInfo& info)
             }
             if (m.tag != 0 && tag == m.tag)
             {
+                if (m.pendingTag != 0 && blocks - m.pendingBlock >= kPendingBlocks)
+                {
+                    m.pendingTag = 0;   // the engine refused the edit's render (the loop changed meanwhile)
+                    m.pendingClip = nullptr;
+                }
                 follow (m, engine.slotStatus (t, s));
                 byTag[m.tag] = cell;
                 continue;

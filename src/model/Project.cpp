@@ -839,7 +839,7 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
                                  && (stack->tag == tag || stack->pendingTag == tag);
             if (memory)
             {
-                ProjectState::Loop loop { t, s, snap.layerCount, snap.exactLength, snap.gen, version, snap.audio->printedFx, {}, {}, {} };
+                ProjectState::Loop loop { t, s, snap.layerCount, snap.exactLength, snap.gen, version, snap.audio->printedFx, {}, {}, {}, {} };
                 if (previous && previous->rate == memory->rate)
                     for (const auto& old : previous->loops)
                         if (old.track == t && old.scene == s && old.generation == snap.gen && old.version == version
