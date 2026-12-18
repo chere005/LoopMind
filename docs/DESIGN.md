@@ -782,6 +782,18 @@ A monitored instrument is scaled by its track's volume and pan in `renderTrack` 
 - Settings keep each keyboard's layout and map by device, the known MIDI inputs (a new one
   is enabled on hot-plug) and the last instrument.
 
+## MIDI editing
+
+Sean, 2026-12-18: "building the ability to modify midi after the fact both for loops and for tracks".
+
+A take played on a built-in instrument keeps what was played, so its notes can be edited after the take, on a Loops cell or a Multitrack item. The audio stays the take: an edit renders the notes again with the same sound and swaps the render in.
+
+- **Capture.** `KeyboardHost::delivered` reports every message `KeyboardHub` hands a Loops instrument; `Engine::captureLoopMidi` keeps those that land in the track's take or overdub window, at the clip index their sound is written to (`pos - recordLatency - anchor`, the same index as the audio), with the layer that records them and the note-offs owed to keys struck inside it. Multitrack instruments report from `songPerformance` (`captureSongMidi`, on the take's own axis, the track's latency head skipped). Events go through a lock-free FIFO (`popMidiCapture`, `midiCaptureDrops`); nothing allocates on the audio thread.
+- **Model.** `MidiClip` (src/model/MidiClip.h): notes (start, length, pitch, velocity, channel, layer), other messages (sustain, bend, wheel), the length, the preset id, its macros and the input trim the take was played at. A loop's notes start inside `[0, length)`, and a note held past the end rings on over the start, as the loop sounds. `MidiTakes` binds a cell's MIDI to its clip with `ClipBuffer::midiTag`, the loop stack pattern: copies (Alt-drag, move, Duplicate, Paste) take a copy, Double length doubles the notes, Halve keeps the first half, a rate change scales them, an undone overdub hides its layer and a new overdub replaces it; any other change of the audio (Fix loop region, an import, Merge) drops the MIDI. A Multitrack item keeps it in `SongItem::midi`; a bounce, a stem split or Reverse leaves it audio only.
+- **Editor.** Cell menu or item menu ▸ **Edit MIDI...** (`MidiEditor`, a non-modal window). Click selects (Shift adds, drag a box), drag moves on the grid (Alt: free), drag a right edge for length, double-click adds or removes, Delete removes, arrows move a step / transpose (Shift: an octave), the lane below sets velocities, **Quantize** (Q) moves starts (and with **Lengths too**, lengths) onto 1/4 to 1/32 or triplets. Loops snap to the scene's beat from the loop start; items to the timeline's beats. Undo / Redo (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z) step through the visit.
+- **Playing an edit.** 120 ms after an edit, a worker renders the notes offline with a fresh instance of the take's preset (`MidiRender`, the stored macros and trim). A loop's render goes in with `Engine::fadeSwapClip` (state and phase kept, 10 ms crossfade, a new tag); an item's with `SongModel::replaceMidi`, one Multitrack undo step. Project undo restores a loop's notes with its audio (`ProjectState::Loop::midi`). Takes played on a plugin keep their MIDI and show it read-only: a plugin cannot be rendered off the audio thread here.
+- **Project file.** A clip or item may carry `"midi": { instrument, name, macros, trim, cyclic, length, exactLength?, notes: [[start, length, pitch, velocity, channel]], controls: [[at, b0, b1, b2]] }`. The format stays 2: older versions ignore the key and play the audio, and projects without it open as before.
+
 ## Third-party plugins
 
 User VST3 (Windows, macOS) and AU (macOS) effects and instruments, hosted in src/plugins
@@ -814,4 +826,4 @@ docs/INPUT-FX.md.
 ## Later (not v0)
 
 Single-clip editor (trim, fades, gain, reverse, time-stretch), arrangement
-timeline, MIDI clips, CLAP / LV2 plugins.
+timeline, CLAP / LV2 plugins.
