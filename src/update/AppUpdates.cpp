@@ -54,12 +54,13 @@ AppUpdates::~AppUpdates()
 
 void AppUpdates::start()
 {
-    controller->start ((juce::int64) juce::Time::getMillisecondCounterHiRes());
+    controller->start (juce::Time::currentTimeMillis());
 }
 
 void AppUpdates::tick()
 {
-    controller->tick ((juce::int64) juce::Time::getMillisecondCounterHiRes());
+    // The clock, not a counter: counters stop while the computer sleeps.
+    controller->tick (juce::Time::currentTimeMillis());
 }
 
 void AppUpdates::checkNow()
