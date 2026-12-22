@@ -2,10 +2,9 @@
 
 #include "PedalboardLive.h"
 #include "midi/MidiDuplicateFilter.h"
+#include "midi/MidiInputPort.h"
 
 #include <mutex>
-
-#include <juce_audio_devices/juce_audio_devices.h>
 
 namespace lm
 {
@@ -15,7 +14,7 @@ namespace lm
     DAW still gets the FBV; on Windows a port is exclusive and the instance listens to host MIDI
     instead (the editor's toggle is off by default there). What arrives goes to the LIVE instance's
     inbox only (PedalboardLive::deliverDirect). */
-class PedalboardFbvPort : private juce::MidiInputCallback, private juce::Timer
+class PedalboardFbvPort : private juce::Timer
 {
 public:
     static PedalboardFbvPort& shared();
@@ -33,16 +32,16 @@ public:
 private:
     PedalboardFbvPort() = default;
     ~PedalboardFbvPort() override;
-    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
+    void receive (const MidiInputPort&, const juce::MidiMessage&);   // MIDI threads
     void timerCallback() override;
     void rescan();
     void closeAll();
 
     std::vector<int> listeners;
-    std::vector<std::unique_ptr<juce::MidiInput>> inputs;
     juce::StringArray names, lastWanted;
     std::atomic<int> open { 0 }, found { 0 }, failed { 0 };
     std::mutex duplicateLock;               // MIDI device threads
     MidiDuplicateFilter duplicates;         // one USB board shows several ports on Windows
+    std::vector<std::unique_ptr<MidiInputPort>> inputs;   // last: closed before anything receive() uses goes
 };
 } // namespace lm

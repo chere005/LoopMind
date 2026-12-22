@@ -43,7 +43,7 @@ juce::StringArray PedalboardFbvPort::openPortNames() const
 
 void PedalboardFbvPort::closeAll()
 {
-    inputs.clear();   // stops each input before it is destroyed
+    inputs.clear();
     names.clear();
     lastWanted.clear();
     open.store (0);
@@ -58,22 +58,22 @@ void PedalboardFbvPort::timerCallback()
 
 void PedalboardFbvPort::rescan()
 {
-    juce::StringArray wanted, wantedIds;
+    juce::StringArray wanted;
+    std::vector<juce::MidiDeviceInfo> wantedDevices;
     for (const auto& device : juce::MidiInput::getAvailableDevices())
         if (isFbvDeviceName (device.name))
         {
             wanted.add (device.name);
-            wantedIds.add (device.identifier);
+            wantedDevices.push_back (device);
         }
     if (wanted == lastWanted)
         return;
     closeAll();
     lastWanted = wanted;
-    for (int i = 0; i < wanted.size(); ++i)
-        if (auto input = juce::MidiInput::openDevice (wantedIds[i], this))
+    for (const auto& device : wantedDevices)
+        if (auto input = MidiInputPort::open (device, [this] (const auto& p, const auto& m) { receive (p, m); }))
         {
-            input->start();
-            names.add (wanted[i]);
+            names.add (device.name);
             inputs.push_back (std::move (input));
         }
     open.store ((int) inputs.size());
@@ -81,12 +81,11 @@ void PedalboardFbvPort::rescan()
     failed.store (wanted.size() - (int) inputs.size());
 }
 
-void PedalboardFbvPort::handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message)
+void PedalboardFbvPort::receive (const MidiInputPort& source, const juce::MidiMessage& message)
 {
-    if (source != nullptr)
     {
         const std::scoped_lock lock (duplicateLock);
-        if (! duplicates.accept (source->getIdentifier(), source->getName(), message.getRawData(), message.getRawDataSize(),
+        if (! duplicates.accept (source.identifier, source.name, message.getRawData(), message.getRawDataSize(),
                                  juce::Time::getMillisecondCounterHiRes()))
             return;
     }

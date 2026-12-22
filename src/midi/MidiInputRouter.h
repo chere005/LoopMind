@@ -2,6 +2,7 @@
 
 #include "MidiDevices.h"
 #include "MidiDuplicateFilter.h"
+#include "MidiInputPort.h"
 #include "MidiRescanPlan.h"
 #include "../engine/Engine.h"
 
@@ -29,8 +30,7 @@ namespace lm
     every other device is a keyboard controller and feeds Engine::pushKeyboardMidi (pads,
     faders / knobs, instrument notes), so keys never fire board actions and the board never
     plays notes. A device never seen before is enabled automatically when plugged in. */
-class MidiInputRouter : private juce::MidiInputCallback,
-                        private juce::Timer
+class MidiInputRouter : private juce::Timer
 {
 public:
     explicit MidiInputRouter (Engine& e);
@@ -74,14 +74,12 @@ public:
     std::function<void()> onStatusChanged;    // refresh UI
 
 private:
-    void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage&) override;
+    void receive (const MidiInputPort&, const juce::MidiMessage&);   // MIDI threads, one at a time
+    bool isOpen (const juce::String& identifier) const;
+    void setOpen (const juce::MidiDeviceInfo& device, bool shouldBeOpen);
     void timerCallback() override;
     void rescan (bool listChanged = false);
 
-    /** MIDI inputs only: it never opens an audio device. Not the app's audio device manager:
-        JUCE rewrites that one's "explicit choice" from whatever runs each time it opens or
-        closes a MIDI input, so a fallback would become the chosen interface and be saved. */
-    juce::AudioDeviceManager midiPorts;
     Engine& engine;
     juce::StringArray wanted;                // device names
     juce::StringArray known;                 // every port name seen (hot-plug: new = enable)
@@ -90,10 +88,16 @@ private:
     bool forceReopen = false;
     juce::uint32 lastTick = 0;
     std::vector<DeviceStatus> cachedStatus;
-    std::mutex duplicateLock;              // MIDI device threads
+    std::mutex receiveLock;                // MIDI device threads
     MidiDuplicateFilter duplicates;
     std::atomic<uint32_t> unmappedFbv { 0 };
     juce::MidiDeviceListConnection listConnection;
     void updateStatus (const juce::Array<juce::MidiDeviceInfo>& devices);
+
+    /** The open inputs. Not through an audio device manager: JUCE rewrites the app's "explicit
+        choice" from whatever runs each time that one opens or closes a MIDI input, so a fallback
+        would become the chosen interface and be saved; and see MidiInputPort. Last: closed
+        before anything receive() uses goes. */
+    std::vector<std::unique_ptr<MidiInputPort>> inputs;
 };
 } // namespace lm

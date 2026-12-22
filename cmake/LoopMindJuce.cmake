@@ -11,7 +11,8 @@ endif()
 set(LOOPMIND_JUCE_TAG "8.0.17-security")
 FetchContent_Declare(JUCE
     URL      https://github.com/juce-framework/JUCE/archive/refs/tags/${LOOPMIND_JUCE_TAG}.tar.gz
-    URL_HASH SHA256=d37bab9f2330c50f42ba979575f6b55d5d3b23fa94221c2e57cac3abb69ac6d9)
+    URL_HASH SHA256=d37bab9f2330c50f42ba979575f6b55d5d3b23fa94221c2e57cac3abb69ac6d9
+    PATCH_COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_LIST_DIR}/patch-juce.cmake)
 FetchContent_MakeAvailable(JUCE)
 
 # JUCE 8.0.17 generates Windows version resources from Info.txt, but its build rule

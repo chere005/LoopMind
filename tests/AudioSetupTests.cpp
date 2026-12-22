@@ -12,6 +12,8 @@
 #include "model/SongModel.h"
 
 #include <juce_events/juce_events.h>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 namespace
@@ -1586,6 +1588,44 @@ public:
             expect (router.getWantedNames().contains (kKeys));
             expect (strike(), "turned on again");
             expect (saves >= 2);
+        }
+
+        beginTest ("turned off and on, or gone, while it plays: a message being delivered finishes first");
+        {
+            lmtest::Rig rig;
+            auto router = std::make_unique<lm::MidiInputRouter> (*rig.engine);
+            router->start ({ kKeys }, false, everyPort());
+            const auto group = lm::MidiDevices::groupKey (kKeys);
+
+            std::atomic<bool> done { false };
+            std::atomic<int> sent { 0 };
+            std::thread player ([&]
+            {
+                for (int i = 0; ! done; ++i)
+                {
+                    const uint8_t note[] { (uint8_t) (i % 2 == 0 ? 0x90 : 0x80), (uint8_t) (36 + i / 2 % 48), 100 };
+                    port->send (note, 3);
+                    sent.fetch_add (1);
+                }
+            });
+            const auto playOn = [&]
+            {
+                for (const auto from = sent.load(); sent.load() < from + 20;)
+                    juce::Thread::yield();
+            };
+            for (int i = 0; i < 100; ++i)
+            {
+                router->setGroupEnabled (group, true);
+                playOn();
+                router->setGroupEnabled (group, false);
+            }
+            expect (router->getConnectedNames().isEmpty());
+            router->setGroupEnabled (group, true);
+            playOn();
+            expect (router->getConnectedNames() == juce::StringArray (kKeys));
+            router.reset();   // the app quits while someone plays
+            done = true;
+            player.join();
         }
     }
 };

@@ -1,5 +1,7 @@
 #include "MidiInputRouter.h"
 
+#include <algorithm>
+
 namespace lm
 {
 MidiInputRouter::MidiInputRouter (Engine& e) : engine (e)
@@ -10,7 +12,7 @@ MidiInputRouter::~MidiInputRouter()
 {
     stopTimer();
     listConnection = {};
-    midiPorts.removeMidiInputDeviceCallback ({}, this);
+    inputs.clear();
 }
 
 void MidiInputRouter::start (const juce::StringArray& wantedNames, bool enableAllIfEmpty,
@@ -36,9 +38,6 @@ void MidiInputRouter::start (const juce::StringArray& wantedNames, bool enableAl
         for (const auto& d : juce::MidiInput::getAvailableDevices())
             wanted.addIfNotAlreadyThere (d.name);
 
-    // an empty identifier = receive from every enabled device
-    midiPorts.addMidiInputDeviceCallback ({}, this);
-
     // the OS reports removals and arrivals: a quick replug between two polls is still seen
     // as "gone, then back", so the dead handle gets reopened
     listConnection = juce::MidiDeviceListConnection::make ([this] { rescan (true); });
@@ -48,9 +47,28 @@ void MidiInputRouter::start (const juce::StringArray& wantedNames, bool enableAl
     startTimer (2000);
 }
 
-void MidiInputRouter::handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& m)
+bool MidiInputRouter::isOpen (const juce::String& identifier) const
 {
-    const bool keyboard = source != nullptr && ! MidiDevices::isBoard (source->getName());
+    return std::any_of (inputs.begin(), inputs.end(), [&] (const auto& p) { return p->identifier == identifier; });
+}
+
+void MidiInputRouter::setOpen (const juce::MidiDeviceInfo& device, bool shouldBeOpen)
+{
+    if (shouldBeOpen == isOpen (device.identifier))
+        return;
+    if (! shouldBeOpen)
+        inputs.erase (std::remove_if (inputs.begin(), inputs.end(), [&] (const auto& p) { return p->identifier == device.identifier; }),
+                     inputs.end());
+    else if (auto port = MidiInputPort::open (device, [this] (const auto& p, const auto& m) { receive (p, m); }))
+        inputs.push_back (std::move (port));
+}
+
+void MidiInputRouter::receive (const MidiInputPort& source, const juce::MidiMessage& m)
+{
+    if (m.isActiveSense())
+        return;
+    const std::scoped_lock lock (receiveLock);
+    const bool keyboard = ! MidiDevices::isBoard (source.name);
     // keyboards: system messages do nothing (the Oxygen MKV sends clock, start / stop and
     // system reset with its Play / Stop buttons; they must not sync or reset anything)
     // (MMC SysEx passes: the original KeyStep's Record / Play / Stop are MMC)
@@ -64,18 +82,14 @@ void MidiInputRouter::handleIncomingMidiMessage (juce::MidiInput* source, const 
 
     // MIDI device thread (never the audio thread): drop copies of one message delivered on
     // several ports of the same device, so a toggle or cycle fires once
-    if (source != nullptr)
-    {
-        const std::scoped_lock lock (duplicateLock);
-        if (! duplicates.accept (source->getIdentifier(), source->getName(), m.getRawData(), m.getRawDataSize(),
-                                 juce::Time::getMillisecondCounterHiRes()))
-            return;
-    }
+    if (! duplicates.accept (source.identifier, source.name, m.getRawData(), m.getRawDataSize(),
+                             juce::Time::getMillisecondCounterHiRes()))
+        return;
 
     // the Behringer FCB1010 is on the audio interface's 5-pin MIDI In, a port with any name: its
     // switches (Program Change) and pedals (CC), on its own channel, belong to the board profile
     // (also learned bindings of them, and the control being learned for one), never to the keys
-    if (keyboard && source != nullptr
+    if (keyboard
          && (engine.mapping().isFootControllerMessage (m.getRawData(), m.getRawDataSize())
              || engine.isLearningFootController (m.getRawData(), m.getRawDataSize())))
     {
@@ -90,14 +104,14 @@ void MidiInputRouter::handleIncomingMidiMessage (juce::MidiInput* source, const 
         // port spoke (the Oxygen MKV's MIDIIN2 = its DAW / transport port). The message's own
         // time stamp (the device's timing) places it, not this callback's arrival: notes the
         // driver delivers together keep their spacing
-        engine.pushKeyboardMidi (midiDeviceId (MidiDevices::groupKey (source->getName())),
-                                 m.getRawData(), m.getRawDataSize(), KeyboardLayouts::portNumber (source->getName()),
+        engine.pushKeyboardMidi (midiDeviceId (MidiDevices::groupKey (source.name)),
+                                 m.getRawData(), m.getRawDataSize(), KeyboardLayouts::portNumber (source.name),
                                  m.getTimeStamp());
         return;
     }
 
-    if (source != nullptr && ! engine.isLearning()
-         && fbvPresetHint (source->getName(), m.getRawData(), m.getRawDataSize(), engine.mapping()).isNotEmpty())
+    if (! engine.isLearning()
+         && fbvPresetHint (source.name, m.getRawData(), m.getRawDataSize(), engine.mapping()).isNotEmpty())
         unmappedFbv.fetch_add (1);
 
     // -> lock-free queue; applied at the start of the next audio block
@@ -151,33 +165,40 @@ void MidiInputRouter::rescan (bool listChanged)
 
     std::vector<MidiDeviceSeen> now;
     for (const auto& d : devices)
-        now.push_back ({ d.name, d.identifier, midiPorts.isMidiInputDeviceEnabled (d.identifier) });
+        now.push_back ({ d.name, d.identifier, isOpen (d.identifier) });
 
     const auto plan = planMidiRescan (now, lastScan, hadScan, wanted, forceReopen, listChanged);
     forceReopen = false;
 
     bool statusChanged = false;
+    const auto setOpenById = [&] (const juce::String& id, bool shouldBeOpen)
+    {
+        for (const auto& d : devices)
+            if (d.identifier == id)
+                return setOpen (d, shouldBeOpen);
+        setOpen ({ {}, id }, false);   // no longer listed: it can only close
+    };
     for (const auto& id : plan.disable)
-        if (midiPorts.isMidiInputDeviceEnabled (id))
+        if (isOpen (id))
         {
-            midiPorts.setMidiInputDeviceEnabled (id, false);
+            setOpenById (id, false);
             statusChanged = true;
         }
     for (const auto& id : plan.reopen)
     {
-        midiPorts.setMidiInputDeviceEnabled (id, false);
-        midiPorts.setMidiInputDeviceEnabled (id, true);
+        setOpenById (id, false);
+        setOpenById (id, true);
         statusChanged = true;
     }
     for (const auto& id : plan.enable)
     {
-        midiPorts.setMidiInputDeviceEnabled (id, true);
+        setOpenById (id, true);
         statusChanged = true;
     }
 
     // remember the state after our own changes, so they are not mistaken for the user's
     for (auto& d : now)
-        d.enabled = midiPorts.isMidiInputDeviceEnabled (d.identifier);
+        d.enabled = isOpen (d.identifier);
 
     if (now.size() != lastScan.size())
         statusChanged = true;
@@ -208,7 +229,7 @@ void MidiInputRouter::updateStatus (const juce::Array<juce::MidiDeviceInfo>& dev
             if (d.name == name)
             {
                 st.present = true;
-                st.enabled = st.enabled || midiPorts.isMidiInputDeviceEnabled (d.identifier);
+                st.enabled = st.enabled || isOpen (d.identifier);
             }
         cachedStatus.push_back (st);
     }
@@ -247,7 +268,7 @@ void MidiInputRouter::setGroupEnabled (const juce::String& groupKey, bool enable
             continue;
         if (enabled) wanted.addIfNotAlreadyThere (d.name);
         else wanted.removeString (d.name);
-        midiPorts.setMidiInputDeviceEnabled (d.identifier, enabled);
+        setOpen (d, enabled);
     }
     if (! enabled)
         for (int i = wanted.size(); --i >= 0;)
