@@ -25,7 +25,7 @@ PLUGIN_SLUG=pedalboard
 PLUGIN_NAME="LoopMind Pedalboard"
 PLUGIN_TARGET=LoopMindPedalboard
 PLUGIN_ASSET=LoopMind-Pedalboard
-PLUGIN_TESTS='^Pedalboard(Mapping|Presets|Live|Realtime|Fx)$|^(InputFxClicks|MixerFxStack)$'
+PLUGIN_TESTS='^Pedalboard(Mapping|Presets|Live|FbvPort|Realtime|Fx)$|^(InputFxClicks|MixerFxStack)$'
 
 plugin_install_text() {
   cat <<TXT

@@ -306,6 +306,7 @@ if(LOOPMIND_BUILD_TESTS)
         plugins/pedalboard/src/PedalboardState.cpp
         plugins/pedalboard/src/PedalboardCore.cpp
         plugins/pedalboard/src/PedalboardLive.cpp
+        plugins/pedalboard/src/PedalboardFbvPort.cpp
         tests/StackTests.cpp
         tests/PedalboardPluginTests.cpp
         tests/AudioSetupTests.cpp
@@ -486,6 +487,7 @@ if(LOOPMIND_BUILD_TESTS)
         PedalboardMapping
         PedalboardPresets
         PedalboardLive
+        PedalboardFbvPort
         PedalboardRealtime
         InputChain
         ProjectMigration)

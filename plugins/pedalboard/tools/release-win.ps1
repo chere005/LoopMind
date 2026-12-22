@@ -30,7 +30,7 @@ $plugin = @{
     Name   = 'LoopMind Pedalboard'
     Target = 'LoopMindPedalboard'
     Asset  = 'LoopMind-Pedalboard'
-    Tests  = '^Pedalboard(Mapping|Presets|Live|Realtime)$'
+    Tests  = '^Pedalboard(Mapping|Presets|Live|FbvPort|Realtime)$'
     InstallText = @'
 LoopMind Pedalboard {0} (VST3, Windows x64)
 

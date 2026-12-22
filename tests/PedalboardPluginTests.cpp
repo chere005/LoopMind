@@ -3,12 +3,18 @@
 
 #include "AllocGuard.h"
 #include "PedalboardCore.h"
+#include "PedalboardFbvPort.h"
 #include "PedalboardLive.h"
 #include "PedalboardState.h"
+#include "VirtualMidiPort.h"
 #include "model/FxPresetData.h"
 
+#include <juce_events/juce_events.h>
+
+#include <atomic>
 #include <cmath>
 #include <numbers>
+#include <thread>
 
 namespace
 {
@@ -743,6 +749,80 @@ public:
 };
 
 static PedalboardLiveTest pedalboardLiveTest;
+
+//==============================================================================
+class PedalboardFbvPortTest : public juce::UnitTest
+{
+public:
+    PedalboardFbvPortTest() : juce::UnitTest ("PedalboardFbvPort", kCategory) {}
+
+    void runTest() override
+    {
+        juce::ScopedJuceInitialiser_GUI events;
+        beginTest ("the plugin's own FBV input opens for its listeners and closes with the last");
+        auto& fbv = PedalboardFbvPort::shared();
+        const auto listed = []
+        {
+            for (const auto& d : juce::MidiInput::getAvailableDevices())
+                if (d.name == kPort)
+                    return true;
+            return false;
+        };
+        const auto port = lmtest::VirtualMidiPort::create (kPort);
+        for (int i = 0; port != nullptr && ! listed() && i < 10; ++i)
+            port->settle();   // JUCE listed the inputs before this one existed
+        if (port != nullptr)
+            port->hide();
+        if (port == nullptr || ! listed())
+        {
+            logMessage ("(no MIDI port to test with on this system: skipped)");
+            return;
+        }
+
+        fbv.listen (1, true);
+        fbv.listen (2, true);
+        expect (fbv.openPortNames().contains (kPort));
+        expectEquals (fbv.failedOpens(), 0);
+        fbv.listen (1, false);
+        expect (fbv.openPortNames().contains (kPort), "still open for the other instance");
+        fbv.listen (2, false);
+        expectEquals (fbv.openPorts(), 0);
+
+        beginTest ("closed and opened while the board sends: a message being delivered finishes first");
+        const auto instance = PedalboardLive::shared().add();
+        std::atomic<bool> done { false };
+        std::atomic<int> sent { 0 };
+        std::thread board ([&]
+        {
+            for (int i = 0; ! done; ++i)
+            {
+                const auto message = cc (FbvLoopMindProfile::ccFor (BoardSlot::Delay), i % 2 == 0 ? 127 : 0);
+                port->send (message.bytes, 3);
+                sent.fetch_add (1);
+            }
+        });
+        int rounds = 0;
+        for (int i = 0; i < 100; ++i)
+        {
+            fbv.listen (1, true);
+            rounds += fbv.openPorts() > 0 ? 1 : 0;
+            for (const auto from = sent.load(); sent.load() < from + 20;)
+                juce::Thread::yield();
+            fbv.listen (1, false);
+        }
+        done = true;
+        board.join();
+        expectEquals (rounds, 100);
+        RawMidi first;
+        expect (instance->inbox.pop (first), "the live instance got the board's messages");
+        PedalboardLive::shared().remove (instance);
+    }
+
+private:
+    static constexpr auto kPort = "FBV LoopMind Test";
+};
+
+static PedalboardFbvPortTest pedalboardFbvPortTest;
 
 //==============================================================================
 class PedalboardRealtimeTest : public juce::UnitTest
