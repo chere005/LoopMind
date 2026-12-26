@@ -66,7 +66,7 @@ public:
     }
 
     /** The pending hold of `slot` fires no earlier than `deadline` (a press that started a
-        recording: Engine::kRecordHoldSeconds). Nothing when no hold is pending. */
+        recording: Engine::recordHoldSeconds). Nothing when no hold is pending. */
     void delayHold (BoardSlot slot, int64_t deadline) noexcept
     {
         if (slot == BoardSlot::None)

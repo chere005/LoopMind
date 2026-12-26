@@ -188,8 +188,9 @@ named layouts stay in place when you switch. LoopMind remembers the board mode.
 | PEDAL 2 | Selected track loop volume | |
 
 A press that starts a recording (an empty slot, recording at once or armed for the loop end; a
-Multitrack punch-in) gets a longer hold: its undo comes 1 s after the press, not 600 ms, so you can
-stay on the switch a moment after stamping the take in. The take still starts on the press. Every
+Multitrack punch-in) gets a longer hold: its undo comes 1.5 s after the press by default, not 600 ms,
+so you can stay on the switch a moment after stamping the take in. **Settings → Record hold to undo**
+sets it from 0.6 to 3 s. The take still starts on the press. Every
 other hold stays at 600 ms, including the hold after the press that closes a take or starts an
 overdub. The keyboard's track buttons and the computer keyboard's 1–8 work the same way.
 
@@ -588,7 +589,7 @@ switches and **+ Track** always add an audio track that records the input chain.
 every fader, knob, encoder, button and pad does and their live values. Click any control to
 assign it or **Learn** it. Layouts: **Oxygen 49** (MKV in Preset mode: faders 1-8 track
 volumes, fader 9 master, knobs 1-5 the instrument's knobs, press B1–B8 to cycle tracks 1–8,
-hold for 600 ms to undo the last layer or clear the only layer (1 s after a press that started a recording), button 9 play / stop all,
+hold for 600 ms to undo the last layer or clear the only layer (1.5 s by default after a press that started a recording, set in Settings), button 9 play / stop all,
 transport Stop / Play / Record, Loop = next pad sounds;
 its pads send the keys' own channel 1 notes, so they play as keys until **Pad mode** is
 turned on in the Keys view's pads menu, which makes notes 36-51 play the pads), **MiniLab 37**
@@ -672,7 +673,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 |---|---|
 | Space | Cycle the selected loop in Loops mode, or play / stop in Multitrack mode |
 | R | In Multitrack mode, start or stop recording all armed tracks, or the selected track if none are armed |
-| 1–8 | Press to record / play / mute (or overdub) on track N in the selected scene. Hold 600 ms to undo that track's last layer or clear its only layer (1 s after a press that started a recording). |
+| 1–8 | Press to record / play / mute (or overdub) on track N in the selected scene. Hold 600 ms to undo that track's last layer or clear its only layer (1.5 s by default after a press that started a recording, set in **Settings → Record hold to undo**). |
 | S | Stop the selected Loops track, or split at the playhead in the Multitrack pane |
 | Esc | Close the tuner or board if open. Otherwise stop the song in Multitrack mode or all loops in Loops mode |
 | Ctrl+C / Ctrl+V (Cmd on macOS) | Copy the selected loop / paste it on the selected cell (Loops) |

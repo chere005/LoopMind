@@ -485,8 +485,8 @@ expression pedal in the board's jack).
   In press mode MUTE the press mutes at once instead; the hold first puts the track's mute
   (and any pending grid change) back as it was before the press (`TentativeMute`), then
   undoes or clears as before. A release before 600 ms keeps the mute.
-- **A longer hold after a press that started a recording** (`Engine::kRecordHoldSeconds`,
-  1 s). The press still acts on its edge, so the take (or its arming) starts exactly where it
+- **A longer hold after a press that started a recording** (`Engine::recordHoldSeconds`,
+  1.5 s by default; Settings: Record hold to undo, 0.6–3 s). The press still acts on its edge, so the take (or its arming) starts exactly where it
   did; only the hold that would drop it moves: `pressStartedRecording` compares the slot the
   hold undoes before and after the press (Empty → ArmedRecord / Recording; a SONG pad with no
   take running: a punch-in), and the board path pushes the pending hold's deadline back

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace lm
@@ -82,6 +84,14 @@ enum class MuteTiming : uint8_t
     NextBeat,
     NextBar
 };
+
+/** The hold-to-undo of a press that started a recording, in seconds after the press (a setting:
+    Engine::setRecordHoldSeconds, AppSettings::recordHoldSeconds). */
+constexpr double kDefaultRecordHoldSeconds = 1.5, kMinRecordHoldSeconds = 0.6, kMaxRecordHoldSeconds = 3.0;
+inline double clampRecordHoldSeconds (double seconds) noexcept
+{
+    return std::isnan (seconds) ? kDefaultRecordHoldSeconds : std::clamp (seconds, kMinRecordHoldSeconds, kMaxRecordHoldSeconds);
+}
 
 inline const char* toString (ClipState s)
 {

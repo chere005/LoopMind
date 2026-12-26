@@ -68,6 +68,17 @@ SettingsPanel::SettingsPanel (juce::AudioDeviceManager& dm, Engine& e, MidiInput
         if (onMuteTimingChanged) onMuteTimingChanged (timing);
     };
 
+    recordHold.setRange (kMinRecordHoldSeconds, kMaxRecordHoldSeconds, 0.1);
+    recordHold.setValue (engine.recordHoldSeconds(), juce::dontSendNotification);
+    recordHold.setTooltip ("After a press that starts a recording, holding the switch this long undoes the take. Other holds stay at 0.6 s");
+    // the engine follows the drag; the settings are saved once it ends
+    recordHold.onValueChange = [this]
+    {
+        engine.setRecordHoldSeconds (recordHold.getValue());
+        if (! recordHold.isMouseButtonDown() && onRecordHoldChanged) onRecordHoldChanged (engine.recordHoldSeconds());
+    };
+    recordHold.onDragEnd = [this] { if (onRecordHoldChanged) onRecordHoldChanged (engine.recordHoldSeconds()); };
+
     sceneSwitch.addItem ("At the end of the loop", 1);
     sceneSwitch.addItem ("Immediately", 2);
     sceneSwitch.setSelectedId ((int) engine.sceneSwitch() + 1, juce::dontSendNotification);
@@ -81,6 +92,7 @@ SettingsPanel::SettingsPanel (juce::AudioDeviceManager& dm, Engine& e, MidiInput
 
     for (juce::Component* c : std::initializer_list<juce::Component*> { &calibrationLabel, &calibration, &feedbackLabel, &feedback,
                                                                        &maxClipLabel, &maxClip, &muteTimingLabel, &muteTiming,
+                                                                       &recordHoldLabel, &recordHold,
                                                                        &sceneSwitchLabel, &sceneSwitch })
         addAndMakeVisible (c);
 
@@ -254,7 +266,7 @@ void SettingsPanel::resized()
     profileStatus.setBounds (actionRow);
     r.removeFromTop (6);
 
-    auto bottom = r.removeFromBottom (282);
+    auto bottom = r.removeFromBottom (312);
     selector.setBounds (r);
     auto row = [&bottom] (juce::Label& l, juce::Component& c)
     {
@@ -266,6 +278,7 @@ void SettingsPanel::resized()
     row (feedbackLabel, feedback);
     row (maxClipLabel, maxClip);
     row (muteTimingLabel, muteTiming);
+    row (recordHoldLabel, recordHold);
     row (sceneSwitchLabel, sceneSwitch);
     auto rest = bottom.reduced (0, 4);
     auto midi = rest.removeFromLeft (rest.getWidth() / 2);

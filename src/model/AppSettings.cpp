@@ -119,6 +119,7 @@ bool AppSettings::load (const juce::File& file)
         const auto timing = v.getProperty ("muteTiming", "instant").toString();
         muteTiming = timing == "beat" ? MuteTiming::NextBeat : timing == "bar" ? MuteTiming::NextBar : MuteTiming::Instant;
     }
+    recordHoldSeconds = clampRecordHoldSeconds ((double) v.getProperty ("recordHoldSeconds", kDefaultRecordHoldSeconds));
     sceneSwitch = v.getProperty ("sceneSwitch", "loopEnd").toString() == "immediate" ? SceneSwitch::Immediate : SceneSwitch::LoopEnd;
     boardStompsRead = v.getProperty ("boardStomps", {}).clone();
     boardStomps = BoardStomps::appFromVar (boardStompsRead);
@@ -255,6 +256,7 @@ bool AppSettings::save (const juce::File& file) const
     o->setProperty ("footerBoard", footerBoardId (footerBoard));
     o->setProperty ("pressMode", pressMode == PressMode::Overdub ? "overdub" : "mute");
     o->setProperty ("muteTiming", muteTiming == MuteTiming::NextBeat ? "beat" : muteTiming == MuteTiming::NextBar ? "bar" : "instant");
+    o->setProperty ("recordHoldSeconds", recordHoldSeconds);
     o->setProperty ("sceneSwitch", sceneSwitch == SceneSwitch::Immediate ? "immediate" : "loopEnd");
     o->setProperty ("boardStomps", BoardStomps::appToVar (boardStomps, boardStompsRead));
     o->setProperty ("updateAutoCheck", updateAutoCheck);

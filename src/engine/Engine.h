@@ -793,10 +793,6 @@ public:
 
     /** A momentary board switch held this long fires its hold action. */
     static constexpr double kHoldSeconds = 0.6;
-    /** The hold-to-undo of a press that started a recording (a new take on an empty slot, armed
-        or at once; a Multitrack take) comes this long after the press instead: room to stay on
-        the switch a moment after stamping the take in. The take still starts on the press. */
-    static constexpr double kRecordHoldSeconds = 1.0;
     static constexpr double kToggleDetectSeconds = 1.5;
     /** After a held switch was learned as a toggle, its trailing release (<= 63) is ignored
         if it arrives within this time, so it cannot fire the action. */
@@ -908,6 +904,12 @@ public:
     /** When a press's mute / unmute lands (settings). Any thread. */
     MuteTiming muteTiming() const noexcept { return (MuteTiming) muteTimingState.load (std::memory_order_relaxed); }
     void setMuteTiming (MuteTiming value) noexcept { muteTimingState.store ((uint8_t) value, std::memory_order_relaxed); }
+    /** The hold-to-undo of a press that started a recording (a new take on an empty slot, armed
+        or at once; a Multitrack take) comes this long after the press instead of kHoldSeconds:
+        room to stay on the switch a moment after stamping the take in. The take still starts on
+        the press. 1.5 s by default, 0.6 to 3 s (settings); applies from the next press. Any thread. */
+    double recordHoldSeconds() const noexcept { return recordHoldState.load (std::memory_order_relaxed); }
+    void setRecordHoldSeconds (double seconds) noexcept { recordHoldState.store (clampRecordHoldSeconds (seconds), std::memory_order_relaxed); }
     SceneSwitch sceneSwitch() const noexcept { return (SceneSwitch) sceneSwitchState.load (std::memory_order_relaxed); }
     void setSceneSwitch (SceneSwitch value) noexcept { sceneSwitchState.store ((uint8_t) value, std::memory_order_relaxed); }
     /** A track's mute (TrackParams::mute: the mixer's M, the track header, a press) fades the
@@ -1539,7 +1541,7 @@ private:
     /** Did a press start a recording on (track, scene)? `before`: the slot's state before it
         (song: the press went to a Multitrack track; it starts a take when none runs). */
     bool pressStartedRecording (int track, int scene, ClipState before, bool song) const noexcept;
-    int64_t recordHoldAt() const noexcept { return clock + (int64_t) std::llround (kRecordHoldSeconds * sampleRate); }
+    int64_t recordHoldAt() const noexcept { return clock + (int64_t) std::llround (recordHoldSeconds() * sampleRate); }
     std::array<std::array<Instrument*, kInstrumentFades>, kMaxTracks> fadingInstrument {};
     std::array<std::array<std::atomic<const InputProcessor*>, kInstrumentFades>, kMaxTracks> fadingPublished {};   // not freed while set
     std::array<std::array<int, kInstrumentFades>, kMaxTracks> instrumentFadeLeft {};
@@ -1614,6 +1616,8 @@ private:
 
     std::atomic<uint8_t> pressModeState { (uint8_t) PressMode::Mute };
     std::atomic<uint8_t> muteTimingState { (uint8_t) MuteTiming::Instant };
+    std::atomic<double> recordHoldState { kDefaultRecordHoldSeconds };
+    static_assert (std::atomic<double>::is_always_lock_free);   // read on the audio thread
     std::atomic<uint8_t> sceneSwitchState { (uint8_t) SceneSwitch::LoopEnd };
     std::array<int64_t, kMaxTracks> muteAt = [] { std::array<int64_t, kMaxTracks> a {}; a.fill (-1); return a; }();   // transport position of a pending press mute, or -1
     std::array<bool, kMaxTracks> muteTo {};          // what it sets TrackParams::mute to

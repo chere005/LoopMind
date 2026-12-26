@@ -3588,7 +3588,8 @@ void Engine::cycleTrack (int t) noexcept
 }
 
 static_assert (KeyboardHub::kHoldMs == (uint32_t) (Engine::kHoldSeconds * 1000.0), "keyboard buttons hold as long as the FBV's");
-static_assert (Engine::kRecordHoldSeconds > Engine::kHoldSeconds, "a press that starts a recording waits longer for its hold");
+static_assert (kMinRecordHoldSeconds >= Engine::kHoldSeconds, "a press that starts a recording never holds shorter than the others");
+static_assert (kDefaultRecordHoldSeconds >= kMinRecordHoldSeconds && kDefaultRecordHoldSeconds <= kMaxRecordHoldSeconds, "the default record hold is in range");
 
 void Engine::addTrack() noexcept
 {

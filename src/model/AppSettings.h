@@ -63,6 +63,8 @@ struct AppSettings
         when a press's mute / unmute lands (Engine::pressMode, Engine::muteTiming). */
     PressMode pressMode = PressMode::Mute;
     MuteTiming muteTiming = MuteTiming::Instant;
+    /** How long a press that started a recording is held to undo the take (Engine::recordHoldSeconds). */
+    double recordHoldSeconds = kDefaultRecordHoldSeconds;
     /** When launching another scene takes over (Engine::sceneSwitch). */
     SceneSwitch sceneSwitch = SceneSwitch::LoopEnd;
     /** Updates (src/update): look for one ~20 s after launch and every 12 h; a skipped version is not offered again. */

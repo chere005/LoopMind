@@ -101,6 +101,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     engine.setBoardMode (settings.boardMode);
     engine.setPressMode (settings.pressMode);
     engine.setMuteTiming (settings.muteTiming);
+    engine.setRecordHoldSeconds (settings.recordHoldSeconds);
     engine.setSceneSwitch (settings.sceneSwitch);
     grid.refreshSceneSwitch();
     engine.setStompAssignments (settings.boardStomps);
@@ -1015,6 +1016,11 @@ void MainComponent::showSettings()
     panel->onMuteTimingChanged = [this] (MuteTiming timing)
     {
         settings.muteTiming = timing;
+        saveSettings();
+    };
+    panel->onRecordHoldChanged = [this] (double seconds)
+    {
+        settings.recordHoldSeconds = seconds;
         saveSettings();
     };
     panel->onSceneSwitchChanged = [this] (SceneSwitch value)

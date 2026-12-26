@@ -1,4 +1,5 @@
 #include "TestRig.h"
+#include <limits>
 #include <set>
 #include <tuple>
 #include "midi/BoardKeys.h"
@@ -69,11 +70,12 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("momentary press fires at the edge and its hold drops the unfinished take of the original scene at 1000 ms (a press that started a recording)");
+        beginTest ("momentary press fires at the edge and its hold drops the unfinished take of the original scene at the record hold, set to 1000 ms (a press that started a recording)");
         {
             Rig rig (1000, 4);
             rig.sizes = { 13, 101, 33 };
             auto& engine = *rig.engine;
+            engine.setRecordHoldSeconds (1.0);
             bindBoard (engine, BoardSlot::A, 20);
             rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
 
@@ -97,10 +99,11 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
-        beginTest ("only a press that starts a recording holds 1000 ms: an armed take too; closing a take, a keyboard track button on a loop: 600 ms");
+        beginTest ("only a press that starts a recording takes the record hold, set to 1000 ms: an armed take too; closing a take, a keyboard track button on a loop: 600 ms");
         {
             Rig rig (1000, 4);
             auto& engine = *rig.engine;
+            engine.setRecordHoldSeconds (1.0);
             bindBoard (engine, BoardSlot::A, 20);
             bindBoard (engine, BoardSlot::B, 21);
             rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
@@ -166,6 +169,100 @@ public:
             button.flag = false;
             engine.post (button);
             rig.block (1);
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("the record hold is a setting: 1.5 s by default, 0.6 to 3 s, on the board, the track buttons and the SONG pads; other presses hold 600 ms whatever it is");
+        {
+            const auto button = [] (Rig& rig, int track, bool down)
+            {
+                Command c;
+                c.type = Command::Type::TrackButton;
+                c.track = track;
+                c.flag = down;
+                rig.engine->post (c);
+                rig.block (1);
+            };
+            for (const int hold : { 1500, 2500 })
+            {
+                const auto what = juce::String (hold) + " ms";
+                Rig rig (1000, 4);
+                auto& engine = *rig.engine;
+                if (hold == 1500)
+                    expectEquals (engine.recordHoldSeconds(), 1.5, "the default");
+                else
+                    engine.setRecordHoldSeconds (hold * 0.001);
+                bindBoard (engine, BoardSlot::A, 20);
+                rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+
+                // the hold fires at the sample
+                auto pressedAt = rig.clock;
+                ccAt (rig, 20, 127);
+                rig.run (pressedAt + hold - 1 - rig.clock);
+                expect (rig.state (0, 0) == ClipState::Recording, what);
+                rig.block (1);
+                expect (rig.state (0, 0) == ClipState::Empty, what);
+                ccAt (rig, 20, 0);
+                rig.run (50);
+
+                // the same for a keyboard's (or the computer keyboard's) track button
+                pressedAt = rig.clock;
+                button (rig, 1, true);
+                rig.run (pressedAt + hold - 1 - rig.clock);
+                expect (rig.state (1, 0) == ClipState::Recording, what);
+                rig.block (1);
+                expect (rig.state (1, 0) == ClipState::Empty, what);
+                button (rig, 1, false);
+                rig.run (50);
+
+                // let go just before it: the take stays
+                pressedAt = rig.clock;
+                ccAt (rig, 20, 127);
+                rig.run (pressedAt + hold - 1 - rig.clock);
+                ccAt (rig, 20, 0);
+                rig.run (500);
+                expect (rig.state (0, 0) == ClipState::Recording, what);
+
+                // SONG pads: the punch-in's hold reaches the message thread as late
+                engine.setAppMode (AppMode::Song);
+                Engine::SongPadEvent pad;
+                for (const bool board : { true, false })
+                {
+                    pressedAt = rig.clock;
+                    if (board) ccAt (rig, 20, 127);
+                    else button (rig, 0, true);
+                    expect (engine.pollSongPad (pad) && pad.kind == Engine::SongPadEvent::Kind::Press, what);
+                    rig.run (pressedAt + hold - 1 - rig.clock);
+                    expect (! engine.pollSongPad (pad), what);
+                    rig.block (1);
+                    expect (engine.pollSongPad (pad) && pad.kind == Engine::SongPadEvent::Kind::HoldUndo, what);
+                    if (board) ccAt (rig, 20, 0);
+                    else button (rig, 0, false);
+                }
+                expectEquals (rig.callbackAllocations, 0LL);
+            }
+
+            Rig rig (1000, 4);
+            auto& engine = *rig.engine;
+            engine.setRecordHoldSeconds (0.1);
+            expectEquals (engine.recordHoldSeconds(), 0.6);
+            engine.setRecordHoldSeconds (std::numeric_limits<double>::quiet_NaN());
+            expectEquals (engine.recordHoldSeconds(), 1.5);
+            engine.setRecordHoldSeconds (99.0);
+            expectEquals (engine.recordHoldSeconds(), 3.0);
+
+            // the press that closes a take starts no recording: 600 ms
+            bindBoard (engine, BoardSlot::A, 20);
+            rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            ccAt (rig, 20, 127);
+            ccAt (rig, 20, 0);
+            rig.run (1500);
+            const auto closedAt = rig.clock;
+            ccAt (rig, 20, 127);
+            rig.run (closedAt + 590 - rig.clock);
+            expect (rig.state (0, 0) == ClipState::Playing);
+            rig.run (closedAt + 610 - rig.clock);
+            expect (rig.state (0, 0) == ClipState::Empty);
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
@@ -2767,6 +2864,7 @@ public:
         engine.setBoardMode (settings.boardMode);
         engine.setPressMode (settings.pressMode);
         engine.setMuteTiming (settings.muteTiming);
+        engine.setRecordHoldSeconds (settings.recordHoldSeconds);
         engine.setStompAssignments (settings.boardStomps);
         Command c;
         c.type = Command::Type::SetMode;

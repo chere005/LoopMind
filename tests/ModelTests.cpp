@@ -638,6 +638,30 @@ public:
             expectEquals ((int) e.binding.number, 81);
         }
 
+        beginTest ("the record hold round trips in the app settings: 1.5 s when missing, out of range values clamp");
+        {
+            const auto file = folder.getChildFile ("recordHold.json");
+            AppSettings s;
+            expectEquals (s.recordHoldSeconds, 1.5);
+            s.recordHoldSeconds = 2.3;
+            expect (s.save (file));
+            AppSettings restored;
+            expect (restored.load (file));
+            expectWithinAbsoluteError (restored.recordHoldSeconds, 2.3, 1.0e-9);
+
+            const auto loaded = [&] (const juce::String& json)
+            {
+                expect (file.replaceWithText (json));
+                AppSettings settings;
+                settings.recordHoldSeconds = 2.0;
+                expect (settings.load (file));
+                return settings.recordHoldSeconds;
+            };
+            expectEquals (loaded (R"({"muteTiming":"bar"})"), 1.5);
+            expectEquals (loaded (R"({"recordHoldSeconds":0.1})"), 0.6);
+            expectEquals (loaded (R"({"recordHoldSeconds":99})"), 3.0);
+        }
+
         beginTest ("Tiles opens all four performance views and split layouts respect the board choice");
         {
             AppSettings settings;
