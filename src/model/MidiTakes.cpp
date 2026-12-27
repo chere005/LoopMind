@@ -15,7 +15,7 @@ namespace
     /** Multitrack messages kept for takes not delivered yet (a stuck delivery never grows this for good). */
     constexpr size_t kMaxSongPending = 200000;
 
-    /** What the take is played on: the track's instrument now (the take started a moment ago). */
+    /** What a take is played on: the instrument as it is now (the take started a moment ago). */
     void describeInstrument (MidiClip& c, const Instrument* inst, float inputTrim)
     {
         if (inst != nullptr)
@@ -29,6 +29,24 @@ namespace
                 c.macros[(size_t) i] = inst->getMacro (i);
         }
         c.trim = std::isfinite (inputTrim) ? std::clamp (inputTrim, 0.0f, 4.0f) : 1.0f;
+    }
+
+    /** The same for a loop, with its own scene's preset and macros: another scene may play by now, and
+        scenes with the same sound share one Instrument, which then has the other scene's. */
+    void describeInstrument (MidiClip& c, const Engine& engine, int track, int scene)
+    {
+        const auto* inst = engine.getSceneInstrument (track, scene);   // (null outside the grid)
+        describeInstrument (c, inst, track >= 0 && track < kMaxTracks ? engine.trackParams (track).inputTrim.load() : 1.0f);
+        if (inst == nullptr)
+            return;
+        const auto values = engine.sceneValues (track, scene);
+        c.macros = values.macros;
+        if (! inst->isPlugin() && values.preset >= 0)
+        {
+            const auto& preset = InstrumentPresets::get (values.preset);
+            c.instrument = preset.id;
+            c.instrumentName = preset.name;
+        }
     }
 
     /** The same sound: preset (or plugin), macros and trim. */
@@ -150,7 +168,7 @@ void drain (Engine& engine, ProjectInfo& info)
                 auto cell = std::make_shared<LoopMidi>();
                 cell->tag = e.tag;
                 cell->clip.cyclic = true;
-                describeInstrument (cell->clip, engine.getSceneInstrument (e.track, e.scene), engine.trackParams (e.track).inputTrim.load());
+                describeInstrument (cell->clip, engine, e.track, e.scene);
                 info.loopMidi[(size_t) e.track][(size_t) e.scene] = std::move (cell);
                 break;
             }
@@ -171,8 +189,7 @@ void drain (Engine& engine, ProjectInfo& info)
                         cell->otherSoundName = {};
                     }
                     MidiClip now;
-                    describeInstrument (now, engine.getSceneInstrument (e.track, e.scene),   // (null outside the grid)
-                                        e.track >= 0 && e.track < kMaxTracks ? engine.trackParams (e.track).inputTrim.load() : 1.0f);
+                    describeInstrument (now, engine, e.track, e.scene);
                     if (cell->otherSoundLayer == 0 && ! sameSound (cell->clip, now))
                     {
                         cell->otherSoundLayer = e.layer;

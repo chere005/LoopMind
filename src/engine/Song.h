@@ -58,8 +58,9 @@ struct SongItem
     /** How its source looked when it was copied (message thread only): the loop's own name, else its
         instrument's, else its track's; the track's colour; an instrument (1) or audio (0) track in
         that scene. The tracks can change after it. Empty / -1: an item from before these were kept,
-        which looks its source track up. */
-    juce::String sourceName;
+        which looks its source track up. sourceSceneName: its scene's name, which its title adds when
+        the loop had no name of its own (empty when it had one). */
+    juce::String sourceName, sourceSceneName;
     int sourceColour = -1;
     int sourceInstrument = -1;
     /** The take already carries its source track's replay effects (a stack member): it plays

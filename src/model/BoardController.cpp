@@ -651,9 +651,18 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
     followLivePreset();
 }
 
+void BoardController::removeTrack (int track)
+{
+    const auto slots = engine.trackSlots();
+    if (! slots.used (track) || slots.number() <= 1)
+        return;
+    trackRemoved (track);
+    engine.setTrackSlots (slots.without (track), engine.transport().numScenes.load());
+}
+
 void BoardController::trackRemoved (int track)
 {
-    // The engine only cleared the removed track's clips (SetGridSize): everything else the
+    // The engine only clears the removed track's clips (SetGridSize): everything else the
     // track held would come back with the next added track. It returns to what a new project's
     // track has; the track that stays selected takes over the input monitor. The input chain
     // stays as it is: it never belonged to the track.

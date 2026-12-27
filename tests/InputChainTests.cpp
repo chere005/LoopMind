@@ -120,9 +120,7 @@ struct Stage
     /** The grid's "-Track" on the last track (nothing recorded in it), as MainComponent wires it. */
     void removeLastTrack()
     {
-        const auto last = numTracks() - 1;
-        rig.engine->setTrackSlots (rig.engine->trackSlots().without (last), rig.engine->transport().numScenes.load());
-        controller.trackRemoved (last);
+        controller.removeTrack (numTracks() - 1);
         rig.block (64);
         controller.update();
         rig.block (64);

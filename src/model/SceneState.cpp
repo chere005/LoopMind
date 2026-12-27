@@ -437,10 +437,11 @@ juce::String pressChanged (Engine& engine, ProjectInfo& info, const Engine::UiRe
         if (s == engine.stateScene())
         {
             // its MON as before the press, and the MON it took from (or left to) another track
-            auto now = engine.monitorState (s, engine.trackSlots());
+            const auto read = engine.monitorState (s, engine.trackSlots());
+            auto now = read;
             now.on = was.monitor ? now.on | (1u << t) : now.on & ~(1u << t);
             engine.settleMonitors (monitors, now, engine.transport().selectedTrack.load());
-            engine.postMonitors (now);
+            engine.postMonitors (read, now);
         }
         return trackName + (instrument ? " plays its instrument again in this scene" : " is an audio track again in this scene");
     }
@@ -460,15 +461,22 @@ juce::String pressChanged (Engine& engine, ProjectInfo& info, const Engine::UiRe
     {
         const auto before = engine.monitorState (s, engine.trackSlots());
         InstrumentTracks::leaveInstrument (engine, info, t, s);
+        // The player had its MON off as an audio track, so it does not keep the MON the press or its
+        // selection took: the track that had it goes on monitoring the input.
+        if (const auto& p = engine.trackParams (t); s == engine.stateScene() && ((before.on >> t) & 1u) != 0 && ! p.monitor.load())
+            if (const int from = before.from[(size_t) t]; from >= 0 && ((before.used & before.audio) >> from & 1u) != 0
+                                                          && engine.sameTrackInput (from, t))
+                engine.setTrackMonitor (from, true);
         // it monitors its input now. Nobody did before: nobody takes that over when it leaves again
         bool held = false;
         for (int u = 0; u < kMaxTracks; ++u)
             held = held || ((((before.used & before.audio & before.on) >> u) & 1u) != 0 && engine.sameTrackInput (u, t));
         if (! held && s == engine.stateScene())
         {
-            auto now = engine.monitorState (s, engine.trackSlots());
+            const auto read = engine.monitorState (s, engine.trackSlots());
+            auto now = read;
             now.from[(size_t) t] = Engine::kNobodyHeld;
-            engine.postMonitors (now);
+            engine.postMonitors (read, now);
         }
         return trackName + " records the input: an audio track in this scene";
     }

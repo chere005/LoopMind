@@ -2419,11 +2419,12 @@ void Engine::activateScene (int s) noexcept
             monitorSwaps.fetch_add (1, std::memory_order_acq_rel);
             // (worked out before anything moves: the tracks that change kind there, and who
             // monitors their inputs then)
-            const auto monitors = monitorsIn (s, monitorState (activeScene, slotsInUse()), selTrack);
+            const auto before = monitorState (activeScene, slotsInUse());
+            const auto monitors = monitorsIn (s, before, selTrack);
             storeSceneState (activeScene);
             activeScene = s;
             loadSceneState (s);
-            applyMonitors (monitors);
+            applyMonitors (before, monitors);
         }
         activeScene = s;
         transportStatus.activeScene.store (s, std::memory_order_release);   // whoever reads it finds the scene's values in place
@@ -2688,7 +2689,7 @@ void Engine::applyPressKind (int t, int s) noexcept
         monitorSwaps.fetch_add (1, std::memory_order_acq_rel);
         const auto before = monitorState (s, slotsInUse());
         cell (t, s).instrument.current.store (nullptr, std::memory_order_release);
-        applyMonitors (monitorsIn (s, before, selTrack));   // it takes the input's MON (an undo gives it back)
+        applyMonitors (before, monitorsIn (s, before, selTrack));   // it takes the input's MON (an undo gives it back)
         monitorSwaps.fetch_add (1, std::memory_order_acq_rel);
         keysWait[index] = false;
         takeSceneProcessors (t, true);
@@ -5648,20 +5649,24 @@ void Engine::settleMonitors (const MonitorState& was, MonitorState& now, int sel
     }
 }
 
-void Engine::applyMonitors (const MonitorState& m) noexcept
+void Engine::applyMonitors (const MonitorState& was, const MonitorState& now) noexcept
 {
     for (int t = 0; t < kMaxTracks; ++t)
     {
-        tracks[(size_t) t].monitor.store (((m.on >> t) & 1u) != 0, std::memory_order_relaxed);
-        monitorFrom[(size_t) t].store (m.from[(size_t) t], std::memory_order_relaxed);
-        monitorLoan[(size_t) t].store (m.loan[(size_t) t], std::memory_order_relaxed);
+        const auto i = (size_t) t;
+        if ((((was.on ^ now.on) >> t) & 1u) != 0)
+            tracks[i].monitor.store (((now.on >> t) & 1u) != 0, std::memory_order_relaxed);
+        if (was.from[i] != now.from[i])
+            monitorFrom[i].store (now.from[i], std::memory_order_relaxed);
+        if (was.loan[i] != now.loan[i])
+            monitorLoan[i].store (now.loan[i], std::memory_order_relaxed);
     }
 }
 
-void Engine::postMonitors (const MonitorState& m) noexcept
+void Engine::postMonitors (const MonitorState& was, const MonitorState& now) noexcept
 {
-    if ((m.swaps & 1u) == 0 && m.swaps == monitorSwaps.load (std::memory_order_acquire))
-        applyMonitors (m);
+    if ((was.swaps & 1u) == 0 && was.swaps == monitorSwaps.load (std::memory_order_acquire))
+        applyMonitors (was, now);
 }
 
 void Engine::lendMonitor (int from, int to) noexcept

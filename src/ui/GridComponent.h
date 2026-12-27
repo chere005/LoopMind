@@ -71,8 +71,8 @@ public:
     void removeEmptyTrack (int track);
     /** The Loops pane's "Add audio track" button (the app's own add-track-routes check presses it). */
     juce::Button& addTrackButton() noexcept { return addAudio; }
-    /** After removeEmptyTrack posted the smaller grid: the removed track's slot. */
-    std::function<void (int)> onTrackRemoved;
+    /** removeEmptyTrack: the track holds no loops, remove it (BoardController::removeTrack). */
+    std::function<void (int)> onRemoveTrack;
     /** A track's header was dragged onto another track's row: move it to that slot. */
     std::function<void (int from, int to)> onMoveTrack;
     std::function<void (int)> onEditTrackFx;

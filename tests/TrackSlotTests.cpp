@@ -113,6 +113,10 @@ public:
             expect (s.next (0) == 4 && s.previous (4) == 0 && s.next (4) == -1 && s.nearest (3) == 0 && s.nearest (15) == 4);
             expect (s.free() == 1 && s.free (4) == 5);
             expect (s.without (4) == TrackSlots { 1, 0 });
+            const auto places = s.with (5).moved (5, 0);
+            expect (places[5] == 0 && places[0] == 4 && places[4] == 5 && places[2] == 2);
+            const auto down = s.with (5).moved (0, 5);
+            expect (down[0] == 5 && down[4] == 0 && down[5] == 4 && s.moved (0, 2)[0] == 0);
             const auto high = TrackSlots { 5, 0 }.without (0).without (1);
             expect (high.nearest (0) == 2 && high.number() == 3);
             TrackSlots all { 16, 0 };
@@ -216,8 +220,7 @@ public:
         {
             Desk d;
             d.action (Action::AddTrack);
-            d.e().setTrackSlots (d.slots().without (0), kDefaultSceneCount);
-            d.controller.trackRemoved (0);
+            d.controller.removeTrack (0);
             d.settle();
             expect (d.slots().nearest (0) == 1);
             // as MainComponent::newProject: all of it posted before the engine applies any of it
@@ -256,14 +259,21 @@ public:
             Desk d;
             d.action (Action::AddTrack);
             d.put (4, 0);
-            d.e().setTrackSlots (d.slots().without (0), kDefaultSceneCount);
-            d.controller.trackRemoved (0);
+            d.controller.removeTrack (0);
             d.settle();
             expect (! d.slots().used (0) && d.slots().used (1) && d.slots().used (4));
             expect (d.e().trackParams (1).monitor.load() && ! d.e().trackParams (0).monitor.load());
             expect (d.rig.state (4, 0) != ClipState::Empty);
             d.action (Action::AddTrack);
             expect (d.slots().used (0) && d.isAudio (0, 0));
+
+            // the one that has the guitar's MON, below the instrument's slot: another audio track gets it
+            expect (d.e().trackParams (0).monitor.load() && ! d.e().trackParams (1).monitor.load());
+            d.controller.removeTrack (0);
+            d.settle();
+            expect (! d.slots().used (0) && d.slots().used (4));
+            expect (d.e().trackParams (1).monitor.load() && ! d.e().trackParams (0).monitor.load());
+            d.action (Action::AddTrack);
 
             // one with loops, through the undo history
             d.put (1, 2, 0.4f);
@@ -453,6 +463,47 @@ public:
             expectEquals (error, juce::String ("Stop playback to reorder tracks."));
         }
 
+        beginTest ("a reorder leaves the Multitrack's arms, selection and MON alone, and its undo steps follow the tracks");
+        {
+            Desk d;
+            d.put (0, 0, 0.1f);
+            d.put (4, 0, 0.2f);
+            SongModel song (d.e(), d.project);
+            const auto a = song.addClip (4, 0, 0, 0), b = song.addClip (0, 0, 1, 0), c = song.addClip (0, 0, 2, 0);
+            expect (a != 0 && b != 0 && c != 0);
+            d.project.unloadedSongTakes.add (juce::JSON::parse (R"({"take": {}, "items": [{"track": 0, "sourceTrack": 4}, {"track": 0}]})"));
+            expect (song.remove (a) && song.remove (b) && song.undo());   // a step each way that holds items
+            expect (song.toggleArm (2));
+            song.selectTrack (2);
+            d.rig.post (Command::Type::StopAll);
+            d.settle (60);
+            const auto lanes = [&]
+            {
+                juce::String s (song.selectedTrack());
+                for (int t = 0; t < 3; ++t)
+                    s << (song.isArmed (t) ? " R" : " -") << (d.e().songTrackParams (t).monitor.load() ? "M" : "-");
+                return s;
+            };
+            const auto before = lanes();
+            expect (before.startsWith ("2 ") && before.contains ("R"), before);
+            ProjectHistory history;
+            juce::String error;
+            expect (history.push (d.e(), d.project, error), error);
+            const auto places = d.slots().moved (4, 0);
+            expect (history.moveLoopTrack (4, 0, d.e(), d.project, error), error);
+            song.looperTracksMoved (places);
+            d.settle();
+            expectEquals (lanes(), before);
+            const auto source = [&] (int id) { const auto* i = song.find (id); return i != nullptr ? i->sourceTrack : -2; };
+            const auto kept = [&] { return (int) d.project.unloadedSongTakes[0]["items"][0]["sourceTrack"]; };
+            expect (source (b) == 4 && source (c) == 4 && kept() == 0);
+            expect (song.undo());
+            expect (source (a) == 0 && source (b) == 4 && source (c) == 4 && kept() == 0);
+            expect (song.redo() && song.redo());
+            expect (source (a) == -2 && source (b) == -2 && source (c) == 4 && kept() == 0);
+            expectEquals (lanes(), before);
+        }
+
         beginTest ("the Multitrack item's name, colour and kind are saved; a scene as lanes has no empty lanes");
         {
             Desk d;
@@ -472,21 +523,32 @@ public:
             const auto folder = folderFor ("LoopMindSlotSong-");
             juce::String error;
             // what the looper's tracks are called later changes no item
-            const auto first = before.front();
-            expectEquals (SongNames::item (d.project, first), juce::String ("Guitar"));
+            const auto first = before.front(), keys = before[1];
+            const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
+            const auto guitar = "Guitar" + dot + "Scene 1";
+            const auto piano = juce::String (InstrumentPresets::get (InstrumentPresets::defaultIndex()).name) + dot + "Scene 1";
+            expectEquals (SongNames::item (d.project, first), guitar);
+            expectEquals (SongNames::item (d.project, keys), piano);
+            expectEquals (song.sourceTitle (0, 0), guitar, "what a drag shows");
+            expectEquals (song.sourceTitle (4, 0), piano);
             d.project.trackNames[0] = "Vox";
             d.project.clipNames[0][0] = "Verse vox";
-            expectEquals (SongNames::item (d.project, first), juce::String ("Guitar"));
-            d.e().setTrackSlots (d.slots().without (0), kDefaultSceneCount);
-            d.controller.trackRemoved (0);
+            d.project.sceneNames[0] = "Intro";
+            expectEquals (song.sourceTitle (0, 0), juce::String ("Verse vox"), "a loop's own name alone");
+            const auto named = song.addClip (0, 0, 0, 480000);
+            expectEquals (SongNames::item (d.project, *song.find (named)), juce::String ("Verse vox"));
+            expect (song.remove (named));
+            expectEquals (SongNames::item (d.project, first), guitar);
+            expectEquals (SongNames::item (d.project, keys), piano);
+            d.controller.removeTrack (0);
             d.settle();
             d.project.clipNames[0] = {};
             d.action (Action::AddTrack);
             expect (d.slots().used (0));
-            expectEquals (SongNames::item (d.project, first), juce::String ("Guitar"));
+            expectEquals (SongNames::item (d.project, first), guitar);
             auto old = first;   // (an item from before that was kept looks its track up)
             old.sourceName.clear();
-            expect (SongNames::item (d.project, old) != "Guitar");
+            expectEquals (SongNames::item (d.project, old), SongNames::track (d.project, 0) + dot + "Intro");
             expect (ProjectIO::save (d.e(), d.project, folder, error), error);
             Desk o (false);
             expect (ProjectIO::load (o.e(), o.project, folder, error), error);
@@ -495,6 +557,7 @@ public:
             for (size_t i = 0; i < std::min (before.size(), o.project.songItems.size()); ++i)
             {
                 expectEquals (o.project.songItems[i].sourceName, before[i].sourceName);
+                expectEquals (SongNames::item (o.project, o.project.songItems[i]), SongNames::item (d.project, before[i]));
                 expectEquals (o.project.songItems[i].sourceColour, before[i].sourceColour);
                 expectEquals (o.project.songItems[i].sourceInstrument, before[i].sourceInstrument);
             }

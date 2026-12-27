@@ -534,9 +534,11 @@ public:
         audio track takes its input's MON back, and the MON of one that became an instrument goes to
         an audio track on that input. Atomics only: any thread. */
     void settleMonitors (const MonitorState& was, MonitorState& now, int selected) const noexcept;
-    void applyMonitors (const MonitorState&) noexcept;
+    /** Stores what `now` changed since `was` was read, nothing else: a switch another thread
+        moved in the meantime stays where it is. */
+    void applyMonitors (const MonitorState& was, const MonitorState& now) noexcept;
     /** The same from the message thread: not when a scene launch has moved the switches since. */
-    void postMonitors (const MonitorState&) noexcept;
+    void postMonitors (const MonitorState& was, const MonitorState& now) noexcept;
     bool sameTrackInput (int a, int b) const noexcept;
     /** `to` holds the MON of the input `from` left by becoming an instrument, until it is back. */
     void lendMonitor (int from, int to) noexcept;

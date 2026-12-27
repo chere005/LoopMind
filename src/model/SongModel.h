@@ -82,6 +82,8 @@ public:
     /** Length of loop (track, scene) in samples (0: empty); of a scene: its longest loop. */
     int64_t clipLength (int track, int scene) const;
     int64_t sceneLength (int scene) const;
+    /** The title an item copied from loop (track, scene) gets now (what dragging it shows). */
+    juce::String sourceTitle (int track, int scene) const;
     /** `sample` snapped to the nearest bar line (or beat when `beats`). */
     int64_t snap (int64_t sample, bool beats = false) const noexcept;
 
@@ -169,6 +171,10 @@ public:
     void rescale (double ratio);
     /** rescale for items outside the song (the clipboard). */
     static void rescaleItems (std::vector<SongItem>& items, double ratio);
+
+    /** The looper's tracks changed places (places[t]: where track t is now): the undo steps' items
+        follow, as the song's own did. Nothing else of the Multitrack changes. */
+    void looperTracksMoved (const std::array<int, kMaxTracks>& places);
 
     /** Send the current items to the engine. */
     void publish();

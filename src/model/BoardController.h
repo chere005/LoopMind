@@ -46,7 +46,10 @@ public:
 
     /** A new or opened project: forget the remembered sound name. */
     void projectChanged();
-    /** A track with no loops was removed (the grid posted SetGridSize): its instrument with its FX and
+    /** Removes a track that has no loops: trackRemoved, then its slot is free. In this order, as
+        freeing the slot turns its MON off and a track on its input takes that over. */
+    void removeTrack (int track);
+    /** What removing a track with no loops leaves behind in its slot: its instrument with its FX and
         plugins, its MIDI input, mixer settings and MON go back to what a new track has (its
         record input: the board input), and the selected track after the shrink takes over MON
         when the removed track held its input. The input chain is not touched. */

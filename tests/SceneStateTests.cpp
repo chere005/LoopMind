@@ -474,12 +474,32 @@ public:
                 const auto folder = tempFolder();
                 juce::String error;
                 expect (ProjectIO::save (s.e(), s.project, folder, error), error);
+                const auto file = folder.getChildFile (ProjectIO::kProjectFileName);
+                const auto saved = [&]
+                {
+                    juce::String text;
+                    const auto root = juce::JSON::parse (file);
+                    for (int t = 0; t < 3; ++t)
+                        for (const auto* key : { "monitor", "firstSceneMonitor", "kindMonitors" })
+                            text << juce::JSON::toString (root["tracks"][t][key], true) << " ";
+                    return text;
+                };
+                {
+                    // "monitor" is the scene's that was active, as the keys beside it (an older LoopMind)
+                    const auto root = juce::JSON::parse (file);
+                    expect ((bool) root["tracks"][0]["monitor"] && ! root["tracks"][0].hasProperty ("instrument"));
+                    expect (! (bool) root["tracks"][1]["monitor"] && (bool) root["tracks"][1]["firstSceneMonitor"]);
+                    expect (! (bool) root["tracks"][2]["monitor"]);
+                }
+                const auto first = saved();
                 Stage o;
                 expect (ProjectIO::load (o.e(), o.project, folder, error), error);
                 o.settle();
                 expectEquals (o.mon(), juce::String ("110"));
                 o.activate (1);
                 expectEquals (o.mon(), juce::String ("100"));
+                expect (ProjectIO::save (o.e(), o.project, folder, error), error);
+                expectEquals (saved(), first, "saved again as it was");
                 folder.deleteRecursively();
             }
             {
@@ -493,6 +513,52 @@ public:
                 expect (s.isAudio (0, 0));
                 expectEquals (s.mon(), juce::String ("100"));
             }
+        }
+
+        beginTest ("MON: a pedal's take on a track whose own MON the player had off leaves the input with its track");
+        for (const bool reopened : { false, true })
+        {
+            const auto folder = tempFolder();
+            juce::String error;
+            Stage made, opened;
+            for (int t = 0; t < 3; ++t)
+                made.e().setTrackMonitor (t, false);
+            made.settle();
+            made.choose (1, "grand");
+            SceneStates::spread (made.e(), made.project, 1);
+            made.e().setTrackMonitor (0, true);
+            made.settle();
+            if (reopened)
+            {
+                expect (ProjectIO::save (made.e(), made.project, folder, error), error);
+                expect (ProjectIO::load (opened.e(), opened.project, folder, error), error);
+                opened.settle();
+            }
+            auto& s = reopened ? opened : made;
+            expectEquals (s.mon(), juce::String ("110"));
+            expect (! s.e().monitorOfKind (1, false) && s.e().monitorOfKind (1, true));
+            s.board (1);
+            expect (s.isAudio (1, 0) && ! s.isAudio (1, 1));
+            expectEquals (s.mon(), juce::String ("100"), "the guitar is still heard through track 1");
+            s.rig.post (Command::Type::Clear, 1, 0);
+            s.settle (12);
+            expect (! s.isAudio (1, 0));
+            expectEquals (s.mon(), juce::String ("110"));
+            folder.deleteRecursively();
+        }
+
+        beginTest ("MON: a change of kind stores only the switches it changes");
+        {
+            Stage s;
+            s.e().setTrackMonitor (0, true);
+            s.settle();
+            const auto was = s.e().monitorState (0, s.e().trackSlots());
+            auto now = was;
+            now.on &= ~1u;
+            now.from[0] = 1;
+            s.e().trackParams (2).monitor.store (true);   // a click between the reading and the storing
+            s.e().applyMonitors (was, now);
+            expectEquals (s.mon(), juce::String ("001"));
         }
 
         beginTest ("MON: the track that takes over from a deleted one keeps it when its scenes differ");
@@ -604,6 +670,32 @@ public:
             expect (notes != nullptr);
             if (notes != nullptr)
                 expectEquals (notes->clip.instrument, juce::String ("grand"));
+        }
+
+        beginTest ("a take's notes keep its own scene's macros when the scene launched next shares its instrument");
+        {
+            Stage s;
+            s.choose (0, "grand");
+            SceneStates::spread (s.e(), s.project, 0);
+            for (const int scene : { 0, 1 })
+            {
+                auto values = s.e().sceneValues (0, scene);
+                values.macros[0] = scene == 0 ? 0.25f : 0.75f;
+                s.e().setSceneValues (0, scene, values);
+            }
+            expect (s.e().getSceneInstrument (0, 0) == s.e().getSceneInstrument (0, 1));
+            s.put (2, 1, 0.0f, 4800, true);
+            s.rig.post (Command::Type::Cycle, 0, 0);
+            s.rig.run (4800);
+            s.rig.post (Command::Type::LaunchScene, 0, 1);
+            s.rig.run (4800);
+            expectEquals (s.e().transport().activeScene.load(), 1);
+            expectWithinAbsoluteError (s.e().getSceneInstrument (0, 0)->getMacro (0), 0.75f, 1.0e-6f);
+            MidiTakes::service (s.e(), s.project);
+            const auto& notes = s.project.loopMidi[0][0];
+            expect (notes != nullptr);
+            if (notes != nullptr)
+                expectWithinAbsoluteError (notes->clip.macros[0], 0.25f, 1.0e-6f);
         }
 
         beginTest ("a pedal that starts a take in another scene while a project loads changes nothing it loads");

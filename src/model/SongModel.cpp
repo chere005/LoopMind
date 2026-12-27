@@ -204,6 +204,17 @@ void SongModel::noteSource (SongItem& item, int track, int scene) const
     item.sourceName = loop.isNotEmpty() ? loop
                     : instrument != nullptr ? InstrumentTracks::describe (engine, track, scene)
                     : SongNames::track (info, track);
+    const auto& sceneName = info.sceneNames[(size_t) scene];
+    item.sourceSceneName = loop.isNotEmpty() ? juce::String()
+                         : sceneName.isNotEmpty() ? sceneName : "Scene " + juce::String (scene + 1);
+}
+
+juce::String SongModel::sourceTitle (int track, int scene) const
+{
+    SongItem item;
+    item.sourceScene = scene;
+    noteSource (item, track, scene);
+    return SongNames::item (info, item);
 }
 
 SongModel::Print SongModel::printLoop (int track, int scene, const ClipSnapshot& snap, bool& missedPlugins) const
@@ -1312,6 +1323,22 @@ void SongModel::projectLoaded()
     notify();
 }
 
+void SongModel::looperTracksMoved (const std::array<int, kMaxTracks>& places)
+{
+    const auto place = [&] (int t) { return t >= 0 && t < kMaxTracks ? places[(size_t) t] : t; };
+    for (auto* stack : { &undoStack, &redoStack })
+        for (auto& step : *stack)
+        {
+            for (auto& item : step.items)
+                item.sourceTrack = place (item.sourceTrack);
+            for (const auto& take : step.kept)   // (each step has its own copy)
+                if (const auto items = take.getProperty ("items", {}); const auto* entries = items.getArray())
+                    for (const auto& entry : *entries)
+                        if (auto* o = entry.getDynamicObject(); o != nullptr && entry.hasProperty ("sourceTrack"))
+                            o->setProperty ("sourceTrack", place ((int) entry.getProperty ("sourceTrack", -1)));
+        }
+}
+
 void SongModel::rescale (double ratio)
 {
     if (! (ratio > 0.0) || std::abs (ratio - 1.0) < 1e-9 || (info.songItems.empty() && info.unloadedSongTakes.isEmpty()))
@@ -1431,7 +1458,9 @@ juce::String item (const ProjectInfo& info, const SongItem& i)
     if (i.name.isNotEmpty())
         return i.name;
     if (i.sourceName.isNotEmpty())
-        return i.sourceName;   // what its loop was called then: the looper's tracks may have changed
+        // what its loop, or its track and scene, were called then: the looper may have changed
+        return i.sourceSceneName.isEmpty() ? i.sourceName
+                                           : i.sourceName + juce::String::fromUTF8 (" \xc2\xb7 ") + i.sourceSceneName;
     if (i.sourceScene >= 0 && i.sourceScene < kMaxScenes)
     {
         // an item from before that was kept is named after the LOOPER track it was copied from
@@ -1507,6 +1536,8 @@ juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce:
             o->setProperty ("sourceTrack", item.sourceTrack);
         if (item.sourceName.isNotEmpty())
             o->setProperty ("sourceName", item.sourceName);
+        if (item.sourceSceneName.isNotEmpty())
+            o->setProperty ("sourceSceneName", item.sourceSceneName);
         if (item.sourceColour >= 0)
             o->setProperty ("sourceColour", item.sourceColour);
         if (item.sourceInstrument >= 0)
@@ -1632,6 +1663,7 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
             item.stack = std::max (0, (int) o.getProperty ("stack", 0));
             item.sourceTrack = juce::jlimit (-1, kMaxTracks - 1, (int) o.getProperty ("sourceTrack", -1));
             item.sourceName = o.getProperty ("sourceName", {}).toString();
+            item.sourceSceneName = o.getProperty ("sourceSceneName", {}).toString();
             item.sourceColour = juce::jlimit (-1, kMaxTracks - 1, (int) o.getProperty ("sourceColour", -1));
             item.sourceInstrument = o.hasProperty ("sourceKind") ? (o.getProperty ("sourceKind", {}).toString() == "instrument" ? 1 : 0) : -1;
             item.printed = (bool) o.getProperty ("printed", false);

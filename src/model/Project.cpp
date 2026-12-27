@@ -602,7 +602,10 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
         o->setProperty ("sceneMutes", sceneMutes);
     }
     o->setProperty ("solo", tp.solo.load());
-    o->setProperty ("monitor", e.savedMonitor (t, e.getSceneInstrument (t, 0) != nullptr));
+    o->setProperty ("monitor", tp.monitor.load());   // the active scene's, as the keys beside it
+    // (a project opens in its first scene: what the switch is there, when that is not the same)
+    if (const auto first = e.savedMonitor (t, e.getSceneInstrument (t, 0) != nullptr); first != tp.monitor.load())
+        o->setProperty ("firstSceneMonitor", first);
     o->setProperty ("inputChannel", tp.inputChannel.load());
     o->setProperty ("stereoInput", tp.stereoInput.load());
     o->setProperty ("outputChannel", tp.outputChannel.load());
@@ -1470,7 +1473,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             tp.pan.store ((float) (double) v.getProperty ("pan", 0.0));
             tp.mute.store ((bool) v.getProperty ("mute", false));
             tp.solo.store ((bool) v.getProperty ("solo", false));
-            tp.monitor.store ((bool) v.getProperty ("monitor", true));
+            tp.monitor.store ((bool) v.getProperty ("firstSceneMonitor", v.getProperty ("monitor", true)));
             // WAVs printed by a much older LoopMind, clip by clip
             legacyPrintedTracks[(size_t) t] = v.hasProperty ("printFx") && (bool) v.getProperty ("printFx", true);
             tp.inputChannel.store ((int) v.getProperty ("inputChannel", t));
@@ -1526,7 +1529,11 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 const auto monitor = v.hasProperty ("audioMonitor") ? v.getProperty ("audioMonitor", {})
                                                                     : v.getProperty ("audioFxBeforeInstrument", {}).getProperty ("monitor", {});
                 if (monitor.isBool())
+                {
                     info.audioMonitorBeforeInstrument[(size_t) t] = (bool) monitor;
+                    if (! v.hasProperty ("kindMonitors"))   // (an instrument in every scene)
+                        engine.setMonitorOfKind (t, false, (bool) monitor);
+                }
             }
             if (version1)
             {
@@ -2472,6 +2479,7 @@ bool ProjectHistory::deleteLoopTrack (int removed, Engine& engine, ProjectInfo& 
             if (const auto* kinds = row->getProperty ("kindMonitors").getArray(); kinds != nullptr && kinds->size() == 2)
                 row->setProperty ("kindMonitors", juce::Array<juce::var> { true, kinds->getReference (1) });
             row->setProperty ("monitor", true);
+            row->removeProperty ("firstSceneMonitor");
         }
     }
     // the slot is free: the other tracks stay on their switches
@@ -2562,18 +2570,7 @@ bool ProjectHistory::moveLoopTrack (int from, int to, Engine& engine, ProjectInf
         return false;
     }
 
-    // The rows between the two shift by one place over the same used slots. moved[t]: where the
-    // track in slot t goes.
-    std::array<int, kMaxTracks> moved {};
-    for (int t = 0; t < kMaxTracks; ++t)
-        moved[(size_t) t] = t;
-    for (int t = from; t != to;)
-    {
-        const auto beside = to > from ? slots.next (t) : slots.previous (t);
-        moved[(size_t) beside] = t;
-        t = beside;
-    }
-    moved[(size_t) from] = to;
+    const auto moved = slots.moved (from, to);
     const auto target = [&] (int t) { return t >= 0 && t < kMaxTracks ? moved[(size_t) t] : t; };
 
     const auto remapSources = [&] (const juce::var& list)

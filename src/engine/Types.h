@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -79,6 +80,24 @@ struct TrackSlots
         auto s = *this;
         s.unused = (uint16_t) (s.unused | (1u << t));
         return s.trimmed();
+    }
+    /** Where the track in each slot goes when the one in `from` moves to `to`: those between the two
+        shift by one place over the used slots. */
+    std::array<int, kMaxTracks> moved (int from, int to) const noexcept
+    {
+        std::array<int, kMaxTracks> places {};
+        for (int t = 0; t < kMaxTracks; ++t)
+            places[(size_t) t] = t;
+        if (from == to || ! used (from) || ! used (to))
+            return places;
+        for (int t = from; t != to;)
+        {
+            const auto beside = to > from ? next (t) : previous (t);
+            places[(size_t) beside] = t;
+            t = beside;
+        }
+        places[(size_t) from] = to;
+        return places;
     }
     /** At least one track, and one in the last slot. */
     TrackSlots trimmed() const noexcept

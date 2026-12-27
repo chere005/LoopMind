@@ -72,7 +72,8 @@ while playing. Clip editing and arrangement come later.
   - An added scene starts with each track's state as it is, an added track is the same in every
     scene, Duplicate scene copies the column, Duplicate track the row, a merge into a new scene the
     column. Loops copied, merged, exported or moved to the Multitrack are printed with the state of
-    their own scene. A Multitrack item keeps the name, colour and kind its loop had then.
+    their own scene. A Multitrack item keeps the name, colour and kind its loop had then: its title is
+    the loop's own name, else its instrument or track and its scene (`SongModel::sourceTitle`).
   - The project saves `"sceneStates"` per track when its scenes differ: null (audio), `{"sameAs": n}` or
     the keys an instrument track has. The track's own keys hold the active scene's, which is what an
     older LoopMind plays. A file without it gives every scene the track's saved state.
@@ -175,7 +176,8 @@ track up to `numTracks`.
 - **Reorder** (dragging a header): `ProjectHistory::moveLoopTrack` captures the project as an undo
   step does, permutes everything that names a track over the same used slots, and applies the
   result. That moves all a track owns, as it is what saving and undo carry. Applying stops the
-  transport, so a reorder is refused while it runs.
+  transport, so a reorder is refused while it runs. The Multitrack keeps its arms, selection and MON;
+  the items in its undo steps follow the tracks (`SongModel::looperTracksMoved`).
 
 ### Loop length rule (Free mode, per scene)
 

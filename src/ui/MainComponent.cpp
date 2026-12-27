@@ -153,7 +153,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     grid.onProjectEdited = [this] { edited(); };
-    grid.onTrackRemoved = [this] (int track) { boardController.trackRemoved (track); edited(); };
+    grid.onRemoveTrack = [this] (int track) { boardController.removeTrack (track); edited(); };
     grid.onMoveTrack = [this] (int from, int to) { moveLoopTrack (from, to); };
     grid.onLayoutChanged = [this]
     {
@@ -3400,10 +3400,11 @@ void MainComponent::moveLoopTrack (int from, int to)
     serviceHistory();
     if (! checkpoint (true)) return;
     const auto name = project.trackNames[(size_t) from];
+    const auto places = engine.trackSlots().moved (from, to);
     juce::String error;
     if (! history.moveLoopTrack (from, to, engine, project, error)) return showError (error);
     restoringHistory = true;
-    song.projectLoaded();   // (its own undo steps name the tracks by their numbers before the move)
+    song.looperTracksMoved (places);
     selectMixerTrack (history.current()->track);
     edited();
     historyVersion = editVersion;

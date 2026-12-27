@@ -2345,7 +2345,7 @@ bool SongView::computeGhosts (juce::Point<int> p, const juce::var& description)
     const auto lane = laneArea.contains (p) ? laneAtY (p.y, false) : -1;
     const auto mouse = p.x < timeLeft ? viewStart : sampleAt ((double) p.x);
     const auto at = SongLayout::placeDrop (lane, song.selectedTrack(), numTracks(), mouse, song.barSamples(), song.beatSamples(), snap);
-    const auto label = [this, scene] (int t) { return SongNames::track (project, t) + juce::String::fromUTF8 (" \xc2\xb7 ") + project.sceneNames[(size_t) scene]; };
+    const auto label = [this, scene] (int t) { return song.sourceTitle (t, scene); };   // as the dropped item reads
     if (kind == "clip")
     {
         if (const auto len = song.clipLength (track, scene); len > 0)

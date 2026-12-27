@@ -586,8 +586,7 @@ void GridComponent::removeEmptyTrack (int track)
         return;
     if (engine.trackSlots().number() > 1 && rowIsEmpty (track))
     {
-        engine.setTrackSlots (engine.trackSlots().without (track), engine.transport().numScenes.load());
-        if (onTrackRemoved) onTrackRemoved (track);
+        if (onRemoveTrack) onRemoveTrack (track);
     }
     else if (onError) onError ("Clear the track's loops before removing it.");
 }
