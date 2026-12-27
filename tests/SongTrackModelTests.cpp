@@ -238,7 +238,7 @@ public:
             kept.getDynamicObject()->setProperty ("items", juce::Array<juce::var> { keptItem });
             info.unloadedSongTakes.add (kept);
             const auto keptTrack = [&] { return (int) info.unloadedSongTakes[0].getProperty ("items", {})[0].getProperty ("track", -1); };
-            expect (song.toggleArm (0) && song.toggleArm (3));
+            expect (song.isArmed (3) && song.toggleArm (0));   // (the last lane added came armed)
             song.selectTrack (0);
 
             const auto check = [&] (std::array<int, 4> at, const char* what)   // at[t]: where lane t is now
@@ -417,10 +417,12 @@ public:
             song.addTrack ("A");
             song.addTrack ("B");
             song.addTrack ("C");
+            for (int t = 0; t < 3; ++t)
+                r.engine->setSongTrackInput (t, t, false);   // an input each: this is not about sharing one
             int changes = 0;
             song.onChanged = [&changes] { ++changes; };
             expect (! song.toggleArm (-1) && ! song.toggleArm (3));
-            expect (song.toggleArm (1) && song.toggleArm (2));
+            expect (song.toggleArm (1) && song.isArmed (2));
             song.selectTrack (0);
             expectEquals (changes, 0, "arming does not dirty the project");
             expectEquals ((int) song.armedMask(), 6);
@@ -432,12 +434,117 @@ public:
             expect (song.redo());
             expectEquals ((int) song.armedMask(), 0);
             expectEquals (song.addTrack ("D"), 2);
-            expect (song.toggleArm (2));
+            expect (song.isArmed (2));
             expect (song.undo());
             expectEquals ((int) song.armedMask(), 0);
             expect (song.redo() && song.isArmed (2));
             song.projectLoaded();
             expectEquals ((int) r.engine->songArmMask(), 0);
+        }
+
+        beginTest ("one armed lane per input: arming, adding, another input, and a stereo pair over its channels");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            auto& e = *r.engine;
+            r.engine->setTrackInput (0, 0, false);   // the first lane copies the live track's input
+            expectEquals (song.addTrack ("A"), 0);
+            expectEquals ((int) song.armedMask(), 1, "an added lane comes armed");
+            expect (song.addTrack ("B") == 1 && song.selectedTrack() == 1);
+            expectEquals ((int) song.armedMask(), 2, "and disarms the lane on its input");
+            expect (song.toggleArm (0));
+            expectEquals ((int) song.armedMask(), 1);
+            expect (song.toggleArm (0));
+            expectEquals ((int) song.armedMask(), 0, "disarming arms nothing");
+
+            e.setSongTrackInput (1, 1, false);
+            song.inputChanged (1);
+            expectEquals ((int) song.armedMask(), 0, "an input change arms nothing");
+            expect (song.toggleArm (0) && song.toggleArm (1));
+            expectEquals ((int) song.armedMask(), 3, "inputs 1 and 2 record together");
+
+            expectEquals (song.addTrack ("Pair"), 2);
+            expectEquals ((int) song.armedMask(), 5, "only the lane on input 2 gives way");
+            e.setSongTrackInput (2, 0, true);
+            song.inputChanged (2);
+            expectEquals ((int) song.armedMask(), 4, "the lane just changed to 1-2 keeps its arm");
+            expect (song.toggleArm (1));
+            expectEquals ((int) song.armedMask(), 2, "mono 2 disarms stereo 1-2");
+            expect (song.toggleArm (0) && song.armedMask() == 3 && song.toggleArm (2));
+            expectEquals ((int) song.armedMask(), 4, "stereo 1-2 disarms both of its channels");
+
+            // the armed lane changes onto another armed lane's input
+            e.setSongTrackInput (2, 2, false);
+            expect (song.toggleArm (0) && song.armedMask() == 5);
+            e.setSongTrackInput (0, 2, false);
+            song.inputChanged (0);
+            expectEquals ((int) song.armedMask(), 1);
+
+            // a take running: nothing changes
+            expect (song.startArmedRecording());
+            song.inputChanged (0);
+            expect (! song.toggleArm (2) && song.armedMask() == 1);
+        }
+
+        beginTest ("one armed instrument lane: they all play the same keys; audio arms are apart from it");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            song.addTrack ("Guitar");
+            expectEquals (song.addInstrumentTrack (0), 1);
+            expectEquals ((int) song.armedMask(), 3, "the guitar and the keys record together");
+            expectEquals (song.addInstrumentTrack (1), 2);
+            expectEquals ((int) song.armedMask(), 5);
+            expect (song.toggleArm (1));
+            expectEquals ((int) song.armedMask(), 3);
+
+            // an armed lane changing its source follows the input rule
+            expect (song.setInstrumentPreset (0, 2));
+            expectEquals ((int) song.armedMask(), 1, "it plays the keys now, and keeps its arm");
+            expect (song.toggleArm (1) && song.toggleArm (2) && song.armedMask() == 4);
+            expect (song.undo());
+            expectEquals ((int) song.armedMask(), 4);
+        }
+
+        beginTest ("undo, redo, removing and moving a lane keep one armed lane per input");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            auto& e = *r.engine;
+            song.addTrack ("A");
+            song.addTrack ("B");   // the same input: B is armed
+            expect (song.removeTrack (1));
+            expectEquals ((int) song.armedMask(), 0);
+            expect (song.toggleArm (0));
+            expect (song.undo());
+            expect (song.numTracks() == 2 && song.armedMask() == 1, "B returns, and loses to A, armed since");
+            expect (song.redo() && song.armedMask() == 1);
+            expect (song.undo() && song.toggleArm (1) && song.removeTrack (1) && song.undo());
+            expectEquals ((int) song.armedMask(), 2, "with nothing else armed B returns armed");
+
+            // the same for a lane an undone add takes away and a redo brings back
+            expectEquals (song.addTrack ("C"), 2);
+            expectEquals ((int) song.armedMask(), 4);
+            expect (song.undo() && song.armedMask() == 0 && song.toggleArm (0) && song.redo());
+            expect (song.numTracks() == 3 && song.armedMask() == 1);
+
+            // a lane removed above, and lanes in another order: the arms follow their lanes
+            e.setSongTrackInput (2, 1, false);
+            expect (song.toggleArm (2) && song.armedMask() == 5);
+            expect (song.moveTrack (0, 2));
+            expectEquals ((int) song.armedMask(), 6);
+            expect (song.undo() && song.armedMask() == 5);
+            expect (song.removeTrack (1) && song.armedMask() == 3);
+            expect (song.undo() && song.armedMask() == 5);
+
+            // a source change undone: the lane that goes back loses to the one armed meanwhile
+            expect (song.setInstrumentPreset (0, 0) && song.toggleArm (1));
+            expectEquals ((int) song.armedMask(), 7);
+            expect (song.undo());
+            expectEquals ((int) song.armedMask(), 6);
         }
 
         beginTest ("changing between audio and keys preserves existing clips, undo and one monitor per hardware input");
@@ -454,7 +561,7 @@ public:
             auto& guitar = r.engine->songTrackParams (0);
             const auto& keys = r.engine->songTrackParams (1);
             expect (guitar.monitor.load() && ! keys.monitor.load());
-            expect (song.toggleArm (1));
+            expect (song.isArmed (1));
             const auto preset = InstrumentPresets::defaultIndex();
             expect (! song.setInstrumentPreset (1, InstrumentPresets::count()));
             expect (song.setInstrumentPreset (1, preset));
@@ -485,7 +592,7 @@ public:
             r.source = [] (int64_t, int channel) { return channel == 0 ? 0.5f : -0.25f; };
             r.engine->songTrackParams (0).inputChannel.store (0);
             r.engine->songTrackParams (2).inputChannel.store (1);
-            expect (song.toggleArm (0) && song.toggleArm (2));
+            expect (song.toggleArm (0) && song.isArmed (2));
             int changes = 0;
             song.onChanged = [&changes] { ++changes; };
             r.engine->song().locate (4000);

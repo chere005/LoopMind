@@ -40,6 +40,8 @@ public:
     std::function<void (juce::Component&)> onLayoutMenu;
     /** Song mode: Play / Stop runs the song transport, Record punches the armed tracks or falls back to the selected track. */
     std::function<void()> onSongPlay, onSongRecord;
+    /** Multitrack only: stop and go to the beginning (of the selection, the loop region or the song). */
+    std::function<void()> onSongReturn;
     void setPanes (const PaneLayout&);
     void setTargetName (const juce::String& name);
 
@@ -48,6 +50,7 @@ public:
     juce::PopupMenu recordingMenu() const;
 
 private:
+    void refreshSongRecordText();
     void post (Command::Type type, int64_t i64 = 0, double value = 0.0);
     void showAppMenu();
     void showRecordingMenu (juce::Component& target);
@@ -57,9 +60,10 @@ private:
     Engine& engine;
     std::unique_ptr<juce::Drawable> mark;
     juce::TextButton brand, saveButton { "Save" }, mixerButton { "Mixer" };
-    juce::TextButton play, record { "Record Loop" }, metronome { "Start Click" }, timeSig;
+    juce::TextButton toStart, play, record { "Record Loop" }, metronome { "Start Click" }, timeSig;
     MenuButton modeButton { "Free", MenuButton::Glyph::Chevron };
     bool songShown = false;
+    bool recordNarrow = false;   // the Multitrack's Record button has no room for its long name
     std::unique_ptr<juce::LookAndFeel> layoutPickerLook;
     juce::ComboBox layoutPicker;
     struct PaneButton final : juce::TextButton

@@ -119,7 +119,7 @@ void LoopMindLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button&
     if (down)      c = c.brighter (0.25f);
     else if (over) c = c.brighter (0.1f);
     g.setColour (c);
-    const auto radius = b.getComponentID() == "transport-play" ? r.getHeight() * 0.5f : 6.0f;
+    const auto radius = b.getComponentID() == "transport-play" || b.getComponentID() == "transport-return" ? r.getHeight() * 0.5f : 6.0f;
     g.fillRoundedRectangle (r, radius);
     g.setColour (Palette::line);
     g.drawRoundedRectangle (r, radius, 1.0f);

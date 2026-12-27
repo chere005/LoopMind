@@ -387,9 +387,14 @@ take is starting or running, clicking in the other pane leaves the target alone.
 ### Record several tracks together
 
 1. When Multitrack is empty, click **R** to create and arm your first track. Use the buttons beside it to add more.
+   A track you add comes armed.
    Choose a source in each track header. For a guitar and keyboard duet, pick your
    guitar input on one track and a built-in piano on another.
-2. Click **R** to arm or disarm individual tracks. Selection can move independently. With no tracks
+2. Click **R** to arm or disarm individual tracks. Each input records on one track at a time, so
+   arming or adding a track disarms the one that shares its input. Input 2 shares with the pair 1-2.
+   Instrument tracks all play the same keyboard, so one of them is armed at a time, beside any
+   audio tracks. If you change an armed track's input, that track stays armed.
+   Selection can move independently. With no tracks
    armed, **Record Multitrack** uses the selected track, creating the first track if necessary.
 3. Position the playhead on the ruler. Click **Record 2 tracks** for the duet, or press
    **R** on the keyboard. The song starts if stopped. Each recording lane shows **REC**
@@ -407,7 +412,10 @@ before changing the armed tracks or their sources.
 the loops that played, with their original timing, volume, pan and mute. Undoing the
 pass also removes those stacks.
 
-In Multitrack mode, **Space** or **P** plays or stops the song. **Home** rewinds it.
+In Multitrack mode, **Space** or **P** plays or stops the song. The button left of
+Play, or **Home**, stops and goes to the beginning of the selected loop. With several selected it takes
+the earliest, and with none selected it takes the start of the loop region when that is on. Press again
+to go to the beginning of the song. A recording ends and is kept.
 The Multitrack header has **Snap** (Bar, Beat or Off), **Stop at end** and zoom.
 
 **FBV A–D** in LOOPER board mode on the TRACKS page address four tracks in Multitrack at a time.
@@ -524,8 +532,8 @@ switching sources.
 
 **Multitrack** records a built-in instrument's stereo audio. The project remembers the
 sound and you can undo the switch between audio and instrument. In Multitrack mode,
-your keyboard plays the armed instruments together, or the selected instrument if
-no tracks are armed. During recording, it follows the tracks being recorded.
+your keyboard plays the armed instrument, or the selected instrument if
+no tracks are armed. One instrument track is armed at a time. During recording, it follows the tracks being recorded.
 The **Keys** pane shows the receiving tracks in Multitrack by number, name and sound.
 Change a Multitrack sound in the track header.
 
@@ -716,7 +724,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 | ↑ ↓ | previous / next track |
 | ← → | previous / next scene |
 | Enter | launch selected scene |
-| Home | Multitrack mode: back to the start of the song |
+| Home | Multitrack mode: stop and go to the beginning of the selected loop or the loop region. Again: the beginning of the song |
 | Ctrl+Alt+L (Control+Option+L on macOS) | Multitrack loop region on / off, also on the Oxygen 49 Loop button. Shift-drag the ruler to set the range. Recording keeps every pass as a separate take in a stack on its track. The range is locked while recording |
 | Tab | Switch the board between LOOPER and PEDALBOARD |
 | B | show / hide the FBV board |

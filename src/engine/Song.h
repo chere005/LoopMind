@@ -181,6 +181,16 @@ public:
         return stopAtEnd && end > 0 && position >= end && ! loopAhead;
     }
 
+    /** Where Stop and go to the beginning puts the playhead: the start of the selected items
+        (-1: none selected), else of the loop region when it is on, else of the song. Pressed
+        again while the playhead rests there, it is the beginning of the song. */
+    static int64_t returnTarget (int64_t position, bool resting, int64_t selectedStart, const LoopRange& region) noexcept
+    {
+        const auto start = selectedStart >= 0 ? selectedStart
+                         : region.enabled && region.length() > 0 ? std::max<int64_t> (0, region.first) : 0;
+        return resting && position == start ? 0 : start;
+    }
+
     /** Publish the loop region as one consistent triple (a seqlock: the generation is odd
         while a write is in progress). One writer only: the message thread. Never blocks. */
     void setLoop (int64_t first, int64_t last, bool enabled) noexcept
@@ -241,7 +251,21 @@ public:
     // ---- any thread
     void play() noexcept { playRequest.store (true); }
     void stop() noexcept { playRequest.store (false); }
-    void locate (int64_t sample) noexcept { locateRequest.store (std::max<int64_t> (0, sample)); }
+    void locate (int64_t sample) noexcept
+    {
+        returnRequest.store (-1);
+        locateRequest.store (std::max<int64_t> (0, sample));
+    }
+    /** Stop, and rest the playhead at `sample` once the stop has faded out. While a take is being
+        recorded the song plays on until the take has its last samples, so ask the engine to end
+        the take first (Engine::stopSongRecord). A later locate wins. */
+    void returnTo (int64_t sample) noexcept
+    {
+        locateRequest.store (-1);
+        returnRequest.store (std::max<int64_t> (0, sample));
+    }
+    /** A returnTo the audio thread has not finished yet. */
+    bool returning() const noexcept { return returnRequest.load() >= 0; }
     bool isPlaying() const noexcept { return playRequest.load (std::memory_order_relaxed); }
     int64_t position() const noexcept { return shownPosition.load (std::memory_order_relaxed); }
     /** Play until the end of the last item, then stop (false: play on through silence). */
@@ -269,6 +293,13 @@ public:
                 fadeOutLeft = 0;   // jump: a short fade in at the new place
             pos = at;
             fadeInLeft = kDeclickSamples;
+        }
+        if (auto to = returnRequest.load(); to >= 0 && ! holdOpen)
+        {
+            if (playing)
+                playRequest.store (false);   // the fade below comes first
+            else if (returnRequest.compare_exchange_strong (to, -1))
+                pos = to;
         }
         const bool want = playRequest.load (std::memory_order_relaxed);
         if (want && ! playing)
@@ -433,7 +464,7 @@ private:
     std::atomic<SongSnapshot*> next { nullptr };
     SpscFifo<SongSnapshot*, 64> garbage;
     std::atomic<bool> playRequest { false }, stopAtEnd { true }, published { false };
-    std::atomic<int64_t> locateRequest { -1 }, shownPosition { 0 };
+    std::atomic<int64_t> locateRequest { -1 }, returnRequest { -1 }, shownPosition { 0 };
 
     // audio thread
     SongSnapshot* current = nullptr;

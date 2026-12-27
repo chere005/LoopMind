@@ -790,6 +790,7 @@ void SongModel::restore (Snapshot&& s)
 
         // Arms are live. Preserve later toggles on surviving lanes, even across a delete/undo.
         auto arms = armedMask();
+        uint32_t back = 0;   // lanes that return, or whose source does: they lose to the others
         if (s.movedFrom >= 0)
         {
             arms = moveArm (arms, s.movedTo, s.movedFrom);
@@ -799,7 +800,10 @@ void SongModel::restore (Snapshot&& s)
         {
             const auto bit = songTrackBit (s.deletedTrack), before = bit - 1u;
             if (s.tracks.size() > info.songTracks.size())
+            {
                 arms = (arms & before) | ((arms & ~before) << 1) | (s.arms & bit);
+                back = bit;
+            }
             else
                 arms = removeArm (arms, s.deletedTrack);
         }
@@ -808,10 +812,17 @@ void SongModel::restore (Snapshot&& s)
             // All other track additions are at the end (including captures and scene drops).
             const auto common = (1u << std::min (s.tracks.size(), info.songTracks.size())) - 1u;
             arms = (arms & common) | (s.arms & ~common);
+            back = ~common;
+        }
+        else
+        {
+            for (size_t i = 0; i < s.tracks.size(); ++i)
+                if (s.tracks[i].instrumentPreset != info.songTracks[i].instrumentPreset)
+                    back |= songTrackBit ((int) i);
         }
         info.songTracks = std::move (s.tracks);
         installTracks (s.movedFrom >= 0);
-        engine.setSongArmMask (arms);
+        setArms (arms, ~back);
     }
 }
 
@@ -882,6 +893,7 @@ int SongModel::addTrack (const juce::String& name)
     const auto index = appendTrack (name);
     selected = index;
     installTracks();
+    setArms (armedMask() | songTrackBit (index), songTrackBit (index));
     changed();
     return index;
 }
@@ -969,6 +981,7 @@ int SongModel::addInstrumentTrack (int presetIndex)
     selected = appendTrack ({});
     info.songTracks.back().instrumentPreset = presetIndex;
     installTracks();
+    setArms (armedMask() | songTrackBit (selected), songTrackBit (selected));
     changed();
     return selected;
 }
@@ -1001,6 +1014,7 @@ bool SongModel::setInstrumentPreset (int track, int presetIndex)
         const auto& params = engine.songTrackParams (track);
         engine.setSongTrackInput (track, params.inputChannel.load(), params.stereoInput.load());
     }
+    inputChanged (track);
     changed();
     return true;
 }
@@ -1020,8 +1034,35 @@ bool SongModel::toggleArm (int track)
 {
     if (track < 0 || track >= numTracks() || recording (engine))
         return false;
-    engine.setSongArmMask (armedMask() ^ songTrackBit (track));
+    setArms (armedMask() ^ songTrackBit (track), songTrackBit (track));
     return true;
+}
+
+void SongModel::inputChanged (int track)
+{
+    if (track >= 0 && track < numTracks() && ! recording (engine))
+        setArms (armedMask(), songTrackBit (track));
+}
+
+void SongModel::setArms (uint32_t arms, uint32_t first)
+{
+    const auto shares = [this] (int a, int b)
+    {
+        const bool keysA = engine.getSongInstrument (a) != nullptr, keysB = engine.getSongInstrument (b) != nullptr;
+        return keysA || keysB ? keysA && keysB   // every armed instrument plays, and records, the same keys
+                              : engine.songSharesMonitorInput (a, b);
+    };
+    uint32_t kept = 0;
+    for (const auto group : { arms & first, arms & ~first })
+        for (int t = 0; t < numTracks(); ++t)
+        {
+            bool free = (group & songTrackBit (t)) != 0;
+            for (int k = 0; k < numTracks() && free; ++k)
+                free = (kept & songTrackBit (k)) == 0 || ! shares (t, k);
+            if (free)
+                kept |= songTrackBit (t);
+        }
+    engine.setSongArmMask (kept);
 }
 
 bool SongModel::startArmedRecording()

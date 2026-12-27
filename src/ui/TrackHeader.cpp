@@ -138,14 +138,19 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
             refreshInputSelection();
             return;
         }
-        if (instrumentName().isNotEmpty())
-        {
-            chooseInstrument (InstrumentTracks::kNoInstrument);
-            if (instrumentName().isNotEmpty()) return;
-        }
         const auto channel = (id - 1) / 2;
         const auto stereo = id % 2 == 0;
         auto& p = params();
+        if (instrumentName().isNotEmpty())
+        {
+            if (song)   // straight to the new input: not by way of the old one, which may be armed elsewhere
+            {
+                p.inputChannel.store (channel);
+                p.stereoInput.store (stereo);
+            }
+            chooseInstrument (InstrumentTracks::kNoInstrument);
+            if (instrumentName().isNotEmpty()) return;
+        }
         if (channel == p.inputChannel.load() && stereo == p.stereoInput.load()) return;
         if (song)
             engine.setSongTrackInput (track, channel, stereo);

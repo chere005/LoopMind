@@ -530,6 +530,8 @@ private:
             }
             if (changed && kind == MixerStripKind::Track && owner.onTrackInputChosen)
                 owner.onTrackInputChosen (channel, stereo);
+            if (changed && kind == MixerStripKind::SongTrack && owner.onSongInputChosen)
+                owner.onSongInputChosen (index);
             edited();
         };
 

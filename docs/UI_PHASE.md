@@ -109,14 +109,15 @@ remember their own splits. **Reset split** restores the current layout's default
   double-click the item to open the **Track** pane. Drag items to move them, Option-drag
   to copy, drag the edges to trim and use the top corners for fades. Right-click for
   split, duplicate, mute, reverse, edit or delete. Shift or Cmd extends the selection.
-- In Multitrack mode click **R** on each lane to arm it, then press the **R key** to
+- In Multitrack mode click **R** on each lane to arm it (one lane per input; a lane you add comes armed), then press the **R key** to
   start or stop recording. Without arms the selected lane records. Each active
   lane shows **REC** with its own growing waveform. **MON** lets you hear the selected
   and armed tracks, with one monitor per hardware input and channel configuration.
   Undo in Multitrack or Track removes all takes and captured loops from that pass.
   See [Multitrack recording](SONG-TRACKS.md) for the board controls.
 - With Multitrack focused, Delete removes items, Cmd+D duplicates them and S splits
-  at the playhead. Space plays or stops and Home rewinds. Cmd+Z and Shift+Cmd+Z
+  at the playhead. Space plays or stops. Home, like the button left of Play,
+  stops and goes to the beginning of the selection or loop region, then of the song. Cmd+Z and Shift+Cmd+Z
   undo and redo Multitrack edits.
   Scroll with the wheel or trackpad, Shift to scroll sideways, and Cmd+wheel or
   pinch to zoom. Snap, drop placement and peaks live in `src/model/SongLayout.h`.

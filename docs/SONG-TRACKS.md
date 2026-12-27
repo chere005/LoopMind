@@ -10,7 +10,9 @@ some kind of toggle between being in loop mode and song mode".
    **Panes ▸ Multitrack** (F10). Click inside the timeline or press **F12** to switch from Loops
    to Multitrack. The top bar shows **MULTITRACK TARGET**. If you change layouts and the timeline is
    hidden, **Show Multitrack** brings it back. Pane buttons and layouts leave the target alone.
-   **Space** or **P** plays and stops the song. **Home** returns to the beginning.
+   **Space** or **P** plays and stops the song. **Home**, and the button left of Play, stop the song
+   and go to the beginning of the selected items, else of the loop region when it is on, else of
+   the song. Pressed again there, they go to the beginning of the song.
 2. **Set up independent tracks.** The two buttons under the lanes add an audio or an instrument lane, up to 16. Each has
    its own input, colour, name, monitor, mute, solo, level, pan, output, send and 16-slot
    effects chain. Solo applies only to the timeline tracks. Playback and monitoring use
@@ -21,8 +23,12 @@ some kind of toggle between being in loop mode and song mode".
      Switching between audio and an instrument keeps existing items and can be undone.
      The project stores the preset ID. Plugin instruments belong to Loops tracks.
    - Click each lane's **R** to arm it. Selecting another lane leaves those arms intact.
+     A lane you add comes armed. Each input has one armed lane: arming, adding or changing
+     the input of an armed lane disarms the others that share its input, including either
+     channel of a stereo pair. One instrument lane is armed at a time, because the keyboard
+     plays every armed instrument. An instrument and audio lanes can be armed together.
      With no arms, the selected track records. The keyboard plays the armed Multitrack
-     instruments, or the selected Multitrack instrument when no tracks are armed. During
+     instrument, or the selected Multitrack instrument when no tracks are armed. During
      a punch it follows the recording tracks. **Keys** shows the receiving instruments.
      If there are none, keyboard notes follow the routing in Loops.
    - Enable **MON** to hear a selected or armed track through its effects. One track
@@ -79,7 +85,7 @@ Song strips (`kMaxSongTracks = 16`, `Types.h`; `SongItem::track` and `SongSnapsh
 - `SongModel::publish` uses `setNumSongTracks` to set the number of active strips. `getNumSongTracks()` returns that count.
 - `TrackParams& songTrackParams (int st)`: volume, pan, mute, solo (among song tracks only), monitor, inputChannel / stereoInput / inputTrim, outputChannel / outputBus / sendBus / sendLevel, input / output meters. `liveFx`, `replayFx`, the scene flags and `instrumentOn` are unused.
 - `setSongTrackChain (int st, unique_ptr<InputProcessor>)`: the MONITOR chain (a `MixerFxStack` built from the same 16-slot `FxStackConfig` a LOOPER track uses; edit it live with `updateSlot` / `setEffectBypassed`). A stack also creates the PLAYBACK instance (a `MixerFxPlayback` with its own DSP history, set from the monitor chain's snapshot every block, so both always sound the same; it keeps running 4 s after the last item for tails). `getSongTrackChain (st)`, `getSongTrackPlaybackChain (st)`, and `setSongTrackPlaybackChain (st, chain)` for an explicit playback processor (tests). No plugin inserts on song strips yet.
-- `setAppMode` chooses Loop or Song. Song mode monitors the selected and armed strips that have MON on. `setSelectedSongTrack` and `setSongArmMask` are independent. Each set bit in the mask enables its zero-based track index.
+- `setAppMode` chooses Loop or Song. Song mode monitors the selected and armed strips that have MON on. `setSelectedSongTrack` and `setSongArmMask` are independent. Each set bit in the mask enables its zero-based track index. The engine accepts any mask. `SongModel` keeps one armed lane per input (`setArms`).
 - `setSongInstrumentPreset (st, preset)` chooses a built-in instrument. A preset of −1 restores the hardware input. `songInputIsStereo (st)` covers both stereo pairs and instruments.
 - `LOOPER renderTrack` no longer plays song items. Song items play from `Engine::render` via `renderSongTrack` in either mode (the song transport is independent of `appMode`).
 

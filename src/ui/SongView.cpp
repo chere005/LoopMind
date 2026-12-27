@@ -351,6 +351,11 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
             if (onWorking) onWorking (WorkFocus::SongTrackSelect);
             repaintHeaders();
         };
+        h->onInputChosen = [this, t] (int, bool)
+        {
+            song.inputChanged (t);
+            repaintHeaders();
+        };
         h->onDragRow = [this, t] (juce::Point<int> position, bool ended) { dragLane (t, position, ended); };
         headerHost.addChildComponent (*h);
         headers[(size_t) t] = std::move (h);
@@ -381,7 +386,7 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     armFirst.setColour (juce::TextButton::buttonColourId, Palette::recording.withAlpha (0.10f));
     armFirst.onClick = [this]
     {
-        if (song.numTracks() == 0 && song.addTrack() == 0 && song.toggleArm (0))
+        if (song.numTracks() == 0 && song.addTrack() == 0)   // it comes armed
         {
             if (onWorking) onWorking (WorkFocus::SongTrackSelect);
             headers[0]->refresh();
@@ -1529,15 +1534,15 @@ void SongView::timerCallback()
     auto pos = engine.song().position();
     if (pendingLocate >= 0)
     {
-        if (playing || pos == pendingLocate)
+        if (! engine.song().returning() && (playing || pos == pendingLocate))
             pendingLocate = -1;
         else
-            pos = pendingLocate;   // the audio thread has not taken the locate yet
+            pos = pendingLocate;   // the audio thread has not taken the locate yet, or a stop is fading out
     }
     if (pos == shownPosition)
         return;
     shownPosition = pos;
-    if (playing && ! drag.scrub)
+    if (playing && pendingLocate < 0 && ! drag.scrub)
         followPlayhead (pos);
     const auto x = (int) std::lround (xOf (pos));
     repaint (juce::Rectangle<int> (std::min (x, shownPlayX) - 8, rulerArea.getY(), std::abs (x - shownPlayX) + 18, laneArea.getBottom() - rulerArea.getY()));
@@ -1568,6 +1573,26 @@ void SongView::togglePlay()
             locate (0);   // at the end: play again from the top
         sp.play();
     }
+}
+
+void SongView::stopAndReturn()
+{
+    auto& sp = engine.song();
+    int64_t start = -1;
+    for (const auto id : selected)
+        if (const auto* item = song.find (id); item != nullptr && (start < 0 || item->start < start))
+            start = item->start;
+    const bool resting = sp.returning() || ! sp.isPlaying();
+    const auto target = SongPlayer::returnTarget (pendingLocate >= 0 ? pendingLocate : sp.position(), resting, start, sp.loop());
+
+    if (const auto status = engine.songRecordStatus(); status.active || status.requested)
+        engine.stopSongRecord();   // the take keeps its last samples: the song stops right after them
+    else
+        sp.stop();
+    sp.returnTo (target);
+    pendingLocate = shownPosition = target;
+    followPlayhead (target);
+    repaint();
 }
 
 void SongView::songChanged()
@@ -2315,7 +2340,7 @@ bool SongView::keyPressed (const juce::KeyPress& key)
         return false;
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { deleteSelection(); return true; }
     if (code == juce::KeyPress::spaceKey) { togglePlay(); return true; }
-    if (code == juce::KeyPress::homeKey) { rewind(); return true; }
+    if (code == juce::KeyPress::homeKey) { stopAndReturn(); return true; }
     if (code == 'S' && ! mods.isShiftDown()) { splitAtPlayhead(); return true; }
     return false;
 }

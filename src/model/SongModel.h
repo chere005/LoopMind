@@ -60,10 +60,16 @@ public:
     /** Selection is independent of arming. With no arms Record uses the selected track. */
     int selectedTrack() const noexcept { return selected; }
     void selectTrack (int track);
-    /** Live record enables. They follow their tracks through deletion and undo, and clear on load. */
+    /** Live record enables. They follow their tracks through deletion and undo, and clear on load.
+        One armed lane per input: arming a lane disarms every armed lane that shares its input (mono 2
+        and stereo 1-2 do), and one instrument lane at a time, as they all play the same keys. A lane
+        the player adds comes armed. A lane that comes back armed loses to one that is armed now. */
     uint32_t armedMask() const noexcept { return engine.songArmMask(); }
     bool isArmed (int track) const noexcept;
     bool toggleArm (int track);
+    /** The player gave `track` another input (Engine::setSongTrackInput): if it is armed it stays
+        armed, and an armed lane already on that input gives way. */
+    void inputChanged (int track);
     bool startArmedRecording();
 
     /** Finished song recordings from the engine (Engine::pollSongRecording): each take becomes an item
@@ -212,6 +218,7 @@ private:
     bool coverTrack (int track, const juce::String& hint = {});
     /** Write the engine's live settings of every SONG track into ProjectInfo (before the list changes). */
     void captureTracks();
+    void setArms (uint32_t arms, uint32_t first);   // one per input: lanes in `first` win over the others
     void installTracks (bool renumbered = false);   // renumbered: the selected lane only changed its number
     struct Print
     {

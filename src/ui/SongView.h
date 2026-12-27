@@ -54,7 +54,10 @@ public:
     void resetLoop();
     void setLoopRange (int64_t first, int64_t last, bool enabled);
     /** Back to the start of the song, and of the view (Home). */
-    void rewind() { locate (0); scrollTo (0); }
+    /** The top bar's button and Home: stop (a running take ends and is kept) and put the playhead at
+        the start of the selected items, else of the loop region when it is on, else of the song. Again
+        while it rests there: the start of the song. The view follows. */
+    void stopAndReturn();
     /** The song changed (any edit, undo, load): prune the selection and repaint. */
     void songChanged();
     /** Sync controls and playhead for a snapshot taken between timer ticks. */

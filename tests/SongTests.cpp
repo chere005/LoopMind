@@ -419,6 +419,67 @@ public:
             expect (! SongPlayer::playsFromTop (1000, 1000, false, {}));
         }
 
+        beginTest ("Stop and go to the beginning: the selected item, else the loop region, else the song");
+        {
+            using P = SongPlayer;
+            const P::LoopRange region { 2000, 3000, true }, off { 2000, 3000, false }, none;
+            expectEquals (P::returnTarget (9000, true, 5000, none), (int64_t) 5000);
+            expectEquals (P::returnTarget (9000, true, -1, region), (int64_t) 2000);
+            expectEquals (P::returnTarget (9000, true, 5000, region), (int64_t) 5000, "the item wins");
+            expectEquals (P::returnTarget (9000, true, -1, off), (int64_t) 0);
+            expectEquals (P::returnTarget (9000, true, -1, none), (int64_t) 0);
+            expectEquals (P::returnTarget (5000, true, 5000, region), (int64_t) 0, "again: the beginning of the song");
+            expectEquals (P::returnTarget (2000, true, -1, region), (int64_t) 0);
+            expectEquals (P::returnTarget (2000, true, 5000, region), (int64_t) 5000, "resting on the other one is not resting on it");
+            expectEquals (P::returnTarget (5000, false, 5000, none), (int64_t) 5000, "playing across it is not resting there");
+            expectEquals (P::returnTarget (0, true, 0, region), (int64_t) 0);
+            expectEquals (P::returnTarget (0, true, -1, none), (int64_t) 0);
+        }
+
+        beginTest ("a return stops, then rests exactly at its target; a take in progress keeps its last samples first");
+        {
+            Rig r;
+            r.engine->setNumSongTracks (1);
+            r.engine->song().publish (SongSnapshot::build ({}));
+            r.engine->song().setStopAtEnd (false);
+            r.engine->songTrackParams (0).monitor.store (false);
+            auto& sp = r.engine->song();
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 300, 0.0, 100);
+            sp.locate (4000);
+            sp.play();
+            r.run (5000);
+            sp.stop();
+            sp.returnTo (2000);
+            expect (sp.returning());
+            r.run (2048);
+            expect (! sp.returning() && ! sp.isPlaying());
+            expectEquals (sp.position(), (int64_t) 2000);
+            sp.returnTo (0);
+            r.run (512);
+            expectEquals (sp.position(), (int64_t) 0);
+            sp.returnTo (700);
+            sp.locate (900);
+            r.run (512);
+            expectEquals (sp.position(), (int64_t) 900, "a later locate wins");
+
+            sp.locate (8000);
+            expect (r.engine->startSongRecord (0));
+            r.run (9600);
+            r.engine->stopSongRecord();
+            sp.returnTo (8000);
+            r.run (4096);
+            SongRecording rec;
+            expect (r.engine->pollSongRecording (rec));
+            expect (rec.end == SongRecordEnd::Punched && rec.take != nullptr);
+            if (rec.take != nullptr)
+            {
+                expectEquals (rec.start, (int64_t) 8000);
+                expect (rec.take->length() >= 9600 && rec.take->length() < 9600 + 1100);
+            }
+            expect (! sp.isPlaying() && sp.position() == 8000);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
         beginTest ("an item plays its loop's audio at its place on the timeline, and only there");
         {
             Rig r;

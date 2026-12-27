@@ -154,6 +154,15 @@ while playing. Clip editing and arrangement come later.
   lane: no arm, FX or drops, it does not scroll, and a right-click on it opens the click's menu. Exports remove the click track.
 - **Multitrack lanes** are reordered by `SongModel::moveTrack`: items, unread takes, arms and the
   selection follow their lane, and MON stays on the lane that has it. The undo step stores which lane moved where, so later fader moves stay.
+- **One armed lane per input.** `SongModel::setArms` writes every change of the arm mask that could put
+  two armed lanes on one input. It uses MON's overlap test (`Engine::songSharesMonitorInput`), and counts
+  all instrument lanes as one source because `KeysHost::songPerformance` plays every armed one. The lane
+  the player armed, added or gave another input wins. A lane that undo or redo brings back loses to one
+  armed now. The engine itself accepts any mask.
+- **Stop and go to the beginning** (`SongView::stopAndReturn`: the top bar's button and Home).
+  `SongPlayer::returnTarget` picks the place. `SongPlayer::returnTo` moves the playhead on the audio
+  thread once the stop has faded out, and after a running take has its last samples, so the take
+  ends as an ordinary punch-out.
 
 ### Track slots
 
@@ -685,7 +694,7 @@ edited in the mixer and captured by FX automation like the others.
   printed loop, the move becomes a copy and the status line says so. Drop WAV/AIFF files
   from the OS onto a cell to import. Drag a scene header onto a cell = a loop stack
   (below).
-- Transport bar: play/stop, tempo, time sig, metronome, count-in, quantize,
+- Transport bar: stop and go to the beginning (Multitrack only), play/stop, tempo, time sig, metronome, count-in, quantize,
   free/tempo mode, CPU and latency read-out.
 - Keyboard shortcuts mirror the footswitch actions.
 

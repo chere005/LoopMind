@@ -171,6 +171,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     };
     songView.onWorking = [this] (WorkFocus focus) { followWork (focus); };
     transportBar.onSongPlay = [this] { songView.togglePlay(); };
+    transportBar.onSongReturn = [this] { songView.stopAndReturn(); };
     transportBar.onSongRecord = [this] { songRecordToggle(); };
     grid.onLoopDragBegin = [this] (const juce::Image& i) { loopDragBegin (i); };
     grid.onLoopDragMove = [this] (const juce::var& w, juce::Point<int> p) { return loopDragMove (w, p); };
@@ -864,7 +865,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (code == juce::KeyPress::F5Key) { cycleArrangement(); return true; }
     if (engine.appMode() == AppMode::Song)
     {
-        if (code == juce::KeyPress::homeKey)                { songView.rewind(); return true; }
+        if (code == juce::KeyPress::homeKey)                { songView.stopAndReturn(); return true; }
         // The Song arm buttons keep focus on the previous control. A Delete
         // that didn't reach the timeline must never fall through to ClearSlot.
         if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)
@@ -1162,6 +1163,7 @@ void MainComponent::openMixer (MixerStripKind kind, int index, bool stackOnly)
     panel->onDuplicateTrack = [this] (int t) { duplicateTrack (t); };
     panel->onClickRoute = [this] (int index, MetronomeRoute route) { storeMetronomeRoute (index, route); };
     panel->onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
+    panel->onSongInputChosen = [this] (int st) { song.inputChanged (st); };
     panel->onRenameSongTrack = [this] (int st, const juce::String& text) { song.renameTrack (st, text); };
 
     juce::DialogWindow::LaunchOptions options;
@@ -1353,6 +1355,75 @@ void MainComponent::followWork (WorkFocus focus)
         }
     if (const bool song = songModeAfter (state, focus); song != state.songMode)
         setAppMode (song, false);   // never with a take running: songModeAfter refuses, so nothing is stopped
+}
+
+juce::String MainComponent::checkSongReturn()
+{
+    // The top bar's button, hit-tested in the window and pressed for real, then Home.
+    juce::StringArray errors;
+    setVisible (true);   // JUCE hit testing requires a visible root even offscreen
+    const auto run = [this] (int blocks)
+    {
+        for (int i = 0; i < blocks; ++i)
+            engine.process (nullptr, 0, nullptr, 0, 128);
+        timerCallback();
+        songView.refreshNow();
+    };
+    const auto press = [&]
+    {
+        for (auto* child : transportBar.getChildren())
+            if (auto* b = dynamic_cast<juce::Button*> (child); b && b->getTitle() == "Stop and go to the beginning"
+                && getComponentAt (getLocalPoint (b, b->getLocalBounds().getCentre())) == b && b->onClick)
+            {
+                b->onClick();
+                run (4);
+                return;
+            }
+        errors.add ("Stop and go to the beginning is unreachable");
+    };
+    const auto expectAt = [&] (int64_t at, const char* what)
+    {
+        if (engine.song().isPlaying() || engine.song().position() != at)
+            errors.add (juce::String (what) + (engine.song().isPlaying() ? ": still playing at " : ": stopped at ")
+                        + juce::String (engine.song().position()) + ", not " + juce::String (at));
+    };
+    const auto& item = song.items().back();
+    const auto start = item.start;
+    const auto items = song.items().size();
+    songView.setSelection ({ item.id });
+    const auto play = [&]
+    {
+        songView.locate (start + 24000);
+        songView.togglePlay();
+        run (20);
+        if (! engine.song().isPlaying())
+            errors.add ("Multitrack did not play");
+    };
+    play();
+    press();
+    expectAt (start, "first press");
+    press();
+    expectAt (0, "second press");
+    play();
+    keyPressed (juce::KeyPress (juce::KeyPress::homeKey));
+    run (4);
+    expectAt (start, "Home");
+    // a take ends as with Record, is kept, and the playhead still rests at the target
+    juce::String said;
+    const auto message = song.onMessage;
+    song.onMessage = [&said] (const juce::String& text) { said = text; };
+    songRecordToggle();
+    run (200);
+    const bool recorded = engine.songRecordStatus().active;
+    press();
+    run (200);
+    song.onMessage = message;
+    if (! recorded || engine.songRecordStatus().requested || song.items().size() <= items || said.startsWith ("Recording"))
+        errors.add ("the take was not kept as an ordinary one (" + said + ")");
+    expectAt (start, "after a take");
+    song.undo();   // the picture shows the demo's own items
+    songView.refreshNow();
+    return errors.joinIntoString ("; ");
 }
 
 void MainComponent::songRecordToggle (int track)
@@ -2063,7 +2134,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     }
     if (which.startsWith ("multitrack-demo"))
     {
-        // multitrack-demo[-empty|-many]: the Multitrack with the click's row under the ruler
+        // multitrack-demo[-empty|-many|-return]: the Multitrack with the click's row under the ruler
+        // (-return also presses Stop and go to the beginning)
         while (song.numTracks() > 0)
             song.removeTrack (0);
         engine.addClickTrack();
@@ -2098,6 +2170,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         timerCallback();
         resized();
         songView.refreshNow();
+        if (which.contains ("-return"))
+            snapshotIssue = checkSongReturn();
         return createComponentSnapshot (getLocalBounds());
     }
     if (which == "first-loop")
@@ -2585,9 +2659,9 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                 engine.setSongTrackInput (0, 0, false);
                 engine.setSongTrackInput (1, 1, false);
                 song.setInstrumentPreset (2, InstrumentPresets::indexOf ("ep-tine"));
-                song.toggleArm (0);
-                song.toggleArm (1);
-                song.toggleArm (2);
+                for (int t = 0; t < song.numTracks(); ++t)
+                    if (song.isArmed (t) != (t < 3))
+                        song.toggleArm (t);
                 song.selectTrack (2);
                 engine.setSongTrackMonitor (0, true);
                 engine.setSongTrackMonitor (1, true);

@@ -163,6 +163,11 @@ TransportBar::TransportBar (Engine& e) : engine (e)
         }
         post (engine.transport().running.load() ? Command::Type::StopAll : Command::Type::TransportPlay);
     };
+    toStart.setComponentID ("transport-return");
+    toStart.setTitle ("Stop and go to the beginning");
+    toStart.setTooltip ("Stop and go to the beginning (Home): of the selected loop or the loop region, "
+                        "then of the song when pressed again");
+    toStart.onClick = [this] { if (onSongReturn) onSongReturn(); };
     record.onClick = [this]
     {
         if (engine.appMode() == AppMode::Song)
@@ -286,7 +291,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
     layoutButton.onClick = [this] { if (onLayoutMenu) onLayoutMenu (layoutButton); };
 
     for (juce::Component* child : std::initializer_list<juce::Component*> {
-             &brand, &saveButton, &mixerButton, &play, &record, &tempo, &timeSig, &metronome, &modeButton, &sceneLoop, &position,
+             &brand, &saveButton, &mixerButton, &toStart, &play, &record, &tempo, &timeSig, &metronome, &modeButton, &sceneLoop, &position,
              &cpu, &latency, &midi, &inputMonitor, &inputMonitorLabel, &masterVolume, &masterVolumeLabel,
              &layoutPicker, &resetSplit, &boardMode, &revealTarget, &layoutButton })
     {
@@ -294,6 +299,7 @@ TransportBar::TransportBar (Engine& e) : engine (e)
         child->setWantsKeyboardFocus (false);
         child->setMouseClickGrabsKeyboardFocus (false);
     }
+    toStart.setVisible (false);   // Multitrack only (refresh shows it)
     refresh (0.0, 0.0f, 0, {}, {}, false, 0.0f);
 }
 
@@ -461,6 +467,16 @@ void TransportBar::post (Command::Type type, int64_t i64, double value)
     engine.post (command);
 }
 
+void TransportBar::refreshSongRecordText()
+{
+    const auto status = engine.songRecordStatus();
+    const auto count = std::popcount (engine.songArmMask());
+    const auto text = status.active || status.requested ? juce::String ("Stop Recording")
+                    : count > 1 ? "Record " + juce::String (count) + " tracks" : juce::String ("Record Multitrack");
+    record.setTitle (text);
+    record.setButtonText (recordNarrow && text == "Record Multitrack" ? juce::String ("Record") : text);
+}
+
 void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads, const juce::String& latencyText, const juce::String& midiText,
                             bool midiOk, float inputPeak)
 {
@@ -476,14 +492,13 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     {
         const auto status = engine.songRecordStatus();
         const bool recording = status.active || status.requested;
-        const auto count = std::popcount (engine.songArmMask());
-        record.setButtonText (recording ? "Stop Recording"
-                                        : count > 1 ? "Record " + juce::String (count) + " tracks" : juce::String ("Record Multitrack"));
+        refreshSongRecordText();
         record.setColour (juce::TextButton::buttonColourId, recording ? Palette::recording.darker (0.2f) : Palette::recording.darker (0.73f));
         record.setTooltip ("Record all armed tracks together, or the selected track if none are armed. Press R again to stop recording.");
     }
     else
     {
+        record.setTitle ({});
         record.setButtonText (loopCommandLabel (engine, ts.selectedTrack.load(), ts.selectedScene.load()));
         record.setColour (juce::TextButton::buttonColourId, Palette::recording.darker (0.73f));
         record.setTooltip (juce::String::fromUTF8 ("Record, close, then mute / unmute the loop in the selected cell (Space or A–D on the FBV). "
@@ -493,6 +508,7 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     {
         songShown = songMode;
         modeButton.setVisible (! songMode);
+        toStart.setVisible (songMode);
         sceneLoop.setVisible (false);   // resized shows it again in Loop mode when there is room
         resized();
     }
@@ -785,6 +801,16 @@ void TransportBar::paintOverChildren (juce::Graphics& g)
         g.fillPath (triangle);
     }
 
+    if (toStart.isVisible())
+    {
+        // Play's height and centre: a bar, and a triangle that points at it
+        const auto r = toStart.getBounds().toFloat().withSizeKeepingCentre (13.0f, 14.0f);
+        g.fillRoundedRectangle (r.withWidth (2.5f), 1.0f);
+        juce::Path back;
+        back.addTriangle (r.getRight(), r.getY(), r.getRight(), r.getBottom(), r.getX() + 2.5f, r.getCentreY());
+        g.fillPath (back);
+    }
+
     const auto step = juce::jmin (9.0f, (float) position.getWidth() / (float) (beatCount + 1));
     const auto x0 = (float) position.getBounds().getCentreX() - (float) (beatCount - 1) * step * 0.5f;
     const auto y = (float) position.getBottom() + 3.0f;
@@ -804,12 +830,11 @@ void TransportBar::resized()
     const int gap = small ? 6 : 12;
     const int brandW = small ? 54 : tight ? 60 : 148;
     const int freeW = small ? 68 : tight ? 74 : 80, clickW = small ? 70 : tight ? 88 : 98;
-    const int playW = 40, recordW = songShown ? 160 : tight ? 100 : 106;
+    const int playW = 40, returnW = songShown ? playW + 2 : 0;
     // Keep room for both BPM step buttons and the whole signature.
     const int positionW = tight ? 78 : 98, tempoW = 124, meterW = 52;
     position.setFont (monoFont (tight ? Type::label : Type::displayClock));
     modeButton.setComponentID (small ? "compact-control" : "");
-    const int centreW = playW + 2 + recordW + positionW + tempoW + meterW;
     const int liveW = small ? 66 : tight ? 80 : 92, outW = small ? 72 : tight ? 84 : 98, ioW = liveW + 4 + outW;
     const int boardW = small ? 82 : tight ? 90 : 108;
     const int leftW = brandW + (getWidth() >= 1140 ? 70 : 0) + 66 + (songShown ? 0 : freeW + 4) + clickW;
@@ -818,6 +843,13 @@ void TransportBar::resized()
     const int cpuSpace = getWidth() >= cpuTopMinWidth ? cpuWidth + cpuGap : 0;
     const int leftLimit = left + leftW + gap + cpuSpace;
     const int boardX = right - ioW - gap - boardW;
+    const int fixedW = returnW + playW + 2 + positionW + tempoW + meterW;
+    // The Multitrack's Record gives up the return button's width when the target name needs it.
+    recordNarrow = songShown && leftLimit + fixedW + 160 + 112 + 2 * gap > boardX;
+    const int recordW = recordNarrow ? 160 - returnW : songShown ? 160 : tight ? 100 : 106;
+    const int centreW = fixedW + recordW;
+    if (songShown)
+        refreshSongRecordText();
     const int x = juce::jlimit (leftLimit, juce::jmax (leftLimit, boardX - 112 - 2 * gap - centreW),
                                 (getWidth() - centreW) / 2);
     const int centreEnd = x + centreW;
@@ -860,6 +892,11 @@ void TransportBar::resized()
     // centre group
     {
         auto c = row.withX (x).withWidth (centreW);
+        if (songShown)
+        {
+            toStart.setBounds (c.removeFromLeft (playW));
+            c.removeFromLeft (2);
+        }
         play.setBounds (c.removeFromLeft (playW));
         c.removeFromLeft (2);
         record.setBounds (c.removeFromLeft (recordW).reduced (2, 0));

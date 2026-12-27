@@ -52,6 +52,7 @@ public:
     /** The click strip's output: the first of the metronome's routes (stored per device). */
     std::function<void (int route, MetronomeRoute)> onClickRoute;
     std::function<void (int channel, bool stereo)> onTrackInputChosen;   // the user picked an input
+    std::function<void (int songTrack)> onSongInputChosen;   // the same on a SONG track's strip
     /** A SONG track strip's name was edited (the song model owns the name). */
     std::function<void (int songTrack, const juce::String&)> onRenameSongTrack;
 

@@ -826,6 +826,9 @@ public:
         before `track` changes (its input and instrument decide which tracks share it). */
     int monitorSuccessor (int track, int count, int preferred = -1, int scene = -1) const noexcept;
     void setSongTrackInput (int songTrack, int channel, bool stereo) noexcept;
+    /** Whether two different SONG tracks take the same hardware input (mono 2 and stereo 1-2 do);
+        never an instrument. MON and the record arms (SongModel) both go by it. */
+    bool songSharesMonitorInput (int a, int b) const noexcept;
     /** Bring the MON switches to the rule: one monitoring track per input, the selected track
         keeping it, else the lowest. `minTracks`: count at least that many tracks as in use (a
         project load whose grid the engine has not applied yet); `selected`: a selection other than
@@ -1454,7 +1457,6 @@ private:
     void publishMixerMeters (int numSamples) noexcept;
     void computeMonitorOwners() noexcept;
     bool sharesMonitorInput (int a, int b) const noexcept;
-    bool songSharesMonitorInput (int a, int b) const noexcept;
     void serviceMonitorRule() noexcept;
     int monitorSeenTrack = -1, monitorSeenSongTrack = -1;   // message thread
     bool metronomeFollowsRecording() const noexcept;
