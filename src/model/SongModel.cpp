@@ -1337,6 +1337,7 @@ void SongModel::looperTracksMoved (const std::array<int, kMaxTracks>& places)
                         if (auto* o = entry.getDynamicObject(); o != nullptr && entry.hasProperty ("sourceTrack"))
                             o->setProperty ("sourceTrack", place ((int) entry.getProperty ("sourceTrack", -1)));
         }
+    notify();   // the views show the names and colours of the tracks the items came from
 }
 
 void SongModel::rescale (double ratio)
