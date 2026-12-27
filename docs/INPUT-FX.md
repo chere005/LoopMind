@@ -57,7 +57,8 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   (`ClipBuffer::printedFx`, formerly `legacyPrintedFx`) and plays back as recorded. A take from
   the board input is stereo when the board has a chain or plugins (a mono guitar leaves a
   stereo chorus or reverb in stereo); with neither it has the input's own channels.
-- **Instrument tracks** are as before: the instrument renders into the track, the take is the
+- **Instrument tracks** (a track can be one in one scene and an audio track in another,
+  docs/DESIGN.md "Model"; what follows is per scene): the instrument renders into the track, the take is the
   instrument's dry output, and the track's own chain (EQ, delay, reverb...) and plugins run on
   the monitor and, through the replay rack (frozen when settled), on its loops. Captured FX
   moves stay there too. The FX belong to the instrument slot: emptying the slot ("None")

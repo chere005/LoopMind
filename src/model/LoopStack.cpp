@@ -1,4 +1,5 @@
 #include "LoopStack.h"
+#include "SceneState.h"
 #include "MidiTakes.h"
 #include "ProjectMigration.h"
 
@@ -445,16 +446,15 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
     if (const auto* st = find (info, track, scene); st != nullptr && st->tag == snap.audio->stackTag && st->tag != 0)
         c.stack = st->clone();
     c.midi = MidiTakes::loopClip (engine, info, track, scene);
-    if (engine.replaysTrackFx (track, *snap.audio))
+    if (engine.replaysTrackFx (track, scene, *snap.audio))
     {
         c.replaysSourceFx = true;
-        c.sourceFx = ProjectIO::liveTrackFx (engine, info, track);
-        if (engine.trackParams (track).replayFxChanges.load() && c.automation != nullptr)
+        c.sourceFx = ProjectIO::liveTrackFx (engine, info, track, scene);
+        if (engine.sceneValues (track, scene).replayFxChanges && c.automation != nullptr)
             c.sourcePoints.assign (c.automation->points.begin(),
                                    c.automation->points.begin() + std::clamp (c.automation->count, 0, kMaxFxAutomationPoints));
-        if (const auto& hooks = ProjectIO::pluginHooks(); hooks.save)
-            if (const auto plugins = hooks.save (MixerStripKind::Track, track); plugins.isArray() && plugins.size() > 0)
-                c.sourcePlugins = plugins;
+        if (const auto plugins = SceneStates::plugins (engine, track, scene); plugins.isArray())
+            c.sourcePlugins = plugins;
         c.sourceBpm = engine.transport().bpm.load();
     }
     out = std::move (c);
@@ -492,7 +492,7 @@ bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, in
     // An instrument loop that played through its track's FX, pasted on an audio track: audio
     // there is final, so print the source track's FX into it first (as 5.0's migration prints a
     // 4.x loop) and it sounds as it did. Its stack members are dry, so it lands as a plain loop.
-    const bool print = c.replaysSourceFx && engine.getTrackInstrument (track) == nullptr;
+    const bool print = c.replaysSourceFx && engine.getSceneInstrument (track, scene) == nullptr;
     std::vector<std::vector<float>> printed;
     if (print)
     {
@@ -578,7 +578,7 @@ bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int ts
         return false;
     }
     const ClipBuffer* posted = nullptr;
-    const bool print = engine.replaysTrackFx (ft, *snap.audio) && engine.getTrackInstrument (tt) == nullptr;
+    const bool print = engine.replaysTrackFx (ft, fs, *snap.audio) && engine.getSceneInstrument (tt, tsc) == nullptr;
     // a stack's members are only carried by service, to a copy of the clip its stack is bound to
     const auto* stack = find (info, ft, fs);
     const bool bound = stack != nullptr && stack->tag != 0 && stack->tag == snap.audio->stackTag;

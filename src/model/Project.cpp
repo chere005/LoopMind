@@ -6,6 +6,7 @@
 #include "SongModel.h"
 #include "FxStackJson.h"
 #include "InstrumentTracks.h"
+#include "SceneState.h"
 #include "ProjectMigration.h"
 #include "../engine/Resampler.h"
 #include "../engine/VolumeLaw.h"
@@ -30,8 +31,9 @@ void ProjectInfo::setPlaybackFx (Engine& engine, int track, FxStackConfig stack)
 {
     if (track < 0 || track >= kMaxTracks)
         return;
+    const auto scene = SceneStates::follow (engine, *this);
     playbackFx[(size_t) track] = std::move (stack);
-    engine.setPlaybackFx (track, playbackFx[(size_t) track]);
+    engine.setScenePlaybackFx (track, scene, playbackFx[(size_t) track]);
 }
 
 void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index) const
@@ -63,10 +65,11 @@ void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index) 
             break;
         }
         case MixerStripKind::Track:
-            // only an instrument track has FX of its own (docs/INPUT-FX.md)
+            // only an instrument track has FX of its own (docs/INPUT-FX.md); its chain stays in the
+            // engine while any scene of the track plays an instrument
             if (index >= 0 && index < kMaxTracks && engine.getTrackInstrument (index) == nullptr)
             {
-                if (engine.getTrackChain (index) != nullptr)
+                if (engine.hasTrackChain (index) && ! engine.playsInstrumentAnywhere (index))
                     engine.setTrackChain (index, nullptr);
                 break;
             }
@@ -131,9 +134,13 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
     for (int t = 0; t < kMaxTracks; ++t)
     {
         // the instrument goes before its FX, as InstrumentTracks::chooseSlot does: the audio
-        // thread then holds the FX while the instrument fades out (Engine::snapshotTrackFx)
+        // thread then holds the FX while the instrument fades out (Engine::takeTrackFx)
         InstrumentTracks::clearInstrument (engine, t);
-        if (engine.getTrackChain (t) != nullptr) engine.setTrackChain (t, nullptr);
+        engine.dropKeptState (t);
+        if (const auto& hooks = pluginHooks(); hooks.dropKept)
+            hooks.dropKept (t);
+        if (engine.hasTrackChain (t)) engine.setTrackChain (t, nullptr);
+        engine.setMonitorOfKind (t, false, true);
         engine.setPlaybackFx (t, {});
         auto& track = engine.trackParams (t);
         track.volume.store (defaults.volume.load());
@@ -152,6 +159,8 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
         track.outputBus.store (defaults.outputBus.load());
         track.sendBus.store (defaults.sendBus.load());
         track.sendLevel.store (defaults.sendLevel.load());
+        for (int s = 0; s < kMaxScenes; ++s)
+            engine.setSceneValues (t, s, {});   // every scene's switches
     }
     // the input chain: on the input new tracks record, at unity. Its stack is the project's
     // (installTrackChains); its plugins go with the previous project's, below.
@@ -193,7 +202,11 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
     {
         pluginHooks().load (MixerStripKind::Input, 0, {});
         for (int t = 0; t < kMaxTracks; ++t)
+        {
             pluginHooks().load (MixerStripKind::Track, t, {});
+            for (int s = 0; s < kMaxScenes && pluginHooks().loadScene; ++s)
+                pluginHooks().loadScene (t, s, {});
+        }
         for (int i = 0; i < kMixerBusCount; ++i)
             pluginHooks().load (MixerStripKind::Bus, i, {});
         for (int i = 0; i < kMixerOutputCount; ++i)
@@ -603,6 +616,14 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
             o->setProperty ("plugins", plugins);
         if (const auto& monitor = info.audioMonitorBeforeInstrument[(size_t) t])
             o->setProperty ("audioMonitor", *monitor);
+    }
+    // What the track is in each scene, when they differ. The keys above hold the active scene's:
+    // an older LoopMind plays every scene with that.
+    if (const auto scenes = SceneStates::toVar (e, info, t); scenes.isArray())
+    {
+        o->setProperty ("sceneStates", scenes);
+        juce::Array<juce::var> monitors { e.monitorOfKind (t, false), e.monitorOfKind (t, true) };
+        o->setProperty ("kindMonitors", monitors);   // its MON as an audio track, as an instrument track
     }
     return juce::var (o);
 }
@@ -1415,21 +1436,47 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             tp.outputBus.store (readBus (v.getProperty ("outputBus", kMixerHardware)));
             tp.sendBus.store (readBus (v.getProperty ("sendBus", kMixerHardware)));
             tp.sendLevel.store (mixerValue (v.getProperty ("sendLevel", {}), 0.5f, 0.0f, 1.0f));
-            if (const auto playback = v.getProperty ("playbackFx", {}); playback.isArray() && playback.size() > 0)
-                info.playbackFx[(size_t) t] = trackChainFromVar (playback, info, t, -1);
-            InstrumentTracks::fromVar (engine, info, t, v.getProperty ("instrument", {}));
+            // What the track is in scene s (`state`: its own keys, or a "sceneStates" entry). The
+            // engine is about to be reset, so scene 0 is the active one.
+            const auto loadState = [&] (const juce::var& state, int s)
+            {
+                FxStackConfig playbackStack;
+                if (const auto playback = state.getProperty ("playbackFx", {}); playback.isArray() && playback.size() > 0)
+                    playbackStack = trackChainFromVar (playback, info, t, -1);
+                (s == 0 ? info.playbackFx[(size_t) t] : info.sceneTracks[(size_t) t][(size_t) s].playbackFx) = playbackStack;
+                engine.setScenePlaybackFx (t, s, playbackStack);
+                InstrumentTracks::fromVar (engine, info, t, state.getProperty ("instrument", {}), s);
+                if (engine.getSceneInstrument (t, s) == nullptr)
+                    return;
+                // Only an instrument track has FX of its own: its chain (a stack saved before the
+                // fixed chain is mapped onto it, same rules as presets), its plugins, its switches.
+                SceneStates::ensureChain (engine, t);
+                auto values = engine.sceneValues (t, s);
+                values.liveFx = (bool) state.getProperty ("liveFx", true);
+                values.replayFx = (bool) state.getProperty ("replayFx", true);
+                values.captureFxChanges = (bool) state.getProperty ("captureFxChanges", false);
+                values.replayFxChanges = (bool) state.getProperty ("replayFxChanges", true);
+                const auto fx = trackChainFromVar (state.getProperty ("fx", {}), info, t, -1);
+                values.fx = {};
+                values.fx.count = std::min ((int) fx.size(), kMaxFxSlots);
+                std::copy_n (fx.begin(), values.fx.count, values.fx.slots.begin());
+                engine.setSceneValues (t, s, values);
+                if (s == 0)
+                    info.trackFx[(size_t) t] = fx;
+                if (state.hasProperty ("plugins"))
+                    SceneStates::loadPlugins (engine, t, s, state.getProperty ("plugins", {}));
+            };
+            for (int s = 0; s < kMaxScenes; ++s)
+                if (const auto from = SceneStates::saved (v, s); from.sameAs >= 0)
+                    SceneStates::share (engine, info, t, from.sameAs, s);
+                else
+                    loadState (from.state, s);
+            if (const auto* monitors = v.getProperty ("kindMonitors", {}).getArray(); monitors != nullptr && monitors->size() == 2)
+                for (const bool kind : { false, true })
+                    engine.setMonitorOfKind (t, kind, (bool) monitors->getReference (kind ? 1 : 0));
             const bool instrument = engine.getTrackInstrument (t) != nullptr;
-            // Only an instrument track has FX of its own: its chain (a stack saved before the
-            // fixed chain is mapped onto it, same rules as presets), its plugins, its switches.
             if (instrument)
             {
-                tp.liveFx.store ((bool) v.getProperty ("liveFx", true));
-                tp.replayFx.store ((bool) v.getProperty ("replayFx", true));
-                tp.captureFxChanges.store ((bool) v.getProperty ("captureFxChanges", false));
-                tp.replayFxChanges.store ((bool) v.getProperty ("replayFxChanges", true));
-                info.trackFx[(size_t) t] = trackChainFromVar (v.getProperty ("fx", {}), info, t, -1);
-                if (pluginHooks().load && v.hasProperty ("plugins"))
-                    pluginHooks().load (MixerStripKind::Track, t, v.getProperty ("plugins", {}));
                 // the MON it had as an audio track (4.0.1 kept it in "audioFxBeforeInstrument")
                 const auto monitor = v.hasProperty ("audioMonitor") ? v.getProperty ("audioMonitor", {})
                                                                     : v.getProperty ("audioFxBeforeInstrument", {}).getProperty ("monitor", {});
@@ -1998,7 +2045,7 @@ std::optional<double> convertClips (Engine& engine, ProjectInfo& info, juce::Str
     return from;
 }
 
-int duplicateTargetScene (Engine& engine, int scene)
+int duplicateTargetScene (Engine& engine, ProjectInfo& info, int scene)
 {
     const auto& ts = engine.transport();
     const auto numTracks = ts.numTracks.load(), numScenes = ts.numScenes.load();
@@ -2013,14 +2060,15 @@ int duplicateTargetScene (Engine& engine, int scene)
     };
     for (int s = scene + 1; s < numScenes; ++s)
         if (empty (s))
+        {
+            SceneStates::copyScene (engine, info, scene, s);
             return s;
+        }
     if (numScenes >= kMaxScenes)
         return -1;
-    Command grow;   // applied before the copies: commands keep their order
-    grow.type = Command::Type::SetGridSize;
-    grow.track = numTracks;
-    grow.scene = numScenes + 1;
-    engine.post (grow);
+    // applied before the copies: commands keep their order
+    SceneStates::setGridSize (engine, info, numTracks, numScenes + 1);
+    SceneStates::copyScene (engine, info, scene, numScenes);
     return numScenes;
 }
 
@@ -2028,7 +2076,7 @@ int duplicateScene (Engine& engine, ProjectInfo& info, int scene, int& copied)
 {
     copied = 0;
     const auto numTracks = engine.transport().numTracks.load();
-    const auto target = duplicateTargetScene (engine, scene);
+    const auto target = duplicateTargetScene (engine, info, scene);
     if (target < 0)
         return -1;
     for (int t = 0; t < numTracks; ++t)
@@ -2040,7 +2088,6 @@ int duplicateScene (Engine& engine, ProjectInfo& info, int scene, int& copied)
         info.clipNames[(size_t) t][(size_t) target] = info.clipNames[(size_t) t][(size_t) scene];
     }
     info.sceneNames[(size_t) target] = info.sceneNames[(size_t) scene] + " 2";
-    engine.setSceneMutes (target, engine.sceneMuteMask (scene));   // the copy mutes what the original mutes
     return target;
 }
 
@@ -2050,7 +2097,7 @@ void installTrackChains (Engine& engine, const ProjectInfo& info)
     for (int t = 0; t < kMaxTracks; ++t)
     {
         info.applyFxStack (engine, MixerStripKind::Track, t);
-        engine.setPlaybackFx (t, info.playbackFx[(size_t) t]);
+        engine.setScenePlaybackFx (t, engine.stateScene(), info.playbackFx[(size_t) t]);
     }
 }
 
@@ -2079,10 +2126,12 @@ FxStackConfig liveInputFx (const Engine& engine, const ProjectInfo& info)
     return withLiveSettings (info.inputFx, engine.getInputChain());
 }
 
-FxStackConfig liveTrackFx (const Engine& engine, const ProjectInfo& info, int track)
+FxStackConfig liveTrackFx (const Engine& engine, const ProjectInfo& info, int track, int scene)
 {
     if (track < 0 || track >= kMaxTracks)
         return {};
+    if (scene >= 0 && (scene != info.viewScene || scene != engine.stateScene()))
+        return SceneStates::trackFx (engine, info, track, scene);
     return withLiveSettings (info.trackFx[(size_t) track], engine.getTrackChain (track));
 }
 
@@ -2190,10 +2239,6 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     copy (to.mute, from.mute);
     to.solo.store (false);
     copy (to.monitor, from.monitor);
-    copy (to.liveFx, from.liveFx);
-    copy (to.replayFx, from.replayFx);
-    copy (to.replayFxChanges, from.replayFxChanges);
-    copy (to.captureFxChanges, from.captureFxChanges);
     copy (to.inputChannel, from.inputChannel);
     copy (to.stereoInput, from.stereoInput);
     copy (to.outputChannel, from.outputChannel);
@@ -2206,13 +2251,10 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     const auto sourceName = info.trackNames[s].isEmpty() ? "Track " + juce::String (source + 1) : info.trackNames[s];
     info.trackNames[t] = sourceName + " copy";
     info.clipNames[t] = {};
-    info.setPlaybackFx (engine, target, info.playbackFx[s]);
-    info.trackFx[t] = withLiveSettings (info.trackFx[s], engine.getTrackChain (source));
+    SceneStates::copyTrack (engine, info, source, target);   // in each scene what its source is there
     info.audioMonitorBeforeInstrument[t] = info.audioMonitorBeforeInstrument[s];
-    InstrumentTracks::copy (engine, info, source, target);
-    info.applyFxStack (engine, MixerStripKind::Track, target);
-    if (pluginHooks().copyTrack)
-        pluginHooks().copyTrack (source, target);
+    for (const bool kind : { false, true })
+        engine.setMonitorOfKind (target, kind, engine.monitorOfKind (source, kind));
 
     Command grid;
     grid.type = Command::Type::SetGridSize;
@@ -2232,31 +2274,23 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
 
 bool takeKeysInstrument (Engine& engine, ProjectInfo& info, int source, int target)
 {
-    if (source < 0 || source >= kMaxTracks || target < 0 || target >= kMaxTracks || source == target
-        || engine.getTrackInstrument (source) == nullptr || engine.getTrackInstrument (target) != nullptr)
+    const auto scene = SceneStates::follow (engine, info);
+    if (source >= kMaxTracks || target < 0 || target >= kMaxTracks || source == target
+        || (source >= 0 && engine.getTrackInstrument (source) == nullptr) || engine.getTrackInstrument (target) != nullptr)
         return false;
-    const auto& from = engine.trackParams (source);
     auto& to = engine.trackParams (target);
-    const auto copy = [] (auto& destination, const auto& value) { destination.store (value.load()); };
-    copy (to.liveFx, from.liveFx);
-    copy (to.replayFx, from.replayFx);
-    copy (to.replayFxChanges, from.replayFxChanges);
-    copy (to.captureFxChanges, from.captureFxChanges);
-    copy (to.inputTrim, from.inputTrim);
+    if (source >= 0)
+        to.inputTrim.store (engine.trackParams (source).inputTrim.load());
+    to.monitor.store (false);   // (a new track hands no MON on)
+    SceneStates::giveKeysInstrument (engine, info, target, scene, source);
     to.monitor.store (true);   // a keys track is heard (as chooseSlot makes it)
+    engine.setMonitorOfKind (target, false, true);
 
-    const auto t = (size_t) target, s = (size_t) source;
-    info.trackNames[t] = InstrumentTracks::describe (engine, source);
+    const auto t = (size_t) target;
+    info.trackNames[t] = InstrumentTracks::describe (engine, target);
     info.clipNames[t] = {};
-    info.trackFx[t] = withLiveSettings (info.trackFx[s], engine.getTrackChain (source));
     info.audioMonitorBeforeInstrument[t].reset();   // "None": the board input, by the selection rule
-    InstrumentTracks::copy (engine, info, source, target);
-    // a keyboard plays every track bound to it: the binding moves, so only the new track sounds
-    info.trackMidiInputs[s].clear();
-    engine.setTrackMidiInput (source, 0);
-    info.applyFxStack (engine, MixerStripKind::Track, target);
-    if (pluginHooks().copyTrack)
-        pluginHooks().copyTrack (source, target);
+    SceneStates::spread (engine, info, target);     // a new track is an instrument track in every scene
     return true;
 }
 } // namespace ProjectIO

@@ -67,10 +67,21 @@ public:
     std::shared_ptr<HostedPlugin> editorPlugin (MixerStripKind, int index, int slot) const;
     /** The editor closed: the replay instance takes the live instance's whole state. */
     void syncReplay (MixerStripKind, int index, int slot);
+    void syncReplay (const HostedPlugin* live);   // whichever scene's slot plays it
 
     juce::var toVar (MixerStripKind, int index) const;
     void fromVar (MixerStripKind, int index, const juce::var&);
-    void copyTrack (int source, int target);
+    void copyTrack (int source, int target);   // the active scene's
+    /** A track's plugins are per scene; a track index in the functions above is the active scene's
+        strip (Engine::stateScene). Scenes set alike share one set of instances until one of them is
+        changed (added to, removed from, bypassed, moved, its editor opened): that one then gets its
+        own. */
+    juce::var sceneToVar (int track, int scene) const;
+    void sceneFromVar (int track, int scene, const juce::var&);
+    /** The active scene's strip shares no instance with another scene from here on (its editor opens). */
+    void own (MixerStripKind, int index);
+    /** The active scene's plugin instrument is this scene's own from here on (its editor opens). */
+    void ownInstrument (int track);
     /** A prepared plugin set of its own from a saved strip value (toVar): fresh instances at
         `rate`, used by nothing else. Null when none of its plugins loads; `missing` names the
         ones that do not. For offline renders (ProjectIO::PluginHooks::offline). */
@@ -114,6 +125,8 @@ private:
     bool makeSlot (MixerStripKind, const PluginIdentity&, const juce::MemoryBlock* state, Slot& out, juce::String& error,
                    bool allowMissing);
     void install (MixerStripKind, int index);
+    void installTrack (int track, int scene);
+    Strip readStrip (MixerStripKind, const juce::var&);
     juce::var slotToVar (const Slot&) const;
     juce::String stripLabel (MixerStripKind, int index) const;
     double sampleRate() const;
@@ -123,7 +136,8 @@ private:
     juce::AudioPluginFormatManager& formats;
     PluginCatalog& catalog;
     Strip input;   // the looper's input chain
-    std::array<Strip, kMaxTracks> tracks;
+    static constexpr int kKept = kMaxScenes;   // beside Engine::keepSceneState
+    std::array<std::array<Strip, kMaxScenes + 1>, kMaxTracks> tracks;
     std::array<Strip, kMixerBusCount> buses;
     std::array<Strip, kMixerOutputCount> outputs;
     bool hooksInstalled = false;

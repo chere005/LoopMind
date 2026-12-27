@@ -10,6 +10,7 @@
 #include "model/BoardController.h"
 #include "model/FxPresets.h"
 #include "model/InstrumentTracks.h"
+#include "model/SceneState.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -690,6 +691,46 @@ public:
             expect (r.engine->getTrackInserts (1) == nullptr);
             expectEquals (rack.slotCount (MixerStripKind::Input, 0), 0);
             expect (r.engine->getInputInserts() == nullptr);
+        }
+
+        beginTest ("scenes set alike share a track's plugins until one is edited; a scene's own never reach another");
+        {
+            Fixture fx;
+            Rig r;
+            PluginRack rack (*r.engine, fx.formats, fx.catalog);
+            rack.installHooks();
+            ProjectInfo info;
+            juce::String error;
+            InstrumentTracks::chooseSlot (*r.engine, info, 0, InstrumentPresets::indexOf ("grand"));
+            expect (rack.addPlugin (MixerStripKind::Track, 0, fx.plugin ("Crunch"), InsertPoint::End, error), error);
+            r.block (64);
+            SceneStates::share (*r.engine, info, 0, 0, 1);
+            expect (r.engine->getSceneInserts (0, 0) == r.engine->getSceneInserts (0, 1), "the same instances");
+            std::vector<float> loop (4800, 0.0f);
+            const float* data[] { loop.data() };
+            r.engine->installClip (0, 1, data, 1, 4800);
+            r.block (64);
+            r.post (Command::Type::LaunchScene, 0, 1);
+            r.run (9600);
+            expectEquals (r.engine->stateScene(), 1);
+            expectEquals (rack.slotCount (MixerStripKind::Track, 0), 1);
+            rack.setBypassed (MixerStripKind::Track, 0, 0, true);
+            expect (r.engine->getSceneInserts (0, 0) != r.engine->getSceneInserts (0, 1), "scene 2 has its own now");
+            expect (rack.slot (MixerStripKind::Track, 0, 0).bypassed);
+            const auto one = rack.sceneToVar (0, 0), two = rack.sceneToVar (0, 1);
+            expect (! (bool) one[0].getProperty ("bypassed", true) && (bool) two[0].getProperty ("bypassed", false));
+            rack.removePlugin (MixerStripKind::Track, 0, 0);
+            expect (rack.sceneToVar (0, 0).size() == 1 && rack.sceneToVar (0, 1).isVoid());
+
+            // a plugin instrument: its editor opens on the scene's own copy
+            expect (rack.choosePluginInstrument (0, fx.plugin ("Synth"), error), error);
+            SceneStates::share (*r.engine, info, 0, 1, 2);
+            expect (r.engine->getSceneInstrument (0, 1) == r.engine->getSceneInstrument (0, 2));
+            rack.ownInstrument (0);
+            expect (r.engine->getSceneInstrument (0, 1) != r.engine->getSceneInstrument (0, 2) && r.engine->getSceneInstrument (0, 1)->isPlugin());
+            expect (! r.engine->getSceneInstrument (0, 0)->isPlugin(), "scene 1 still plays its piano");
+            r.run (4800);
+            expectEquals (r.callbackAllocations, 0LL);
         }
     }
 };

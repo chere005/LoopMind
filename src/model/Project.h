@@ -103,6 +103,26 @@ struct ProjectInfo
         only because another track held its input. Saved with the project (the track's optional
         "audioMonitor", only while it plays an instrument). */
     std::array<std::optional<bool>, kMaxTracks> audioMonitorBeforeInstrument;
+    /** trackFx, playbackFx and trackMidiInputs above are the scene `viewScene`'s (the active one:
+        SceneStates::follow). The other scenes' are here; their FX are Engine::sceneValues. */
+    struct SceneTrack
+    {
+        FxStackConfig playbackFx;
+        juce::String midiInput;
+    };
+    std::array<std::array<SceneTrack, kMaxScenes>, kMaxTracks> sceneTracks;
+    int viewScene = 0;
+    /** What a scene of the track had before a press that started a take changed its kind
+        (SceneStates::pressChanged; the engine keeps the instrument). Not saved. */
+    struct KeptState
+    {
+        int scene = 0;
+        SceneTrack state;
+        std::optional<bool> audioMonitor;
+        bool monitor = true;
+        juce::var plugins;   // only without the app's plugin rack
+    };
+    std::array<std::optional<KeptState>, kMaxTracks> keptStates;
     juce::File folder;   // empty until saved / loaded
     bool saveAsCopy = false;   // keep prior-format projects usable by their original app
 
@@ -278,20 +298,20 @@ namespace ProjectIO
     SongTrackInfo makeSongTrack (int index, const juce::String& name);
     /** The SONG tracks as the project saves them (live values from the engine). */
     juce::var songTracksToVar (const Engine&, const ProjectInfo&);
-    /** Message thread: copy every loop of `scene` (its name + " 2") into the
+    /** Message thread: copy every loop of `scene` and what every track is there (its name + " 2") into the
         first empty scene after it, adding a scene at the end when there is none. Returns that
         scene, -1 when there is no room; `copied` = loops copied (one still recording is skipped). */
     int duplicateScene (Engine&, ProjectInfo&, int scene, int& copied);
     /** Message thread: the scene a copy of `scene` goes to: the first empty one after it, else a new
         one at the end (its grid change is posted here). -1 when `scene` is not valid or no room is left. */
-    int duplicateTargetScene (Engine&, int scene);
+    int duplicateTargetScene (Engine&, ProjectInfo&, int scene);
     FxStackConfig fxStackFromJson (const juce::var&);
 
     /** The input chain's stack with the live bypass, pedal and TAP moves (what Save preset
         writes and the project saves). */
     FxStackConfig liveInputFx (const Engine&, const ProjectInfo&);
     /** An instrument track's stack with the live bypass moves. */
-    FxStackConfig liveTrackFx (const Engine&, const ProjectInfo&, int track);
+    FxStackConfig liveTrackFx (const Engine&, const ProjectInfo&, int track, int scene = -1);   // -1: the active scene
     /** `stored` with every slot the live `chain` (a MixerFxStack) also has taken from it: the
         bypass and the values the board, the pedal and TAP moved. The mixer takes them before
         an edit writes the whole stack back, so an edit never reverts them. */
@@ -344,6 +364,15 @@ namespace ProjectIO
         std::function<void (MixerStripKind, int index, const juce::var&)> load;
         std::function<void (int source, int target)> copyTrack;
         std::function<std::shared_ptr<FxInserts> (const juce::var& plugins, double rate, juce::StringArray& missing)> offline;
+        // a track's plugins in one scene (save / load with a track index mean the active scene's):
+        // shareScene lets `to` play the same instances (the engine shares them:
+        // Engine::shareSceneState), copyScene gives the other cell instances of its own.
+        std::function<juce::var (int track, int scene)> saveScene;
+        std::function<void (int track, int scene, const juce::var&)> loadScene;
+        std::function<void (int track, int from, int to)> shareScene;
+        std::function<void (int track, int scene, int toTrack, int toScene)> copyScene;
+        std::function<void (int track, int scene)> keepScene, restoreScene;   // beside Engine::keepSceneState
+        std::function<void (int track)> dropKept;
     };
     PluginHooks& pluginHooks();
 }

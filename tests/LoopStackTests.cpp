@@ -752,7 +752,7 @@ public:
             s.settle();
             expect (s.stack (0, 0) == st.get(), "a live stack");
             ClipSnapshot snap;
-            expect (e.readClip (0, 0, snap) && snap.audio != nullptr && e.replaysTrackFx (0, *snap.audio));
+            expect (e.readClip (0, 0, snap) && snap.audio != nullptr && e.replaysTrackFx (0, 0, *snap.audio));
 
             juce::String error, note;
             expect (LoopStacks::dropLoop (e, s.info, 0, 0, 2, 1, false, error, &note), error);

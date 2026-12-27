@@ -28,10 +28,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <atomic>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
 namespace lm
@@ -225,6 +227,46 @@ struct ClipSnapshot
     uint64_t gen = 0;
 };
 
+/** A trivially copyable value two threads share word by word (relaxed, never torn inside a word). */
+template <class T>
+class AtomicWords
+{
+public:
+    void store (const T& value) noexcept
+    {
+        std::array<uint32_t, kWords> raw;
+        std::memcpy (raw.data(), &value, sizeof (T));
+        for (size_t i = 0; i < kWords; ++i)
+            words[i].store (raw[i], std::memory_order_relaxed);
+    }
+    T load() const noexcept
+    {
+        std::array<uint32_t, kWords> raw;
+        for (size_t i = 0; i < kWords; ++i)
+            raw[i] = words[i].load (std::memory_order_relaxed);
+        T value;
+        std::memcpy (&value, raw.data(), sizeof (T));
+        return value;
+    }
+
+private:
+    static_assert (std::is_trivially_copyable_v<T> && sizeof (T) % sizeof (uint32_t) == 0);
+    static constexpr size_t kWords = sizeof (T) / sizeof (uint32_t);
+    std::array<std::atomic<uint32_t>, kWords> words {};
+};
+
+/** What a track is set to in one scene, beside its instrument, its plugins and its mute
+    (docs/DESIGN.md "Model"): the instrument's macros and pads bank, its slot's On switch, the four
+    FX switches, the keyboard that plays it and its FX chain (fx.count 0: not set). */
+struct SceneValues
+{
+    std::array<float, kInstrumentMacros> macros {};
+    int preset = -1;
+    bool on = true, liveFx = true, replayFx = true, replayFxChanges = true, captureFxChanges = false;
+    uint32_t midiInput = 0;
+    FxState fx;
+};
+
 /** The real-time loop engine. No GUI dependencies; fully drivable offline.
 
     Threading:
@@ -399,6 +441,48 @@ public:
     void setTrackMidiInput (int track, uint32_t device) noexcept;
     uint32_t getTrackMidiInput (int track) const noexcept;
 
+    /** Per-scene track state (docs/DESIGN.md "Model"). A track can be an instrument track in one
+        scene and an audio track in another, with other FX, macros and plugins in each. Everything
+        above (setTrackInstrument, getTrackInstrument, trackParams' FX switches...) is the ACTIVE
+        scene's; setTrackInstrument, setTrackInserts and setPlaybackFx, which name no scene, set
+        every scene. When another scene becomes active, each track takes that scene's state on that
+        sample: an instrument that is the same object in both plays on, another fades out.
+        Message thread. */
+    /** The scene whose state the tracks show: the active one (scene 0 once a reset was posted). */
+    int stateScene() const noexcept;
+    Instrument* getSceneInstrument (int track, int scene) const noexcept;
+    std::shared_ptr<InputProcessor> sceneInstrument (int track, int scene) const;
+    /** The track plays `instrument` in `scene` (null: it is an audio track there). One object may
+        serve several scenes of the SAME track. */
+    void setSceneInstrument (int track, int scene, std::shared_ptr<InputProcessor> instrument);
+    void setSceneInserts (int track, int scene, std::shared_ptr<InputProcessor> live, std::shared_ptr<InputProcessor> replay);
+    FxInserts* getSceneInserts (int track, int scene) const noexcept;
+    FxInserts* getSceneReplayInserts (int track, int scene) const noexcept;
+    void setScenePlaybackFx (int track, int scene, const FxStackConfig&);
+    SceneValues sceneValues (int track, int scene) const;
+    void setSceneValues (int track, int scene, const SceneValues&);
+    /** `to` takes everything `from` has on this track: the same instrument and plugins, the same values. */
+    void shareSceneState (int track, int from, int to);
+    /** An audio track with nothing of its own in `scene`. */
+    void clearSceneState (int track, int scene);
+    /** The two scenes of the track play the same instrument and plugins (the same objects). */
+    bool sameSceneProcessors (int track, int a, int b) const noexcept;
+    /** One kept state per track, for a take whose press changed what the track is: what `scene` had
+        before the press (keep), given back when the take is dropped (restore). */
+    void keepSceneState (int track, int scene);
+    void restoreSceneState (int track, int scene);
+    void dropKeptState (int track);
+    const InputProcessor* keptInstrument (int track) const noexcept { return isCell (track, 0) ? cell (track, kKeptScene).instrument.owned.get() : nullptr; }
+    /** The FX chain an instrument track plays through is in the engine (one per track; every scene's
+        settings are applied to it). */
+    bool hasTrackChain (int track) const noexcept { return track >= 0 && track < kMaxTracks && trackChains[(size_t) track].owned != nullptr; }
+    /** The track plays an instrument in any scene. */
+    bool playsInstrumentAnywhere (int track) const noexcept;
+    /** MON of a track as an audio track, and as an instrument track: it is the player's per kind,
+        so a scene where the track changes kind brings back the MON it had as that kind. */
+    bool monitorOfKind (int track, bool instrument) const noexcept;
+    void setMonitorOfKind (int track, bool instrument, bool on) noexcept;
+
     /** User plugins (src/plugins) of an INSTRUMENT track: two insert sets with the same plugins
         (two instances each): `live` runs at its insert points in the monitor path, `replay` in
         loop playback. The replay set's latency is added to the track's record compensation
@@ -425,6 +509,15 @@ public:
     /** UiRequest::effect of a board switch assigned a preset (BoardStomps preset code): the
         message thread recalls preset `instance` (0..3) of the preset page on the input chain. */
     static constexpr int kPresetSwitchEffect = -5;
+    /** UiRequest::effect of a press that started a take and changed what its track is in the scene
+        (UiRequest::instance = a TrackKindChange). */
+    static constexpr int kTrackKindEffect = -6;
+    enum TrackKindChange
+    {
+        kBecameAudio = 0,   // a pedalboard press: the audio thread has already taken the instrument out there
+        kWantsKeys = 1,     // a keyboard press: the take waits (silent) for an instrument (keysTrack as below)
+        kKindUndone = 2     // that take was dropped (hold, cancel): the scene gets back what it had
+    };
 
     /** Copy `numChannels` x `length` samples into a new clip on (track, scene).
         `exactLength` is the loop period when it is not a whole number of samples (tempo
@@ -469,11 +562,11 @@ public:
     bool doubleClipLength (int track, int scene);
     /** Read the published clip fields of a slot without tearing (retries across a publish). */
     bool readClip (int track, int scene, ClipSnapshot& out) const noexcept;
-    /** A loop plays through its track's replay rack: the track plays an instrument, its Replay
-        FX is on and the clip is not printed (docs/INPUT-FX.md). Message thread. */
-    bool replaysTrackFx (int track, const ClipBuffer& clip) const noexcept
+    /** A loop plays through its track's replay rack: the track plays an instrument in `scene`, its Replay
+        FX is on there and the clip is not printed (docs/INPUT-FX.md). Message thread. */
+    bool replaysTrackFx (int track, int scene, const ClipBuffer& clip) const noexcept
     {
-        return getTrackInstrument (track) != nullptr && trackParams (track).replayFx.load() && ! clip.printedFx;
+        return getSceneInstrument (track, scene) != nullptr && ! clip.printedFx && sceneFlag (track, scene, &TrackParams::replayFx, &SceneCell::replayFx);
     }
     /** Message thread: loop (track, scene) as its replay rack plays it through `stack` (its
         layer gain, and its recorded effect changes when the track replays them), as a stereo
@@ -785,10 +878,10 @@ public:
             the track whose instrument the keys play. The new track becomes an instrument track
             with that instrument (ProjectIO::takeKeysInstrument). -1: a plain new track. */
         int keysTrack = -1;
+        /** A keyboard press that records: the track becomes an instrument track even when no track
+            plays the keys (keysTrack -1): InstrumentTracks::giveKeysInstrument finds one. */
+        bool keys = false;
     };
-    /** How long a track a keyboard added waits for the keys' instrument (silent) before it reads
-        its board input after all (the message thread never answered). */
-    static constexpr double kKeysInstrumentWaitSeconds = 2.0;
     bool popUiRequest (UiRequest& out) noexcept              { return uiRequests.pop (out); }
 
     /** A momentary board switch held this long fires its hold action. */
@@ -948,7 +1041,7 @@ public:
     int failClipUndoAllocationOnTrack = -1;   // fail after allocating the first of the two buffers
     /** Tests only: a MarkPrinted waits for track `t`'s replay rack to fade out (audio thread state,
         read between blocks). */
-    bool printPendingForTest (int t) const noexcept { return t >= 0 && t < kMaxTracks && printWhenDry[(size_t) t]; }
+    bool printPendingForTest (int t) const noexcept { return t >= 0 && t < kMaxTracks && printWhenDry[(size_t) t] >= 0; }
     /** Tests only (the test runner's build): called inside process() after the instruments are
         read and before the tracks' FX are, so a test can make the message thread's stores land
         between the two (InstrumentChanges). */
@@ -1007,6 +1100,7 @@ private:
         // overdub fades in from dubFadeFrom and out over the last dubFadeOut samples of its window
         int seamFold = 0;
         int64_t seamAt = 0;   // where the take's audio ends: its loop end, or before it (a take cut short)
+        bool kindChanged = false;   // the press that started this take changed what its track is in the scene
         bool halveWanted = false;   // Halve asked for while the loop was not whole yet
         int dubFadeOut = 0;
         int64_t dubFadeFrom = 0;
@@ -1231,7 +1325,7 @@ private:
     int boardLatencyNow() const noexcept;
     void stepBoardBank (int step) noexcept;
     void cycleTrack (int t) noexcept;
-    void markTrackPrinted (int t) noexcept;   // every loop of track t (audio and undo) is final
+    void markTrackPrinted (int t, int s) noexcept;   // track t's loop in scene s (audio and undo) is final
     void keysFollowBoard (TrackInput next, int count) noexcept;
     void onBoardInput (int first, int end) noexcept;   // tracks first..end-1 the board adds: on the board input
     void addTrack() noexcept;
@@ -1480,7 +1574,6 @@ private:
     std::array<std::array<InputProcessor*, kHeldFx>, kMaxTracks> fxHeld {};
     std::array<std::array<std::atomic<const InputProcessor*>, kHeldFx>, kMaxTracks> fxHeldPublished {};
     bool holdsFx (size_t track) const noexcept { return fxHeld[track][0] != nullptr || fxHeld[track][1] != nullptr || fxHeld[track][2] != nullptr; }
-    void snapshotTrackFx (bool wasRunning) noexcept;
     // the input trim the instrument was heard at, for its fade-out once the track reads its input
     std::array<float, kMaxTracks> fadeTrim = [] { std::array<float, kMaxTracks> a {}; a.fill (1.0f); return a; }();
     struct InputBridge { float last0 = 0.0f, last1 = 0.0f, d0 = 0.0f, d1 = 0.0f; int left = 0; bool armed = false; };
@@ -1529,15 +1622,24 @@ private:
     // instruments: a replaced one fades out, the On switch ramps, note-ons are timed
     static constexpr int kInstrumentFades = 3;   // instruments replaced inside one fade-out, fading side by side
     std::array<Instrument*, kMaxTracks> seenInstrument {};
-    std::array<bool, kMaxTracks> printWhenDry {};   // MarkPrinted waiting for the track's replay rack to fade out
+    static constexpr std::array<int, kMaxTracks> kNoScenes = [] { std::array<int, kMaxTracks> a {}; a.fill (-1); return a; }();
+    std::array<int, kMaxTracks> printWhenDry = kNoScenes;   // MarkPrinted waiting for the replay rack to fade out: the scene, or -1
     // A track a keyboard added (its track button, NextTrackOrNew) takes the keys' instrument: the
-    // message thread installs a copy (UiRequest::keysTrack). Until it is there (or until this
-    // clock: kKeysInstrumentWaitSeconds) the track reads silence, never its board input, and a
-    // take it started becomes the instrument's take when the instrument arrives.
-    std::array<int64_t, kMaxTracks> keysWaitUntil = [] { std::array<int64_t, kMaxTracks> a {}; a.fill (-1); return a; }();
+    // message thread installs a copy (UiRequest::keysTrack), and so does an audio track a keyboard
+    // records on. Until it is there, however long a plugin takes to load, the track reads silence,
+    // never its audio input, and a take it started becomes the instrument's take when it arrives.
+    std::array<bool, kMaxTracks> keysWait {};
+    /** What a press came from. It only matters to a press that starts a new take: a pedalboard
+        records an audio track, a keyboard an instrument track, anything else what the track is. */
+    enum class PressSource : uint8_t { Other, Board, Keyboard };
+    PressSource pressSource = PressSource::Other;
+    void applyPressKind (int track, int scene) noexcept;
+    void undoPressKind (int track, int scene, Slot&) noexcept;
     int keysSource = -1;   // while a keyboard's control acts: the track whose instrument a new track takes
     int keysInstrumentTrack() const noexcept;
     void adoptKeysInstrument (int track) noexcept;
+    uint32_t newMidiTag() noexcept;
+    void beginTakeMidi (int track, int scene, Slot&) noexcept;
     /** Did a press start a recording on (track, scene)? `before`: the slot's state before it
         (song: the press went to a Multitrack track; it starts a take when none runs). */
     bool pressStartedRecording (int track, int scene, ClipState before, bool song) const noexcept;
@@ -1662,11 +1764,52 @@ private:
     };
     void setChain (ChainSlot&, std::unique_ptr<InputProcessor>);
     void ensureReplayChain (int track);
+    /** One track in one scene. The message thread owns the processors and writes a scene's values
+        while it is not active; the audio thread stores the active scene's values (TrackParams, the
+        instrument, the chain) here when it leaves it. `current` is null again at once when a
+        pedalboard press takes the instrument out. */
+    struct ScenePart
+    {
+        std::atomic<InputProcessor*> current { nullptr };
+        std::shared_ptr<InputProcessor> owned;
+    };
+    struct SceneCell
+    {
+        ScenePart instrument, inserts, replayInserts, playback;
+        std::atomic<bool> playbackOn { false };
+        std::array<std::atomic<float>, kInstrumentMacros> macros {};
+        std::atomic<int> preset { -1 };
+        std::atomic<bool> on { true }, liveFx { true }, replayFx { true }, replayFxChanges { true }, captureFxChanges { false };
+        std::atomic<uint32_t> midiInput { 0 };
+        AtomicWords<FxState> fx;
+        std::atomic<bool> fxSet { false };
+    };
+    static constexpr int kKeptScene = kMaxScenes;   // the column of keepSceneState
+    using SceneCells = std::array<std::array<SceneCell, kMaxScenes + 1>, kMaxTracks>;
+    std::unique_ptr<SceneCells> sceneCells = std::make_unique<SceneCells>();
+    SceneCell& cell (int t, int s) noexcept { return (*sceneCells)[(size_t) t][(size_t) s]; }
+    const SceneCell& cell (int t, int s) const noexcept { return (*sceneCells)[(size_t) t][(size_t) s]; }
+    static bool isCell (int t, int s) noexcept { return t >= 0 && t < kMaxTracks && s >= 0 && s < kMaxScenes; }
+    bool sceneFlag (int t, int s, std::atomic<bool> TrackParams::* live, std::atomic<bool> SceneCell::* stored) const noexcept
+    {
+        return s == stateScene() ? (tracks[(size_t) t].*live).load() : (cell (t, s).*stored).load();
+    }
+    std::array<std::array<std::atomic<bool>, 2>, kMaxTracks> kindMonitorOff {};   // monitorOfKind, inverted: [track][instrument]
+    std::atomic<uint32_t> resetsPosted { 0 }, resetsApplied { 0 };   // ResetAll: the active scene is 0 once it was applied
+    static SceneValues storedValues (const SceneCell&) noexcept;
+    static void storeValues (SceneCell&, const SceneValues&) noexcept;
+    void setPart (int track, ScenePart&, std::shared_ptr<InputProcessor>);
+    void storeSceneState (int scene) noexcept;   // audio thread
+    void loadSceneState (int scene) noexcept;    // audio thread
+    void takeSceneProcessors (int track, bool wasRunning) noexcept;   // audio thread: the active scene's, from this sample
+    void takeInstrument (int track, Instrument* now, bool wasRunning) noexcept;
+    void takePlaybackFx (int track, bool wasRunning) noexcept;
+    void takeTrackFx (int track, bool wasRunning) noexcept;
+    std::array<std::atomic<const InputProcessor*>, kMaxTracks> playbackPublished {};   // a scene's playback stack fading out after it
     ChainSlot inputChain, inputInserts;              // the looper's one pedalboard (docs/INPUT-FX.md)
     std::array<ChainSlot, kMaxTracks> trackChains {};   // instrument tracks: their own FX
     std::array<ChainSlot, kMaxTracks> replayChains {};
-    std::array<ChainSlot, kMaxTracks> playbackFx {};
-    std::array<std::atomic<bool>, kMaxTracks> playbackFxEnabled {};
+    std::array<ChainSlot, kMaxTracks> playbackFx {};   // (this, instrumentSlots, trackInserts, replayInserts: only `active`; sceneCells holds them)
     std::array<Ramp, kMaxTracks> playbackFxMix {};
 
     // ---- frozen replay (EngineFreeze.cpp)
@@ -1790,7 +1933,7 @@ private:
     bool padsFullNoticed = false;   // audio thread: "all tracks in use" was posted for the pads
     KeyboardHub keyboard;
     KeysHost keysHost { *this };
-    struct RetiredChain { std::unique_ptr<InputProcessor> chain; uint32_t afterBlock; };
+    struct RetiredChain { std::shared_ptr<InputProcessor> chain; uint32_t afterBlock; };
     std::vector<RetiredChain> retiredChains;
 
     // per-block pointers and scratch (fixed size: no allocation)

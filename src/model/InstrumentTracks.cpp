@@ -1,5 +1,6 @@
 #include "InstrumentTracks.h"
 #include "FxPresets.h"
+#include "SceneState.h"
 #include "../instruments/KeyboardHub.h"
 
 #include <algorithm>
@@ -20,43 +21,74 @@ FxStackConfig defaultFx (InstrumentEngine engine)
     return stack;
 }
 
-void setInstrument (Engine& engine, ProjectInfo& info, int track, int presetIndex, const float* macros, bool freshFx)
+/** The instrument can play the preset as it is (the same sound, or another bank of the pads). */
+static bool plays (const Instrument* instrument, int presetIndex)
 {
-    if (track < 0 || track >= kMaxTracks)
-        return;
-    presetIndex = juce::jlimit (0, InstrumentPresets::count() - 1, presetIndex);
-    auto* current = engine.getTrackInstrument (track);
-    if (current != nullptr && ! current->isPlugin() && current->getPresetIndex() != presetIndex && current->selectVariant (presetIndex))
-    {
-        // a pads bank: same instrument, new bank
-    }
-    else if (current == nullptr || current->isPlugin() || current->getPresetIndex() != presetIndex)
-    {
-        auto instrument = createInstrument (presetIndex);
-        if (macros != nullptr)
-            for (int i = 0; i < kInstrumentMacros; ++i)
-                instrument->setMacro (i, macros[i]);
-        engine.setTrackInstrument (track, std::move (instrument));
-        current = nullptr;
-    }
-    if (current != nullptr && macros != nullptr)
-        for (int i = 0; i < kInstrumentMacros; ++i)
-            current->setMacro (i, macros[i]);
+    return instrument != nullptr && ! instrument->isPlugin()
+        && (instrument->getPresetIndex() == presetIndex
+            || (instrument->isPads() && InstrumentPresets::get (presetIndex).engine == InstrumentEngine::Pads));
+}
 
+void setInstrument (Engine& engine, ProjectInfo& info, int track, int presetIndex, const float* macros, bool freshFx, int scene)
+{
+    const auto active = SceneStates::follow (engine, info);
+    if (track < 0 || track >= kMaxTracks || scene >= kMaxScenes)
+        return;
+    if (scene < 0)
+        scene = active;
+    presetIndex = juce::jlimit (0, InstrumentPresets::count() - 1, presetIndex);
+    const auto* current = engine.getSceneInstrument (track, scene);
+    auto values = engine.sceneValues (track, scene);
+    if (current == nullptr || current->isPlugin() || current->getPresetIndex() != presetIndex)
+    {
+        if (! plays (current, presetIndex))
+        {
+            std::shared_ptr<InputProcessor> instrument;
+            for (int s = 0; s < kMaxScenes && instrument == nullptr; ++s)
+                if (s != scene && plays (engine.getSceneInstrument (track, s), presetIndex))
+                    instrument = engine.sceneInstrument (track, s);
+            if (instrument == nullptr)
+                instrument = createInstrument (presetIndex);
+            engine.setSceneInstrument (track, scene, std::move (instrument));
+            values.macros = InstrumentPresets::get (presetIndex).macroDefaults;
+        }
+        values.preset = presetIndex;
+    }
+    if (macros != nullptr)
+        std::copy_n (macros, kInstrumentMacros, values.macros.begin());
     if (freshFx)
-        info.trackFx[(size_t) track] = defaultFx (InstrumentPresets::get (presetIndex).engine);
+    {
+        const auto stack = defaultFx (InstrumentPresets::get (presetIndex).engine);
+        values.fx = {};
+        values.fx.count = std::min ((int) stack.size(), kMaxFxSlots);
+        std::copy_n (stack.begin(), values.fx.count, values.fx.slots.begin());
+        if (scene == active)
+            info.trackFx[(size_t) track] = stack;
+    }
     // the instrument's chain is in the engine from here on (an audio track has none)
-    info.applyFxStack (engine, MixerStripKind::Track, track);
+    if (scene == active)
+        info.applyFxStack (engine, MixerStripKind::Track, track);
+    else
+        SceneStates::ensureChain (engine, track);
+    if (scene == active && ! freshFx)
+        values.fx = engine.sceneValues (track, scene).fx;
+    engine.setSceneValues (track, scene, values);
 }
 
 void clearInstrument (Engine& engine, int track)
 {
     if (track < 0 || track >= kMaxTracks)
         return;
-    if (engine.getTrackInstrument (track) != nullptr)
+    if (engine.playsInstrumentAnywhere (track))
         engine.setTrackInstrument (track, nullptr);
-    engine.setTrackMidiInput (track, 0);
-    engine.trackParams (track).instrumentOn.store (true);
+    for (int s = 0; s < kMaxScenes; ++s)
+    {
+        auto values = engine.sceneValues (track, s);
+        values.midiInput = 0;
+        values.on = true;
+        engine.setSceneValues (track, s, values);
+    }
+    engine.setMonitorOfKind (track, true, true);
 }
 
 const char* pickerCategoryName (PickerCategory category) noexcept
@@ -108,30 +140,36 @@ std::vector<int> pickerOrder()
     return order;
 }
 
-static void postMarkPrinted (Engine& engine, int track, bool now)
+static void postMarkPrinted (Engine& engine, int track, int scene, bool now)
 {
     Command c;
     c.type = Command::Type::MarkPrinted;
     c.track = track;
+    c.scene = scene;
     c.flag = now;
     engine.post (c);
 }
 
-bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
+void leaveInstrument (Engine& engine, ProjectInfo& info, int track, int scene)
 {
-    if (track < 0 || track >= kMaxTracks)
-        return false;
-    auto* current = engine.getTrackInstrument (track);
+    const auto active = SceneStates::follow (engine, info);
+    if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
+        return;
     auto& params = engine.trackParams (track);
-    if (presetIndex < 0)
+    if (scene == active && engine.getTrackInstrument (track) != nullptr)
+        engine.setMonitorOfKind (track, true, params.monitor.load());
+    // the instrument goes before its FX: the audio thread holds those while it fades out
+    engine.setSceneInstrument (track, scene, nullptr);
+    auto values = engine.sceneValues (track, scene);
+    values.midiInput = 0;
+    values.on = true;
+    engine.setSceneValues (track, scene, values);
+    (scene == active ? info.trackMidiInputs[(size_t) track] : info.sceneTracks[(size_t) track][(size_t) scene].midiInput).clear();
+    // the loop it left plays as recorded from now on (docs/INPUT-FX.md), so it is final: a next
+    // instrument never plays it through its FX, as after a save and reopen
+    postMarkPrinted (engine, track, scene, false);
+    if (scene == active)
     {
-        if (current == nullptr)
-            return false;
-        clearInstrument (engine, track);
-        info.trackMidiInputs[(size_t) track].clear();
-        // the loops it left play as recorded from now on (docs/INPUT-FX.md), so they are final:
-        // a next instrument never plays them through its FX, as after a save and reopen
-        postMarkPrinted (engine, track, false);
         // back to the audio input it had (an input lost along the way: the first one)
         if (params.inputChannel.load() < 0 || params.inputChannel.load() >= kMaxDeviceChannels)
             params.inputChannel.store (0);
@@ -151,50 +189,83 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
         // the instrument left play as recorded.
         info.trackFx[(size_t) track] = trackChain();
         info.applyFxStack (engine, MixerStripKind::Track, track);
-        if (const auto& hooks = ProjectIO::pluginHooks(); hooks.load)
-            hooks.load (MixerStripKind::Track, track, {});
-        const TrackParams defaults;
-        params.liveFx.store (defaults.liveFx.load());
-        params.replayFx.store (defaults.replayFx.load());
-        params.captureFxChanges.store (defaults.captureFxChanges.load());
-        params.replayFxChanges.store (defaults.replayFxChanges.load());
-        return true;
     }
-    presetIndex = juce::jlimit (0, InstrumentPresets::count() - 1, presetIndex);
-    const bool changed = current == nullptr || current->isPlugin() || current->getPresetIndex() != presetIndex
-                         || ! params.instrumentOn.load();
+    SceneStates::loadPlugins (engine, track, scene, {});
+    const SceneValues defaults;
+    values = engine.sceneValues (track, scene);
+    values.liveFx = defaults.liveFx;
+    values.replayFx = defaults.replayFx;
+    values.captureFxChanges = defaults.captureFxChanges;
+    values.replayFxChanges = defaults.replayFxChanges;
+    engine.setSceneValues (track, scene, values);
+}
+
+int becomeInstrument (Engine& engine, ProjectInfo& info, int track, int scene)
+{
+    const auto active = SceneStates::follow (engine, info);
+    if (track < 0 || track >= kMaxTracks || scene != active)
+        return -1;
+    auto& params = engine.trackParams (track);
     // an audio track becoming an instrument track that monitored its input: a track that stays on
     // that input takes the monitor over (the board moves there, and the player still hears it)
     int successor = -1;
-    if (current == nullptr && params.monitor.load())
+    if (params.monitor.load())
         successor = engine.monitorSuccessor (track, engine.transport().numTracks.load(), engine.transport().selectedTrack.load());
-    if (current == nullptr)
+    // its MON as an audio track, to go back to: on, or off by the player. Off because another
+    // track on its input holds it (the rule's doing, not the player's) is not kept: going
+    // back, the track follows the rule
+    bool heldElsewhere = false;
+    for (int t = 0, n = engine.transport().numTracks.load(); t < n && ! heldElsewhere; ++t)
     {
-        // its MON as an audio track, to go back to: on, or off by the player. Off because another
-        // track on its input holds it (the rule's doing, not the player's) is not kept: going
-        // back, the track follows the rule
-        bool heldElsewhere = false;
-        for (int t = 0, n = engine.transport().numTracks.load(); t < n && ! heldElsewhere; ++t)
-        {
-            const auto& other = engine.trackParams (t);
-            heldElsewhere = t != track && engine.getTrackInstrument (t) == nullptr && other.monitor.load()
-                            && other.inputChannel.load() == params.inputChannel.load()
-                            && other.stereoInput.load() == params.stereoInput.load();
-        }
-        info.audioMonitorBeforeInstrument[(size_t) track].reset();
-        if (params.monitor.load() || ! heldElsewhere)
-            info.audioMonitorBeforeInstrument[(size_t) track] = params.monitor.load();
+        const auto& other = engine.trackParams (t);
+        heldElsewhere = t != track && engine.getTrackInstrument (t) == nullptr && other.monitor.load()
+                        && other.inputChannel.load() == params.inputChannel.load()
+                        && other.stereoInput.load() == params.stereoInput.load();
     }
-    // an audio track's loops are final before an instrument can play them through its FX (the
-    // engine applies this before the block that can first see the instrument renders)
-    if (current == nullptr)
-        postMarkPrinted (engine, track, true);
-    setInstrument (engine, info, track, presetIndex, nullptr, current == nullptr);
-    params.instrumentOn.store (true);
+    auto& before = info.audioMonitorBeforeInstrument[(size_t) track];
+    before.reset();
+    if (params.monitor.load() || ! heldElsewhere)
+        before = params.monitor.load();
+    engine.setMonitorOfKind (track, false, params.monitor.load());   // (its scenes where it stays an audio track)
+    return successor;
+}
+
+void becameInstrument (Engine& engine, int track, int scene, int successor)
+{
+    if (scene != engine.stateScene())
+        return;
     if (successor >= 0)
         engine.setTrackMonitor (successor, true);
-    if (current == nullptr)
-        params.monitor.store (true);   // a keys track has no input to share: it is heard (the rule may have turned its MON off as an audio track)
+    engine.setMonitorOfKind (track, true, true);   // a keys track has no input to share: it is heard (the rule may have turned its MON off as an audio track)
+}
+
+bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return false;
+    const auto scene = SceneStates::follow (engine, info);
+    const auto* current = engine.getTrackInstrument (track);
+    if (presetIndex < 0)
+    {
+        if (current == nullptr)
+            return false;
+        leaveInstrument (engine, info, track, scene);
+        return true;
+    }
+    auto& params = engine.trackParams (track);
+    presetIndex = juce::jlimit (0, InstrumentPresets::count() - 1, presetIndex);
+    const bool changed = current == nullptr || current->isPlugin() || current->getPresetIndex() != presetIndex
+                         || ! params.instrumentOn.load();
+    const bool wasAudio = current == nullptr;
+    const auto successor = wasAudio ? becomeInstrument (engine, info, track, scene) : -1;
+    // an audio track's loop is final before an instrument can play it through its FX (the
+    // engine applies this before the block that can first see the instrument renders)
+    if (wasAudio)
+        postMarkPrinted (engine, track, scene, true);
+    setInstrument (engine, info, track, presetIndex, nullptr, wasAudio);
+    params.instrumentOn.store (true);
+    if (wasAudio)
+        becameInstrument (engine, track, scene, successor);
     return changed;
 }
 
@@ -269,8 +340,9 @@ bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int
     tp.solo.store (false);
     info.trackNames[(size_t) target] = preset.engine == InstrumentEngine::Pads ? juce::String ("Pads") : juce::String (preset.name);
     info.clipNames[(size_t) target] = {};
-    engine.setTrackMidiInput (target, 0);
+    SceneStates::clear (engine, info, target, SceneStates::kEveryScene);
     setInstrument (engine, info, target, presetIndex, nullptr, true);
+    SceneStates::spread (engine, info, target);   // a new track is an instrument track in every scene
 
     Command grid;
     grid.type = Command::Type::SetGridSize;
@@ -286,32 +358,49 @@ bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int
     return true;
 }
 
-juce::var toVar (const Engine& engine, const ProjectInfo& info, int track)
+juce::var toVar (const Engine& engine, const ProjectInfo& info, int track, int scene, const juce::var& plugin)
 {
-    const auto* instrument = engine.getTrackInstrument (track);
+    if (scene < 0)
+        scene = engine.stateScene();
+    const auto* instrument = engine.getSceneInstrument (track, scene);
     if (instrument == nullptr)
         return {};
+    const auto values = engine.sceneValues (track, scene);
     auto* o = new juce::DynamicObject();
     o->setProperty ("slot", 1);   // the instrument slot (not the input selector of older files)
-    o->setProperty ("on", engine.trackParams (track).instrumentOn.load());
+    o->setProperty ("on", values.on);
     if (instrument->isPlugin() && pluginHooks().save)
-        o->setProperty ("plugin", pluginHooks().save (*instrument));
-    o->setProperty ("preset", juce::String (instrument->preset().id));
+        o->setProperty ("plugin", plugin.isObject() ? plugin : pluginHooks().save (*instrument));
+    const auto preset = instrument->isPlugin() || values.preset < 0 ? instrument->getPresetIndex() : values.preset;
+    o->setProperty ("preset", juce::String (InstrumentPresets::get (preset).id));
     juce::Array<juce::var> macros;
-    for (int i = 0; i < kInstrumentMacros; ++i)
-        macros.add (instrument->getMacro (i));
+    for (const auto macro : values.macros)
+        macros.add (macro);
     o->setProperty ("macros", macros);
-    if (info.trackMidiInputs[(size_t) track].isNotEmpty())
-        o->setProperty ("midiIn", info.trackMidiInputs[(size_t) track]);
+    const auto& midiIn = scene == info.viewScene ? info.trackMidiInputs[(size_t) track]
+                                                 : info.sceneTracks[(size_t) track][(size_t) scene].midiInput;
+    if (midiIn.isNotEmpty())
+        o->setProperty ("midiIn", midiIn);
     return juce::var (o);
 }
 
-void fromVar (Engine& engine, ProjectInfo& info, int track, const juce::var& v)
+void fromVar (Engine& engine, ProjectInfo& info, int track, const juce::var& v, int scene)
 {
+    const auto active = SceneStates::follow (engine, info);
+    if (track < 0 || track >= kMaxTracks || scene >= kMaxScenes)
+        return;
+    const bool named = scene >= 0;
+    if (! named)
+        scene = active;
+    auto& midiIn = scene == active ? info.trackMidiInputs[(size_t) track] : info.sceneTracks[(size_t) track][(size_t) scene].midiInput;
     if (! v.isObject())
     {
-        clearInstrument (engine, track);
-        info.trackMidiInputs[(size_t) track].clear();
+        engine.setSceneInstrument (track, scene, nullptr);
+        auto values = engine.sceneValues (track, scene);
+        values.midiInput = 0;
+        values.on = true;
+        engine.setSceneValues (track, scene, values);
+        midiIn.clear();
         return;
     }
     auto index = InstrumentPresets::indexOf (v.getProperty ("preset", "").toString().toRawUTF8());
@@ -326,33 +415,32 @@ void fromVar (Engine& engine, ProjectInfo& info, int track, const juce::var& v)
     std::unique_ptr<Instrument> hosted;
     if (plugin.isObject() && pluginHooks().load)
         hosted = pluginHooks().load (plugin);
-    if (hosted != nullptr)
-        engine.setTrackInstrument (track, std::move (hosted));
+    const bool isHosted = hosted != nullptr;
+    if (isHosted)
+        engine.setSceneInstrument (track, scene, std::shared_ptr<InputProcessor> (std::move (hosted)));
     else
-        setInstrument (engine, info, track, index, macros.data(), false);
-    info.trackMidiInputs[(size_t) track] = v.getProperty ("midiIn", "").toString();
-    engine.setTrackMidiInput (track, info.trackMidiInputs[(size_t) track].isEmpty()
-                                         ? 0u : midiDeviceId (info.trackMidiInputs[(size_t) track]));
-    auto& params = engine.trackParams (track);
-    params.instrumentOn.store ((bool) v.getProperty ("on", true));
+        setInstrument (engine, info, track, index, macros.data(), false, scene);
+    midiIn = v.getProperty ("midiIn", "").toString();
+    auto values = engine.sceneValues (track, scene);
+    values.midiInput = midiIn.isEmpty() ? 0u : midiDeviceId (midiIn);
+    values.on = (bool) v.getProperty ("on", true);
+    if (isHosted && named)
+        values.macros = macros;   // (scenes share a plugin: its saved state may hold another scene's)
+    engine.setSceneValues (track, scene, values);
     if (isLegacyVar (v))
     {
         // Saved when the instrument was picked in the input selector: it moves into the
         // slot, switched on, and the track keeps a real audio input for "None" (the old
         // selector could leave it without one).
+        auto& params = engine.trackParams (track);
         if (params.inputChannel.load() < 0 || params.inputChannel.load() >= kMaxDeviceChannels)
             params.inputChannel.store (0);
     }
 }
 
-void copy (Engine& engine, ProjectInfo& info, int source, int target)
+juce::String describe (const Engine& engine, int track, int scene)
 {
-    fromVar (engine, info, target, toVar (engine, info, source));
-}
-
-juce::String describe (const Engine& engine, int track)
-{
-    const auto* instrument = engine.getTrackInstrument (track);
+    const auto* instrument = scene < 0 ? engine.getTrackInstrument (track) : engine.getSceneInstrument (track, scene);
     return instrument != nullptr ? juce::String::fromUTF8 (instrument->displayName()) : juce::String();
 }
 

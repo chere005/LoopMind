@@ -91,8 +91,9 @@ struct SongView::MemberStrip : juce::Component
         if (it == nullptr)
             return;
         // a stack member shows the LOOPER track it was copied from (its colour and name)
-        const auto source = it->sourceTrack >= 0 ? it->sourceTrack : it->track;
+        const auto source = it->sourceColour >= 0 ? it->sourceColour : it->sourceTrack >= 0 ? it->sourceTrack : it->track;
         name = it->name.isNotEmpty() ? it->name
+             : it->sourceName.isNotEmpty() ? it->sourceName
              : it->sourceTrack >= 0 ? SongNames::track (project, source) : SongNames::songTrack (project, it->track);
         colour = it->sourceTrack >= 0 ? Palette::track (source) : songTrackColour (project, it->track);
         if (! volume.isMouseButtonDown())
@@ -1146,7 +1147,8 @@ void SongView::paintStack (juce::Graphics& g, const StackInfo& st, bool isSel)
         if (const auto* member = song.find (st.ids[(size_t) i]))
         {
             const auto strip = juce::Rectangle<float> (wave.getX(), wave.getY() + (float) i * rowH, wave.getWidth(), rowH);
-            const auto source = member->sourceTrack >= 0 ? member->sourceTrack : member->track;
+            const auto source = member->sourceColour >= 0 ? member->sourceColour
+                              : member->sourceTrack >= 0 ? member->sourceTrack : member->track;
             drawWave (g, *member, strip.reduced (0.0f, 0.5f), Palette::track (source).brighter (0.6f).withAlpha (member->muted ? 0.4f : 0.95f));
             if (i > 0)
             {
@@ -1200,7 +1202,7 @@ void SongView::paintItem (juce::Graphics& g, const SongItem& item, bool isSel, c
     auto r = compact ? *where : itemRect (item);
     if (r.getRight() < (float) timeLeft || r.getX() > (float) timeRight)
         return;
-    const auto base = compact && item.sourceTrack >= 0 ? Palette::track (item.sourceTrack) : songTrackColour (project, item.track);
+    const auto base = compact && item.sourceTrack >= 0 ? Palette::track (item.sourceColour >= 0 ? item.sourceColour : item.sourceTrack) : songTrackColour (project, item.track);
     const auto alpha = item.muted ? 0.42f : 1.0f;
     const auto n = item.take != nullptr ? item.take->length() : 0;
 

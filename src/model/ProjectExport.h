@@ -1,5 +1,6 @@
 #pragma once
 #include "ProjectState.h"
+#include "SceneState.h"
 #include "../engine/FxInserts.h"
 
 namespace lm
@@ -69,7 +70,11 @@ public:
         // Install only audio that can play. Each installed loop also needs a full-size overdub buffer.
         auto source = std::make_unique<ProjectState> (state);
         std::erase_if (source->loops, [this] (const auto& loop) { return song || loop.scene != selectedScene; });
-        if (! song) source->song.clear();
+        if (! song)
+        {
+            source->song.clear();
+            source->settings = SceneStates::only (source->settings, selectedScene);   // as the scene sounds, whichever plays
+        }
         if (! source->apply (*engine, info, error, &hooks)) return false;
         if (! missing.isEmpty())
         {

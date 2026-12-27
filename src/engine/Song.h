@@ -55,6 +55,13 @@ struct SongItem
         as one group on that track, each with its own gain and pan. */
     int stack = 0;
     int sourceTrack = -1;   // the LOOPER track it was copied from (-1: unknown)
+    /** How its source looked when it was copied (message thread only): the loop's own name, else its
+        instrument's, else its track's; the track's colour; an instrument (1) or audio (0) track in
+        that scene. The tracks can change after it. Empty / -1: an item from before these were kept,
+        which looks its source track up. */
+    juce::String sourceName;
+    int sourceColour = -1;
+    int sourceInstrument = -1;
     /** The take already carries its source track's replay effects (a stack member): it plays
         after the lane's replay rack instead of through it. */
     bool printed = false;

@@ -248,7 +248,7 @@ public:
             expect (r.state (0, 0) == ClipState::Stopped && r.copyClip (0, 0) == before);
             expectEquals (r.engine->trackParams (0).volume.load(), 1.0f);
             ClipSnapshot restored;
-            expect (r.engine->readClip (1, 0, restored) && r.engine->replaysTrackFx (1, *restored.audio),
+            expect (r.engine->readClip (1, 0, restored) && r.engine->replaysTrackFx (1, 0, *restored.audio),
                     "The dry loop must use the restored instrument's effects");
         }
 
@@ -348,6 +348,7 @@ public:
             r.post (Command::Type::SetMetronomeTiming, 0, 0, (int) MetronomeTiming::RecordingAndOverdub);
             r.run (64);
             expect (InstrumentTracks::chooseSlot (*r.engine, info, 1, InstrumentPresets::indexOf ("ep-tine")));
+            SceneStates::spread (*r.engine, info, 1);   // an instrument track in every scene
             r.run (64);
             const float* ptrs[2] = { l.data(), rch.data() };
             auto ownedMotion = std::make_unique<FxAutomation>(); // too large for the stack
@@ -403,6 +404,7 @@ public:
             info.applyFxStack (*r.engine, MixerStripKind::Output, 1);
 
             juce::String error;
+            SceneStates::spread (*r.engine, info, 1);   // an instrument track in every scene
             expect (ProjectIO::save (*r.engine, info, folder, error), error);
             expect (folder.getChildFile (ProjectIO::kProjectFileName).existsAsFile());
             // each save writes new, uniquely named WAVs (the previous save stays intact until the JSON swap)

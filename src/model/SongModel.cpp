@@ -1,4 +1,6 @@
 #include "SongModel.h"
+#include "InstrumentTracks.h"
+#include "SceneState.h"
 #include "../engine/VolumeLaw.h"
 #include "../instruments/Instrument.h"
 #include "MidiTakes.h"
@@ -174,15 +176,27 @@ juce::String SongModel::trackName (int track) const
     return SongNames::songTrack (info, track);
 }
 
+void SongModel::noteSource (SongItem& item, int track, int scene) const
+{
+    item.sourceTrack = track;
+    item.sourceColour = track;
+    const auto* instrument = engine.getSceneInstrument (track, scene);
+    item.sourceInstrument = instrument != nullptr ? 1 : 0;
+    const auto& loop = info.clipNames[(size_t) track][(size_t) scene];
+    item.sourceName = loop.isNotEmpty() ? loop
+                    : instrument != nullptr ? InstrumentTracks::describe (engine, track, scene)
+                    : SongNames::track (info, track);
+}
+
 SongModel::Print SongModel::printLoop (int track, int scene, const ClipSnapshot& snap, bool& missedPlugins) const
 {
     Print out;
     out.take = std::make_shared<SongTake>();
     const auto& params = engine.trackParams (track);
     // A playback override also processes audio whose input effects are already in the take.
-    const bool replay = ! info.playbackFx[(size_t) track].empty() || engine.replaysTrackFx (track, *snap.audio);
+    const bool replay = ! SceneStates::playbackFx (engine, info, track, scene).empty() || engine.replaysTrackFx (track, scene, *snap.audio);
     std::vector<float> wetL, wetR;
-    if (replay && engine.renderReplayPrint (track, scene, ProjectIO::liveTrackFx (engine, info, track), wetL, wetR))
+    if (replay && engine.renderReplayPrint (track, scene, ProjectIO::liveTrackFx (engine, info, track, scene), wetL, wetR))
     {
         // as it sounds in the LOOPER: through the instrument's replay effects (the print carries its layer gain)
         out.take->channels = { std::move (wetL), std::move (wetR) };
@@ -226,7 +240,7 @@ int SongModel::addClip (int track, int scene, int toTrack, int64_t start, int64_
     item.start = std::max<int64_t> (0, start);
     item.length = length > 0 ? length : snap.length;
     item.sourceScene = scene;
-    item.sourceTrack = track;
+    noteSource (item, track, scene);
     item.gain = print.gain;
     item.pan = juce::jlimit (-1.0f, 1.0f, engine.trackParams (track).pan.load());
     item.printed = print.printed;
@@ -298,7 +312,7 @@ std::vector<int> SongModel::addSceneStack (int scene, int toTrack, int64_t start
         item.start = std::max<int64_t> (0, start);
         item.length = longest;
         item.sourceScene = scene;
-        item.sourceTrack = t;
+        noteSource (item, t, scene);
         item.stack = stackId;
         item.printed = true;
         // it starts as the scene sounded: its source track's level and pan (muted if muted)
@@ -1112,7 +1126,7 @@ int SongModel::captureLoops (const SongRecording& rec)
             item.length = span.end - span.start;
             item.offset = span.readPos % p.length;
             item.sourceScene = scene;
-            item.sourceTrack = span.track;
+            noteSource (item, span.track, scene);
             item.stack = stack;
             item.printed = true;
             item.gain = p.print.gain;
@@ -1385,6 +1399,12 @@ juce::var save (const ProjectInfo& info, const juce::File& audioDir, const juce:
             o->setProperty ("stack", item.stack);
         if (item.sourceTrack >= 0)
             o->setProperty ("sourceTrack", item.sourceTrack);
+        if (item.sourceName.isNotEmpty())
+            o->setProperty ("sourceName", item.sourceName);
+        if (item.sourceColour >= 0)
+            o->setProperty ("sourceColour", item.sourceColour);
+        if (item.sourceInstrument >= 0)
+            o->setProperty ("sourceKind", item.sourceInstrument > 0 ? "instrument" : "audio");
         if (item.printed)
             o->setProperty ("printed", true);
         if (item.name.isNotEmpty())
@@ -1505,6 +1525,9 @@ void load (ProjectInfo& info, const juce::var& song, const juce::File& folder, d
             item.pan = juce::jlimit (-1.0f, 1.0f, (float) (double) o.getProperty ("pan", 0.0));
             item.stack = std::max (0, (int) o.getProperty ("stack", 0));
             item.sourceTrack = juce::jlimit (-1, kMaxTracks - 1, (int) o.getProperty ("sourceTrack", -1));
+            item.sourceName = o.getProperty ("sourceName", {}).toString();
+            item.sourceColour = juce::jlimit (-1, kMaxTracks - 1, (int) o.getProperty ("sourceColour", -1));
+            item.sourceInstrument = o.hasProperty ("sourceKind") ? (o.getProperty ("sourceKind", {}).toString() == "instrument" ? 1 : 0) : -1;
             item.printed = (bool) o.getProperty ("printed", false);
             item.name = o.getProperty ("name", {}).toString();
             if (auto midi = MidiJson::fromVar (o.getProperty ("midi", {})))

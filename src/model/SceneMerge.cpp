@@ -1,4 +1,5 @@
 #include "SceneMerge.h"
+#include "SceneState.h"
 
 #include "../engine/VolumeLaw.h"
 
@@ -158,11 +159,11 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
 
         // The destination's own override remains on its output after a merge.
         // Only print overrides on tracks that leave that output path.
-        const bool replay = info.playbackFx[(size_t) t].empty() ? engine.replaysTrackFx (t, *snap.audio)
+        const bool replay = SceneStates::playbackFx (engine, info, t, scene).empty() ? engine.replaysTrackFx (t, scene, *snap.audio)
                                                                 : t != out->targetTrack;
         if (replay)
         {
-            source.print = engine.beginReplayPrint (t, scene, ProjectIO::liveTrackFx (engine, info, t));
+            source.print = engine.beginReplayPrint (t, scene, ProjectIO::liveTrackFx (engine, info, t, scene));
             if (source.print == nullptr)
                 out->pluginsDry = true;   // plug-in inserts cannot run off the audio thread: the loop comes in dry
         }
@@ -243,7 +244,7 @@ bool commit (Engine& engine, ProjectInfo& info, Prepared& p, bool newScene, int&
     auto dest = p.scene;
     if (newScene)
     {
-        dest = ProjectIO::duplicateTargetScene (engine, p.scene);
+        dest = ProjectIO::duplicateTargetScene (engine, info, p.scene);
         if (dest < 0)
         {
             error = "No room for another scene: clear one first.";

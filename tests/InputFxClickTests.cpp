@@ -1031,7 +1031,7 @@ public:
                 r.run (9600);
                 ClipSnapshot snapshot;
                 return r.state (track, 0) == ClipState::Playing && r.engine->readClip (track, 0, snapshot)
-                       && r.engine->replaysTrackFx (track, *snapshot.audio);
+                       && r.engine->replaysTrackFx (track, 0, *snapshot.audio);
             }
             float maxStep (size_t from) const
             {

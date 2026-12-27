@@ -801,7 +801,8 @@ public:
         beginTest ("engine: keyboard traffic never fires the board; the board never plays notes");
         {
             Rig r;
-            r.engine->setTrackInstrument (0, createInstrument (presetIndex ("grand")));
+            r.engine->setTrackInstrument (1, createInstrument (presetIndex ("grand")));
+            r.post (Command::Type::Select, 1, 0);
             r.block (64);
             // the FBV's A switch (CC28 ch1 = record track 1) sent from a keyboard does nothing
             uint8_t press[3] { 0xb0, 28, 127 }, release[3] { 0xb0, 28, 0 };
@@ -814,7 +815,7 @@ public:
             uint8_t note[3] { 0x90, 60, 100 };
             r.engine->pushMidi (note, 3);
             r.run (640);
-            expectEquals (r.engine->getTrackInstrument (0)->activeVoices(), 0);
+            expectEquals (r.engine->getTrackInstrument (1)->activeVoices(), 0);
             // the same CC from the board records
             r.engine->pushMidi (press, 3);
             r.engine->pushMidi (release, 3);
@@ -823,7 +824,7 @@ public:
             // and a keyboard note plays
             r.engine->pushKeyboardMidi (9, note, 3);
             r.run (64);
-            expectEquals (r.engine->getTrackInstrument (0)->activeVoices(), 1);
+            expectEquals (r.engine->getTrackInstrument (1)->activeVoices(), 1);
         }
     }
 };
@@ -953,10 +954,12 @@ public:
             const auto edge = [&] { rig.engine->pushKeyboardMidi (kOxygen, b8, 3); };
             const auto other = [&] { rig.engine->pushKeyboardMidi (kOxygen, b1, 3); };
             const auto tap = [&] { edge(); edge(); other(); other(); rig.block (1); };
-            tap();
+            // the loops are audio (a keyboard's own first press would record an instrument)
+            const auto cycleBoth = [&] { rig.post (Command::Type::Cycle, 7, 0); rig.post (Command::Type::Cycle, 0, 0); rig.block (1); };
+            cycleBoth();
             expect (rig.state (7, 0) == ClipState::Recording);
             rig.run (399);
-            tap();
+            cycleBoth();
             rig.run (40);
             const auto first = rig.copyClip (7, 0);
             const auto firstB1 = rig.copyClip (0, 0);

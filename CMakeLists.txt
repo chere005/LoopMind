@@ -72,6 +72,7 @@ set(LOOPMIND_CORE_SOURCES
     src/model/BoardController.cpp
     src/model/AppSettings.cpp
     src/model/InstrumentTracks.cpp
+    src/model/SceneState.cpp
     src/model/PaneLayout.cpp
     src/model/SongModel.cpp
     src/model/SceneMerge.cpp
@@ -345,6 +346,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/LoopStackTests.cpp
         tests/MidiEditTests.cpp
         tests/SceneMuteTests.cpp
+        tests/SceneStateTests.cpp
         tests/InputChainTests.cpp
         tests/MigrationTests.cpp
         tests/PianoLoopTests.cpp
@@ -415,6 +417,7 @@ if(LOOPMIND_BUILD_TESTS)
         MidiSongTake
         SceneMuteEngine
         SceneMuteModel
+        SceneState
         CopyLoop
         MasterVolume
         AkCabs

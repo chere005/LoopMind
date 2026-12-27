@@ -466,9 +466,11 @@ std::shared_ptr<Engine::ReplayPrint> Engine::beginReplayPrint (int track, int sc
 {
     if (track < 0 || track >= kMaxTracks)
         return nullptr;
-    const auto* overrideStack = playbackFxEnabled[(size_t) track].load()
-                              ? static_cast<const MixerFxStack*> (playbackFx[(size_t) track].owned.get()) : nullptr;
-    if (overrideStack == nullptr && getReplayInserts (track) != nullptr)
+    if (! isCell (track, scene))
+        return nullptr;
+    const auto& state = cell (track, scene);   // the loop sounds as in its own scene
+    const auto* overrideStack = state.playbackOn.load() ? static_cast<const MixerFxStack*> (state.playback.owned.get()) : nullptr;
+    if (overrideStack == nullptr && getSceneReplayInserts (track, scene) != nullptr)
         return nullptr;
     ClipSnapshot snap;
     if (! readClip (track, scene, snap) || snap.audio == nullptr || snap.length <= 0)
@@ -497,7 +499,7 @@ std::shared_ptr<Engine::ReplayPrint> Engine::beginReplayPrint (int track, int sc
     job.dryLeft.assign (snap.audio->channel (0), snap.audio->channel (0) + length);
     if (snap.channels > 1)
         job.dryRight.assign (snap.audio->channel (1), snap.audio->channel (1) + length);
-    if (overrideStack == nullptr && trackParams (track).replayFxChanges.load())
+    if (overrideStack == nullptr && sceneFlag (track, scene, &TrackParams::replayFxChanges, &SceneCell::replayFxChanges))
     {
         const auto& automation = snap.audio->fxAutomation;
         const auto count = std::clamp (automation.count, 0, kMaxFxAutomationPoints);

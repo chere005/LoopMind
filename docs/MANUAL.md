@@ -578,11 +578,21 @@ for the MIDI collection buffer and audio output latency.
 In Loops mode, the keyboard **pads** play their own pads track (Keys view: **New pads track**), whatever
 track the keys play; switch the pad sounds from the keyboard or the Keys view.
 
-A new track started from the keyboard (a track button past the last track, such as the Oxygen's B1–B8,
-the computer keyboard's 1–8, or the KeyStep's next-track tap) is an instrument track with the
-instrument the keys play: the same sound, knob settings, FX and plugins. If the keys' track was set to
-one keyboard, that setting moves to the new track, so only the new one sounds. If you remove the new track, choose the keyboard again as the old track's MIDI input. It records from the press,
-like any new track. With no instrument track for the keys, it is a plain audio track. The FBV's
+**What you press decides what a new take records.** The pedalboard (FBV or FCB1010) records your
+input: the track is an audio track in that scene. A keyboard (track buttons such as the Oxygen's
+B1–B8, the computer keyboard's 1–8, or a control you learned) records an instrument: the one the
+track already has in that scene, else the instrument your keys play, else the nearest one in the
+project, else the default sound. The record button, Space and a click on a cell record what the
+track is. Overdubs never change the loop's kind. Hold to undo, or cancel an armed take, and the
+track gets back what it had.
+
+**Every scene keeps its own track settings.** A track can be an instrument in one scene and audio
+in another. Mute, the instrument with its knobs and keyboard, and its effects belong to the scene
+that plays; the mixer, the track headers and Keys show that scene's. Name, volume, pan, solo, input,
+output and sends are the same in every scene. A new scene starts with the settings you see now.
+
+A new track started from a keyboard is an instrument track in every scene, playing the keys'
+instrument. When the keys' track was bound to that keyboard, the new track takes the binding. The FBV's
 switches and **+ Track** always add an audio track that records the input chain.
 
 **Keys** (under Panes or F8) shows the connected keyboard drawn as it looks, with what

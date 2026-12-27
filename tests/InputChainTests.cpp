@@ -10,6 +10,7 @@
 #include "model/BoardController.h"
 #include "model/FxPresets.h"
 #include "model/InstrumentTracks.h"
+#include "model/SceneState.h"
 #include "model/LoopStack.h"
 #include "model/Project.h"
 
@@ -488,7 +489,7 @@ public:
             expect (engine.getTrackMidiInput (0) == 0 && s.project.trackMidiInputs[0].isEmpty(), "the project file has it once");
         }
 
-        beginTest ("keyboard NextTrackOrNew past a recorded last track: the new track plays the keys' instrument; with no keys instrument, a plain track");
+        beginTest ("keyboard NextTrackOrNew past a recorded last track: the new track plays the keys' instrument; with no keys instrument, the default sound");
         {
             Stage s;
             auto& engine = *s.rig.engine;
@@ -506,11 +507,12 @@ public:
                 s.rig.run (4800);
                 s.settle();
             };
-            // no instrument anywhere: the keyboard's new track is an audio track on the board input
+            // no instrument anywhere: the keyboard's new track plays the default sound
             key2();
             expectEquals (s.numTracks(), 2);
             expect (s.rig.state (1, 0) == ClipState::Recording);
-            expect (engine.getTrackInstrument (1) == nullptr && engine.recordsBoardInput (1), "no keys instrument: a plain new track");
+            expect (engine.getTrackInstrument (1) != nullptr
+                    && engine.getTrackInstrument (1)->getPresetIndex() == InstrumentPresets::defaultIndex(), "no keys instrument: the default sound");
             key2();   // closes the take: track 2 holds a loop
             expect (s.rig.state (1, 0) != ClipState::Empty);
 
@@ -807,6 +809,7 @@ public:
             auto& rig = s.rig;
             auto& e = *rig.engine;
             s.makeInstrument (0);
+            SceneStates::spread (e, s.project, 0);   // the same track in both scenes
             e.setTrackMonitor (0, false);
             const auto instrument = s.fx (0);
             const auto input = s.input();
@@ -826,6 +829,7 @@ public:
             delay.values[DelayParam::Time] = 100;
             delay.values[DelayParam::Feedback] = 0.65f;
             s.project.setPlaybackFx (e, 0, fx);
+            SceneStates::spread (e, s.project, 0);
             rig.run (48000);
             expectGreaterThan (std::abs (outputPeak (rig, 1024) - dry), 0.01f);
             expect (s.fx (0) == instrument && s.input() == input);
@@ -1434,7 +1438,7 @@ public:
             {
                 ClipSnapshot snap;
                 return s.rig.engine->readClip (0, scene, snap) && snap.audio->printedFx
-                       && ! s.rig.engine->replaysTrackFx (0, *snap.audio);
+                       && ! s.rig.engine->replaysTrackFx (0, 0, *snap.audio);
             };
             juce::String error;
             {
@@ -1451,7 +1455,7 @@ public:
                 expect (s.rig.state (0, 0) == ClipState::Playing);
                 {
                     ClipSnapshot snap;
-                    expect (s.rig.engine->readClip (0, 0, snap) && s.rig.engine->replaysTrackFx (0, *snap.audio),
+                    expect (s.rig.engine->readClip (0, 0, snap) && s.rig.engine->replaysTrackFx (0, 0, *snap.audio),
                             "an instrument's loop plays through its replay rack");
                 }
                 // None while the loop plays: the track is an audio track, its loops play as recorded
@@ -1471,7 +1475,7 @@ public:
                 s.settle();
                 {
                     ClipSnapshot snap;
-                    expect (s.rig.engine->readClip (1, 1, snap) && snap.audio->printedFx && ! s.rig.engine->replaysTrackFx (1, *snap.audio),
+                    expect (s.rig.engine->readClip (1, 1, snap) && snap.audio->printedFx && ! s.rig.engine->replaysTrackFx (1, 1, *snap.audio),
                             "the copy on a keys track plays as recorded");
                 }
                 expect (ProjectIO::save (*s.rig.engine, s.project, folder, error), error);

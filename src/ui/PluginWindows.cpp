@@ -855,13 +855,14 @@ void PluginHost::showManager()
 
 void PluginHost::openEditor (MixerStripKind kind, int index, int slot)
 {
+    rack.own (kind, index);   // what the editor changes is this scene's alone
+    auto plugin = rack.editorPlugin (kind, index, slot);
     for (auto& w : editors)
-        if (w->shows (kind, index, slot))
+        if (w->shows (kind, index, slot) && w->getPlugin() == plugin)
         {
             w->toFront (true);
             return;
         }
-    auto plugin = rack.editorPlugin (kind, index, slot);
     if (plugin == nullptr)
         return;
     const auto view = rack.slot (kind, index, slot);
@@ -874,6 +875,7 @@ void PluginHost::openEditor (MixerStripKind kind, int index, int slot)
 
 void PluginHost::openInstrumentEditor (int track)
 {
+    rack.ownInstrument (track);   // what the editor changes is this scene's alone
     auto* instrument = dynamic_cast<PluginInstrument*> (engine.getTrackInstrument (track));
     if (instrument == nullptr || instrument->isMissing())
         return;
@@ -894,7 +896,7 @@ void PluginHost::closeEditor (EditorWindow* window)
         if (it->get() == window)
         {
             if (window->kind != MixerStripKind::Master)
-                rack.syncReplay (window->kind, window->index, window->slot);
+                rack.syncReplay (window->getPlugin().get());
             editors.erase (it);
             return;
         }

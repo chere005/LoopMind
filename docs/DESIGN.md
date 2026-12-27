@@ -35,8 +35,8 @@ while playing. Clip editing and arrangement come later.
 ## Model
 
 - **Tracks = rows.** Each track has: name, input channel(s) (mono or stereo pair from
-  the interface), output pair, volume, pan, mute, solo, monitor on/off (default on),
-  a shared FX stack, and optional scene-specific FX stacks.
+  the interface), output pair, volume, pan, solo, monitor on/off (default on) and sends. What it
+  is and how it sounds (mute, audio or instrument, instrument, FX) is each scene's own.
 - **Scenes = columns** ("collections of loops"). Launching a column launches every
   clip in it. Only one scene can play. A clip or scene launch stops the previous scene
   at the launch sample. Arming a recording takes over immediately, closing previous
@@ -54,6 +54,36 @@ while playing. Clip editing and arrangement come later.
   scene copies the column (the merged loop's track heard). The project saves each track's
   `"sceneMutes"` (one bool per scene) beside `"mute"` (the active scene's); a file without it
   mutes in every scene what `"mute"` muted, as before.
+- **Track state is per scene** (`Engine::SceneCell`, `src/model/SceneState`). A track can play an
+  instrument in one scene and record its input in another. Per scene: the kind (an instrument in the
+  slot, or none), the instrument with its macros, pads bank, On switch and MIDI input, its FX with
+  their switches, its plugins, and the loops' own playback stack.
+  - `TrackParams`, the live chain and the instrument slot hold the active scene's, as `mute` does.
+    `activateScene` stores what the outgoing scene has and loads the incoming one's on the launch
+    sample (`storeSceneState`, `loadSceneState`): atomics and pointers only, no allocation. The
+    instrument that leaves fades out over 5 ms (`takeInstrument`) with its FX.
+  - A track has one live chain and one replay rack. The FX values are applied to them in place.
+    Scenes of a track with the same built-in sound share one instrument, so it rings over the change;
+    scenes set alike share their plugin instances until one of them is edited.
+  - The message thread reads and writes any scene through `sceneValues`, `getSceneInstrument` and the
+    `setScene...` functions; `stateScene()` is the scene whose state is live. `ProjectInfo::trackFx`,
+    `playbackFx` and `trackMidiInputs` follow it (`SceneStates::follow`, each UI tick).
+  - An added scene starts with each track's state as it is, an added track is the same in every
+    scene, Duplicate scene copies the column, Duplicate track the row, a merge into a new scene the
+    column. Loops copied, merged, exported or moved to the Multitrack are printed with the state of
+    their own scene. A Multitrack item keeps the name, colour and kind its loop had then.
+  - The project saves `"sceneStates"` per track when its scenes differ: null (audio), `{"sameAs": n}` or
+    the keys an instrument track has. The track's own keys hold the active scene's, which is what an
+    older LoopMind plays. A file without it gives every scene the track's saved state.
+- **The device that starts a take decides its kind** (`Engine::PressSource`). Only a press that starts
+  a take in an empty cell counts. A foot controller (all MIDI on the board path) makes the track an
+  audio track in that scene (`applyPressKind`), recording the input chain from the press. A keyboard
+  (its track buttons, learned controls and the computer keyboard's 1 to 8) makes it an instrument
+  track there. An instrument the cell has stays; else the message thread gives it a copy of the
+  keys' instrument, else this track's from the nearest scene, else the nearest any track has, else
+  the default sound (`SceneStates::giveKeysInstrument`). Other sources record what the track is. A
+  take that is undone or cancelled gives the scene back what it had (`undoPressKind`,
+  `keepSceneState`).
 - **Cell / clip slot** = track × scene. One clip per slot.
 - Clip state machine: `Empty → ArmedRecord → Recording → Playing ⇄ Overdubbing →
   Stopped`, plus `Queued*` variants while waiting for the quantize point.
@@ -388,10 +418,10 @@ expression pedal in the board's jack).
     switches). A MIDI input the keys' track is bound to moves to the new track: a keyboard plays
     every track bound to it (`KeyboardHub::deviceTracks`), so a copied binding would sound both.
     Another track bound to the same keyboard (a layer) keeps its binding. Removing the new track
-    drops the binding with it (`lastTrackRemoved`); it does not return to the old track. Until the copy is in (`keysWaitUntil`, at most `kKeysInstrumentWaitSeconds`) the
+    drops the binding with it (`lastTrackRemoved`); it does not return to the old track. Until the copy is in (`keysWait`) the
     track reads silence, never its board input; a take started at the press keeps its start
     and becomes the instrument's take when the instrument arrives (`adoptKeysInstrument`:
-    instrument latency, stereo, not printed, FX capture). Notes played before it arrives (a
+    instrument latency, stereo, not printed, FX capture, its MIDI from there on). Notes played before it arrives (a
     UI tick, ~30 ms) still sound on the keys' track and are not in the take. The FBV, the FCB
     and + Track never do this.
   - FUNCTION 1 in LOOPER: add a track (`AddTrack`): a new empty track, selected, monitoring,

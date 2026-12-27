@@ -192,6 +192,8 @@ private:
     };
     /** Loop (track, scene) as a take: through its replay effects when the track plays them, else a dry copy. */
     Print printLoop (int track, int scene, const ClipSnapshot&, bool& missedPlugins) const;
+    /** The item is a copy of loop (track, scene): where from, and how that looked. */
+    void noteSource (SongItem&, int track, int scene) const;
     /** Append a SONG track without selecting it (addTrack's settings rule). -1 at kMaxSongTracks. */
     int appendTrack (const juce::String& name);
     /** The loops that played during a take as one stack per scene activation on the scene's own

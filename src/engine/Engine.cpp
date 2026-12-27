@@ -285,6 +285,8 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
         fxHeld[(size_t) t].fill (nullptr);
         for (auto& published : fxHeldPublished[(size_t) t])
             published.store (nullptr);
+        playbackPublished[(size_t) t].store (nullptr);
+        playbackFx[(size_t) t].active = nullptr;
         fadeTrim[(size_t) t] = 1.0f;
         instrumentFadeLeft[(size_t) t].fill (0);
         instrumentOnGain[(size_t) t].current = tracks[(size_t) t].instrumentOn.load() ? 1.0f : 0.0f;
@@ -379,13 +381,21 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     prepareChains (songMonitorChains);
     prepareChains (songPlaybackChains);
     prepareChains (replayChains);
-    prepareChains (playbackFx);
     prepareChains (busChains);
     prepareChains (outputChains);
-    prepareChains (instrumentSlots);
     prepareChains (songInstruments);
-    prepareChains (trackInserts);
-    prepareChains (replayInserts);
+    // every scene's instruments, plugins and playback stacks (one shared by scenes of its track: once)
+    for (int t = 0; t < kMaxTracks; ++t)
+        for (int s = 0; s <= kKeptScene; ++s)
+            for (auto part : { &SceneCell::instrument, &SceneCell::inserts, &SceneCell::replayInserts, &SceneCell::playback })
+            {
+                auto* chain = (cell (t, s).*part).owned.get();
+                bool done = chain == nullptr;
+                for (int before = 0; before < s && ! done; ++before)
+                    done = (cell (t, before).*part).owned.get() == chain;
+                if (! done)
+                    chain->prepare (sampleRate, kChunk);
+            }
     prepareChains (busInserts);
     prepareChains (outputInserts);
     freeAllFrozen();   // renders are at the old rate (the audio thread is stopped here)
@@ -408,7 +418,14 @@ void Engine::setChannelMaps (const std::vector<int>& activeIn, const std::vector
 //==============================================================================
 bool Engine::post (const Command& c)
 {
-    return commands.push (c);
+    if (c.type != Command::Type::ResetAll)
+        return commands.push (c);
+    // from here on the tracks show (and take) scene 0's state: the reset makes it the active scene
+    resetsPosted.fetch_add (1);
+    if (commands.push (c))
+        return true;
+    resetsPosted.fetch_sub (1);
+    return false;
 }
 
 bool Engine::postMetronomeRoute (int index, MetronomeRoute route)
@@ -462,18 +479,47 @@ void Engine::setPlaybackFx (int track, const FxStackConfig& stack)
 {
     if (track < 0 || track >= kMaxTracks)
         return;
-    const auto i = (size_t) track;
+    auto& first = cell (track, 0);
+    bool one = true;   // one stack serves every scene
+    for (int s = 0; s < kMaxScenes; ++s)
+    {
+        const auto& c = cell (track, s);
+        one = one && c.playback.owned == first.playback.owned && c.playbackOn.load();
+    }
+    auto* current = static_cast<MixerFxStack*> (first.playback.owned.get());
+    if (one && ! stack.empty() && current != nullptr && current->updateConfig (stack))
+        return;
+    std::shared_ptr<InputProcessor> fresh;
+    if (! stack.empty())
+        fresh = std::make_shared<MixerFxStack> (stack);
+    for (int s = 0; s < kMaxScenes; ++s)
+    {
+        auto& c = cell (track, s);
+        if (fresh != nullptr)
+            setPart (track, c.playback, fresh);
+        c.playbackOn.store (fresh != nullptr);
+    }
+}
+
+void Engine::setScenePlaybackFx (int track, int scene, const FxStackConfig& stack)
+{
+    if (! isCell (track, scene))
+        return;
+    auto& c = cell (track, scene);
     if (stack.empty())
     {
         // Let the callback fade back to the original playback. The next edit starts
         // with fresh history, even if this track number has since been reused.
-        playbackFxEnabled[i].store (false);
+        c.playbackOn.store (false);
         return;
     }
-    auto* current = static_cast<MixerFxStack*> (playbackFx[i].owned.get());
-    if (! playbackFxEnabled[i].load() || current == nullptr || ! current->updateConfig (stack))
-        setChain (playbackFx[i], std::make_unique<MixerFxStack> (stack));
-    playbackFxEnabled[i].store (true);
+    bool shared = false;
+    for (int s = 0; s < kMaxScenes; ++s)
+        shared = shared || (s != scene && cell (track, s).playback.owned == c.playback.owned);
+    auto* current = static_cast<MixerFxStack*> (c.playback.owned.get());
+    if (shared || ! c.playbackOn.load() || current == nullptr || ! current->updateConfig (stack))
+        setPart (track, c.playback, std::make_shared<MixerFxStack> (stack));
+    c.playbackOn.store (true);
 }
 
 void Engine::setInputChain (std::unique_ptr<InputProcessor> chain)
@@ -638,17 +684,263 @@ void Engine::setChain (ChainSlot& slot, std::unique_ptr<InputProcessor> chain)
     slot.owned = std::move (chain);
 }
 
+void Engine::setPart (int track, ScenePart& part, std::shared_ptr<InputProcessor> chain)
+{
+    if (part.owned == chain)
+    {
+        part.current.store (chain.get());   // (a pedalboard press may have taken it out: it is back)
+        return;
+    }
+    bool known = chain == nullptr;   // it plays in another scene of the track: prepared, perhaps running
+    for (int s = 0; s <= kKeptScene && ! known; ++s)
+    {
+        const auto& c = cell (track, s);
+        known = c.instrument.owned == chain || c.inserts.owned == chain || c.replayInserts.owned == chain || c.playback.owned == chain;
+    }
+    if (! known)
+        chain->prepare (sampleRateAtomic.load(), kChunk);
+    if (part.owned != nullptr)
+        retiredChains.push_back ({ nullptr, 0 });
+    part.current.exchange (chain.get());
+    if (part.owned != nullptr)
+        retiredChains.back() = { std::move (part.owned), transportStatus.blocksProcessed.load() + 2 };
+    part.owned = std::move (chain);
+}
+
 void Engine::setTrackInstrument (int track, std::unique_ptr<Instrument> instrument)
 {
     if (track < 0 || track >= kMaxTracks)
         return;
-    setChain (instrumentSlots[(size_t) track], std::move (instrument));
+    const std::shared_ptr<InputProcessor> shared (std::move (instrument));
+    for (int s = 0; s < kMaxScenes; ++s)
+        setSceneInstrument (track, s, shared);
 }
 
 Instrument* Engine::getTrackInstrument (int track) const noexcept
 {
-    return track >= 0 && track < kMaxTracks
-               ? static_cast<Instrument*> (instrumentSlots[(size_t) track].current.load()) : nullptr;
+    return getSceneInstrument (track, stateScene());
+}
+
+int Engine::stateScene() const noexcept
+{
+    if (resetsPosted.load (std::memory_order_acquire) != resetsApplied.load (std::memory_order_acquire))
+        return 0;
+    return std::clamp (transportStatus.activeScene.load (std::memory_order_acquire), 0, kMaxScenes - 1);
+}
+
+Instrument* Engine::getSceneInstrument (int track, int scene) const noexcept
+{
+    return isCell (track, scene) ? static_cast<Instrument*> (cell (track, scene).instrument.current.load (std::memory_order_acquire)) : nullptr;
+}
+
+std::shared_ptr<InputProcessor> Engine::sceneInstrument (int track, int scene) const
+{
+    return isCell (track, scene) ? cell (track, scene).instrument.owned : nullptr;
+}
+
+void Engine::setSceneInstrument (int track, int scene, std::shared_ptr<InputProcessor> instrument)
+{
+    if (! isCell (track, scene))
+        return;
+    auto& c = cell (track, scene);
+    if (const auto* fresh = dynamic_cast<const Instrument*> (instrument.get()))
+    {
+        for (int i = 0; i < kInstrumentMacros; ++i)
+            c.macros[(size_t) i].store (fresh->getMacro (i), std::memory_order_relaxed);
+        c.preset.store (fresh->getPresetIndex(), std::memory_order_relaxed);
+    }
+    setPart (track, c.instrument, std::move (instrument));
+}
+
+bool Engine::playsInstrumentAnywhere (int track) const noexcept
+{
+    for (int s = 0; s < kMaxScenes; ++s)
+        if (getSceneInstrument (track, s) != nullptr)
+            return true;
+    return false;
+}
+
+bool Engine::monitorOfKind (int track, bool instrument) const noexcept
+{
+    if (track < 0 || track >= kMaxTracks)
+        return false;
+    if (instrument == (getTrackInstrument (track) != nullptr))
+        return tracks[(size_t) track].monitor.load();
+    return ! kindMonitorOff[(size_t) track][instrument ? 1 : 0].load();
+}
+
+void Engine::setMonitorOfKind (int track, bool instrument, bool on) noexcept
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    kindMonitorOff[(size_t) track][instrument ? 1 : 0].store (! on);
+    if (instrument == (getTrackInstrument (track) != nullptr))
+        tracks[(size_t) track].monitor.store (on);
+}
+
+SceneValues Engine::storedValues (const SceneCell& c) noexcept
+{
+    SceneValues v;
+    v.on = c.on.load();
+    v.liveFx = c.liveFx.load();
+    v.replayFx = c.replayFx.load();
+    v.replayFxChanges = c.replayFxChanges.load();
+    v.captureFxChanges = c.captureFxChanges.load();
+    v.midiInput = c.midiInput.load();
+    v.preset = c.preset.load();
+    for (size_t i = 0; i < v.macros.size(); ++i)
+        v.macros[i] = c.macros[i].load();
+    if (c.fxSet.load())
+        v.fx = c.fx.load();
+    return v;
+}
+
+void Engine::storeValues (SceneCell& c, const SceneValues& v) noexcept
+{
+    c.on.store (v.on);
+    c.liveFx.store (v.liveFx);
+    c.replayFx.store (v.replayFx);
+    c.replayFxChanges.store (v.replayFxChanges);
+    c.captureFxChanges.store (v.captureFxChanges);
+    c.midiInput.store (v.midiInput);
+    c.preset.store (v.preset);
+    for (size_t i = 0; i < v.macros.size(); ++i)
+        c.macros[i].store (v.macros[i]);
+    c.fx.store (v.fx);
+    c.fxSet.store (v.fx.count > 0);
+}
+
+bool Engine::sameSceneProcessors (int track, int a, int b) const noexcept
+{
+    if (! isCell (track, a) || ! isCell (track, b))
+        return false;
+    const auto& x = cell (track, a);
+    const auto& y = cell (track, b);
+    return x.instrument.current.load() == y.instrument.current.load() && x.inserts.current.load() == y.inserts.current.load()
+        && x.replayInserts.current.load() == y.replayInserts.current.load();
+}
+
+void Engine::keepSceneState (int track, int scene)
+{
+    if (! isCell (track, scene))
+        return;
+    const auto& from = cell (track, scene);
+    auto& kept = cell (track, kKeptScene);
+    // (owned: a pedalboard press has taken the instrument out of `current`, and stored its values)
+    const bool taken = from.instrument.owned != nullptr && from.instrument.current.load() == nullptr;
+    setPart (track, kept.instrument, from.instrument.owned);
+    setPart (track, kept.inserts, from.inserts.owned);
+    setPart (track, kept.replayInserts, from.replayInserts.owned);
+    storeValues (kept, taken ? storedValues (from) : sceneValues (track, scene));
+}
+
+void Engine::restoreSceneState (int track, int scene)
+{
+    if (! isCell (track, scene))
+        return;
+    const auto& kept = cell (track, kKeptScene);
+    auto& to = cell (track, scene);
+    setPart (track, to.instrument, kept.instrument.owned);
+    setPart (track, to.inserts, kept.inserts.owned);
+    setPart (track, to.replayInserts, kept.replayInserts.owned);
+    setSceneValues (track, scene, storedValues (kept));
+    dropKeptState (track);
+}
+
+void Engine::dropKeptState (int track)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    auto& kept = cell (track, kKeptScene);
+    setPart (track, kept.instrument, nullptr);
+    setPart (track, kept.inserts, nullptr);
+    setPart (track, kept.replayInserts, nullptr);
+}
+
+SceneValues Engine::sceneValues (int track, int scene) const
+{
+    SceneValues v;
+    if (! isCell (track, scene))
+        return v;
+    const auto& c = cell (track, scene);
+    const auto* chain = dynamic_cast<const MixerFxStack*> (trackChains[(size_t) track].owned.get());
+    if (scene == stateScene())
+    {
+        const auto& tp = tracks[(size_t) track];
+        v.on = tp.instrumentOn.load();
+        v.liveFx = tp.liveFx.load();
+        v.replayFx = tp.replayFx.load();
+        v.replayFxChanges = tp.replayFxChanges.load();
+        v.captureFxChanges = tp.captureFxChanges.load();
+        v.midiInput = trackMidiInputs[(size_t) track].load();
+        if (const auto* instrument = getSceneInstrument (track, scene))
+        {
+            for (int i = 0; i < kInstrumentMacros; ++i)
+                v.macros[(size_t) i] = instrument->getMacro (i);
+            v.preset = instrument->getPresetIndex();
+            if (chain != nullptr)
+                v.fx = chain->snapshot();
+        }
+        return v;
+    }
+    v = storedValues (c);
+    if (! c.fxSet.load() && chain != nullptr && c.instrument.current.load() != nullptr)
+        v.fx = chain->snapshot();
+    return v;
+}
+
+void Engine::setSceneValues (int track, int scene, const SceneValues& v)
+{
+    if (! isCell (track, scene))
+        return;
+    storeValues (cell (track, scene), v);
+    if (scene != stateScene())
+        return;
+    auto& tp = tracks[(size_t) track];
+    tp.instrumentOn.store (v.on);
+    tp.liveFx.store (v.liveFx);
+    tp.replayFx.store (v.replayFx);
+    tp.replayFxChanges.store (v.replayFxChanges);
+    tp.captureFxChanges.store (v.captureFxChanges);
+    trackMidiInputs[(size_t) track].store (v.midiInput);
+    if (auto* instrument = getSceneInstrument (track, scene))
+    {
+        if (v.preset >= 0 && ! instrument->isPlugin() && instrument->getPresetIndex() != v.preset)
+            instrument->selectVariant (v.preset);
+        for (int i = 0; i < kInstrumentMacros; ++i)
+            instrument->setMacro (i, v.macros[(size_t) i]);
+        if (auto* chain = dynamic_cast<MixerFxStack*> (trackChains[(size_t) track].owned.get()))
+            for (int i = 0; i < v.fx.count; ++i)
+                chain->updateSlot (i, v.fx.slots[(size_t) i]);
+    }
+}
+
+void Engine::shareSceneState (int track, int from, int to)
+{
+    if (! isCell (track, from) || ! isCell (track, to) || from == to)
+        return;
+    auto& a = cell (track, from);
+    auto& b = cell (track, to);
+    // (what `from` has when a press just took its instrument out is an audio track)
+    setPart (track, b.instrument, a.instrument.current.load() != nullptr ? a.instrument.owned : nullptr);
+    setPart (track, b.inserts, a.inserts.owned);
+    setPart (track, b.replayInserts, a.replayInserts.owned);
+    if (a.playbackOn.load())
+        setPart (track, b.playback, a.playback.owned);
+    b.playbackOn.store (a.playbackOn.load());
+    setSceneValues (track, to, sceneValues (track, from));
+}
+
+void Engine::clearSceneState (int track, int scene)
+{
+    if (! isCell (track, scene))
+        return;
+    auto& c = cell (track, scene);
+    setPart (track, c.instrument, nullptr);
+    setPart (track, c.inserts, nullptr);
+    setPart (track, c.replayInserts, nullptr);
+    c.playbackOn.store (false);
+    setSceneValues (track, scene, {});
 }
 
 void Engine::setSongInstrumentPreset (int st, int preset)
@@ -686,10 +978,29 @@ void Engine::setTrackInserts (int track, std::unique_ptr<FxInserts> live, std::u
 {
     if (track < 0 || track >= kMaxTracks)
         return;
+    const std::shared_ptr<InputProcessor> sharedLive (std::move (live)), sharedReplay (std::move (replay));
+    for (int s = 0; s < kMaxScenes; ++s)
+        setSceneInserts (track, s, sharedLive, sharedReplay);
+}
+
+void Engine::setSceneInserts (int track, int scene, std::shared_ptr<InputProcessor> live, std::shared_ptr<InputProcessor> replay)
+{
+    if (! isCell (track, scene))
+        return;
     if (replay != nullptr)
         ensureReplayChain (track);   // loop playback runs the inserts inside the replay rack
-    setChain (trackInserts[(size_t) track], std::move (live));
-    setChain (replayInserts[(size_t) track], std::move (replay));
+    setPart (track, cell (track, scene).inserts, std::move (live));
+    setPart (track, cell (track, scene).replayInserts, std::move (replay));
+}
+
+FxInserts* Engine::getSceneInserts (int track, int scene) const noexcept
+{
+    return isCell (track, scene) ? static_cast<FxInserts*> (cell (track, scene).inserts.current.load()) : nullptr;
+}
+
+FxInserts* Engine::getSceneReplayInserts (int track, int scene) const noexcept
+{
+    return isCell (track, scene) ? static_cast<FxInserts*> (cell (track, scene).replayInserts.current.load()) : nullptr;
 }
 
 void Engine::setBusInserts (int bus, std::unique_ptr<FxInserts> inserts)
@@ -706,12 +1017,12 @@ void Engine::setOutputInserts (int pair, std::unique_ptr<FxInserts> inserts)
 
 FxInserts* Engine::getTrackInserts (int track) const noexcept
 {
-    return track >= 0 && track < kMaxTracks ? static_cast<FxInserts*> (trackInserts[(size_t) track].current.load()) : nullptr;
+    return getSceneInserts (track, stateScene());
 }
 
 FxInserts* Engine::getReplayInserts (int track) const noexcept
 {
-    return track >= 0 && track < kMaxTracks ? static_cast<FxInserts*> (replayInserts[(size_t) track].current.load()) : nullptr;
+    return getSceneReplayInserts (track, stateScene());
 }
 
 FxInserts* Engine::getBusInserts (int bus) const noexcept
@@ -861,13 +1172,18 @@ void Engine::KeysHost::action (Action a) noexcept
     if (a >= Action::Count)
         return;
     // a track this adds (a track button past the last track, NextTrackOrNew) takes the keys' instrument
-    const auto before = e.keysSource;
-    e.keysSource = e.keysInstrumentTrack();
+    const juce::ScopedValueSetter<int> source (e.keysSource, e.keysInstrumentTrack());
+    const juce::ScopedValueSetter<PressSource> from (e.pressSource, PressSource::Keyboard);
     e.doAction (a);
-    e.keysSource = before;
 }
 bool Engine::KeysHost::requestPadsTrack() noexcept
 {
+    // The pads have a track, only not in this scene (it is an audio track, or other keys, here):
+    // the hit is silent. Another pads track would be one per scene.
+    for (int t = 0; t < e.numTracks; ++t)
+        for (int s = 0; s < e.numScenes; ++s)
+            if (const auto* instrument = e.getSceneInstrument (t, s); instrument != nullptr && instrument->isPads())
+                return true;
     UiRequest request;
     request.action = Action::Count;
     request.effect = kPadsTrackEffect;
@@ -894,12 +1210,18 @@ void Engine::KeysHost::boardMidi (const uint8_t* data, int size) noexcept
     if (! MidiBinding::identify (data, size, control, value))
         return;
     if (e.learnEntry.load() >= 0 || e.mapping().isControlUsed (control, -1))
+    {
+        // it came in on a keyboard's port (MidiInputRouter): a press here is a keyboard's
+        const juce::ScopedValueSetter<int> source (e.keysSource, e.keysInstrumentTrack());
+        const juce::ScopedValueSetter<PressSource> from (e.pressSource, PressSource::Keyboard);
         e.handleMidi (data, size);
+    }
 }
 
 InputProcessor* Engine::getTrackChain (int track) const noexcept
 {
-    return track >= 0 && track < kMaxTracks ? trackChains[(size_t) track].current.load() : nullptr;
+    // an audio track has none (the one its instrument uses in another scene stays in the engine)
+    return getTrackInstrument (track) != nullptr ? trackChains[(size_t) track].current.load() : nullptr;
 }
 
 
@@ -1040,6 +1362,9 @@ void Engine::serviceRetired()
             for (const auto& held : track)
                 if (held.load (std::memory_order_acquire) == chain)
                     return true;
+        for (const auto& held : playbackPublished)   // a scene's playback stack fades out after it
+            if (held.load (std::memory_order_acquire) == chain)
+                return true;
         return false;
     };
     for (auto it = retiredChains.begin(); it != retiredChains.end();)
@@ -1390,7 +1715,7 @@ bool Engine::postClip (PreparedClip clip, bool printedFx, uint32_t stackTag, con
     cmd.b = clip.undo.get();
     // Only a clip on an instrument track can still play through that track's FX.
     // The destination instrument may have changed since prepareClip.
-    cmd.a->printedFx = cmd.b->printedFx = printedFx || getTrackInstrument (cmd.track) == nullptr;
+    cmd.a->printedFx = cmd.b->printedFx = printedFx || getSceneInstrument (cmd.track, cmd.scene) == nullptr;
     cmd.a->stackTag = stackTag;
     cmd.a->midiTag = cmd.b->midiTag = midiTag;
     if (! post (cmd))
@@ -1932,6 +2257,156 @@ void Engine::setSceneMutes (int scene, uint32_t mask)
     post (c);
 }
 
+void Engine::storeSceneState (int scene) noexcept
+{
+    constexpr auto rl = std::memory_order_relaxed;
+    if (scene < 0 || scene >= kMaxScenes)
+        return;
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        const auto index = (size_t) t;
+        const auto& tp = tracks[index];
+        auto& c = cell (t, scene);
+        const auto* instrument = static_cast<const Instrument*> (c.instrument.current.load (std::memory_order_acquire));
+        c.on.store (tp.instrumentOn.load (rl), rl);
+        c.liveFx.store (tp.liveFx.load (rl), rl);
+        c.replayFx.store (tp.replayFx.load (rl), rl);
+        c.replayFxChanges.store (tp.replayFxChanges.load (rl), rl);
+        c.captureFxChanges.store (tp.captureFxChanges.load (rl), rl);
+        c.midiInput.store (trackMidiInputs[index].load (rl), rl);
+        kindMonitorOff[index][instrument != nullptr ? 1 : 0].store (! tp.monitor.load (rl), rl);
+        if (instrument == nullptr)
+            continue;
+        for (int i = 0; i < kInstrumentMacros; ++i)
+            c.macros[(size_t) i].store (instrument->getMacro (i), rl);
+        c.preset.store (instrument->getPresetIndex(), rl);
+        if (const auto* chain = dynamic_cast<const MixerFxStack*> (trackChains[index].current.load (std::memory_order_acquire)))
+        {
+            c.fx.store (chain->snapshot());
+            c.fxSet.store (true, rl);
+        }
+    }
+}
+
+void Engine::loadSceneState (int scene) noexcept
+{
+    constexpr auto rl = std::memory_order_relaxed;
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        const auto index = (size_t) t;
+        auto& tp = tracks[index];
+        const auto& c = cell (t, scene);
+        const bool wasInstrument = liveInstrument (t) != nullptr;
+        auto* instrument = static_cast<Instrument*> (c.instrument.current.load (std::memory_order_acquire));
+        if (printWhenDry[index] >= 0)
+        {
+            markTrackPrinted (t, printWhenDry[index]);   // its loops stop here: nothing left to fade out
+            printWhenDry[index] = -1;
+        }
+        keysWait[index] = false;
+        tp.instrumentOn.store (c.on.load (rl), rl);
+        tp.liveFx.store (c.liveFx.load (rl), rl);
+        tp.replayFx.store (c.replayFx.load (rl), rl);
+        tp.replayFxChanges.store (c.replayFxChanges.load (rl), rl);
+        tp.captureFxChanges.store (c.captureFxChanges.load (rl), rl);
+        trackMidiInputs[index].store (c.midiInput.load (rl), rl);
+        if (wasInstrument != (instrument != nullptr))
+            tp.monitor.store (! kindMonitorOff[index][instrument != nullptr ? 1 : 0].load (rl), rl);
+        if (instrument != nullptr)
+        {
+            if (const auto preset = c.preset.load (rl); preset >= 0 && ! instrument->isPlugin() && instrument->getPresetIndex() != preset)
+                instrument->selectVariant (preset);
+            for (int i = 0; i < kInstrumentMacros; ++i)
+                instrument->setMacro (i, c.macros[(size_t) i].load (rl));
+            if (auto* chain = dynamic_cast<MixerFxStack*> (trackChains[index].current.load (std::memory_order_acquire));
+                chain != nullptr && c.fxSet.load (rl))
+            {
+                const auto fx = c.fx.load();
+                for (int i = 0; i < std::min (fx.count, kMaxFxSlots); ++i)
+                    chain->updateSlot (i, fx.slots[(size_t) i]);
+            }
+        }
+        takeSceneProcessors (t, true);
+    }
+}
+
+void Engine::takeSceneProcessors (int t, bool wasRunning) noexcept
+{
+    const auto index = (size_t) t;
+    takeInstrument (t, static_cast<Instrument*> (cell (t, activeScene).instrument.current.load (std::memory_order_acquire)), wasRunning);
+    takePlaybackFx (t, wasRunning);
+    takeTrackFx (t, wasRunning);
+    for (auto* chain : { instrumentSlots[index].active, playbackFx[index].active, trackInserts[index].active, replayInserts[index].active })
+        if (chain != nullptr)
+            chain->setHostTempo (bpm);
+}
+
+void Engine::takeInstrument (int track, Instrument* now, bool wasRunning) noexcept
+{
+    // A replaced or removed instrument fades out (kInstrumentFadeSeconds): it stays alive
+    // (serviceRetired) while fadingPublished names it. After a device stop it may be gone.
+    const auto t = (size_t) track;
+    instrumentSlots[t].active = now;
+    if (! wasRunning)
+    {
+        fadingInstrument[t].fill (nullptr);
+        instrumentFadeLeft[t].fill (0);
+        for (auto& published : fadingPublished[t])
+            published.store (nullptr, std::memory_order_release);
+    }
+    else if (now != seenInstrument[t])
+    {
+        if (seenInstrument[t] != nullptr)
+        {
+            // a free place, else the one nearest its end (it is all but silent)
+            size_t k = 0;
+            for (size_t j = 0; j < fadingInstrument[t].size(); ++j)
+                if (fadingInstrument[t][j] == nullptr || instrumentFadeLeft[t][j] < instrumentFadeLeft[t][k])
+                {
+                    k = j;
+                    if (fadingInstrument[t][j] == nullptr)
+                        break;
+                }
+            if (fadingInstrument[t][k] != nullptr)
+                fadingInstrument[t][k]->panic();   // (it may play again in another scene: no note hangs)
+            fadingInstrument[t][k] = seenInstrument[t];
+            // (what records it now takes its fade-out; a take that starts after this does not)
+            fadeIntoCapture[t] = false;
+            for (int s = 0; s < kMaxScenes && ! fadeIntoCapture[t]; ++s)
+                fadeIntoCapture[t] = capturing (slot (track, s));
+            instrumentFadeLeft[t][k] = instrumentFadeTotal;
+            // it fades from the level its On switch gave it (Off: silent), on the ramp it was on
+            fadingOnGain[t][k] = instrumentOnGain[t];
+            fadingOnTarget[t][k] = instrumentOnTarget[t];
+            fadingPublished[t][k].store (seenInstrument[t], std::memory_order_release);
+        }
+        // back while it still fades out (a scene launched and left at once): it rises again from
+        // the level it has reached
+        for (size_t j = 0; now != nullptr && j < fadingInstrument[t].size(); ++j)
+            if (fadingInstrument[t][j] == now)
+            {
+                instrumentOnGain[t].current = (float) instrumentFadeLeft[t][j] / (float) (instrumentFadeTotal + 1) * fadingOnGain[t][j].current;
+                fadingInstrument[t][j] = nullptr;
+                instrumentFadeLeft[t][j] = 0;
+                fadingPublished[t][j].store (nullptr, std::memory_order_release);
+            }
+    }
+    seenInstrument[t] = now;
+}
+
+void Engine::takePlaybackFx (int track, bool wasRunning) noexcept
+{
+    const auto t = (size_t) track;
+    auto& c = cell (track, activeScene);
+    auto* now = c.playback.current.load (std::memory_order_acquire);
+    auto* was = playbackFx[t].active;
+    // a scene with no stack of its own: the last scene's fades out with the loop it played
+    const bool fadesOut = wasRunning && was != nullptr && was != now && ! c.playbackOn.load (std::memory_order_relaxed)
+                          && playbackFxMix[t].current > 0.0f;
+    playbackFx[t].active = fadesOut ? was : now;
+    playbackPublished[t].store (fadesOut ? was : nullptr, std::memory_order_release);
+}
+
 void Engine::activateScene (int s) noexcept
 {
     if (s != activeScene && s >= 0 && s < kMaxScenes)
@@ -1941,6 +2416,15 @@ void Engine::activateScene (int s) noexcept
         syncSceneMutes();
         for (size_t t = 0; t < tracks.size(); ++t)
             tracks[t].mute.store (sceneMutes[t][(size_t) s].load (std::memory_order_relaxed), std::memory_order_relaxed);
+        // ... and so does every track's instrument, plugins, FX and switches. (Not between a reset
+        // being posted and applied: the message thread is writing the next project's.)
+        const bool swap = resetsPosted.load (std::memory_order_acquire) == resetsApplied.load (std::memory_order_relaxed);
+        if (swap)
+            storeSceneState (activeScene);
+        activeScene = s;
+        if (swap)
+            loadSceneState (s);
+        transportStatus.activeScene.store (s, std::memory_order_release);   // whoever reads it finds the scene's values in place
     }
     activeScene = s;
     if (mode != LoopMode::Free)
@@ -2055,7 +2539,12 @@ void Engine::cycle (int t, int s) noexcept
             if (! overdubMode && (tracks[(size_t) t].mute.load (std::memory_order_relaxed) || muteAt[(size_t) t] >= 0))
                 scheduleMute (t, s, false, c.state == ClipState::ArmedRecord && c.pending != Pending::None ? c.fireAt : pos);
             break;
-        case ClipState::ArmedRecord: c.state = ClipState::Empty; c.pending = Pending::None; c.needsBuffers = false; break;
+        case ClipState::ArmedRecord:
+            c.state = ClipState::Empty;
+            c.pending = Pending::None;
+            c.needsBuffers = false;
+            undoPressKind (t, s, c);
+            break;
         case ClipState::Recording:
             if (c.pending != Pending::EndRecord || c.pendingAuto)
                 requestEndRecord (t, s, false);
@@ -2150,6 +2639,7 @@ void Engine::requestRecord (int t, int s) noexcept
     // Arming owns the scene immediately, even during a count-in or a wait for buffers.
     selScene = s;
     takeScene (s);
+    applyPressKind (t, s);   // the scene is active: what its track is there follows the press
     const auto at = quantizedStart (earliest);
 
     // armed either way: if the pool ran dry the press is kept and retried at the next
@@ -2171,6 +2661,89 @@ void Engine::requestRecord (int t, int s) noexcept
             c.fireAt = retryRecordAt();
         }
     }
+}
+
+void Engine::applyPressKind (int t, int s) noexcept
+{
+    const auto index = (size_t) t;
+    auto& c = slot (t, s);
+    if (pressSource == PressSource::Board && (liveInstrument (t) != nullptr || keysWait[index]))
+    {
+        // The pedalboard records the input chain: the track is an audio track in this scene from
+        // this sample. The instrument (it stays in its other scenes) fades out beside the take; the
+        // message thread takes its FX and plugins out of the scene (kBecameAudio).
+        UiRequest request;
+        request.effect = kTrackKindEffect;
+        request.instance = kBecameAudio;
+        request.track = t;
+        request.scene = s;
+        request.done = true;
+        if (! uiRequests.push (request))
+            return;
+        storeSceneState (s);   // what the scene had, for an undo
+        cell (t, s).instrument.current.store (nullptr, std::memory_order_release);
+        keysWait[index] = false;
+        tracks[index].monitor.store (! kindMonitorOff[index][0].load (std::memory_order_relaxed), std::memory_order_relaxed);
+        takeSceneProcessors (t, true);
+        c.kindChanged = true;
+    }
+    else if (pressSource == PressSource::Keyboard && liveInstrument (t) == nullptr && ! keysWait[index])
+    {
+        // A keyboard records an instrument: the message thread puts one in, and the take that
+        // starts now reads silence until it is there (adoptKeysInstrument).
+        UiRequest request;
+        request.effect = kTrackKindEffect;
+        request.instance = kWantsKeys;
+        request.track = t;
+        request.scene = s;
+        request.keysTrack = keysSource;
+        request.keys = true;
+        if (! uiRequests.push (request))
+            return;
+        keysWait[index] = true;
+        c.kindChanged = true;
+    }
+}
+
+void Engine::undoPressKind (int t, int s, Slot& c) noexcept
+{
+    if (! c.kindChanged)
+        return;
+    c.kindChanged = false;
+    keysWait[(size_t) t] = false;
+    UiRequest request;
+    request.effect = kTrackKindEffect;
+    request.instance = kKindUndone;
+    request.track = t;
+    request.scene = s;
+    uiRequests.push (request);
+}
+
+uint32_t Engine::newMidiTag() noexcept
+{
+    midiTagCounter = (midiTagCounter + 1) & ~kMidiTagEngine;
+    if (midiTagCounter == 0)
+        midiTagCounter = 1;
+    return kMidiTagEngine | midiTagCounter;
+}
+
+void Engine::beginTakeMidi (int t, int s, Slot& c) noexcept
+{
+    c.midiHeld.fill (0);
+    c.midiSustain = false;
+    c.midiStateSent = false;
+    c.midiLastDub = false;
+    c.midiLatency = c.recLatency;
+    if (c.undo != nullptr)
+        c.undo->midiTag = c.audio->midiTag;
+    if (c.audio->midiTag == 0)
+        return;
+    MidiCaptureEvent e;
+    e.kind = MidiCaptureEvent::Kind::TakeBegin;
+    e.track = (int16_t) t;
+    e.scene = (int16_t) s;
+    e.tag = c.audio->midiTag;
+    pushMidiCapture (e);
 }
 
 void Engine::startRecord (int t, int s) noexcept
@@ -2223,35 +2796,13 @@ void Engine::startRecord (int t, int s) noexcept
     c.audio->fxAutomation.count = 0;
     c.audio->printedFx = ! instrumentTake;
     // An instrument take keeps its MIDI (MidiCaptureEvent): a fresh tag names it.
-    uint32_t midiTag = 0;
-    if (instrumentTake)
-    {
-        midiTagCounter = (midiTagCounter + 1) & ~kMidiTagEngine;
-        if (midiTagCounter == 0)
-            midiTagCounter = 1;
-        midiTag = kMidiTagEngine | midiTagCounter;
-    }
-    c.audio->midiTag = midiTag;
-    c.midiHeld.fill (0);
-    c.midiSustain = false;
-    c.midiStateSent = false;
-    c.midiLastDub = false;
-    c.midiLatency = lat;
+    c.audio->midiTag = instrumentTake ? newMidiTag() : 0;
     if (c.undo != nullptr)
     {
         c.undo->fxAutomation.count = 0;
         c.undo->printedFx = ! instrumentTake;
-        c.undo->midiTag = midiTag;
     }
-    if (midiTag != 0)
-    {
-        MidiCaptureEvent e;
-        e.kind = MidiCaptureEvent::Kind::TakeBegin;
-        e.track = (int16_t) t;
-        e.scene = (int16_t) s;
-        e.tag = midiTag;
-        pushMidiCapture (e);
-    }
+    beginTakeMidi (t, s, c);
     c.capturingFx = instrumentTake && tracks[(size_t) t].captureFxChanges.load (std::memory_order_relaxed);
     c.fxPointSpacing = std::max<int64_t> (1, (int64_t) (sampleRate / 60.0));
     if (c.capturingFx)
@@ -2662,7 +3213,12 @@ void Engine::stopTrack (int t) noexcept
                 break;
             }
             case ClipState::Recording:   requestEndRecord (t, s, true); break;
-            case ClipState::ArmedRecord: c.state = ClipState::Empty; c.pending = Pending::None; c.needsBuffers = false; break;
+            case ClipState::ArmedRecord:
+                c.state = ClipState::Empty;
+                c.pending = Pending::None;
+                c.needsBuffers = false;
+                undoPressKind (t, s, c);
+                break;
             case ClipState::Stopped:     c.pending = Pending::None; break;
             case ClipState::Empty:       break;
         }
@@ -2688,7 +3244,11 @@ void Engine::stopClipsExcept (int scene) noexcept
                 case ClipState::Recording:   forceEndRecord (t, s); break;   // opens the rec latency tail
                 case ClipState::Playing:
                 case ClipState::Overdubbing: stopClip (c); break;           // opens the dub latency tail
-                case ClipState::ArmedRecord: c.state = ClipState::Empty; c.needsBuffers = false; break;
+                case ClipState::ArmedRecord:
+                    c.state = ClipState::Empty;
+                    c.needsBuffers = false;
+                    undoPressKind (t, s, c);
+                    break;
                 case ClipState::Stopped:
                 case ClipState::Empty:       break;
             }
@@ -3243,6 +3803,8 @@ void Engine::clearSlot (int t, int s) noexcept
     cancelTentativeDub (slot (t, s));
     if (tailRings[(size_t) t].owner == &slot (t, s))
         tailRings[(size_t) t].owner = nullptr;   // the tail goes with the clip
+    if (const auto state = slot (t, s).state; state == ClipState::Recording || state == ClipState::ArmedRecord)
+        undoPressKind (t, s, slot (t, s));   // the take that changed the track's kind here is dropped
     if (trackMix[(size_t) t].replayScene == s)
         selectReplayScene (t, -1);
     auto& c = slot (t, s);
@@ -3468,7 +4030,10 @@ void Engine::resetAll() noexcept
         finishStop();
     for (int t = 0; t < kMaxTracks; ++t)
         for (int s = 0; s < kMaxScenes; ++s)
+        {
+            slot (t, s).kindChanged = false;   // (the project goes with the take: nothing to give back)
             clearSlot (t, s);
+        }
     masterLength = 0;
     origin = 0;
     selTrack = selScene = 0;
@@ -3481,18 +4046,22 @@ void Engine::resetAll() noexcept
         for (auto& m : row)
             m.store (false, std::memory_order_relaxed);
     discardRegion();
-    printWhenDry.fill (false);
-    keysWaitUntil.fill (-1);
+    printWhenDry = kNoScenes;
+    keysWait.fill (false);
+    transportStatus.activeScene.store (0, std::memory_order_release);
+    if (resetsApplied.load (std::memory_order_relaxed) != resetsPosted.load (std::memory_order_acquire))
+        resetsApplied.fetch_add (1, std::memory_order_release);
+    for (int t = 0; t < kMaxTracks; ++t)
+        takeSceneProcessors (t, true);   // scene 0's
 }
 
-void Engine::markTrackPrinted (int t) noexcept
+void Engine::markTrackPrinted (int t, int s) noexcept
 {
-    for (int s = 0; s < kMaxScenes; ++s)
-    {
-        auto& c = slot (t, s);
-        if (c.audio != nullptr) c.audio->printedFx = true;
-        if (c.undo != nullptr)  c.undo->printedFx = true;
-    }
+    if (! isCell (t, s))
+        return;
+    auto& c = slot (t, s);
+    if (c.audio != nullptr) c.audio->printedFx = true;
+    if (c.undo != nullptr)  c.undo->printedFx = true;
 }
 
 void Engine::tapTempo() noexcept
@@ -3546,8 +4115,8 @@ void Engine::onBoardInput (int first, int end) noexcept
         // a fresh start: its first render takes the board input at once, never fading out an
         // input it read before it was removed (an empty switch records from that render on)
         trackSource[(size_t) t].kind = InputSource::Kind::None;
-        printWhenDry[(size_t) t] = false;   // (a MarkPrinted for the loops it had before is void)
-        keysWaitUntil[(size_t) t] = -1;
+        printWhenDry[(size_t) t] = -1;   // (a MarkPrinted for the loops it had before is void)
+        keysWait[(size_t) t] = false;
     }
     syncSceneMutes();
     initSceneMutes (first, end, 0, kMaxScenes);   // every scene: the new track's mute as it is now
@@ -3579,9 +4148,9 @@ void Engine::cycleTrack (int t) noexcept
             // a keyboard's track button: the track takes the keys' instrument (silent until it is
             // there; the take starts at the press all the same)
             request.keysTrack = keysSource;
-            if (keysSource >= 0)
-                keysWaitUntil[(size_t) t] = clock + (int64_t) std::llround (kKeysInstrumentWaitSeconds * sampleRate);
-            uiRequests.push (request);
+            request.keys = pressSource == PressSource::Keyboard;
+            if (uiRequests.push (request))
+                keysWait[(size_t) t] = request.keys;
         }
         cycle (t, selScene);
     }
@@ -3608,8 +4177,7 @@ void Engine::addTrack() noexcept
         request.done = true;
         // added from a keyboard (NextTrackOrNew, a learned + Track): the keys' instrument
         request.keysTrack = keysSource;
-        if (keysSource >= 0)
-            keysWaitUntil[(size_t) selTrack] = clock + (int64_t) std::llround (kKeysInstrumentWaitSeconds * sampleRate);
+        keysWait[(size_t) selTrack] = keysSource >= 0;
     }
     request.track = selTrack;
     uiRequests.push (request);
@@ -4246,9 +4814,9 @@ void Engine::trackButton (int track, bool down) noexcept
     {
         // a keyboard's track button (or the computer keyboard's 1-8): a track it adds takes the
         // keys' instrument
-        keysSource = keysInstrumentTrack();
+        const juce::ScopedValueSetter<int> source (keysSource, keysInstrumentTrack());
+        const juce::ScopedValueSetter<PressSource> from (pressSource, PressSource::Keyboard);
         watchTrackPress (track, [this, track] { cycleTrack (track); });
-        keysSource = -1;
     }
     // a press that started a recording undoes on a longer hold (the take starts on the press all the same)
     if (pressStartedRecording (track, button.scene, before, button.song))
@@ -4299,6 +4867,8 @@ void Engine::adoptKeysInstrument (int t) noexcept
         c.audio->printedFx = false;
         if (c.undo != nullptr)
             c.undo->printedFx = false;
+        c.audio->midiTag = newMidiTag();   // its notes are kept from here on, as any instrument take's
+        beginTakeMidi (t, s, c);
         c.capturingFx = tracks[index].captureFxChanges.load (std::memory_order_relaxed);
         if (c.capturingFx)
         {
@@ -4328,6 +4898,9 @@ void Engine::handleMidi (const uint8_t* data, int size) noexcept
             suppressUntil = -1;
         }
     }
+
+    // everything that comes here is a foot controller's, but what boardMidi hands on
+    const juce::ScopedValueSetter<PressSource> from (pressSource, pressSource == PressSource::Keyboard ? pressSource : PressSource::Board);
 
     const auto le = learnEntry.load();
 
@@ -4699,8 +5272,8 @@ void Engine::handleCommand (const Command& c) noexcept
             numTracks = std::clamp (c.track, 1, kMaxTracks);
             for (int t = std::min (before, numTracks); t < kMaxTracks; ++t)
             {
-                printWhenDry[(size_t) t] = false;
-                keysWaitUntil[(size_t) t] = -1;
+                printWhenDry[(size_t) t] = -1;
+                keysWait[(size_t) t] = false;
             }
             numScenes = std::clamp (c.scene, 1, kMaxScenes);
             // a track or scene that comes (back) starts with each track's mute as it is now
@@ -4721,11 +5294,12 @@ void Engine::handleCommand (const Command& c) noexcept
             break;
         case Command::Type::ResetAll:        resetAll(); break;
         case Command::Type::MarkPrinted:
-            if (c.track >= 0 && c.track < kMaxTracks)
+            if (validSlot)
             {
-                printWhenDry[(size_t) c.track] = ! c.flag;
-                if (c.flag)
-                    markTrackPrinted (c.track);
+                const bool wait = ! c.flag && c.scene == activeScene;   // (a scene that does not play has nothing to fade)
+                printWhenDry[(size_t) c.track] = wait ? c.scene : -1;
+                if (! wait)
+                    markTrackPrinted (c.track, c.scene);
             }
             break;
         case Command::Type::SongRecordStart:
@@ -5154,45 +5728,44 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
     }
 }
 
-void Engine::snapshotTrackFx (bool wasRunning) noexcept
+void Engine::takeTrackFx (int track, bool wasRunning) noexcept
 {
-    for (size_t t = 0; t < (size_t) kMaxTracks; ++t)
+    const auto t = (size_t) track;
+    auto& scene = cell (track, activeScene);
+    // The FX are read first, the instrument again after them. The message thread stores the
+    // instrument before its FX (InstrumentTracks::chooseSlot): FX seen changed here are seen
+    // with the instrument's change, however the stores fell around this callback's reads.
+    ChainSlot* fxSlots[kHeldFx] { &trackChains[t], &trackInserts[t], &replayInserts[t] };
+    InputProcessor* latestFx[kHeldFx] { trackChains[t].current.load (std::memory_order_acquire),
+                                        scene.inserts.current.load (std::memory_order_acquire),
+                                        scene.replayInserts.current.load (std::memory_order_acquire) };
+    const auto* latest = scene.instrument.current.load (std::memory_order_acquire);
+    // The instrument has left (taken out; changed for another, which this callback may not
+    // have read yet; or one still fading out, replaced inside its fade) and something is
+    // still heard through its FX (a ringing note through Live FX, a loop through the replay
+    // rack): what went with it is held until both have faded out (renderTrack), so neither
+    // steps to the dry sound or to the FX that came after it.
+    bool left = liveInstrument ((int) t) == nullptr || latest != liveInstrument ((int) t);
+    for (const auto* fading : fadingInstrument[t])
+        left = left || fading != nullptr;
+    const bool leaving = wasRunning && left && (liveFxMix[t].current > 0.0f || replayFxMix[t].current > 0.0f);
+    const bool faded = liveFxMix[t].current == 0.0f && replayFxMix[t].current == 0.0f;
+    for (size_t k = 0; k < (size_t) kHeldFx; ++k)
     {
-        // The FX are read first, the instrument again after them. The message thread stores the
-        // instrument before its FX (InstrumentTracks::chooseSlot): FX seen changed here are seen
-        // with the instrument's change, however the stores fell around this callback's reads.
-        ChainSlot* fxSlots[kHeldFx] { &trackChains[t], &trackInserts[t], &replayInserts[t] };
-        InputProcessor* latestFx[kHeldFx] {};
-        for (size_t k = 0; k < (size_t) kHeldFx; ++k)
-            latestFx[k] = fxSlots[k]->current.load (std::memory_order_acquire);
-        const auto* latest = instrumentSlots[t].current.load (std::memory_order_acquire);
-        // The instrument has left (taken out; changed for another, which this callback may not
-        // have read yet; or one still fading out, replaced inside its fade) and something is
-        // still heard through its FX (a ringing note through Live FX, a loop through the replay
-        // rack): what went with it is held until both have faded out (renderTrack), so neither
-        // steps to the dry sound or to the FX that came after it.
-        bool left = liveInstrument ((int) t) == nullptr || latest != liveInstrument ((int) t);
-        for (const auto* fading : fadingInstrument[t])
-            left = left || fading != nullptr;
-        const bool leaving = wasRunning && left && (liveFxMix[t].current > 0.0f || replayFxMix[t].current > 0.0f);
-        const bool faded = liveFxMix[t].current == 0.0f && replayFxMix[t].current == 0.0f;
-        for (size_t k = 0; k < (size_t) kHeldFx; ++k)
+        auto& slot = *fxSlots[k];
+        auto& held = fxHeld[t][k];
+        auto* now = latestFx[k];
+        if (held != nullptr && (! wasRunning || faded))
         {
-            auto& slot = *fxSlots[k];
-            auto& held = fxHeld[t][k];
-            auto* now = latestFx[k];
-            if (held != nullptr && (! wasRunning || faded))
-            {
-                held = nullptr;   // (after a device stop it may be gone)
-                fxHeldPublished[t][k].store (nullptr, std::memory_order_release);
-            }
-            if (held == nullptr && leaving && slot.active != nullptr && now != slot.active)
-            {
-                held = slot.active;
-                fxHeldPublished[t][k].store (held, std::memory_order_release);
-            }
-            slot.active = held != nullptr ? held : now;
+            held = nullptr;   // (after a device stop it may be gone)
+            fxHeldPublished[t][k].store (nullptr, std::memory_order_release);
         }
+        if (held == nullptr && leaving && slot.active != nullptr && now != slot.active)
+        {
+            held = slot.active;
+            fxHeldPublished[t][k].store (held, std::memory_order_release);
+        }
+        slot.active = held != nullptr ? held : now;
     }
 }
 
@@ -5515,19 +6088,12 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const auto targetR = mix.audible ? vol * std::min (1.0f, 1.0f + pan) : 0.0f;
 
     auto* const liveNow = liveInstrument (t);
-    // a track a keyboard added: silent until the keys' instrument is in (its take becomes the
-    // instrument's), or until the wait runs out (it reads its board input after all)
-    if (auto& wait = keysWaitUntil[index]; wait >= 0)
+    // a track a keyboard records: silent until the keys' instrument is in (its take becomes the
+    // instrument's)
+    if (keysWait[index] && liveNow != nullptr)
     {
-        if (liveNow != nullptr)
-        {
-            wait = -1;
-            adoptKeysInstrument (t);
-        }
-        else if (clock >= wait)
-        {
-            wait = -1;
-        }
+        keysWait[index] = false;
+        adoptKeysInstrument (t);
     }
     // What the track reads: its instrument, the input chain's output (its input is the board
     // input: the one the chain is on, or the one it is still fading out of) or a device input.
@@ -5536,7 +6102,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     auto& sourceGain = trackSourceGain[index];
     const TrackInput own { tp.inputChannel.load (std::memory_order_relaxed), tp.stereoInput.load (std::memory_order_relaxed) };
     const auto wanted = liveNow != nullptr ? InputSource { InputSource::Kind::Keys, -1, true }
-                        : keysWaitUntil[index] >= 0 ? InputSource {}   // (None: silence, and the instrument comes in at once)
+                        : keysWait[index] ? InputSource {}   // (None: silence, and the instrument comes in at once)
                         : own == boardInput() || (boardPathValid && own == boardPath.input) ? InputSource { InputSource::Kind::Board, -1, false }
                         : InputSource { InputSource::Kind::Direct, own.channel, own.stereo };
     if (! (wanted == source))
@@ -5590,6 +6156,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         fadeR = sum[1];
         if (left <= 0)
         {
+            fading->panic();   // it may play again in another scene: a key held as it left never hangs
             fadingInstrument[index][k] = nullptr;
             fadingPublished[index][k].store (nullptr, std::memory_order_release);
         }
@@ -6098,7 +6665,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const auto replayScene = playingScene >= 0 ? playingScene : tailScene;
     auto* playback = static_cast<MixerFxStack*> (playbackFx[index].active);
     auto& playbackMix = playbackFxMix[index];
-    const float playbackTarget = playback != nullptr && playbackFxEnabled[index].load() ? 1.0f : 0.0f;
+    const float playbackTarget = playback != nullptr && cell (t, activeScene).playbackOn.load (std::memory_order_relaxed) ? 1.0f : 0.0f;
     if (playingScene < 0 && ! tailsSounding)
         playbackMix.current = playbackTarget;
     const bool usePlayback = playback != nullptr && (playbackTarget > 0.0f || playbackMix.current > 0.0f)
@@ -6168,10 +6735,10 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     // An emptied instrument slot: the loops it left are final once its rack has faded out, as a
     // reopened project has them (an audio track's loops load printed). A next instrument plays
     // them as recorded, and a copy or move takes them as they sound.
-    if (printWhenDry[index] && instrument == nullptr && rackMix.current <= 0.0f)
+    if (printWhenDry[index] >= 0 && instrument == nullptr && rackMix.current <= 0.0f)
     {
-        markTrackPrinted (t);
-        printWhenDry[index] = false;
+        markTrackPrinted (t, printWhenDry[index]);
+        printWhenDry[index] = -1;
     }
 
     // The loop bus of an instrument track (after its rack) rises and falls with its loops, so a
@@ -7674,53 +8241,22 @@ void Engine::process (const float* const* inputs, int numInputs,
     inputChain.active = inputChain.current.load (std::memory_order_acquire);
     inputInserts.active = inputInserts.current.load (std::memory_order_acquire);
     snapshotChains (replayChains);
-    snapshotChains (playbackFx);
     snapshotChains (busChains);
     snapshotChains (outputChains);
-    snapshotChains (instrumentSlots);
     snapshotChains (songInstruments);
-    for (size_t t = 0; t < instrumentSlots.size(); ++t)
+    if (! wasRunning)
+        boardPathValid = false;   // (a chain or plugin set from before the stop may be gone)
+    for (int t = 0; t < kMaxTracks; ++t)
     {
-        // A replaced or removed instrument fades out (kInstrumentFadeSeconds): it stays alive
-        // (serviceRetired) while fadingPublished names it. After a device stop it may be gone.
-        auto* now = static_cast<Instrument*> (instrumentSlots[t].active);
-        if (! wasRunning)
-        {
-            boardPathValid = false;   // (a chain or plugin set from before the stop may be gone)
-            fadingInstrument[t].fill (nullptr);
-            instrumentFadeLeft[t].fill (0);
-            for (auto& published : fadingPublished[t])
-                published.store (nullptr, std::memory_order_release);
-        }
-        else if (now != seenInstrument[t] && seenInstrument[t] != nullptr)
-        {
-            // a free place, else the one nearest its end (it is all but silent)
-            size_t k = 0;
-            for (size_t j = 0; j < fadingInstrument[t].size(); ++j)
-                if (fadingInstrument[t][j] == nullptr || instrumentFadeLeft[t][j] < instrumentFadeLeft[t][k])
-                {
-                    k = j;
-                    if (fadingInstrument[t][j] == nullptr)
-                        break;
-                }
-            fadingInstrument[t][k] = seenInstrument[t];
-            // (what records it now takes its fade-out; a take that starts after this does not)
-            fadeIntoCapture[t] = false;
-            for (int s = 0; s < kMaxScenes && ! fadeIntoCapture[t]; ++s)
-                fadeIntoCapture[t] = capturing (slot ((int) t, s));
-            instrumentFadeLeft[t][k] = instrumentFadeTotal;
-            // it fades from the level its On switch gave it (Off: silent), on the ramp it was on
-            fadingOnGain[t][k] = instrumentOnGain[t];
-            fadingOnTarget[t][k] = instrumentOnTarget[t];
-            fadingPublished[t][k].store (seenInstrument[t], std::memory_order_release);
-        }
-        seenInstrument[t] = now;
+        takeInstrument (t, static_cast<Instrument*> (cell (t, activeScene).instrument.current.load (std::memory_order_acquire)), wasRunning);
+        takePlaybackFx (t, wasRunning);
     }
 #if LOOPMIND_TEST_SEAMS
     if (betweenInstrumentAndFxSnapshots)
         betweenInstrumentAndFxSnapshots();
 #endif
-    snapshotTrackFx (wasRunning);   // trackChains, trackInserts, replayInserts
+    for (int t = 0; t < kMaxTracks; ++t)
+        takeTrackFx (t, wasRunning);   // trackChains, trackInserts, replayInserts
     snapshotChains (busInserts);
     snapshotChains (outputInserts);
     const auto hostTempo = [this] (auto& chains)

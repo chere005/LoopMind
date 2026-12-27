@@ -3,6 +3,7 @@
 #include "LoopMindLookAndFeel.h"
 #include "VolumeSlider.h"
 #include "../model/SceneMerge.h"
+#include "../model/SceneState.h"
 
 namespace lm
 {
@@ -320,11 +321,7 @@ void GridComponent::post (Command::Type type, int t, int s)
 
 void GridComponent::setGridSize (int tracks, int scenes)
 {
-    Command c;
-    c.type = Command::Type::SetGridSize;
-    c.track = juce::jlimit (1, kMaxTracks, tracks);
-    c.scene = juce::jlimit (1, kMaxScenes, scenes);
-    engine.post (c);
+    SceneStates::setGridSize (engine, project, tracks, scenes);
 }
 
 bool GridComponent::rowIsEmpty (int t) const

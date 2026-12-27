@@ -1,5 +1,6 @@
 #include "BoardController.h"
 #include "InstrumentTracks.h"
+#include "SceneState.h"
 
 #include <algorithm>
 #include <utility>
@@ -496,6 +497,14 @@ bool BoardController::handle (const Engine::UiRequest& request)
         status (juce::String ("WAH side") + arrow + pedalAimLabel (aim));
         return true;
     }
+    if (request.effect == Engine::kTrackKindEffect)
+    {
+        // a press that started a take made its track an audio or an instrument track in the scene
+        if (const auto text = SceneStates::pressChanged (engine, project, request); text.isNotEmpty())
+            status (text);
+        if (onFxChanged) onFxChanged();
+        return true;
+    }
     if (request.action == Action::AddTrack)
     {
         // + Track (FUNCTION 1, the Loops pane's button) or an empty track switch (instance 1:
@@ -512,7 +521,7 @@ bool BoardController::handle (const Engine::UiRequest& request)
             engine.setTrackMonitor (request.track, true);
             // a keyboard added it: it plays the keys' instrument (a take it started records that)
             juce::String text = trackLabel (request.track) + " added";
-            if (request.keysTrack >= 0 && ProjectIO::takeKeysInstrument (engine, project, request.keysTrack, request.track))
+            if ((request.keysTrack >= 0 || request.keys) && ProjectIO::takeKeysInstrument (engine, project, request.keysTrack, request.track))
                 text << ": " << InstrumentTracks::describe (engine, request.track) << ", the keys' instrument";
             status (text + (request.instance == 1 ? "" : " (nothing recording)"));
         }
@@ -629,6 +638,8 @@ bool BoardController::hasPlugins() const
 
 void BoardController::update (const std::function<void (const Engine::UiRequest&)>& others)
 {
+    SceneStates::follow (engine, project);
+    SceneStates::service (engine, project);
     Engine::UiRequest request;
     while (engine.popUiRequest (request))
         if (! handle (request) && others)
@@ -677,14 +688,8 @@ void BoardController::lastTrackRemoved (int track)
     }
     project.trackNames[t].clear();
     // an instrument track: its instrument, and the FX and plugins that belonged to it
-    InstrumentTracks::clearInstrument (engine, track);
-    project.trackMidiInputs[t].clear();
     project.audioMonitorBeforeInstrument[t].reset();
-    project.setPlaybackFx (engine, track, {});
-    project.trackFx[t] = trackChain();
-    project.applyFxStack (engine, MixerStripKind::Track, track);
-    if (const auto& hooks = ProjectIO::pluginHooks(); hooks.load)
-        hooks.load (MixerStripKind::Track, track, juce::var());
+    SceneStates::clear (engine, project, track, SceneStates::kEveryScene);
 
     if (hadMonitor)
         engine.setTrackMonitor (track, false);
