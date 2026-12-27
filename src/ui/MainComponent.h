@@ -160,6 +160,21 @@ private:
     void deleteLoopTrack (int track, bool confirmed = false);
     void moveLoopTrack (int from, int to);
     void startExport (bool stems);
+    /** The Multitrack's Stems mode: write the project's Stems folder from the state just saved. */
+    /** False when they cannot be written (said in the status line). */
+    bool startStems (std::shared_ptr<ProjectState> saved, const juce::File& folder);
+    void serviceExport();
+    juce::String checkSongStems();   // snapshots: saves with Stems on; what went wrong
+    bool exportIsStems = false;
+    std::vector<std::pair<juce::File, std::shared_ptr<ProjectState>>> stemsDue;   // saved while an export ran: each project's newest
+    std::weak_ptr<ProjectState> stemsWritten;   // what the Stems folder of this project holds
+    juce::File stemsFolder;
+    bool quitAfterStems = false;                // the player has answered for this version of the project
+    uint64_t quitVersion = 0, quitFingerprint = 0;
+    std::function<void (bool written)> afterStems;   // an update waiting to restart the app
+    uint64_t laneFingerprint() const;           // the Multitrack lanes' faders, which nothing reports
+    uint64_t lanesSeen = 0;
+    double lanesMoved = 0.0;
     ProjectDraft draft;
     std::unique_ptr<ProjectWriter> writer;
     std::function<void (ProjectWriter&)> afterWrite;

@@ -809,6 +809,8 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
     root->setProperty ("countInBars", ts.countInBars.load());
     root->setProperty ("freeBars", ts.freeBars.load());
     root->setProperty ("metronome", ts.metronomeOn.load());
+    if (info.equalStems)
+        root->setProperty ("equalStems", true);
     if (const auto& click = engine.clickTrack(); click.exists.load())
     {
         // the click track: per scene mutes ("metronome" is the active scene's, for an older LoopMind)
@@ -1921,6 +1923,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         loadSongTracks (info, songVar);
         installSongTracks (engine, info);
     }
+
+    info.equalStems = (bool) root.getProperty ("equalStems", false);
 
     // transport settings last (installs may derive a tempo when no master exists yet). The
     // master goes in before the tempo, so a free-mode tempo locks to the right master.

@@ -104,6 +104,77 @@ public:
                     }
                 }
             expectEquals (existing.loadFileAsString(), juce::String ("previous mix"));
+
+            // Stems: one length on a bar line, mutes and solos left out, only its own files replaced
+            {
+                r.engine->songTrackParams (0).mute.store (true);
+                r.engine->songTrackParams (1).solo.store (true);
+                const auto state = ProjectState::capture (*r.engine, *session, history.current(), error);
+                r.engine->songTrackParams (0).mute.store (false);
+                r.engine->songTrackParams (1).solo.store (false);
+                expect (state != nullptr, error);
+                const auto& ts = r.engine->transport();
+                const auto length = SongLayout::stemsLength (7801, SongLayout::barSamples (ts.bpm.load(), ts.numerator.load(), ts.denominator.load(), 48000.0));
+                expect (length > 7801);
+                const auto project = folder.getChildFile ("stems-project");
+                const auto out = project.getChildFile ("Stems");
+                expect (out.createDirectory().wasOk());
+                for (const auto* name : { "notes.txt", "08 - Mine.wav", "09 - Gone.wav" })
+                    expect (out.getChildFile (name).replaceWithText (name));
+                expect (out.getChildFile ("stems.txt").replaceWithText ("LoopMind stems\n09 - Gone.wav\n../08 - Out.wav\nnotes.txt\n"));
+                for (int pass = 0; pass < 2; ++pass)
+                {
+                    auto job = std::make_unique<ProjectExport>();
+                    job->keepEqual();
+                    expect (job->prepare (*state, true, 0, true, project), job->error);
+                    job->run();
+                    expect (job->error.isEmpty() && job->result == out, job->error);
+                    expect (job->summary().startsWith ("2 tracks, "), job->summary());
+                    expectEquals (out.getNumberOfChildFiles (juce::File::findFiles), 5);   // two stems, the list and the user's two
+                    expectEquals (project.getNumberOfChildFiles (juce::File::findFilesAndDirectories), 1);
+                    expect (out.getChildFile ("notes.txt").loadFileAsString() == "notes.txt" && out.getChildFile ("08 - Mine.wav").loadFileAsString() == "08 - Mine.wav");
+                }
+                const auto written = out.findChildFiles (juce::File::findFiles, false, "0?*Test*.wav");
+                expectEquals (written.size(), 2);
+                for (const auto& file : written)
+                {
+                    std::vector<std::vector<float>> audio;
+                    if (! ProjectIO::readAudio (file, 48000, audio, error)) { expect (false, error); continue; }
+                    const bool second = file.getFileName().startsWith ("02");
+                    for (const auto& channel : audio)
+                    {
+                        expectEquals ((int64_t) channel.size(), length);
+                        expectWithinAbsoluteError (channel[second ? 4500 : 1500], 0.2f, 0.001f, file.getFileName());
+                        expectWithinAbsoluteError (channel.back(), 0.0f, 1.0e-6f);
+                    }
+                }
+                // the player's own file with a stem's name is kept; a take that was not read stops the run
+                const auto name = written.isEmpty() ? juce::String ("none") : written[0].getFileName();
+                expect (out.getChildFile ("stems.txt").replaceWithText ("my list\n" + name + "\n") && out.getChildFile (name).replaceWithText ("mine"));
+                auto again = std::make_unique<ProjectExport>();
+                again->keepEqual();
+                expect (again->prepare (*state, true, 0, true, project), again->error);
+                again->run();
+                expect (again->error.isEmpty(), again->error);
+                expect (out.getChildFile (name).getSize() > 1000);
+                int kept = 0;
+                for (const auto& file : out.findChildFiles (juce::File::findFiles, false, "*.wav"))
+                    kept += file.getSize() == 4 && file.loadFileAsString() == "mine" ? 1 : 0;
+                expectEquals (kept, 1);
+                expectEquals (out.findChildFiles (juce::File::findFiles, false, "stems*.txt").size(), 2);
+                auto unread = std::make_unique<ProjectState> (*state);
+                juce::var take (new juce::DynamicObject());
+                take.getDynamicObject()->setProperty ("items", juce::Array<juce::var> { juce::var (new juce::DynamicObject()) });
+                unread->unloadedTakes.add (take);
+                again = std::make_unique<ProjectExport>();
+                again->keepEqual();
+                expect (! again->prepare (*unread, true, 0, true, project));
+                auto empty = std::make_unique<ProjectState> (*state);
+                empty->song.clear();
+                auto job = std::make_unique<ProjectExport>();
+                job->keepEqual();
+                expect (! job->prepare (*empty, true, 0, true, project));
+            }
             auto muted = std::make_unique<ProjectExport>();
             expect (muted->prepare (*history.current(), false, 1, false, directory), muted->error);
             if (muted->error.isEmpty())

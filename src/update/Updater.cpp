@@ -535,8 +535,11 @@ void UpdateController::install()
     {
         case InstallGate::Blocked:
             setBadge (readyBadge);
-            ui.showMessage ("Stop first",
-                            "LoopMind installs the update only while the transport is stopped and nothing is recording.");
+            if (state.exporting && ! state.transportRunning && ! state.recording)
+                ui.showMessage ("Export running", "LoopMind can install the update when the export is finished.");
+            else
+                ui.showMessage ("Stop first",
+                                "LoopMind installs the update only while the transport is stopped and nothing is recording.");
             return;
         case InstallGate::AskToSave:
         {

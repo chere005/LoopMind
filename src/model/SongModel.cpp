@@ -1,6 +1,7 @@
 #include "SongModel.h"
 #include "InstrumentTracks.h"
 #include "SceneState.h"
+#include "SongLayout.h"
 #include "../engine/VolumeLaw.h"
 #include "../instruments/Instrument.h"
 #include "MidiTakes.h"
@@ -148,17 +149,15 @@ int64_t SongModel::end() const noexcept
     return e;
 }
 
+int64_t SongModel::stemsEnd() const noexcept
+{
+    return SongLayout::stemsLength (end(), barSamples());
+}
+
 int64_t SongModel::barSamples() const noexcept
 {
     const auto& ts = engine.transport();
-    const auto rate = engine.clipRate() > 0.0 ? engine.clipRate() : 48000.0;
-    const auto bpm = ts.bpm.load();
-    const auto num = std::max (1, ts.numerator.load());
-    const auto den = std::max (1, ts.denominator.load());
-    if (! (bpm > 1.0))
-        return (int64_t) std::llround (2.0 * rate);
-    const auto beat = 60.0 / bpm * 4.0 / (double) den;
-    return std::max<int64_t> (1, (int64_t) std::llround (beat * num * rate));
+    return SongLayout::barSamples (ts.bpm.load(), ts.numerator.load(), ts.denominator.load(), engine.clipRate());
 }
 
 int64_t SongModel::beatSamples() const noexcept

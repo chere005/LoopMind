@@ -416,7 +416,7 @@ In Multitrack mode, **Space** or **P** plays or stops the song. The button left 
 Play, or **Home**, stops and goes to the beginning of the selected loop. With several selected it takes
 the earliest, and with none selected it takes the start of the loop region when that is on. Press again
 to go to the beginning of the song. A recording ends and is kept.
-The Multitrack header has **Snap** (Bar, Beat or Off), **Stop at end** and zoom.
+The Multitrack header has **Snap** (Bar, Beat or Off), **Stop at end**, **Loop**, **Stems** and zoom.
 
 **FBV A–D** in LOOPER board mode on the TRACKS page address four tracks in Multitrack at a time.
 Press an armed track to record the group, or an unarmed track to record just that track.
@@ -468,7 +468,18 @@ Both stop at that boundary, including any effect tails still sounding there.
   The files include track processing, pan, fader and mute/solo settings before shared buses
   and outputs. Bus and master processing can make a mixdown sound different from summed stems.
 
-Choose a destination folder. Rendering uses a separate engine and writes 32-bit floating-point
+**Stems**, in the Multitrack header, keeps a set ready for another DAW. While it is on, each Save also
+writes one WAV per track with audio to the **Stems** folder in the project, all exactly the same length:
+from the start of the song to the bar line after its end, plus one bar for effect tails. Put them all at
+bar 1 and they line up. `stems.txt` beside them gives the tempo and time signature.
+- The files have each track's effects, pan and fader. Track mutes and solos are ignored, so no track is
+  left out by accident; muted items stay silent. The click is never included.
+- Your takes and the timeline are not changed. A mark in the ruler shows where the stems end.
+- Each Save replaces the last set, and removes the file of a track you deleted or renamed. Your own files
+  in the folder are kept; one with the same name as a stem gets a number. With an empty Multitrack, or
+  a take that could not be read, the last set stays as it is. The switch is saved with the project and starts off.
+
+For an export, choose a destination folder. Rendering uses a separate engine and writes 32-bit floating-point
 WAVs at the project rate. Existing names get a suffix. Each WAV must fit under 4 GB.
 
 ## Mixer and effects

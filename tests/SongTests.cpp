@@ -623,12 +623,19 @@ public:
                 song.duplicate (id, 9000);
                 juce::String error;
                 expect (ProjectIO::save (*r.engine, info, folder, error), error);
+                const auto file = folder.getChildFile (ProjectIO::kProjectFileName);
+                expect (! juce::JSON::parse (file).hasProperty ("equalStems"), "Stems off leaves the file as it was");
+                info.folder = folder;
+                info.equalStems = true;
+                expect (ProjectIO::save (*r.engine, info, folder, error), error);
+                expect ((bool) juce::JSON::parse (file).getProperty ("equalStems", false));
             }
             {
                 Rig r;
                 ProjectInfo info;
                 juce::String error;
                 expect (ProjectIO::load (*r.engine, info, folder, error), error);
+                expect (info.equalStems);
                 expectEquals ((int) info.songItems.size(), 2);
                 const auto& item = info.songItems[0];
                 expectEquals (item.track, 3);
@@ -1181,6 +1188,29 @@ public:
             const auto bb = SongLayout::barBeat (2600, 1000, 250);
             expectEquals (bb.first, 3);
             expectEquals (bb.second, 3);
+        }
+
+        beginTest ("stems end on a bar line after the last item, with a bar for the tails, whatever changes");
+        {
+            expectEquals (SongLayout::barSamples (120.0, 4, 4, 48000.0), (int64_t) 96000);
+            expectEquals (SongLayout::barSamples (0.0, 4, 4, 48000.0), (int64_t) 96000);
+            expectEquals (SongLayout::barSamples (90.0, 3, 4, 44100.0), (int64_t) 88200);
+            expectEquals (SongLayout::barSamples (130.0, 4, 4, 44100.0), (int64_t) 81415);
+            expectEquals (SongLayout::stemsLength (0, 96000), (int64_t) 0);
+            expectEquals (SongLayout::stemsLength (1, 96000), (int64_t) 192000);
+            expectEquals (SongLayout::stemsLength (96000, 96000), (int64_t) 192000);
+            expectEquals (SongLayout::stemsLength (96001, 96000), (int64_t) 288000);
+            expectEquals (SongLayout::stemsLength (5, 0), (int64_t) 0);
+            Rig r;
+            putClip (r, 0, 0, 1200, 0.25f);
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            expectEquals (song.stemsEnd(), (int64_t) 0);
+            const auto bar = song.barSamples();
+            song.addClip (0, 0, 0, bar - 600, 1200);
+            expectEquals (song.stemsEnd(), 3 * bar);
+            song.undo();
+            expectEquals (song.stemsEnd(), (int64_t) 0);
         }
 
         beginTest ("a loop dropped on the song lands on the lane under the mouse, snapped; its own track over the ruler");

@@ -36,6 +36,8 @@ public:
     const std::vector<SongItem>& items() const noexcept { return info.songItems; }
     const SongItem* find (int id) const noexcept;
     int64_t end() const noexcept;
+    /** Where every file of the Stems folder ends (SongLayout::stemsLength); 0 without items. */
+    int64_t stemsEnd() const noexcept;
 
     // ---- SONG tracks (ProjectInfo::songTracks, installed in the engine). Track edits are undo steps
     //      like item edits (removing a track also removes its items, in the same step).

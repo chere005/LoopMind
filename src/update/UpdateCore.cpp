@@ -728,7 +728,7 @@ OfferStyle offerStyle (const SessionState& state)
 
 InstallGate installGate (const SessionState& state)
 {
-    if (state.transportRunning || state.recording)
+    if (state.transportRunning || state.recording || state.exporting)
         return InstallGate::Blocked;
     return state.unsaved ? InstallGate::AskToSave : InstallGate::Go;
 }

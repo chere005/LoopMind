@@ -106,7 +106,7 @@ remember their own splits. **Reset split** restores the current layout's default
 - With Loops and Multitrack together, **Add to Multitrack** copies a recorded loop onto the
   selected timeline track at the playhead, following Snap. Dragging a cell or scene
   header shows a preview of where it will land. The Multitrack header has Snap, Stop at
-  end and zoom. Click or drag the ruler to move the playhead.
+  end, Loop, Stems and zoom; a narrow pane drops the Snap caption. Click or drag the ruler to move the playhead.
 - Select one Multitrack item and click **Edit clip** when both panes are visible, or
   double-click the item to open the **Track** pane. Drag items to move them, Option-drag
   to copy, drag the edges to trim and use the top corners for fades. Right-click for

@@ -341,7 +341,16 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
 
         update::AppUpdates::Hooks hooks;
         hooks.session = [this] { return updateSession(); };
-        hooks.saveProject = [this] (std::function<void (bool)> done) { saveProject (false, std::move (done)); };
+        hooks.saveProject = [this] (std::function<void (bool)> done)
+        {
+            saveProject (false, [this, done] (bool saved)
+            {
+                if (saved && exporter)   // the restart waits for the stems this save started
+                    afterStems = [this, done] (bool written) { done (written && ! updateSession().unsaved); };
+                else
+                    done (saved);
+            });
+        };
         hooks.skippedVersion = [this] { return settings.updateSkippedVersion; };
         hooks.setSkippedVersion = [this] (const juce::String& v) { settings.updateSkippedVersion = v; saveSettings(); };
         hooks.automaticChecks = [this] { return settings.updateAutoCheck; };
@@ -633,12 +642,7 @@ void MainComponent::timerCallback()
         handleSongPad (pad);
     convertClipsAfterRateChange();
     handleUiRequests();
-    if (exporter && ! exporter->isThreadRunning())
-    {
-        showError (exporter->error.isEmpty() ? "Exported " + exporter->result.getFullPathName()
-                                              : "Export failed: " + exporter->error);
-        exporter.reset();
-    }
+    serviceExport();
     grid.refresh();   // bind newly installed loop stacks before history and autosave
     if (! snapshotMode) serviceHistory();
     serviceAutosave();
@@ -1395,6 +1399,89 @@ juce::String MainComponent::checkSongAddClick()
         errors.add ("the click track cannot be added again");
     button.onClick();
     run();
+    return errors.joinIntoString ("; ");
+}
+
+juce::String MainComponent::checkSongStems()
+{
+    // The Multitrack's Stems button pressed for real, then two saves: the folder holds one file per
+    // lane, all the same length, and follows a deleted lane.
+    juce::StringArray errors;
+    setVisible (true);
+    const auto scratch = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                             .getChildFile ("LoopMindStemsTest-" + juce::Uuid().toString());
+    const auto folder = project.folder;
+    project.folder = scratch;
+    bool pressed = false;
+    for (auto* child : songView.getChildren())
+        if (auto* b = dynamic_cast<juce::Button*> (child); b && b->getButtonText() == "Stems"
+            && getComponentAt (getLocalPoint (b, b->getLocalBounds().getCentre())) == b && b->onClick)
+        {
+            b->onClick();
+            pressed = b->getToggleState() && project.equalStems;
+        }
+    if (! pressed)
+        errors.add ("Stems is unreachable");
+    const auto save = [&] (int lanes, const char* what)
+    {
+        for (int i = 0; i < 4; ++i)
+            engine.process (nullptr, 0, nullptr, 0, 128);
+        timerCallback();
+        saveProject (false);
+        if (writer) writer->waitForThreadToExit (-1);
+        serviceAutosave();
+        if (! exporter)
+            errors.add (juce::String (what) + ": no stems were started");
+        else
+            exporter->waitForThreadToExit (-1);
+        serviceExport();
+        const auto files = scratch.getChildFile ("Stems").findChildFiles (juce::File::findFiles, false, "*.wav");
+        if (files.size() != lanes)
+            errors.add (juce::String (what) + ": " + juce::String (files.size()) + " files, not " + juce::String (lanes));
+        juce::WavAudioFormat wav;
+        for (const auto& file : files)
+        {
+            const std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (file.createInputStream().release(), true));
+            if (reader == nullptr || reader->lengthInSamples != song.stemsEnd())
+                errors.add (file.getFileName() + ": wrong length");
+        }
+    };
+    const auto lanes = song.numTracks();
+    save (lanes, "first save");
+    saveProject (false);   // nothing changed
+    if (writer) writer->waitForThreadToExit (-1);
+    serviceAutosave();
+    if (exporter)
+        errors.add ("an unchanged project wrote its stems again");
+    // a lane's fader is written straight to the engine: the next save must still write it, and a
+    // render that waits belongs to the project it was saved from, whichever is open by then
+    engine.songTrackParams (0).volume.store (0.5f);
+    save (lanes, "after a fader move");
+    engine.songTrackParams (0).volume.store (1.0f);
+    saveProject (false);
+    if (writer) writer->waitForThreadToExit (-1);
+    serviceAutosave();
+    engine.songTrackParams (0).volume.store (0.8f);
+    saveProject (false);
+    if (writer) writer->waitForThreadToExit (-1);
+    serviceAutosave();
+    if (stemsDue.size() != 1)
+        errors.add ("a save during a render does not wait");
+    const auto other = scratch.getSiblingFile (scratch.getFileName() + "-other");
+    project.folder = other;
+    if (exporter) exporter->waitForThreadToExit (-1);
+    serviceExport();
+    if (exporter) exporter->waitForThreadToExit (-1);
+    serviceExport();
+    if (other.exists() || stemsFolder != scratch)
+        errors.add ("waiting stems went to another project");
+    project.folder = scratch;
+    song.removeTrack (lanes - 1);
+    save (lanes - 1, "after a deleted track");
+    song.undo();   // the picture shows the demo's own items
+    songView.refreshNow();
+    scratch.deleteRecursively();
+    project.folder = folder;
     return errors.joinIntoString ("; ");
 }
 
@@ -2179,9 +2266,9 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     }
     if (which.startsWith ("multitrack-demo"))
     {
-        // multitrack-demo[-empty|-many][-noclick|-addclick|-return]: the Multitrack with the click's row under
-        // the ruler (-noclick: without it; -addclick presses Add click track, -return Stop and go to
-        // the beginning)
+        // multitrack-demo[-empty|-many][-noclick|-addclick|-stems|-return]: the Multitrack with the click's row under
+        // the ruler (-noclick: without it; -addclick presses Add click track, -stems saves with
+        // Stems on, -return presses Stop and go to the beginning)
         while (song.numTracks() > 0)
             song.removeTrack (0);
         if (which.contains ("-noclick"))
@@ -2223,6 +2310,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             snapshotIssue = checkSongReturn();
         if (which.contains ("-addclick"))
             snapshotIssue = checkSongAddClick();
+        if (which.contains ("-stems"))
+            snapshotIssue = checkSongStems();
         return createComponentSnapshot (getLocalBounds());
     }
     if (which == "first-loop")
@@ -3446,6 +3535,12 @@ void MainComponent::serviceHistory()
     }
     if (history.current() && juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown()) return;
     const bool first = ! history.current();
+    // A pedal on a lane's fader is one step when it rests, not one per tick. Save and Undo take a
+    // checkpoint of their own at once.
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (const auto lanes = laneFingerprint(); std::exchange (lanesSeen, lanes) != lanes)
+        lanesMoved = now;
+    if (! first && historyVersion == editVersion && now - lanesMoved < 400.0) return;
     if (checkpoint (false) && first && ! mixerEdited) savedHistory = history.mark();
 }
 
@@ -3562,7 +3657,9 @@ void MainComponent::startExport (bool stems)
         (const juce::FileChooser& dialog)
         {
             const auto directory = dialog.getResult();
-            if (! directory.isDirectory() || exporter || ! canChangeProject()) return;
+            if (! directory.isDirectory()) return;
+            if (exporter) { showError ("The stems are being written. Export again when they are done."); return; }
+            if (! canChangeProject()) return;
             juce::String error;
             if (! engine.installsApplied()) { showError ("Wait for the imported audio to finish loading before exporting"); return; }
             auto state = ProjectState::capture (engine, project, history.current(), error);
@@ -3571,8 +3668,66 @@ void MainComponent::startExport (bool stems)
             if (! job->prepare (*state, multitrack, scene, stems, directory)) { showError (job->error); return; }
             if (! job->startThread (juce::Thread::Priority::low)) { showError ("Could not start export"); return; }
             exporter = std::move (job);
+            exportIsStems = false;
             showError (stems ? "Exporting stems..." : "Exporting mix...");
         });
+}
+
+bool MainComponent::startStems (std::shared_ptr<ProjectState> saved, const juce::File& folder)
+{
+    if (saved == nullptr || ! (bool) saved->settings.getProperty ("equalStems", false) || saved->song.empty())
+        return true;
+    if (exporter)
+    {
+        std::erase_if (stemsDue, [&folder] (const auto& due) { return due.first == folder; });
+        stemsDue.emplace_back (folder, std::move (saved));
+        return true;
+    }
+    if (stemsWritten.lock() == saved && stemsFolder == folder && folder.getChildFile ("Stems").isDirectory())
+        return true;   // nothing changed since they were written
+    auto job = std::make_unique<ProjectExport>();
+    job->keepEqual();
+    if (! job->prepare (*saved, true, 0, true, folder)) { showError ("Saved, but stems not updated: " + job->error); return false; }
+    if (! job->startThread (juce::Thread::Priority::low)) { showError ("Saved, but stems not updated"); return false; }
+    exporter = std::move (job);
+    exportIsStems = true;
+    stemsWritten = saved;
+    stemsFolder = folder;
+    return true;
+}
+
+void MainComponent::serviceExport()
+{
+    if (! exporter && quitAfterStems && ! writer && ! confirming && ! naming)
+        return requestQuit();   // it waited for one of those
+    if (! exporter || exporter->isThreadRunning())
+        return;
+    const auto job = std::move (exporter);
+    const bool stems = std::exchange (exportIsStems, false);
+    bool written = job->error.isEmpty();
+    if (! stems)
+        showError (job->error.isEmpty() ? "Exported " + job->result.getFullPathName() : "Export failed: " + job->error);
+    else if (job->error.isEmpty())
+        showError ("Stems updated: " + job->summary());
+    else
+    {
+        stemsWritten.reset();
+        showError ("Stems not updated: " + job->error);
+    }
+    while (! exporter && ! stemsDue.empty())
+    {
+        const auto due = std::move (stemsDue.front());
+        stemsDue.erase (stemsDue.begin());
+        written = startStems (due.second, due.first) && written;
+    }
+    if (! written)
+        quitAfterStems = false;   // stay open to say so
+    if (exporter && written)
+        return;
+    if (const auto next = std::exchange (afterStems, nullptr))
+        next (written);
+    if (quitAfterStems)
+        requestQuit();
 }
 
 void MainComponent::serviceAutosave()
@@ -3598,6 +3753,8 @@ void MainComponent::serviceAutosave()
     const auto state = updateSession();
     if (state.recording) return;
     const auto fingerprint = clipFingerprint();
+    if (quitAfterStems && quitVersion == editVersion && quitFingerprint == fingerprint)
+        return;   // leaving, and what to do with the changes is answered
     if (draft.folder() == juce::File() ? ! state.unsaved
                                        : fingerprint == lastDraftFingerprint && draftVersion == editVersion)
         return;
@@ -3635,8 +3792,26 @@ void MainComponent::clearDraft()
 
 void MainComponent::requestQuit()
 {
-    if (exporter) { showError ("Wait for export to finish before quitting"); return; }
-    confirmLeave ([this] { clearDraft(); juce::JUCEApplication::quit(); });
+    if (exporter && ! exportIsStems) { showError ("Wait for export to finish before quitting"); return; }
+    const auto leave = [this] { clearDraft(); juce::JUCEApplication::quit(); };
+    // The first quit waits for running stems. When they are done, or on a second quit that skips
+    // them, the answer given then still holds if nothing has changed since.
+    if (quitAfterStems && quitVersion == editVersion && quitFingerprint == clipFingerprint())
+    {
+        if (writer || confirming || naming) return;   // serviceExport asks again
+        quitAfterStems = false;
+        if (canChangeProject()) leave();
+        return;
+    }
+    quitAfterStems = false;
+    confirmLeave ([this, leave]
+    {
+        if (! exporter) { leave(); return; }
+        quitAfterStems = true;
+        quitVersion = editVersion;
+        quitFingerprint = clipFingerprint();
+        showError ("Finishing the stems. Quit again to skip them.");
+    });
 }
 
 void MainComponent::confirmLeave (std::function<void()> proceed)
@@ -3854,6 +4029,7 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
         // The state being written can be different from the one showing when I/O completes.
         serviceHistory();
         const auto mark = checkpoint (false) ? history.mark() : std::weak_ptr<ProjectState>();
+        const auto stems = project.equalStems ? mark.lock() : nullptr;   // kept until the save is done
         const auto fingerprint = clipFingerprint();
         const auto version = editVersion;
         if (! ProjectIO::prepareSave (engine, project, folder, task->job, error))
@@ -3864,7 +4040,7 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
         }
         task->job.requireNewFolder = folder != project.folder;
         showError ("Saving " + folder.getFileName());
-        beginWrite (std::move (task), [this, folder, finished, mark, fingerprint, version] (ProjectWriter& result)
+        beginWrite (std::move (task), [this, folder, finished, mark, stems, fingerprint, version] (ProjectWriter& result)
         {
             if (! result.success)
             {
@@ -3880,7 +4056,8 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
             savedHistory = mark;
             if (current) clearDraft();
             showError (current ? "Saved " + folder.getFullPathName() : "Saved snapshot. New edits still need saving.");
-            finished (current);
+            const bool stemsRefused = ! startStems (stems, folder);
+            finished (current && ! stemsRefused);   // a quit stays open to say why
         });
     };
     if (! saveAs && ! project.saveAsCopy && project.folder != juce::File())
@@ -3919,6 +4096,21 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
 
 //==============================================================================
 //==============================================================================
+uint64_t MainComponent::laneFingerprint() const
+{
+    uint64_t h = 0;
+    const auto mix = [&h] (float v) { h = (h ^ (uint64_t) juce::roundToInt (v * 100000.0f)) * 1099511628211ull; };
+    for (int t = 0; t < engine.getNumSongTracks(); ++t)
+    {
+        const auto& params = engine.songTrackParams (t);
+        mix (params.volume.load());
+        mix (params.pan.load());
+        mix (params.solo.load() ? 1.0f : 0.0f);
+        mix (params.mute.load() ? 1.0f : 0.0f);
+    }
+    return h;
+}
+
 uint64_t MainComponent::clipFingerprint() const
 {
     // Include mixer changes from MIDI and pedals that bypass editor callbacks. Nothing here may
@@ -3942,6 +4134,7 @@ uint64_t MainComponent::clipFingerprint() const
     mix (ts.metronomeSubdivisionDb.load());
     for (const auto& beat : ts.metronomeBeats)
         h = (h ^ (uint64_t) beat.load()) * 1099511628211ull;
+    h = (h ^ laneFingerprint()) * 1099511628211ull;
     for (int t = 0; t < ts.numTracks.load(); ++t)
     {
         const auto& params = engine.trackParams (t);
@@ -3989,6 +4182,7 @@ update::SessionState MainComponent::updateSession() const
                 state.transportRunning = true;
             anyClip = anyClip || clip != ClipState::Empty;
         }
+    state.exporting = exporter != nullptr;
     state.unsaved = mixerEdited || (anyClip && project.folder == juce::File()) || clipFingerprint() != savedClipFingerprint;
     return state;
 }

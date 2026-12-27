@@ -24,6 +24,23 @@ inline int64_t snapSample (int64_t sample, int64_t barSamples, int64_t beatSampl
     return (int64_t) std::llround ((double) sample / (double) grid) * grid;
 }
 
+/** One bar of the ruler in samples: 2 s without a tempo. */
+inline int64_t barSamples (double bpm, int numerator, int denominator, double rate) noexcept
+{
+    rate = rate > 0.0 ? rate : 48000.0;
+    if (! (bpm > 1.0))
+        return (int64_t) std::llround (2.0 * rate);
+    const auto beat = 60.0 / bpm * 4.0 / (double) std::max (1, denominator);
+    return std::max<int64_t> (1, (int64_t) std::llround (beat * std::max (1, numerator) * rate));
+}
+
+/** The one length of every file in the Stems folder: from the start of the song to the bar line at or
+    after its last item's `end`, and one bar more for the effects to ring out. 0 without items. */
+constexpr int64_t stemsLength (int64_t end, int64_t bar) noexcept
+{
+    return end <= 0 || bar <= 0 ? 0 : ((end + bar - 1) / bar + 1) * bar;
+}
+
 /** Where a loop dropped on the song lands. `lane` is the lane under the mouse (-1: over the
     ruler or off the lanes: the loop's own track); `mouseSample` the timeline position under it. */
 struct Drop

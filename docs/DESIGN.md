@@ -153,6 +153,14 @@ while playing. Clip editing and arrangement come later.
   bring the looper's back. The add button (`SongView::addClick`) and the top bar's click button both use
   `setSongClickOn`, which adds the track and leaves the scenes' click as it was. The count-in is the looper's. The row (`SongView::clickArea`) is not a
   lane: no arm, FX or drops, it does not scroll, and a right-click on it opens the click's menu. Exports remove the click track.
+- **Stems** (`ProjectInfo::equalStems`, the root's `equalStems`): while it is on, a Save that has finished
+  renders the state it wrote with `ProjectExport::keepEqual` into the project's `Stems` folder
+  (`MainComponent::startStems`; an autosave does not). Every file has `SongLayout::stemsLength`: the bar
+  line at or after the last item's end, plus a bar for the effects to ring out. The length is derived,
+  so it follows edits, tempo and rate; the takes keep their own. Lane mutes and solos are left out, item
+  mutes count. The files replace the last run's by name, and only files listed in `stems.txt` are ever
+  replaced or removed. Nothing is written while a take is unread. Quitting waits for them once (a second
+  quit skips them), and an update's restart waits too.
 - **Multitrack lanes** are reordered by `SongModel::moveTrack`: items, unread takes, arms and the
   selection follow their lane, and MON stays on the lane that has it. The undo step stores which lane moved where, so later fader moves stay.
 - **One armed lane per input.** `SongModel::setArms` writes every change of the arm mask that could put

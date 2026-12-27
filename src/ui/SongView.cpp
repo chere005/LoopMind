@@ -274,7 +274,7 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     setTitle ("Multitrack");
     setWantsKeyboardFocus (true);
 
-    for (auto* b : { &snapBar, &snapBeat, &snapOff, &zoomOut, &zoomIn, &stopAtEnd, &loopButton })
+    for (auto* b : { &snapBar, &snapBeat, &snapOff, &zoomOut, &zoomIn, &stopAtEnd, &loopButton, &stemsButton })
     {
         b->setWantsKeyboardFocus (false);   // the space bar and Delete stay with the timeline
         addAndMakeVisible (*b);
@@ -299,6 +299,17 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
                            "Recording while looping keeps every pass as its own take in a stack. "
                            "the range is locked while recording.");
     loopButton.onClick = [this] { toggleLoop(); };
+    styleToggle (stemsButton);
+    stemsButton.setTooltip ("On: each Save also writes one WAV per track to the project's Stems folder, all the same length from bar 1. "
+                            "Put them at bar 1 in another DAW and they line up.");
+    stemsButton.onClick = [this]
+    {
+        project.equalStems = ! project.equalStems;
+        refreshStemsButton();
+        repaint (rulerArea);   // the mark where they end
+        if (onProjectEdited) onProjectEdited();
+        if (onMessage) onMessage (project.equalStems ? "Stems on: written at each Save, all the same length" : "Stems off");
+    };
     stopAtEnd.setToggleState (true, juce::dontSendNotification);
 
     snapBar.setTooltip ("Snap moves and trims to bar lines");
@@ -825,8 +836,8 @@ void SongView::followPlayhead (int64_t pos)
 //==============================================================================
 void SongView::layoutHeader (juce::Rectangle<int> inner)
 {
-    // one row: snap and stop-at-end on the left, zoom on the right (Play, Start and the position
-    // live in the top bar)
+    // one row: snap, stop-at-end, loop and stems on the left, zoom on the right (Play, Start and the
+    // position live in the top bar). A narrow pane drops the Snap caption.
     const int rowH = 28;
     headerHeight = rowH + 6 + 4;
 
@@ -835,14 +846,18 @@ void SongView::layoutHeader (juce::Rectangle<int> inner)
     row.removeFromRight (4);
     zoomOut.setBounds (row.removeFromRight (30));
 
-    snapLabelArea = row.removeFromLeft (40);
+    const bool narrow = row.getWidth() < 446;
+    const int gap = narrow ? 4 : 8;
+    snapLabelArea = row.removeFromLeft (narrow ? 0 : 40);
     snapBar.setBounds (row.removeFromLeft (44));
     snapBeat.setBounds (row.removeFromLeft (48));
     snapOff.setBounds (row.removeFromLeft (44));
-    row.removeFromLeft (14);
+    row.removeFromLeft (narrow ? 8 : 14);
     stopAtEnd.setBounds (row.removeFromLeft (104));
-    row.removeFromLeft (8);
-    loopButton.setBounds (row.removeFromLeft (64));
+    row.removeFromLeft (gap);
+    loopButton.setBounds (row.removeFromLeft (narrow ? 56 : 64));
+    row.removeFromLeft (gap);
+    stemsButton.setBounds (row.removeFromLeft (narrow ? 60 : 68));
 }
 
 void SongView::resized()
@@ -980,6 +995,12 @@ void SongView::paintRuler (juce::Graphics& g)
                 g.fillRect ((float) xOf (b * bar + k * beat), (float) rulerArea.getBottom() - 6.0f, 1.0f, 5.0f);
             }
     }
+    if (project.equalStems)
+        if (const auto end = song.stemsEnd(); end > 0)
+        {
+            g.setColour (Palette::textDim);   // where every stem ends
+            g.fillRect ((float) xOf (end), (float) rulerArea.getY(), 2.0f, (float) rulerArea.getHeight());
+        }
     if (rangeFirst != rangeLast)
     {
         const float a = (float) xOf (std::min (rangeFirst, rangeLast));
@@ -1510,6 +1531,7 @@ void SongView::timerCallback()
     if (++headerTick >= 3)
     {
         headerTick = 0;
+        refreshStemsButton();   // a project opened, undo
         if (clickRow.isVisible())
         {
             clickRow.refresh();
@@ -1618,8 +1640,17 @@ void SongView::homePressed()
     stopAndReturn();
 }
 
+void SongView::refreshStemsButton()
+{
+    if (stemsButton.getToggleState() == project.equalStems)
+        return;
+    stemsButton.setToggleState (project.equalStems, juce::dontSendNotification);
+    repaint (rulerArea);
+}
+
 void SongView::songChanged()
 {
+    refreshStemsButton();
     if (numTracks() != shownTracks)
     {
         rebuildRows();

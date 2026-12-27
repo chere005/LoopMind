@@ -203,6 +203,7 @@ struct SessionState
     bool transportRunning = false;   // the transport or any clip is playing
     bool recording = false;          // armed, counting in, recording or overdubbing
     bool unsaved = false;            // the session has edits not saved to a project
+    bool exporting = false;          // an export or the Stems folder is being written
 };
 
 enum class OfferStyle { Dialog, Badge };
@@ -210,6 +211,6 @@ enum class OfferStyle { Dialog, Badge };
 OfferStyle offerStyle (const SessionState& state);
 
 enum class InstallGate { Go, AskToSave, Blocked };
-/** Blocked while playing or recording; AskToSave when the session is unsaved. */
+/** Blocked while playing, recording or exporting; AskToSave when the session is unsaved. */
 InstallGate installGate (const SessionState& state);
 } // namespace lm::update

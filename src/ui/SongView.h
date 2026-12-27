@@ -186,6 +186,7 @@ private:
     /** While a take runs: the LOOPER loops heard so far, as outlined boxes growing to the playhead on their scene's lane. */
     void paintCaptureSpans (juce::Graphics&);
     void repaintHeaders();
+    void refreshStemsButton();
     void deleteTrack (int lane);
     void dragLane (int lane, juce::Point<int> position, bool ended);
     /** The built-in sound the keys play now, else the last one chosen, else the default. */
@@ -229,7 +230,7 @@ private:
     Engine& engine;
     ProjectInfo& project;
     SongModel& song;
-    juce::TextButton loopButton { "Loop" };
+    juce::TextButton loopButton { "Loop" }, stemsButton { "Stems" };
     double loopSampleRate = 0.0;
     int64_t rangeFirst = 0, rangeLast = 0;
     juce::TextButton snapBar { "Bar" }, snapBeat { "Beat" }, snapOff { "Off" },

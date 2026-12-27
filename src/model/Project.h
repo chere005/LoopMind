@@ -136,6 +136,9 @@ struct ProjectInfo
     int songNextId = 1;
     /** The SONG tracks (at most kMaxSongTracks); SongItem::track indexes this list. */
     std::vector<SongTrackInfo> songTracks;
+    /** The Multitrack's Stems switch: each Save also writes the project's Stems folder, one WAV per
+        lane, all the same length (ProjectExport::keepEqual). Saved as the root's "equalStems". */
+    bool equalStems = false;
     /** Set by load (SongIO::load): the multitrack takes whose audio could not be read (missing,
         locked or cloud-only file, not audio...), each {"take": its saved entry, "items": the saved
         items that play it}, the take's length and the items' positions at the device's rate

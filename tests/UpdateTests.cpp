@@ -749,6 +749,7 @@ public:
         expect (installGate ({ true, false, false }) == InstallGate::Blocked);
         expect (installGate ({ false, true, true }) == InstallGate::Blocked);
         expect (installGate ({ false, false, true }) == InstallGate::AskToSave);
+        expect (installGate ({ false, false, false, true }) == InstallGate::Blocked, "an export finishes first");
 
         beginTest ("the automatic switch and a skipped version survive a restart");
         {

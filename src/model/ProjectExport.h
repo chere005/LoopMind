@@ -1,6 +1,7 @@
 #pragma once
 #include "ProjectState.h"
 #include "SceneState.h"
+#include "SongLayout.h"
 #include "../engine/FxInserts.h"
 
 namespace lm
@@ -14,6 +15,18 @@ public:
 
     juce::String error;
     juce::File result;
+    /** The Multitrack's Stems mode, before prepare (state, true, 0, true, the project's folder): every
+        file has SongLayout::stemsLength, track mutes and solos are left out, and the files replace
+        those of the last run in the folder's Stems. No other file there is lost: stems.txt lists
+        what a run wrote, and one with a stem's name that is not listed is renamed. Refused while
+        a take is unread: its track would go missing from the set. */
+    void keepEqual() noexcept { equal = true; }
+    /** After prepare: "6 tracks, 34 bars, 120 bpm 4/4". */
+    juce::String summary() const
+    {
+        const auto files = (int) std::count (used.begin(), used.end(), true);
+        return juce::String (files) + (files == 1 ? " track, " : " tracks, ") + juce::String (bars) + " bars" + tempo;
+    }
     bool prepare (const ProjectState& state, bool multitrack, int scene, bool separate,
                   const juce::File& directory)
     {
@@ -30,6 +43,23 @@ public:
                     length = std::max (length, item.end());
                     used[(size_t) item.track] = true;
                 }
+            if (equal)
+            {
+                for (const auto& take : state.unloadedTakes)
+                    if (const auto* items = take.getProperty ("items", {}).getArray(); items != nullptr && ! items->isEmpty())
+                    {
+                        error = "a take could not be read when the project was opened";
+                        return false;
+                    }
+                const auto bpm = (double) state.settings.getProperty ("bpm", 0.0);
+                const auto numerator = (int) state.settings.getProperty ("numerator", 4), denominator = (int) state.settings.getProperty ("denominator", 4);
+                const auto bar = SongLayout::barSamples (bpm, numerator, denominator, rate);
+                length = SongLayout::stemsLength (length, bar);
+                bars = (int) (length / bar);
+                if (bpm > 1.0)
+                    tempo = ", " + juce::String (bpm, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + " bpm "
+                          + juce::String (numerator) + "/" + juce::String (denominator);
+            }
         }
         else
             for (const auto& loop : state.loops)
@@ -85,6 +115,15 @@ public:
         engine->streamParams().destination.store (-1);
         for (int t = 0; t < kMaxTracks; ++t) engine->trackParams (t).monitor.store (false);
         for (int t = 0; t < kMaxSongTracks; ++t) engine->songTrackParams (t).monitor.store (false);
+        if (equal)
+        {
+            for (int t = 0; t < kMaxSongTracks; ++t)
+            {
+                engine->songTrackParams (t).mute.store (false);
+                engine->songTrackParams (t).solo.store (false);
+            }
+            engine->song().setStopAtEnd (false);   // the effects ring out in the last bar
+        }
         engine->clickTrack().exists.store (false);   // the click is in no export, and its solo silences none
         engine->clickTrack().solo.store (false);
         Command click;
@@ -104,10 +143,15 @@ public:
         {
             if (render (temp) && ! threadShouldExit())
             {
-                const auto target = parent.getNonexistentChildFile (base, stems ? "" : ".wav", false);
-                const auto source = stems ? temp : temp.getChildFile ("mix.wav");
-                if (! target.exists() && source.moveFileTo (target)) result = target;
-                else error = "Could not finish writing the export";
+                if (equal)
+                    replaceStems (parent.getChildFile ("Stems"));
+                else
+                {
+                    const auto target = parent.getNonexistentChildFile (base, stems ? "" : ".wav", false);
+                    const auto source = stems ? temp : temp.getChildFile ("mix.wav");
+                    if (! target.exists() && source.moveFileTo (target)) result = target;
+                    else error = "Could not finish writing the export";
+                }
             }
         }
         catch (...) { error = "Offline rendering failed"; }
@@ -133,13 +177,59 @@ private:
     decltype (ProjectIO::PluginHooks::offline) offline = ProjectIO::pluginHooks().offline;
     std::unique_ptr<Engine> engine;
     ProjectInfo info;
-    bool song = false, stems = false;
-    int selectedScene = 0;
+    bool song = false, stems = false, equal = false;
+    int selectedScene = 0, bars = 0;
+    juce::String tempo;   // ", 120 bpm 4/4"; empty without a tempo
     int64_t length = 0;
     double rate = 0;
     juce::File parent;
     std::vector<juce::File> created;
     std::array<bool, maxTracks> used {};
+
+    /** Puts the rendered files over their namesakes in `folder` and removes the ones the last run
+        wrote and this one did not (a deleted or renamed track). */
+    void replaceStems (const juce::File& folder)
+    {
+        const auto list = folder.getChildFile ("stems.txt");
+        juce::StringArray names, listed;
+        for (const auto& file : created)
+            names.add (file.getFileName());
+        const auto old = list.loadFileAsString();
+        const bool ours = old.startsWith ("LoopMind stems"), ignoreCase = ! juce::File::areFileNamesCaseSensitive();
+        if (ours)
+            listed.addLines (old);
+        for (int i = listed.size(); --i >= 0;)
+        {
+            const auto& name = listed[i];   // only a stem's name, never a path
+            if (name.length() < 9 || ! name.substring (0, 2).containsOnly ("0123456789") || name.substring (2, 5) != " - "
+                || ! name.endsWith (".wav") || juce::File::createLegalFileName (name) != name)
+                listed.remove (i);
+        }
+        auto stale = listed;
+        for (const auto& name : names)
+            stale.removeString (name, ignoreCase);
+        const auto write = [&] (const juce::StringArray& files)
+        {
+            return list.replaceWithText ("LoopMind stems: " + summary() + ", " + juce::String (juce::roundToInt (rate))
+                                         + " Hz\nEvery file is the same length. Put them all at bar 1.\n\n" + files.joinIntoString ("\n") + "\n", false, false, "\n");
+        };
+        error = "A stem file is in use or the disk is full";
+        auto both = names;
+        both.addArray (stale);
+        if (! folder.createDirectory()) return;
+        const auto keep = [] (const juce::File& file) { return ! file.exists() || file.moveFileTo (file.getNonexistentSibling()); };
+        if (! ours && ! keep (list)) return;
+        for (const auto& name : names)   // the player's own file with a stem's name
+            if (! listed.contains (name, ignoreCase) && ! keep (folder.getChildFile (name))) return;
+        if (! write (both)) return;   // listed first: a run cut short is cleaned up by the next
+        for (const auto& file : created)
+            if (! file.replaceFileIn (folder.getChildFile (file.getFileName()))) return;
+        for (const auto& name : stale)
+            if (! folder.getChildFile (name).deleteFile()) return;
+        if (! write (names)) return;
+        error.clear();
+        result = folder;
+    }
 
     bool render (const juce::File& temp)
     {
