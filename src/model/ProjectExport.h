@@ -217,13 +217,21 @@ private:
         if (! folder.createDirectory()) return;
         const auto keep = [] (const juce::File& file) { return ! file.exists() || file.moveFileTo (file.getNonexistentSibling()); };
         if (! ours && ! keep (list)) return;
-        for (const auto& name : stale)   // first: on some drives a new name differs from an old one only by case
-            if (! folder.getChildFile (name).deleteFile()) return;
+        const auto remove = [&] (bool recased)
+        {
+            for (const auto& name : stale)
+                if (names.contains (name, true) == recased && ! folder.getChildFile (name).deleteFile()) return false;
+            return true;
+        };
+        if (! remove (true)) return;   // first: on some drives this is the new file's own name
         for (const auto& name : names)   // the player's own file with a stem's name
             if (! listed.contains (name, ignoreCase) && ! keep (folder.getChildFile (name))) return;
-        if (! write (names)) return;   // listed first: a run cut short is cleaned up by the next
+        auto both = names;
+        both.addArray (stale);
+        if (! write (both)) return;   // listed first: a run cut short is cleaned up by the next
         for (const auto& file : created)
             if (! file.replaceFileIn (folder.getChildFile (file.getFileName()))) return;
+        if (! remove (false) || ! write (names)) return;
         error.clear();
         result = folder;
     }
