@@ -339,7 +339,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
         const auto name = controller != nullptr ? controller->trackLabel (track) : "Track " + juce::String (track + 1);
         text.detail = name;
         text.active = track == live;
-        if (track >= ts.numTracks.load())
+        if (! engine.trackUsed (track))
         {
             text.meaning = "press to RECORD";   // the press adds the track
             return text;
@@ -388,7 +388,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
         }
         case Action::Undo:        text.meaning = "Undo layer"; break;
         case Action::AddTrack:
-            text.meaning = ts.numTracks.load() >= kMaxTracks ? "Add track (16 in use)" : "Add track";
+            text.meaning = engine.trackSlots().full() ? "Add track (16 in use)" : "Add track";
             break;
         case Action::Redo:        text.meaning = "Redo layer"; break;
         case Action::PlayStopAll: text.meaning = anythingRuns (engine) ? "Stop all" : "Play all"; break;

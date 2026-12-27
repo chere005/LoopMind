@@ -141,7 +141,8 @@ private:
     MixerStripKind selectedKind = MixerStripKind::Track;
     int selectedIndex = 0;
     bool shownInstrumentTrack = false;   // what refreshFx() last laid out for the selected track
-    int visibleTracks = 0, visibleSongTracks = 0;
+    int visibleTracks = 0, visibleSongTracks = 0;   // visibleTracks: the last used slot + 1
+    TrackSlots visibleSlots;
     bool showSong = false, shownSongMode = false;   // SONG track strips on show instead of the LOOPER ones
     juce::Rectangle<int> fxBounds;
     bool useSuppliedChannelNames = false;

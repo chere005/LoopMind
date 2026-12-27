@@ -850,7 +850,19 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
 
     juce::Array<juce::var> trackList, sceneList, clipList;
     for (int t = 0; t < nt; ++t)
-        trackList.add (trackToVar (engine, info, t));
+    {
+        if (engine.trackUsed (t))
+        {
+            trackList.add (trackToVar (engine, info, t));
+            continue;
+        }
+        // a slot that holds no track (an older LoopMind shows a plain, silent one)
+        auto* none = new juce::DynamicObject();
+        none->setProperty ("unused", true);
+        none->setProperty ("name", "Track " + juce::String (t + 1));
+        none->setProperty ("monitor", false);
+        trackList.add (juce::var (none));
+    }
     for (int s = 0; s < ns; ++s)
         sceneList.add (info.sceneNames[(size_t) s]);
 
@@ -1415,11 +1427,12 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
     const auto nt = juce::jlimit (1, kMaxTracks, (int) root.getProperty ("numTracks", 4));
     const auto ns = juce::jlimit (1, kMaxScenes, (int) root.getProperty ("numScenes", kDefaultSceneCount));
     {
-        Command c;
-        c.type = Command::Type::SetGridSize;
-        c.track = nt;
-        c.scene = ns;
-        engine.post (c);
+        TrackSlots slots { nt, 0 };
+        if (const auto* tracks = root.getProperty ("tracks", {}).getArray())
+            for (int t = 0; t < tracks->size() && t < nt; ++t)
+                if ((bool) tracks->getReference (t).getProperty ("unused", false))
+                    slots.unused = (uint16_t) (slots.unused | (1u << t));
+        engine.setTrackSlots (slots.trimmed(), ns);
     }
 
     info = ProjectInfo();
@@ -1439,6 +1452,11 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         {
             const auto& v = tracks->getReference (t);
             auto& tp = engine.trackParams (t);
+            if ((bool) v.getProperty ("unused", false))
+            {
+                tp.monitor.store (false);
+                continue;
+            }
             info.trackNames[(size_t) t] = v.getProperty ("name", info.trackNames[(size_t) t]).toString();
             // linear gain, 1 = 0 dB, in every format version: older projects keep their level
             // (the controls only gained +12 dB of headroom above unity, see VolumeLaw.h)
@@ -2241,19 +2259,19 @@ juce::String applyDeviceTrackInput (Engine& engine, TrackInput input, bool fresh
 bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created, juce::String& error)
 {
     const auto& ts = engine.transport();
-    const auto count = ts.numTracks.load();
-    if (count >= kMaxTracks)
+    const auto slots = engine.trackSlots();
+    if (slots.full())
     {
         error = "All " + juce::String (kMaxTracks) + " tracks are in use. Remove a track before duplicating one.";
         return false;
     }
-    if (source < 0 || source >= count)
+    if (! slots.used (source))
     {
         error = "Select a track to duplicate.";
         return false;
     }
 
-    const auto target = count;
+    const auto target = slots.free (source + 1);   // beside its source when there is room
     for (int scene = 0; scene < kMaxScenes; ++scene)
         if (engine.slotStatus (target, scene).getState() != ClipState::Empty)
         {
@@ -2286,11 +2304,7 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     for (const bool kind : { false, true })
         engine.setMonitorOfKind (target, kind, engine.monitorOfKind (source, kind));
 
-    Command grid;
-    grid.type = Command::Type::SetGridSize;
-    grid.track = target + 1;
-    grid.scene = ts.numScenes.load();
-    engine.post (grid);
+    engine.setTrackSlots (slots.with (target), ts.numScenes.load());
     for (int scene = 0; scene < kMaxScenes; ++scene)   // the copy mutes in each scene what its source mutes there
         engine.setSceneMute (target, scene, engine.sceneMuted (source, scene));
     Command select;
@@ -2300,6 +2314,20 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     engine.post (select);
     created = target;
     return true;
+}
+
+void installDefaultTracks (Engine& engine, ProjectInfo& info, int scenes)
+{
+    engine.setTrackSlots ({ kDefaultTrackCount, 0 }, scenes);
+    const auto slot = (size_t) kFirstInstrumentSlot;
+    const auto preset = InstrumentPresets::defaultIndex();
+    auto& params = engine.trackParams (kFirstInstrumentSlot);
+    params.monitor.store (true);
+    info.trackNames[slot] = InstrumentPresets::get (preset).name;
+    SceneStates::clear (engine, info, kFirstInstrumentSlot, SceneStates::kEveryScene);
+    InstrumentTracks::setInstrument (engine, info, kFirstInstrumentSlot, preset, nullptr, true);
+    SceneStates::spread (engine, info, kFirstInstrumentSlot);
+    engine.setTrackSlots (TrackSlots { kDefaultTrackCount, 0 }.with (kFirstInstrumentSlot), scenes);
 }
 
 bool takeKeysInstrument (Engine& engine, ProjectInfo& info, int source, int target)
@@ -2404,7 +2432,7 @@ bool ProjectHistory::deleteLoopTrack (int removed, Engine& engine, ProjectInfo& 
 {
     const auto& transport = engine.transport();
     const int count = transport.numTracks.load();
-    if (! current() || count <= 1 || removed < 0 || removed >= count || info.loadPending
+    if (! current() || engine.trackSlots().number() <= 1 || ! engine.trackUsed (removed) || info.loadPending
         || ! engine.installsApplied() || ! info.pendingMoves.empty())
     {
         error = "Track unavailable or still changing.";
@@ -2422,24 +2450,25 @@ bool ProjectHistory::deleteLoopTrack (int removed, Engine& engine, ProjectInfo& 
         return false;
     }
 
-    const int selected = next->track == removed ? (removed + 1 < count ? removed + 1 : removed - 1) : next->track;
+    const auto slots = engine.trackSlots();
+    const auto left = slots.without (removed);
+    const int selected = next->track == removed ? (slots.next (removed) >= 0 ? slots.next (removed) : slots.previous (removed)) : next->track;
     if (engine.trackParams (removed).monitor.load())
     {
         const int successor = engine.monitorSuccessor (removed, count, selected);
         if (successor >= 0)
             tracks->getReference (successor).getDynamicObject()->setProperty ("monitor", true);
     }
-    next->track = selected > removed ? selected - 1 : selected;
-    tracks->remove (removed);
-    next->settings.getDynamicObject()->setProperty ("numTracks", count - 1);
-    for (int t = removed; t < count - 1; ++t)
-    {
-        auto* row = tracks->getReference (t).getDynamicObject();
-        if (row->getProperty ("name").toString() == "Track " + juce::String (t + 2))
-            row->setProperty ("name", "Track " + juce::String (t + 1));
-        next->names[(size_t) t] = std::move (next->names[(size_t) t + 1]);
-    }
-    next->names[(size_t) count - 1] = {};
+    // the slot is free: the other tracks stay on their switches
+    next->track = selected;
+    auto* none = new juce::DynamicObject();
+    none->setProperty ("unused", true);
+    none->setProperty ("name", "Track " + juce::String (removed + 1));
+    none->setProperty ("monitor", false);
+    tracks->set (removed, juce::var (none));
+    tracks->removeRange (left.count, count - left.count);
+    next->settings.getDynamicObject()->setProperty ("numTracks", left.count);
+    next->names[(size_t) removed] = {};
 
     std::array<bool, kMaxScenes> affected {};
     std::erase_if (next->loops, [&] (const auto& loop)
@@ -2448,8 +2477,6 @@ bool ProjectHistory::deleteLoopTrack (int removed, Engine& engine, ProjectInfo& 
         affected[(size_t) loop.scene] = true;
         return true;
     });
-    for (auto& loop : next->loops)
-        if (loop.track > removed) --loop.track;
     for (int i = next->unloadedClips.size(); --i >= 0;)
     {
         auto& entry = next->unloadedClips.getReference (i);
@@ -2462,8 +2489,6 @@ bool ProjectHistory::deleteLoopTrack (int removed, Engine& engine, ProjectInfo& 
             LoopStacks::referencedFiles (entry.getProperty ("stack", {}), next->kept);
             next->unloadedClips.remove (i);
         }
-        else if (t > removed)
-            entry.getDynamicObject()->setProperty ("track", t - 1);
     }
 
     for (const auto& entry : next->unloadedClips)
@@ -2487,13 +2512,87 @@ bool ProjectHistory::deleteLoopTrack (int removed, Engine& engine, ProjectInfo& 
             }
             else if (master == removed)
                 scene->setProperty ("master", first == next->loops.end() ? -1 : first->track);
-            else if (master > removed)
-                scene->setProperty ("master", master - 1);
         }
     if (next->loops.empty() && next->unloadedClips.isEmpty())
         next->settings.getDynamicObject()->setProperty ("masterLength", 0);
 
     // The same preflight as Undo reserves all clip buffers before a reset.
+    if (! next->apply (engine, info, error)) return false;
+    append (std::move (next));
+    return true;
+}
+
+bool ProjectHistory::moveLoopTrack (int from, int to, Engine& engine, ProjectInfo& info, juce::String& error)
+{
+    const auto slots = engine.trackSlots();
+    if (engine.transport().running.load())
+    {
+        error = "Stop playback to reorder tracks.";
+        return false;
+    }
+    if (! current() || ! slots.used (from) || ! slots.used (to) || info.loadPending
+        || ! engine.installsApplied() || ! info.pendingMoves.empty())
+    {
+        error = "Track unavailable or still changing.";
+        return false;
+    }
+    if (from == to)
+        return true;
+    auto next = ProjectState::capture (engine, info, current(), error);
+    if (! next) return false;
+    auto* tracks = next->settings["tracks"].getArray();
+    if (tracks == nullptr || tracks->size() != slots.count)
+    {
+        error = "The track list changed. Try again.";
+        return false;
+    }
+
+    // The rows between the two shift by one place over the same used slots. moved[t]: where the
+    // track in slot t goes.
+    std::array<int, kMaxTracks> moved {};
+    for (int t = 0; t < kMaxTracks; ++t)
+        moved[(size_t) t] = t;
+    for (int t = from; t != to;)
+    {
+        const auto beside = to > from ? slots.next (t) : slots.previous (t);
+        moved[(size_t) beside] = t;
+        t = beside;
+    }
+    moved[(size_t) from] = to;
+    const auto target = [&] (int t) { return t >= 0 && t < kMaxTracks ? moved[(size_t) t] : t; };
+
+    const auto rows = *tracks;
+    const auto names = next->names;
+    for (int t = 0; t < slots.count; ++t)
+    {
+        const auto place = target (t);
+        auto row = rows.getReference (t);
+        if (row.getProperty ("name", {}).toString() == "Track " + juce::String (t + 1))
+            row.getDynamicObject()->setProperty ("name", "Track " + juce::String (place + 1));
+        tracks->set (place, row);
+        next->names[(size_t) place] = names[(size_t) t];
+    }
+    for (auto& loop : next->loops)
+    {
+        loop.track = target (loop.track);
+        if (loop.stack == nullptr)
+            continue;
+        loop.stack = loop.stack->clone();   // (the state before the move keeps its own)
+        for (auto& member : loop.stack->members)
+            member.sourceTrack = target (member.sourceTrack);
+    }
+    for (auto& entry : next->unloadedClips)
+    {
+        entry = entry.clone();
+        entry.getDynamicObject()->setProperty ("track", target ((int) entry.getProperty ("track", -1)));
+    }
+    if (auto* scenes = next->settings["sceneLoops"].getArray())
+        for (auto& scene : *scenes)
+            scene.getDynamicObject()->setProperty ("master", target ((int) scene.getProperty ("master", -1)));
+    for (auto& item : next->song)
+        item.sourceTrack = target (item.sourceTrack);
+    next->track = target (next->track);
+
     if (! next->apply (engine, info, error)) return false;
     append (std::move (next));
     return true;

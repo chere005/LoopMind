@@ -121,7 +121,7 @@ public:
             expect (! history.step (true, *r.engine, *session, error));
         }
 
-        beginTest ("Deleting a Loops row keeps its neighbours together and supports undo and redo");
+        beginTest ("Deleting a Loops row frees its slot, leaves its neighbours in theirs and supports undo and redo");
         {
             Rig r (48000.0, 2.0, 8, 3);
             auto& engine = *r.engine;
@@ -157,7 +157,7 @@ public:
             }
             settle();
             expect (history.push (engine, *info, error), error);
-            engine.failClipUndoAllocationOnTrack = 1;
+            engine.failClipUndoAllocationOnTrack = 2;   // (track 2 has nothing left to install)
             expect (! history.deleteLoopTrack (1, engine, *info, error));
             engine.failClipUndoAllocationOnTrack = -1;
             settle();
@@ -167,19 +167,20 @@ public:
             settle();
             const auto check = [&]
             {
-                expectEquals (engine.transport().numTracks.load(), 2);
-                expectEquals (engine.transport().selectedTrack.load(), 1);
-                expectEquals (engine.transport().sceneMasterTrack[0].load(), 1);
+                // slot 2 is free; track 3 stays where its switch is
+                expect (engine.trackSlots() == TrackSlots { 3, 0 }.without (1));
+                expectEquals (engine.transport().selectedTrack.load(), 2);
+                expectEquals (engine.transport().sceneMasterTrack[0].load(), 2);
                 expect (engine.transport().sceneLength[1].load() == 0 && engine.transport().sceneLength[2].load() == 6400,
                         "Only a scene emptied by the deletion should lose its timing");
                 expect (engine.trackParams (0).monitor.load());
-                expect (r.copyClip (0, 0) == first && r.copyClip (1, 0) == last);
-                expect (r.state (1, 1) == ClipState::Empty && engine.sceneMuted (1, 1));
-                expect (info->trackNames[1] == "Keys" && info->clipNames[1][0] == "Verse");
-                expect (engine.getTrackInstrument (1) != nullptr && info->playbackFx[1] == fx && info->playbackFx[2].empty());
-                expectEquals (engine.trackParams (1).pan.load(), 0.25f);
+                expect (r.copyClip (0, 0) == first && r.copyClip (2, 0) == last);
+                expect (r.state (1, 0) == ClipState::Empty && r.state (1, 1) == ClipState::Empty && engine.sceneMuted (2, 1));
+                expect (info->trackNames[2] == "Keys" && info->clipNames[2][0] == "Verse");
+                expect (engine.getTrackInstrument (2) != nullptr && info->playbackFx[2] == fx && info->playbackFx[1].empty());
+                expectEquals (engine.trackParams (2).pan.load(), 0.25f);
                 expect (info->keptFiles.contains ("1.wav") && info->unloadedClips.size() == 1
-                        && (int) info->unloadedClips[0].getProperty ("track", -1) == 1);
+                        && (int) info->unloadedClips[0].getProperty ("track", -1) == 2);
             };
             check();
             expect (history.step (false, engine, *info, error), error);
@@ -191,8 +192,8 @@ public:
             check();
             expect (history.deleteLoopTrack (0, engine, *info, error), error);
             settle();
-            expect (engine.transport().numTracks.load() == 1 && r.copyClip (0, 0) == last);
-            expect (! history.deleteLoopTrack (0, engine, *info, error));
+            expect (engine.trackSlots().number() == 1 && r.copyClip (2, 0) == last);
+            expect (! history.deleteLoopTrack (2, engine, *info, error));
         }
 
         beginTest ("A failed project undo leaves playback, buffers, mixer and history intact");

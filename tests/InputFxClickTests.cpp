@@ -1090,7 +1090,7 @@ public:
                             else if (path == 1)
                             {
                                 k.r.post (Command::Type::SetGridSize, track, k.r.engine->transport().numScenes.load());
-                                board->lastTrackRemoved (track);
+                                board->trackRemoved (track);
                             }
                             else
                                 expect (InstrumentTracks::chooseSlot (*k.r.engine, k.info, track, InstrumentPresets::indexOf ("organ-jazz")));

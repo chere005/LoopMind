@@ -153,7 +153,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };
     grid.onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     grid.onProjectEdited = [this] { edited(); };
-    grid.onLastTrackRemoved = [this] (int track) { boardController.lastTrackRemoved (track); edited(); };
+    grid.onTrackRemoved = [this] (int track) { boardController.trackRemoved (track); edited(); };
+    grid.onMoveTrack = [this] (int from, int to) { moveLoopTrack (from, to); };
     grid.onLayoutChanged = [this]
     {
         if (panes.getLayout().preset() == PanePreset::Perform)
@@ -332,6 +333,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         // input last chosen in a track's selector; track 1 monitors and records it
         ProjectIO::setNewTrackInput (engine, 0, newTrackInput());
         ProjectIO::installTrackChains (engine, project);   // every track: the whole chain, all off
+        ProjectIO::installDefaultTracks (engine, project);   // track 1 audio, track 5 instrument
         boardController.loadStartupSound();
         markSessionSaved();
 
@@ -770,7 +772,7 @@ void MainComponent::timerCallback()
         panes.setActionEnabled (Pane::Looper, state == ClipState::Playing || state == ClipState::Stopped);
         panes.setActionEnabled (Pane::Song, songView.selection().size() == 1);
     }
-    if (gridTracks != engine.transport().numTracks.load() || gridScenes != engine.transport().numScenes.load())
+    if (! (gridTracks == engine.trackSlots()) || gridScenes != engine.transport().numScenes.load())
         layoutGrid();
     boardStrip.refresh();
     if (performRack.isVisible())
@@ -1695,7 +1697,7 @@ void MainComponent::checkAddTrackRoutes()
         if (removed < 1 || engine.transport().selectedTrack.load() != removed)
             problems.add ("-Track: the added track is not selected");
         grid.refresh();   // the grid's own view of the track count (the app's timer does this)
-        grid.removeLastTrack();
+        grid.removeEmptyTrack (removed);
         run (4);
         const auto& ts = engine.transport();
         const auto kept = removed - 1;
@@ -1772,11 +1774,11 @@ void MainComponent::checkAddTrackRoutes()
         }
     run (4);
     serviceHistory();
-    if (engine.transport().numTracks.load() != oldCount - 1 || project.trackNames[1] != "Keep me")
+    if (engine.trackUsed (1) || engine.transport().numTracks.load() != oldCount || project.trackNames[2] != "Keep me")
         problems.add ("Delete track missed the clicked row");
     undoProject (false);
     run (4);
-    if (engine.transport().numTracks.load() != oldCount || project.trackNames[1] != "Remove me")
+    if (! engine.trackUsed (1) || engine.transport().numTracks.load() != oldCount || project.trackNames[1] != "Remove me")
         problems.add ("Undo did not restore the deleted row");
     snapshotIssue = problems.joinIntoString ("; ");
 }
@@ -2028,7 +2030,20 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             engine.post (size);
             project.trackNames[0] = "Acoustic guitar, close microphone and room";
         }
-        engine.addClickTrack();
+        else
+        {
+            Command clear;
+            clear.type = Command::Type::ResetAll;
+            engine.post (clear);
+            ProjectIO::resetMixer (engine);
+            project = ProjectInfo();
+            ProjectIO::installTrackChains (engine, project);
+            ProjectIO::installDefaultTracks (engine, project);
+            boardController.projectChanged();
+            engine.process (nullptr, 0, nullptr, 0, 128);
+        }
+        if (! which.contains ("-noclick"))
+            engine.addClickTrack();
         engine.process (nullptr, 0, nullptr, 0, 128);
         PaneLayout layout;
         layout.showOnly (Pane::Looper);
@@ -2045,14 +2060,11 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         Command clear;
         clear.type = Command::Type::ResetAll;
         engine.post (clear);
-        clear.type = Command::Type::SetGridSize;
-        clear.track = kDefaultTrackCount;
-        clear.scene = kDefaultSceneCount;
-        engine.post (clear);
         ProjectIO::resetMixer (engine);
         project = ProjectInfo();
         song.projectLoaded();
         ProjectIO::installTrackChains (engine, project);   // every track: the whole chain, all off
+        ProjectIO::installDefaultTracks (engine, project);
         boardController.projectChanged();
         boardController.loadStartupSound (true);
         engine.process (nullptr, 0, nullptr, 0, 128);
@@ -3253,7 +3265,7 @@ void MainComponent::deleteLoopTrack (int track, bool confirmed)
 {
     const auto& ts = engine.transport();
     const int count = ts.numTracks.load();
-    if (count <= 1 || track < 0 || track >= count || confirming || naming || ! canChangeProject()) return;
+    if (engine.trackSlots().number() <= 1 || ! engine.trackUsed (track) || confirming || naming || ! canChangeProject()) return;
     if (grid.editingLoops() || ! project.pendingMoves.empty() || pendingMixerTrack >= 0)
     {
         showError ("Finish the loop edit before deleting a track.");
@@ -3269,11 +3281,10 @@ void MainComponent::deleteLoopTrack (int track, bool confirmed)
     for (const auto& entry : project.unloadedClips)
         if ((int) entry.getProperty ("track", -1) == track) ++clips;
 
-    // The last empty row needs no renumbering. Keep the live transport and
-    // the pedalboard running just as the original remove-last action did.
-    if (clips == 0 && track == count - 1)
+    // A track with no loops only frees its slot: the transport and the pedalboard run on.
+    if (clips == 0)
     {
-        grid.removeLastTrack();
+        grid.removeEmptyTrack (track);
         return;
     }
     const bool playing = updateSession().transportRunning;
@@ -3308,6 +3319,31 @@ void MainComponent::deleteLoopTrack (int track, bool confirmed)
     edited();
     historyVersion = editVersion;
     showError ("Deleted " + name + ". Undo restores it.");
+}
+
+void MainComponent::moveLoopTrack (int from, int to)
+{
+    if (engine.transport().running.load())
+    {
+        showError ("Stop playback to reorder tracks.");
+        return;
+    }
+    if (confirming || naming || ! canChangeProject()) return;
+    if (grid.editingLoops() || ! project.pendingMoves.empty() || pendingMixerTrack >= 0)
+    {
+        showError ("Finish the loop edit before reordering tracks.");
+        return;
+    }
+    serviceHistory();
+    if (! checkpoint (true)) return;
+    const auto name = project.trackNames[(size_t) from];
+    juce::String error;
+    if (! history.moveLoopTrack (from, to, engine, project, error)) return showError (error);
+    restoringHistory = true;
+    selectMixerTrack (history.current()->track);
+    edited();
+    historyVersion = editVersion;
+    showError ("Moved " + name + " to track " + juce::String (to + 1));
 }
 
 void MainComponent::undoProject (bool redo)
@@ -3492,10 +3528,6 @@ void MainComponent::newProject()
         c.type = Command::Type::ResetAll;
         engine.post (c);
         engine.clipRateChange.clear();   // no clip of the old project is left to convert
-        c.type = Command::Type::SetGridSize;
-        c.track = kDefaultTrackCount;
-        c.scene = kDefaultSceneCount;
-        engine.post (c);
         c.type = Command::Type::SetRecordingPreset;
         c.track = (int) LoopMode::Free;
         c.scene = 0;
@@ -3513,6 +3545,7 @@ void MainComponent::newProject()
         project.loadBlock = engine.transport().blocksProcessed.load();
         song.projectLoaded();
         ProjectIO::installTrackChains (engine, project);   // every track: the whole chain, all off
+        ProjectIO::installDefaultTracks (engine, project);   // track 1 audio, track 5 instrument
         boardController.projectChanged();
         boardController.loadStartupSound (true);   // the reset is applied at the next block
         selectMixerTrack (0);
@@ -3727,7 +3760,7 @@ uint64_t MainComponent::clipFingerprint() const
     for (int value : { (int) ts.numerator.load(), (int) ts.denominator.load(), (int) ts.quantize.load(),
                        (int) ts.mode.load(), (int) ts.countInBars.load(), (int) ts.freeBars.load(),
                        (int) ts.metronomeSubdivision.load(), (int) ts.metronomeSound.load(), (int) ts.metronomeTiming.load(),
-                       (int) ts.metronomeOn.load(), (int) ts.numTracks.load(), (int) ts.numScenes.load() })
+                       (int) ts.metronomeOn.load(), (int) ts.numTracks.load(), (int) ts.unusedTracks.load(), (int) ts.numScenes.load() })
         h = (h ^ (uint64_t) value) * 1099511628211ull;
     for (int t = 0; t < kMaxTracks; ++t)
         for (int s = 0; s < kMaxScenes; ++s)
@@ -3801,10 +3834,10 @@ void MainComponent::loopDragEnd (const juce::var& what, juce::Point<int> screenP
 
 void MainComponent::layoutGrid()
 {
-    gridTracks = engine.transport().numTracks.load();
+    gridTracks = engine.trackSlots();
     gridScenes = engine.transport().numScenes.load();
     const auto bar = gridViewport.getScrollBarThickness();
-    auto minimum = GridComponent::minimumContentSize (gridTracks, gridScenes);
+    auto minimum = GridComponent::minimumContentSize (gridTracks.number(), gridScenes);
     minimum.y += grid.expandedHeight();   // the members of expanded loop stacks
     auto width = gridViewport.getWidth();
     auto height = gridViewport.getHeight();

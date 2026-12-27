@@ -40,7 +40,13 @@ public:
     std::weak_ptr<ProjectState> mark() const { return states.empty() ? std::weak_ptr<ProjectState>() : states[cursor]; }
     bool push (const Engine&, const ProjectInfo&, juce::String&);
     bool step (bool redo, Engine&, ProjectInfo&, juce::String&);
-    /** Remove one Loops row as a single edit, after checkpointing the current project. */
+    /** Move the track in slot `from` to slot `to` as a single edit: the tracks between shift by one
+        place over the same used slots. All a track owns moves: loops with their names, stacks and
+        MIDI, every scene's state, instrument, effects, plugins, levels, routing. It is applied like
+        an undo, which stops the transport, so it is refused while that runs. */
+    bool moveLoopTrack (int from, int to, Engine&, ProjectInfo&, juce::String&);
+    /** Remove one Loops row as a single edit, after checkpointing the current project. Its slot
+        is free then; the other tracks stay in theirs. */
     bool deleteLoopTrack (int track, Engine&, ProjectInfo&, juce::String&);
 private:
     void append (std::shared_ptr<ProjectState>);

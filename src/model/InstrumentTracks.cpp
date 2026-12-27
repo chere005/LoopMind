@@ -297,7 +297,7 @@ int stepPreset (Engine& engine, ProjectInfo& info, int track, int step)
 int keysTrack (const Engine& engine)
 {
     const auto n = juce::jlimit (1, kMaxTracks, engine.transport().numTracks.load());
-    const auto selected = juce::jlimit (0, n - 1, engine.transport().selectedTrack.load());
+    const auto selected = engine.trackSlots().nearest (juce::jlimit (0, n - 1, engine.transport().selectedTrack.load()));
     if (engine.getTrackInstrument (selected) != nullptr)
         return selected;
     const auto focus = engine.keyboardHub().getFocusTrack();
@@ -311,11 +311,12 @@ bool isLegacyVar (const juce::var& v)
     return v.isObject() && ! v.hasProperty ("slot");
 }
 
-bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int& created, juce::String& error)
+bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int& created, juce::String& error, int from)
 {
     const auto& ts = engine.transport();
-    const auto target = ts.numTracks.load();
-    if (target >= kMaxTracks)
+    const auto slots = engine.trackSlots();
+    const auto target = slots.free (from);
+    if (target < 0)
     {
         error = "All " + juce::String (kMaxTracks) + " tracks are in use.";
         return false;
@@ -344,11 +345,7 @@ bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int
     setInstrument (engine, info, target, presetIndex, nullptr, true);
     SceneStates::spread (engine, info, target);   // a new track is an instrument track in every scene
 
-    Command grid;
-    grid.type = Command::Type::SetGridSize;
-    grid.track = target + 1;
-    grid.scene = ts.numScenes.load();
-    engine.post (grid);
+    engine.setTrackSlots (slots.with (target), ts.numScenes.load());
     Command select;
     select.type = Command::Type::Select;
     select.track = target;

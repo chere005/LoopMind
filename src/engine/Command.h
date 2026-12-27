@@ -49,7 +49,7 @@ struct Command
         SetFeedback,        // value
         SetDeviceLatency,   // i64 = input, channels = output, value = MIDI collection buffer (samples)
         SetCalibration,     // value = ms
-        SetGridSize,        // track = num tracks, scene = num scenes
+        SetGridSize,        // track = num tracks, scene = num scenes, i64 = TrackSlots::unused
         SetMasterLength,    // i64
         ResetAll,
         SetSceneLoop,       // scene, i64 = loop length (0 = free), value = bpm (0 = from the length)

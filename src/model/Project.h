@@ -323,6 +323,9 @@ namespace ProjectIO
         exists once the engine applied the grid change (its next block). */
     bool duplicateTrack (Engine&, ProjectInfo&, int source, int& created, juce::String& error);
 
+    /** A new project's tracks: an audio track in slot 1 and an instrument track (the default sound)
+        in slot 5, the same in every scene. Posts the grid size. */
+    void installDefaultTracks (Engine&, ProjectInfo&, int scenes = kDefaultSceneCount);
     /** Message thread. `target`, a track a keyboard just added (Engine::UiRequest::keysTrack),
         becomes an instrument track playing what the keys play on `source`: the same instrument
         (preset, macros, slot switch), its FX and plugins and their switches, named after the

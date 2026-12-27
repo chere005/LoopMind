@@ -76,8 +76,12 @@ public:
         `missedPlugins` set, when that track has plugin inserts). A `toTrack` past the last SONG track
         adds tracks up to it. */
     int addClip (int track, int scene, int toTrack, int64_t start, int64_t length = 0, bool* missedPlugins = nullptr);
-    /** Every loop of `scene` onto the SONG track of the same number (added when missing, named after
-        the LOOPER track) at `start`, as long as the scene's longest loop, each printed like addClip. */
+    /** The lane each LOOPER track's loop of `scene` goes to when the scene is copied as lanes (-1: it
+        has none there, and gets no lane). Lanes from numTracks() on do not exist yet. */
+    std::array<int, kMaxTracks> sceneLanes (int scene) const;
+    /** Every loop of `scene` onto a SONG track of its own (sceneLanes: the one with the LOOPER track's
+        name, else the one of the same number, else a new one named after it) at `start`, as
+        long as the scene's longest loop, each printed like addClip. */
     std::vector<int> addScene (int scene, int64_t start, bool* missedPlugins = nullptr);
     /** Every loop of `scene` onto ONE track (`toTrack`) at `start` as a stack: each loop is a
         member item printed through its own track's replay effects (so the lane's rack leaves

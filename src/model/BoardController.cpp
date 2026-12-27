@@ -649,7 +649,7 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
     followLivePreset();
 }
 
-void BoardController::lastTrackRemoved (int track)
+void BoardController::trackRemoved (int track)
 {
     // The engine only cleared the removed track's clips (SetGridSize): everything else the
     // track held would come back with the next + Track. It returns to what a new project's
@@ -659,14 +659,15 @@ void BoardController::lastTrackRemoved (int track)
         return;
     const auto t = (size_t) track;
     const auto& ts = engine.transport();
+    const auto slots = engine.trackSlots().without (track);
     const bool hadMonitor = engine.trackParams (track).monitor.load();
     // the selection after the shrink (the engine clamps it when it applies SetGridSize)
-    const auto selected = juce::jlimit (0, juce::jmax (0, track - 1), ts.selectedTrack.load());
+    const auto selected = slots.nearest (ts.selectedTrack.load());
     // it monitored an input: a track that stays on that input takes the monitor over, the selected
     // one when it records it, else the lowest (the input stays heard). A keys track going, or
     // tracks on other inputs, never get a MON switched on that the player had off (a microphone
     // beside the speakers).
-    const int successor = hadMonitor ? engine.monitorSuccessor (track, track, selected) : -1;
+    const int successor = hadMonitor ? engine.monitorSuccessor (track, slots.count, selected) : -1;
 
     // its mixer settings too (a solo would silence every other track once it is back)
     {
@@ -763,8 +764,9 @@ void BoardController::hearFirstTrack()
     // A project that starts here (new, reset, or opened with no sound of its own): its first
     // track is heard, and the tracks not in use yet that share its input are not (+ Track
     // gives each its MON when it is added). An instrument track is heard anyway.
-    if (engine.getTrackInstrument (0) == nullptr)
-        engine.setTrackMonitor (0, true);
+    const auto first = engine.trackSlots().nearest (0);
+    if (engine.getTrackInstrument (first) == nullptr)
+        engine.setTrackMonitor (first, true);
 }
 
 void BoardController::applyStartupPlugins()

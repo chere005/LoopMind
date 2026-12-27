@@ -49,7 +49,7 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
    A monitored **instrument** follows its track's fader and pan (up to +12 dB): the guitar
    keeps the IN slider as its level. Each built-in instrument carries a level trim so that
    a velocity-100 chord is about as loud as the monitored guitar at its default settings.
-3. Pick a mono input or stereo pair in the track header or Mixer. New tracks (+Track,
+3. Pick a mono input or stereo pair in the track header or Mixer. New tracks (**Add audio track**,
    the board's B-D, a new keys track) start on the Input FX input, so they record the
    Input FX. LoopMind remembers the Input FX input (across restarts): the project LoopMind
    opens with, and a New project, start their Input FX on it. Moving the Input FX (its
@@ -540,7 +540,7 @@ When no Multitrack instrument receives the keyboard, **Keys** shows the Loops in
 picker. It edits the selected instrument track or the track the keyboard plays.
 It groups sounds under **Pianos**,
 **Organs**, **Synths**, **Moog-style**, **Pads / Drums** and **Plugins**.
-**New instrument track** (**+ Track** in the compact picker) adds a track with the
+**New instrument track** adds a track with the
 last sound chosen. In a short Studio pane, use **Controls** for the keyboard diagram
 and **Tools** for pads and mapping.
 To step sounds from the keyboard, click a button or
@@ -593,7 +593,18 @@ output and sends are the same in every scene. A new scene starts with the settin
 
 A new track started from a keyboard is an instrument track in every scene, playing the keys'
 instrument. When the keys' track was bound to that keyboard, the new track takes the binding. The FBV's
-switches and **+ Track** always add an audio track that records the input chain.
+switches and **Add audio track** always add an audio track that records the input chain.
+
+**Tracks and their numbers.** A new project has an audio track on 1 and an instrument track on 5.
+The number beside a track's name is the switch that plays it: 1 to 4 are A to D, 5 to 8 are A to D
+one page up, and a keyboard's track buttons go the same way. The three buttons in the corner of
+Loops add an audio track (the waveform: the lowest free number), an instrument track (the piano
+keys: the lowest free number from 5 up) and the click track (the metronome). Pressing a switch or a
+keyboard's track button whose number is free adds that track and starts recording it.
+
+Drag a track's header or name up or down to reorder tracks. The numbers in use stay the same and
+the tracks move over them with their loops, sounds, effects and settings. Stop playback first; Undo
+puts them back. Deleting a track frees its number and leaves the others where they are.
 
 **Keys** (under Panes or F8) shows the connected keyboard drawn as it looks, with what
 every fader, knob, encoder, button and pad does and their live values. Click any control to

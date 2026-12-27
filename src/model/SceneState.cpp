@@ -236,6 +236,7 @@ void setGridSize (Engine& engine, ProjectInfo& info, int tracks, int scenes)
     c.type = Command::Type::SetGridSize;
     c.track = tracks;
     c.scene = scenes;
+    c.i64 = TrackSlots { tracks, engine.trackSlots().unused }.trimmed().unused;
     engine.post (c);
 }
 

@@ -23,7 +23,7 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   chain is on: a channel, or a stereo pair. An audio track records the chain's output when its
   input is exactly the board input; a track on any other input records and monitors that input
   dry (a microphone beside the guitar). It is not derived from the selection, so selecting a
-  track, + Track, FUNCTION 1 and an empty switch never move it. It changes in these ways only:
+  track, Add audio track, FUNCTION 1 and an empty switch never move it. It changes in these ways only:
   the input menu of the mixer's Input FX strip (`Engine::moveBoardInput`: the tracks that record
   it come along, their MON unchanged); a track's input menu when that track was the last one
   on the board input (the board follows its only track); the device opening for a fresh project
@@ -34,11 +34,11 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   device message (`ProjectIO::boardInputNote`, repeated in the sample rate message when the
   same device change converted the clips) names the missing input and says to plug the
   interface back in or pick another input in the Input FX menu. Until then the chain, and every
-  track on its input (+ Track's too), hears nothing; when the interface is back everything
+  track on its input (an added one too), hears nothing; when the interface is back everything
   works as it was, with nothing to move back. Every move goes through `Engine::retargetBoardInput`: the
   instrument tracks that were on it come along, so "Back to an audio input" returns to the
   chain.
-- **New tracks are on the board input.** + Track, FUNCTION 1, an empty track switch
+- **New tracks are on the board input.** Add audio track, FUNCTION 1, an empty track switch
   (`Engine::addTrack`, `cycleTrack`: in the engine, before an empty switch's take starts) and
   a new keys track put the track on the board input, whatever input it was left on while
   unused, so a new track always records the input chain, from its first sample (its input

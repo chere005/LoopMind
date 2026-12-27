@@ -2253,9 +2253,12 @@ bool SongView::computeGhosts (juce::Point<int> p, const juce::var& description)
             ghosts.push_back ({ at.track, at.start, longest, name + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (loops) + (loops == 1 ? " loop" : " loops"), true });
         }
         else
-            for (int t = 0; t < engine.transport().numTracks.load(); ++t)
-                if (song.clipLength (t, scene) > 0)
-                    ghosts.push_back ({ t, at.start, longest, label (t) });
+        {
+            const auto lanes = song.sceneLanes (scene);
+            for (int t = 0; t < kMaxTracks; ++t)
+                if (lanes[(size_t) t] >= 0)
+                    ghosts.push_back ({ lanes[(size_t) t], at.start, longest, label (t) });
+        }
     }
     return ! ghosts.empty();
 }

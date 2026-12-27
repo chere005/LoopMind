@@ -51,6 +51,7 @@ public:
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
+    void paintOverChildren (juce::Graphics&) override;
     bool keyPressed (const juce::KeyPress&) override;
 
     bool isInterestedInFileDrag (const juce::StringArray& files) override;
@@ -66,13 +67,14 @@ public:
     std::function<void (const juce::Image&)> onLoopDragBegin;
     std::function<bool (const juce::var& what, juce::Point<int> screenPos)> onLoopDragMove;
     std::function<void (const juce::var& what, juce::Point<int> screenPos, bool drop)> onLoopDragEnd;
-    /** "-Track": removes the last track when it is empty (else reports an error). Runs the
-        button's handler at once (triggerClick posts it to the message queue). */
-    void removeLastTrack() { if (removeTrack.onClick != nullptr) removeTrack.onClick(); }
-    /** The Loops pane's "+ Track" button (the app's own add-track-routes check presses it). */
-    juce::Button& addTrackButton() noexcept { return addTrack; }
-    /** After "-Track" posted the smaller grid: the removed (last) track's index. */
-    std::function<void (int)> onLastTrackRemoved;
+    /** Removes a track that holds no loops (else reports an error) and frees its slot. */
+    void removeEmptyTrack (int track);
+    /** The Loops pane's "Add audio track" button (the app's own add-track-routes check presses it). */
+    juce::Button& addTrackButton() noexcept { return addAudio; }
+    /** After removeEmptyTrack posted the smaller grid: the removed track's slot. */
+    std::function<void (int)> onTrackRemoved;
+    /** A track's header was dragged onto another track's row: move it to that slot. */
+    std::function<void (int from, int to)> onMoveTrack;
     std::function<void (int)> onEditTrackFx;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (int)> onDeleteTrack;
@@ -146,7 +148,8 @@ private:
     ProjectInfo& project;
     std::array<std::unique_ptr<TrackHeader>, kMaxTracks> headers;
     std::array<std::array<Wave, kMaxScenes>, kMaxTracks> waves {};
-    juce::TextButton addTrack { "+ Track" }, addScene { "+ Scene" }, removeTrack { "-Track" }, removeScene { "-Scene" };
+    juce::TextButton addScene { "+ Scene" }, removeScene { "-Scene" };
+    AddIconButton addAudio { TrackIcon::Audio, "Add audio track" }, addInstrument { TrackIcon::Instrument, "Add instrument track" };
     AddIconButton addClick { TrackIcon::Click, "Add click track" };
     ClickRow clickRow { engine };
     MenuButton sceneSwitchButton { "At end", MenuButton::Glyph::Chevron };
@@ -162,7 +165,12 @@ private:
     void setSceneSwitch (SceneSwitch value);
     std::unique_ptr<juce::FileChooser> chooser;
 
-    int numTracks = 0, numScenes = 0;
+    int numTracks = 0, numScenes = 0;   // numTracks: the last used slot + 1 (`slots`)
+    TrackSlots slots;
+    /** The used slot whose row is at y (the first / last beyond the ends). */
+    int rowAt (int y) const;
+    void dragRow (int track, juce::Point<int> position, bool ended);
+    int rowDragFrom = -1, rowDragTo = -1;
     static constexpr int minHeaderWidth = 210, sceneRowHeight = 62, minCellWidth = 94, minCellHeight = 104;
     int headerWidth = minHeaderWidth;
     float cellW = 100, cellH = 100;

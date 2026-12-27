@@ -1733,7 +1733,7 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
         }
     };
 
-    visibleTracks = juce::jlimit (0, kMaxTracks, engine.transport().numTracks.load());
+    visibleSlots = engine.trackSlots(), visibleTracks = visibleSlots.count;
     refreshDeviceNames();
     setSize (1260, 744);
     refreshFx();
@@ -1757,7 +1757,7 @@ void MixerPanel::selectStrip (MixerStripKind kind, int index)
         const bool wantSong = kind == MixerStripKind::SongTrack;
         if (wantSong != showSong || (stackOnly && ! wantSong && index >= visibleTracks))
         {
-            visibleTracks = juce::jlimit (0, kMaxTracks, engine.transport().numTracks.load());
+            visibleSlots = engine.trackSlots(), visibleTracks = visibleSlots.count;
             showSong = wantSong;   // the strips of the other kind step aside
             visibleSongTracks = engine.getNumSongTracks();
             layoutStrips();
@@ -1917,11 +1917,12 @@ void MixerPanel::timerCallback()
         }
         lastSelectedLoopTrack = current;
     }
-    if (visibleTracks != count)
+    if (! (visibleSlots == engine.trackSlots()))
     {
-        visibleTracks = count;
+        visibleSlots = engine.trackSlots();
+        visibleTracks = visibleSlots.count;
         layoutStrips();
-        if (selectedKind == MixerStripKind::Track && selectedIndex >= visibleTracks)
+        if (selectedKind == MixerStripKind::Track && ! visibleSlots.used (selectedIndex))
         {
             selectedKind = MixerStripKind::Master;
             selectedIndex = 0;
@@ -2098,7 +2099,7 @@ void MixerPanel::layoutStrips()
         for (size_t i = 0; i < strips.size(); ++i)
         {
             auto& strip = *strips[i];
-            const auto visible = (int) i < count;
+            const auto visible = (int) i < count && (&strips != &tracks || visibleSlots.used ((int) i));
             strip.setVisible (visible);
             if (visible)
             {

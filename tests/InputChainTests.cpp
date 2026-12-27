@@ -121,8 +121,8 @@ struct Stage
     void removeLastTrack()
     {
         const auto last = numTracks() - 1;
-        rig.post (Command::Type::SetGridSize, last, rig.engine->transport().numScenes.load());
-        controller.lastTrackRemoved (last);
+        rig.engine->setTrackSlots (rig.engine->trackSlots().without (last), rig.engine->transport().numScenes.load());
+        controller.trackRemoved (last);
         rig.block (64);
         controller.update();
         rig.block (64);
@@ -337,7 +337,7 @@ public:
             expect (s.audioTracksHaveNoFx());
 
             // a new instrument track never takes or changes the guitar's FX
-            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error, s.numTracks()), error);
             s.settle();
             expectEquals (created, 2);
             expectEquals (s.selected(), 2);
@@ -516,7 +516,7 @@ public:
             key2();   // closes the take: track 2 holds a loop
             expect (s.rig.state (1, 0) != ClipState::Empty);
 
-            // track 2 becomes a keys track; NextTrackOrNew from the KeyStep's Hold tap adds track 3 with it
+            // track 2 becomes a keys track; NextTrackOrNew from the KeyStep's Hold tap adds a track with it
             InstrumentTracks::chooseSlot (engine, s.project, 1, InstrumentPresets::indexOf ("grand"));
             s.settle();
             const uint32_t keyStep = 78;
@@ -529,17 +529,18 @@ public:
             engine.pushKeyboardMidi (keyStep, release, 3);
             s.rig.run (64);
             s.settle();
-            expectEquals (s.numTracks(), 3);
-            expectEquals (s.selected(), 2);
-            expect (engine.getTrackInstrument (2) != nullptr
-                    && engine.getTrackInstrument (2)->getPresetIndex() == InstrumentPresets::indexOf ("grand"),
+            // (in the first instrument slot, track 5)
+            expect (engine.trackSlots() == TrackSlots { 2, 0 }.with (kFirstInstrumentSlot));
+            expectEquals (s.selected(), 4);
+            expect (engine.getTrackInstrument (4) != nullptr
+                    && engine.getTrackInstrument (4)->getPresetIndex() == InstrumentPresets::indexOf ("grand"),
                     "NextTrackOrNew from the keys: the keys' instrument");
-            expect (s.rig.state (2, 0) == ClipState::Empty, "nothing records");
+            expect (s.rig.state (4, 0) == ClipState::Empty, "nothing records");
 
-            // the board's + Track stays a plain audio track
+            // the board's + Track stays a plain audio track, in the lowest free slot
             act (s.rig, s.controller, Action::AddTrack);
-            expectEquals (s.numTracks(), 4);
-            expect (engine.getTrackInstrument (3) == nullptr && engine.recordsBoardInput (3));
+            expectEquals (s.selected(), 2);
+            expect (engine.getTrackInstrument (2) == nullptr && engine.recordsBoardInput (2));
         }
 
         beginTest ("the input chain's user plugins stay where they are: no track route copies, moves or reloads them");
@@ -902,7 +903,7 @@ public:
             const auto sound = s.input();
             int created = -1;
             juce::String error;
-            expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, InstrumentPresets::indexOf ("grand"), created, error, s.numTracks()), error);
             s.settle (2);
             expectEquals (created, 2);
             expect (s.rig.engine->getTrackInstrument (2) != nullptr);
@@ -956,7 +957,7 @@ public:
 
             int created = -1;
             juce::String error;
-            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error, s.numTracks()), error);
             expectEquals (created, 2);
             const auto keysFx = s.project.trackFx[2];
             expect (! fxStackIsDry (keysFx));
@@ -1021,7 +1022,7 @@ public:
             expectEquals (s.selected(), 1);
             // the grid's -Track, then the app's timer before the audio callback
             s.rig.post (Command::Type::SetGridSize, 1, s.rig.engine->transport().numScenes.load());
-            s.controller.lastTrackRemoved (1);
+            s.controller.trackRemoved (1);
             s.controller.update();
             expect (s.audioTracksHaveNoFx() && racks.tracks[1].isVoid());
             s.settle();
@@ -1033,7 +1034,7 @@ public:
 
             // -Track and + Track before the engine ran at all
             s.rig.post (Command::Type::SetGridSize, 1, s.rig.engine->transport().numScenes.load());
-            s.controller.lastTrackRemoved (1);
+            s.controller.trackRemoved (1);
             s.controller.update();
             s.rig.engine->postAction (Action::AddTrack);
             s.controller.update();
@@ -1069,7 +1070,7 @@ public:
                 engine.setTrackMonitor (0, false);
                 int created = -1;
                 juce::String error;
-                expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+                expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error, s.numTracks()), error);
                 s.settle (2);
                 expectEquals (s.selected(), 1);
                 expect (engine.trackParams (1).monitor.load());
@@ -1128,7 +1129,7 @@ public:
             select (s.rig, s.controller, 1);
             select (s.rig, s.controller, 0);
             s.rig.post (Command::Type::SetGridSize, 1, engine.transport().numScenes.load());
-            s.controller.lastTrackRemoved (1);
+            s.controller.trackRemoved (1);
             s.rig.block (64);
             s.controller.update();
             s.rig.block (64);
@@ -1148,7 +1149,7 @@ public:
             auto& engine = *s.rig.engine;
             int created = -1;
             juce::String error;
-            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+            expect (InstrumentTracks::addInstrumentTrack (engine, s.project, InstrumentPresets::indexOf ("grand"), created, error, s.numTracks()), error);
             s.settle (2);
             act (s.rig, s.controller, Action::AddTrack);
             expectEquals (s.numTracks(), 3);
@@ -1277,7 +1278,7 @@ public:
                 act (s.rig, s.controller, Action::RecallPreset2);   // Crunch
                 int created = -1;
                 juce::String error;
-                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, grand, created, error), error);
+                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, grand, created, error, s.numTracks()), error);
                 s.settle (2);
                 expectEquals (created, 1);
                 back (s, 1);
@@ -1311,7 +1312,7 @@ public:
                 const auto first = s.fx (0);
                 int created = -1;
                 juce::String error;
-                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, grand, created, error), error);
+                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, grand, created, error, s.numTracks()), error);
                 s.settle (2);
                 back (s, 1);
                 expect (s.rig.engine->getTrackInstrument (0) != nullptr && s.fx (0) == first);
@@ -1386,7 +1387,7 @@ public:
                 // a keys track added beside them, then back to an audio input: the board input too
                 int created = -1;
                 juce::String error;
-                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, InstrumentPresets::indexOf ("grand"), created, error), error);
+                expect (InstrumentTracks::addInstrumentTrack (*s.rig.engine, s.project, InstrumentPresets::indexOf ("grand"), created, error, s.numTracks()), error);
                 s.settle();
                 InstrumentTracks::chooseSlot (*s.rig.engine, s.project, created, InstrumentTracks::kNoInstrument);
                 s.settle();
@@ -1675,7 +1676,7 @@ public:
                 // None and -Track (and + Track again) before the engine's next block: the rack is still up
                 InstrumentTracks::chooseSlot (engine, s.project, 1, InstrumentTracks::kNoInstrument);
                 s.rig.post (Command::Type::SetGridSize, 1, engine.transport().numScenes.load());
-                s.controller.lastTrackRemoved (1);
+                s.controller.trackRemoved (1);
                 if (readd)
                     expect (engine.postAction (Action::AddTrack));
                 s.rig.block (16);

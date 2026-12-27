@@ -38,6 +38,13 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    /** The header is dragged up or down (its background or its name), in the parent's coordinates;
+        `ended`: released there. */
+    std::function<void (juce::Point<int> position, bool ended)> onDragRow;
+    /** "Add a new instrument track": the last built-in sound chosen, in the next free instrument slot. */
+    void addInstrumentTrack();
 
     std::function<void()> onEdited;
     std::function<void()> onEditFx;
@@ -90,6 +97,7 @@ private:
     std::array<juce::String, kMixerBusCount> busNames;
 
     juce::Label name;
+    bool draggingRow = false;
     // The channel lists supply menu items, including unavailable interface channels.
     juce::ComboBox input, output;
     MenuButton source { "Input", MenuButton::Glyph::Chevron };

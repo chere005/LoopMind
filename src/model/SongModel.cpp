@@ -250,6 +250,40 @@ int SongModel::addClip (int track, int scene, int toTrack, int64_t start, int64_
     return item.id;
 }
 
+std::array<int, kMaxTracks> SongModel::sceneLanes (int scene) const
+{
+    std::array<int, kMaxTracks> lanes {};
+    lanes.fill (-1);
+    std::array<bool, kMaxSongTracks> taken {};
+    const auto take = [&] (int t, int lane)
+    {
+        lanes[(size_t) t] = lane;
+        taken[(size_t) lane] = true;
+    };
+    std::vector<int> loops;
+    for (int t = 0; t < kMaxTracks; ++t)
+        if (clipLength (t, scene) > 0)
+            loops.push_back (t);
+    // the lane that has the track's name already, else the lane of its number, else a new one
+    for (const int t : loops)
+        for (int lane = 0; lane < numTracks() && lanes[(size_t) t] < 0; ++lane)
+            if (! taken[(size_t) lane] && trackName (lane) == SongNames::track (info, t))
+                take (t, lane);
+    int next = numTracks();
+    for (const int t : loops)
+    {
+        if (lanes[(size_t) t] >= 0)
+            continue;
+        if (t < numTracks() && ! taken[(size_t) t])
+            take (t, t);
+        else if (next < kMaxSongTracks)
+            take (t, next++);
+        else
+            take (t, t);   // no lane left: beside what is there
+    }
+    return lanes;
+}
+
 std::vector<int> SongModel::addScene (int scene, int64_t start, bool* missedPlugins)
 {
     std::vector<int> ids;
@@ -266,14 +300,15 @@ std::vector<int> SongModel::addScene (int scene, int64_t start, bool* missedPlug
     if (longest <= 0)
         return ids;
     beginGesture();
+    const auto lanes = sceneLanes (scene);
     for (int t = 0; t < nt; ++t)
     {
-        ClipSnapshot snap;
-        if (! engine.readClip (t, scene, snap) || snap.length <= 0)
+        const auto lane = lanes[(size_t) t];
+        if (lane < 0)
             continue;
-        coverTrack (t, SongNames::track (info, t));   // a SONG track for each LOOPER track, named after it
+        coverTrack (lane, SongNames::track (info, t));   // a SONG track for each LOOPER track with a loop, named after it
         bool missed = false;
-        if (const auto id = addClip (t, scene, t, start, longest, &missed); id != 0)
+        if (const auto id = addClip (t, scene, lane, start, longest, &missed); id != 0)
             ids.push_back (id);
         if (missed && missedPlugins != nullptr)
             *missedPlugins = true;

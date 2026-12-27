@@ -14,6 +14,84 @@ constexpr int kMaxDeviceChannels = 64;
 constexpr int kDefaultTrackCount = 1;
 constexpr int kDefaultSceneCount = 8;
 
+/** The first slot "+ Instrument" fills: track 5, the first switch of the board's second page. */
+constexpr int kFirstInstrumentSlot = 4;
+
+/** Which of the kMaxTracks track slots hold a track. A slot is what the board's switches and the
+    keyboard's track buttons address (slot 4 = track 5), so tracks 1 and 5 can exist without 2-4:
+    slots below `count` with their bit in `unused` hold none, and `count - 1` always holds one. An
+    unused slot has no loops, no MON, no solo and no instrument, so it is silent. */
+struct TrackSlots
+{
+    int count = 1;
+    uint16_t unused = 0;
+
+    bool operator== (const TrackSlots&) const = default;
+    bool used (int t) const noexcept { return t >= 0 && t < count && ((unused >> t) & 1u) == 0; }
+    int number() const noexcept
+    {
+        int n = 0;
+        for (int t = 0; t < count; ++t)
+            n += used (t) ? 1 : 0;
+        return n;
+    }
+    bool full() const noexcept { return number() >= kMaxTracks; }
+    /** The next used slot after / before t, or -1. */
+    int next (int t) const noexcept
+    {
+        for (++t; t < count; ++t)
+            if (used (t)) return t;
+        return -1;
+    }
+    int previous (int t) const noexcept
+    {
+        for (--t; t >= 0; --t)
+            if (used (t)) return t;
+        return -1;
+    }
+    /** t when it is used, else the used slot before it, else the one after it. */
+    int nearest (int t) const noexcept
+    {
+        if (used (t)) return t;
+        const auto before = previous (std::min (t, count));
+        return before >= 0 ? before : std::max (0, next (t));
+    }
+    /** The lowest unused slot from `from` up, else the lowest one at all; -1 when all are used. */
+    int free (int from = 0) const noexcept
+    {
+        for (int t = std::max (0, from); t < kMaxTracks; ++t)
+            if (! used (t)) return t;
+        for (int t = 0; t < kMaxTracks; ++t)
+            if (! used (t)) return t;
+        return -1;
+    }
+    TrackSlots with (int t) const noexcept
+    {
+        auto s = *this;
+        for (int u = count; u < t; ++u)
+            s.unused = (uint16_t) (s.unused | (1u << u));
+        s.count = std::max (count, t + 1);
+        s.unused = (uint16_t) (s.unused & ~(1u << t));
+        return s;
+    }
+    TrackSlots without (int t) const noexcept
+    {
+        auto s = *this;
+        s.unused = (uint16_t) (s.unused | (1u << t));
+        return s.trimmed();
+    }
+    /** At least one track, and one in the last slot. */
+    TrackSlots trimmed() const noexcept
+    {
+        auto s = *this;
+        s.count = std::clamp (s.count, 1, kMaxTracks);
+        while (s.count > 1 && ! s.used (s.count - 1))
+            --s.count;
+        s.unused = (uint16_t) (s.unused & ((1u << (s.count - 1)) - 1u));
+        return s;
+    }
+};
+
 /** A track's record input: first device channel, mono or the stereo pair (channel, channel + 1). */
 struct TrackInput
 {

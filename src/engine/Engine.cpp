@@ -556,7 +556,7 @@ int Engine::countBoardTracks (int count) const noexcept
 {
     int found = 0;
     for (int t = 0, n = std::clamp (count, 0, kMaxTracks); t < n; ++t)
-        found += recordsBoardInput (t) ? 1 : 0;
+        found += trackUsed (t) && recordsBoardInput (t) ? 1 : 0;
     return found;
 }
 
@@ -1191,7 +1191,7 @@ bool Engine::KeysHost::requestPadsTrack() noexcept
     request.effect = kPadsTrackEffect;
     request.scene = e.selScene;
     request.track = e.selTrack;
-    if (e.numTracks >= kMaxTracks)
+    if (e.slotsInUse().full())
     {
         if (! e.padsFullNoticed)
         {
@@ -3308,7 +3308,7 @@ void Engine::finishStop (bool keepWindows) noexcept
 
 void Engine::launchScene (int s, int onlyTrack) noexcept
 {
-    if (s < 0 || s >= numScenes || onlyTrack >= numTracks)
+    if (s < 0 || s >= numScenes || (onlyTrack >= 0 && ! slotsInUse().used (onlyTrack)))
         return;
     // The latest launch wins, including selecting an empty scene for the next recording.
     // The old scene keeps playing until the first destination clip actually starts.
@@ -4105,6 +4105,24 @@ void Engine::stepBoardBank (int step) noexcept
     boardBank = ((boardBank + step) % banks + banks) % banks;
 }
 
+void Engine::useSlot (int t) noexcept
+{
+    onBoardInput (t, t + 1);
+    const auto next = slotsInUse().with (t);
+    numTracks = next.count;
+    unusedTracks = next.unused;
+}
+
+void Engine::setTrackSlots (TrackSlots next, int scenes) noexcept
+{
+    Command c;
+    c.type = Command::Type::SetGridSize;
+    c.track = next.count;
+    c.scene = scenes;
+    c.i64 = next.unused;
+    post (c);
+}
+
 void Engine::onBoardInput (int first, int end) noexcept
 {
     // A track the board adds records the input chain, whatever input it was left on while unused
@@ -4126,12 +4144,9 @@ void Engine::onBoardInput (int first, int end) noexcept
 
 void Engine::cycleTrack (int t) noexcept
 {
-    const bool added = t >= numTracks && t < kMaxTracks;
+    const bool added = t >= 0 && t < kMaxTracks && ! slotsInUse().used (t);
     if (added)
-    {
-        onBoardInput (numTracks, t + 1);   // before its take starts below: it records the input chain
-        numTracks = t + 1;   // B on a one-track project: the second track appears
-    }
+        useSlot (t);   // B with no track 2: it appears (before its take starts below: it records the input chain)
     if (t >= 0 && t < numTracks)
     {
         selTrack = t;   // the highlight follows the feet
@@ -4162,7 +4177,7 @@ static_assert (KeyboardHub::kHoldMs == (uint32_t) (Engine::kHoldSeconds * 1000.0
 static_assert (kMinRecordHoldSeconds >= Engine::kHoldSeconds, "a press that starts a recording never holds shorter than the others");
 static_assert (kDefaultRecordHoldSeconds >= kMinRecordHoldSeconds && kDefaultRecordHoldSeconds <= kMaxRecordHoldSeconds, "the default record hold is in range");
 
-void Engine::addTrack() noexcept
+void Engine::addTrack (int added, bool keys) noexcept
 {
     // a new empty track, selected: it is on the board input, so it records the input chain, and
     // the message thread turns its MON on. Nothing else changes: no sound is copied, the input
@@ -4172,14 +4187,14 @@ void Engine::addTrack() noexcept
     request.action = Action::AddTrack;
     request.scene = selScene;
     request.bank = boardBank;
-    if (numTracks < kMaxTracks)
+    if (added >= 0)
     {
-        onBoardInput (numTracks, numTracks + 1);
-        selTrack = numTracks++;
+        useSlot (added);
+        selTrack = added;
         request.done = true;
-        // added from a keyboard (NextTrackOrNew, a learned + Track): the keys' instrument
-        request.keysTrack = keysSource;
-        keysWait[(size_t) selTrack] = keysSource >= 0;
+        // added from a keyboard (NextTrackOrNew): the keys' instrument
+        request.keysTrack = keys ? keysSource : -1;
+        keysWait[(size_t) selTrack] = request.keysTrack >= 0;
     }
     request.track = selTrack;
     uiRequests.push (request);
@@ -4433,16 +4448,17 @@ void Engine::doAction (Action a) noexcept
         case Action::StopAll:         stopAll(); break;
         case Action::Undo:            undoLayer (selTrack, selScene, false); break;
         case Action::Redo:            undoLayer (selTrack, selScene, true); break;
-        case Action::PrevTrack:       selTrack = std::max (0, selTrack - 1); break;
-        case Action::NextTrack:       selTrack = std::min (numTracks - 1, selTrack + 1); break;
+        case Action::PrevTrack:       selTrack = std::max (slotsInUse().previous (selTrack), slotsInUse().nearest (0)); break;
+        case Action::NextTrack:       if (const auto next = slotsInUse().next (selTrack); next >= 0) selTrack = next; break;
         case Action::PrevScene:       selScene = std::max (0, selScene - 1); break;
         case Action::NextTrackOrNew:
-            if (selTrack + 1 < numTracks)
-                ++selTrack;
+            if (const auto next = slotsInUse().next (selTrack); next >= 0)
+                selTrack = next;
             else if (numTracks < kMaxTracks && trackHasClips (selTrack))
-                addTrack();   // at most one: the new last track is empty, so the next press wraps
+                // at most one: the new last track is empty, so the next press wraps
+                addTrack (slotsInUse().free (keysSource >= 0 ? std::max (numTracks, kFirstInstrumentSlot) : numTracks), true);
             else
-                selTrack = 0;
+                selTrack = slotsInUse().nearest (0);
             break;
         case Action::NextScene:       selScene = std::min (numScenes - 1, selScene + 1); break;
         case Action::LaunchScene:     launchScene (selScene); break;
@@ -4554,7 +4570,7 @@ void Engine::doAction (Action a) noexcept
                 break;
             setPedalWah (! fbvPerformance.pedalWah());
             break;
-        case Action::AddTrack: addTrack(); break;
+        case Action::AddTrack: addTrack (slotsInUse().free()); break;
         case Action::ToggleSwitchMode:
         {
             auto value = boardSwitches();
@@ -5148,7 +5164,7 @@ void Engine::handleCommand (const Command& c) noexcept
                 doAction ((Action) c.i64);
             break;
         case Command::Type::TrackButton: trackButton (c.track, c.flag); break;
-        case Command::Type::Cycle:       if (validSlot && c.track < numTracks && c.scene < numScenes) cycle (c.track, c.scene); break;
+        case Command::Type::Cycle:       if (validSlot && slotsInUse().used (c.track) && c.scene < numScenes) cycle (c.track, c.scene); break;
         case Command::Type::Overdub:     if (validSlot) startOverdubCommand (c.track, c.scene); break;
         case Command::Type::Launch:      if (validSlot) launchScene (c.scene, c.track); break;
         case Command::Type::StopTrack:   if (validSlot) stopTrack (c.track); break;
@@ -5157,7 +5173,7 @@ void Engine::handleCommand (const Command& c) noexcept
         case Command::Type::Undo:        if (validSlot) undoLayer (c.track, c.scene, false); break;
         case Command::Type::Redo:        if (validSlot) undoLayer (c.track, c.scene, true); break;
         case Command::Type::Select:
-            selTrack = std::clamp (c.track, 0, numTracks - 1);
+            selTrack = slotsInUse().nearest (std::clamp (c.track, 0, numTracks - 1));
             selScene = std::clamp (c.scene, 0, numScenes - 1);
             break;
         case Command::Type::Clear:       if (validSlot) clearSlot (c.track, c.scene); break;
@@ -5270,23 +5286,29 @@ void Engine::handleCommand (const Command& c) noexcept
         case Command::Type::SetGridSize:
         {
             // a track that goes, or comes back, leaves no MarkPrinted waiting for its old loops
-            const auto before = numTracks, scenesBefore = numScenes;
-            numTracks = std::clamp (c.track, 1, kMaxTracks);
-            for (int t = std::min (before, numTracks); t < kMaxTracks; ++t)
-            {
-                printWhenDry[(size_t) t] = -1;
-                keysWait[(size_t) t] = false;
-            }
+            const auto before = slotsInUse();
+            const auto scenesBefore = numScenes;
+            const auto now = TrackSlots { c.track, (uint16_t) c.i64 }.trimmed();
+            numTracks = now.count;
+            unusedTracks = now.unused;
+            for (int t = 0; t < kMaxTracks; ++t)
+                if (! now.used (t) || ! before.used (t))
+                {
+                    printWhenDry[(size_t) t] = -1;
+                    keysWait[(size_t) t] = false;
+                }
             numScenes = std::clamp (c.scene, 1, kMaxScenes);
             // a track or scene that comes (back) starts with each track's mute as it is now
             syncSceneMutes();
-            initSceneMutes (before, numTracks, 0, kMaxScenes);
+            for (int t = 0; t < numTracks; ++t)
+                if (now.used (t) && ! before.used (t))
+                    initSceneMutes (t, t + 1, 0, kMaxScenes);
             initSceneMutes (0, kMaxTracks, scenesBefore, numScenes);
             for (int t = 0; t < kMaxTracks; ++t)
                 for (int s = 0; s < kMaxScenes; ++s)
-                    if ((t >= numTracks || s >= numScenes) && slot (t, s).state != ClipState::Empty)
+                    if ((! now.used (t) || s >= numScenes) && slot (t, s).state != ClipState::Empty)
                         clearSlot (t, s);
-            selTrack = std::min (selTrack, numTracks - 1);
+            selTrack = now.nearest (selTrack);
             selScene = std::min (selScene, numScenes - 1);
             break;
         }
@@ -5516,7 +5538,7 @@ int Engine::monitorSuccessor (int track, int count, int preferred) const noexcep
     if (track < 0 || track >= kMaxTracks)
         return -1;
     count = std::clamp (count, 0, kMaxTracks);
-    const auto takes = [&] (int t) { return t >= 0 && t < count && sharesMonitorInput (t, track); };
+    const auto takes = [&] (int t) { return t != track && t < count && trackUsed (t) && sharesMonitorInput (t, track); };
     if (takes (preferred))
         return preferred;
     for (int t = 0; t < count; ++t)
@@ -8563,6 +8585,7 @@ void Engine::publish() noexcept
         ts.mutePending[t].store (muteAt[t] < 0 ? 0 : muteTo[t] ? 1 : 2, rl);
     ts.selectedTrack.store (selTrack, rl);
     ts.selectedScene.store (selScene, rl);
+    ts.unusedTracks.store (unusedTracks, rl);
     ts.numTracks.store (numTracks, rl);
     ts.numScenes.store (numScenes, rl);
     ts.boardLatency.store (boardLatencyNow(), rl);

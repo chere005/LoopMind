@@ -32,9 +32,9 @@ namespace InstrumentTracks
         switch). chooseSlot (kNoInstrument) also takes the instrument's FX and plugins away. */
     void clearInstrument (Engine&, int track);
 
-    /** Appends a new track (after the last one) playing `presetIndex`. False with a message
-        when every track is in use. The new track is selected. */
-    bool addInstrumentTrack (Engine&, ProjectInfo&, int presetIndex, int& created, juce::String& error);
+    /** A new track playing `presetIndex` in the lowest unused slot from `from` up (track 5; else the
+        lowest at all). False with a message when every track is in use. The new track is selected. */
+    bool addInstrumentTrack (Engine&, ProjectInfo&, int presetIndex, int& created, juce::String& error, int from = kFirstInstrumentSlot);
 
     /** { "slot": 1, "on": bool, "preset": id, "macros": [...], "midiIn": device } or void for
         an audio track. */

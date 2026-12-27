@@ -133,6 +133,28 @@ while playing. Clip editing and arrangement come later.
 - Overdub = sum new input into the existing clip at the playhead, wrapping at the
   clip end; optional feedback/decay (default 1.0).
 
+### Track slots
+
+The 16 tracks are slots: slot 4 is "track 5", what the board's second-page A and a keyboard's
+fifth track button address. A slot can be unused, so tracks 1 and 5 exist without 2 to 4
+(`TrackSlots` in Types.h: `count`, the last used slot + 1, and an `unused` mask below it;
+`Engine::trackSlots`). An unused slot has no loops, MON, solo or instrument, so it is silent, and
+the grid, the mixer and the selection skip it. The project saves it as `{ "unused": true }` in
+`tracks`, which an older LoopMind shows as a plain empty track. A project without that key has every
+track up to `numTracks`.
+
+- A new project has an audio track in slot 1 and an instrument track (the default sound) in slot 5,
+  in every scene (`ProjectIO::installDefaultTracks`).
+- **Add audio track** (also FUNCTION 1 and a learned + Track) takes the lowest unused slot. **Add
+  instrument track** takes the lowest from 5 up, else the lowest at all. A board switch or a
+  keyboard's track button on an unused slot adds that very track and starts its take.
+- Removing a track frees its slot; the others stay on their switches. A track with no loops goes
+  at once, with the transport running; one with loops goes through the undo history.
+- **Reorder** (dragging a header): `ProjectHistory::moveLoopTrack` captures the project as an undo
+  step does, permutes everything that names a track over the same used slots, and applies the
+  result. That moves all a track owns, as it is what saving and undo carry. Applying stops the
+  transport, so a reorder is refused while it runs.
+
 ### Loop length rule (Free mode, per scene)
 
 ```
@@ -399,8 +421,8 @@ expression pedal in the board's jack).
     edited ones are kept.
     A "loopmind-4" or "loopmind-5" BANK ▼ still on its built-in page-down tap with no
     LOOPER hold gains `TogglePressMode` (then `Redo` by the loopmind-10 rule); an edited one keeps its own.
-  - A, B, C, D in TRACKS: tracks 4·page+1..4 of the scene (pressing one past the last
-    track adds tracks). Empty → record; recording → close loop and play; playing →
+  - A, B, C, D in TRACKS: tracks 4·page+1..4 of the scene (pressing one whose slot is
+    unused adds that track). Empty → record; recording → close loop and play; playing →
     mute; muted → unmute (press mode OVERDUB: playing → overdub; overdubbing → play,
     keep the layer). Every press makes that track live.
   - A new, selected or removed track never changes a sound: nothing is copied between tracks
@@ -417,7 +439,7 @@ expression pedal in the board's jack).
     (the Tube Screamer model passes the lows clean, so the second stage adds level). The mixer labels them "Drive 1" / "Drive 2". The footer
     strip shows each switch's meaning in the current mode (stompboxes: name and ON / OFF).
   - A track a keyboard adds (`Engine::trackButton`: a keyboard's track button or the computer
-    keyboard's 1–8 past the last track; `KeysHost::action`: NextTrackOrNew, a learned + Track)
+    keyboard's 1–8 on an unused slot; `KeysHost::action`: NextTrackOrNew)
     takes the keys' instrument: the engine marks the `AddTrack` request with `keysTrack`, the
     track the keys play (`KeyboardHub` focus, when it holds an instrument), and the message
     thread (`BoardController`) gives the new track a copy (`ProjectIO::takeKeysInstrument`:
@@ -425,7 +447,7 @@ expression pedal in the board's jack).
     switches). A MIDI input the keys' track is bound to moves to the new track: a keyboard plays
     every track bound to it (`KeyboardHub::deviceTracks`), so a copied binding would sound both.
     Another track bound to the same keyboard (a layer) keeps its binding. Removing the new track
-    drops the binding with it (`lastTrackRemoved`); it does not return to the old track. Until the copy is in (`keysWait`) the
+    drops the binding with it (`trackRemoved`); it does not return to the old track. Until the copy is in (`keysWait`) the
     track reads silence, never its board input; a take started at the press keeps its start
     and becomes the instrument's take when the instrument arrives (`adoptKeysInstrument`:
     instrument latency, stereo, not printed, FX capture, its MIDI from there on). Notes played before it arrives (a
@@ -434,8 +456,8 @@ expression pedal in the board's jack).
   - FUNCTION 1 in LOOPER: add a track (`AddTrack`): a new empty track, selected, monitoring,
     on the board input (`Engine::addTrack` puts it there, whatever input it waited on: it records the input chain);
     nothing records, the transport is untouched; at 16 tracks a status message. The Loops
-    pane's **+ Track** button posts the same action, and an empty track switch (B / C / D or
-    an FCB switch past the last track, `Engine::cycleTrack`) sends the same `AddTrack`
+    pane's **Add audio track** button posts the same action, and a track switch on an unused slot
+    (`Engine::cycleTrack`) sends the same `AddTrack`
     request (`instance` 1: it records at once), so every new audio track is selected, has its
     MON switched on through `setTrackMonitor` (also when no track held its input, e.g.
     beside an instrument track). The input chain's sound is not touched. Hold =

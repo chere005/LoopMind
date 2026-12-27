@@ -177,7 +177,8 @@ struct TransportStatus
     std::atomic<int64_t> masterLength { 0 };
     std::atomic<int> selectedTrack { 0 };
     std::atomic<int> selectedScene { 0 };
-    std::atomic<int> numTracks { kDefaultTrackCount };
+    std::atomic<int> numTracks { kDefaultTrackCount };   // the last used track slot + 1 (Engine::trackSlots)
+    std::atomic<uint16_t> unusedTracks { 0 };            // the slots below it that hold no track
     std::atomic<int> numScenes { kDefaultSceneCount };
     std::atomic<bool> metronomeOn { false };   // the click is on (with a click track: in the active scene)
     std::atomic<float> metronomeLevel { 0.5f };
@@ -487,6 +488,14 @@ public:
     /** The FX chain an instrument track plays through is in the engine (one per track; every scene's
         settings are applied to it). */
     bool hasTrackChain (int track) const noexcept { return track >= 0 && track < kMaxTracks && trackChains[(size_t) track].owned != nullptr; }
+    /** The track slots in use. */
+    TrackSlots trackSlots() const noexcept
+    {
+        return { transportStatus.numTracks.load(), transportStatus.unusedTracks.load() };
+    }
+    bool trackUsed (int t) const noexcept { return trackSlots().used (t); }
+    /** Posts the slots and the scene count (a slot that goes loses its loops). */
+    void setTrackSlots (TrackSlots slots, int scenes) noexcept;
     /** The click track. Adding it (message thread) turns the click on in every scene and never starts
         the transport; removing it leaves the click as the active scene had it. */
     ClickTrack& clickTrack() noexcept             { return click; }
@@ -1346,7 +1355,7 @@ private:
     void markTrackPrinted (int t, int s) noexcept;   // track t's loop in scene s (audio and undo) is final
     void keysFollowBoard (TrackInput next, int count) noexcept;
     void onBoardInput (int first, int end) noexcept;   // tracks first..end-1 the board adds: on the board input
-    void addTrack() noexcept;
+    void addTrack (int slot, bool keys = false) noexcept;
     void pageSwitches (int step) noexcept;
     static uint32_t packSwitches (BoardSwitches v) noexcept
     {
@@ -1493,6 +1502,9 @@ private:
     int64_t latencySamples = 0;
     int keyboardBuffer = 0;
     int numTracks = kDefaultTrackCount, numScenes = kDefaultSceneCount;
+    uint16_t unusedTracks = 0;
+    TrackSlots slotsInUse() const noexcept { return { numTracks, unusedTracks }; }
+    void useSlot (int t) noexcept;   // a new track in an unused slot, on the board input
     int selTrack = 0, selScene = 0;
     ExpressionTarget exprTarget = ExpressionTarget::TrackVolume;
 

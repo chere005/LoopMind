@@ -106,7 +106,7 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
     name.setText (storedName(), juce::dontSendNotification);
     name.setFont (uiFont (Type::label, true));
     name.setEditable (false, true, false);
-    name.setTooltip ("Double-click to rename");
+    name.setTooltip ("Double-click to rename, drag up or down to reorder");
     name.onTextChange = [this]
     {
         if (song)
@@ -482,6 +482,8 @@ void TrackHeader::paint (juce::Graphics& g)
     g.setColour (Palette::textQuiet);
     g.setFont (uiFont (Type::caption));
     g.drawText ("VOL", volume.getBounds().withX (10).withWidth (25), juce::Justification::centredLeft);
+    if (! song)   // its slot: the number the board's switches and a keyboard's track buttons use
+        g.drawText (juce::String (track + 1), 10, name.getY(), 18, name.getHeight(), juce::Justification::centredLeft);
     g.drawText ("PAN", pan.getBounds().translated (-26, 0).withWidth (26), juce::Justification::centred);
 }
 
@@ -506,6 +508,27 @@ void TrackHeader::mouseDown (const juce::MouseEvent& e)
     selectTrack();
     if (e.mods.isPopupMenu())
         showTrackMenu (nullptr);
+}
+
+void TrackHeader::mouseDrag (const juce::MouseEvent& e)
+{
+    if (onDragRow == nullptr || e.mods.isPopupMenu() || name.isBeingEdited())
+        return;
+    draggingRow = draggingRow || std::abs (e.getDistanceFromDragStartY()) > 6;
+    if (draggingRow)
+        onDragRow (e.getEventRelativeTo (getParentComponent()).getPosition(), false);
+}
+
+void TrackHeader::mouseUp (const juce::MouseEvent& e)
+{
+    if (! std::exchange (draggingRow, false) || onDragRow == nullptr)
+        return;
+    onDragRow (e.getEventRelativeTo (getParentComponent()).getPosition(), true);
+}
+
+void TrackHeader::addInstrumentTrack()
+{
+    trackMenuChosen (5, InstrumentUi::lastPreset ? InstrumentUi::lastPreset() : InstrumentPresets::defaultIndex());
 }
 
 juce::PopupMenu TrackHeader::sourceMenu()
@@ -566,7 +589,7 @@ juce::PopupMenu TrackHeader::trackMenu()
         return menu;
     }
 
-    const bool canAdd = engine.transport().numTracks.load() < kMaxTracks;
+    const bool canAdd = ! engine.trackSlots().full();
     juce::PopupMenu add;
     menu.addItem (1, "Duplicate track (same settings, no clips)", canAdd);
     menu.addItem (5, "Add a new instrument track (" + lastPresetName() + ")", canAdd);
@@ -574,7 +597,7 @@ juce::PopupMenu TrackHeader::trackMenu()
     menu.addSubMenu ("Add a new instrument track with...", add, canAdd);
     menu.addSeparator();
     const juce::Component::SafePointer<TrackHeader> safe (this);
-    menu.addItem ("Delete track", engine.transport().numTracks.load() > 1, false, [safe]
+    menu.addItem ("Delete track", engine.trackSlots().number() > 1, false, [safe]
     {
         if (safe != nullptr && safe->onDelete) safe->onDelete();
     });
@@ -662,7 +685,7 @@ void TrackHeader::resized()
     auto title = area.removeFromTop (row);
     more.setBounds (title.removeFromRight (28));
     title.removeFromRight (4);
-    name.setBounds (title);
+    name.setBounds (song ? title : title.withTrimmedLeft (track < 9 ? 11 : 18));
 
     auto inputRow = area.removeFromTop (row);
     convert.setBounds (inputRow.removeFromRight (30).reduced (0, 1));

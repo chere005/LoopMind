@@ -349,6 +349,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/SceneMuteTests.cpp
         tests/SceneStateTests.cpp
     tests/ClickTrackTests.cpp
+    tests/TrackSlotTests.cpp
         tests/InputChainTests.cpp
         tests/MigrationTests.cpp
         tests/PianoLoopTests.cpp
@@ -421,6 +422,7 @@ if(LOOPMIND_BUILD_TESTS)
         SceneMuteModel
         SceneState
         ClickTrack
+        TrackSlots
         CopyLoop
         MasterVolume
         AkCabs

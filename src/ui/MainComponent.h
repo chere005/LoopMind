@@ -156,6 +156,7 @@ private:
     void serviceHistory();
     void undoProject (bool redo);
     void deleteLoopTrack (int track, bool confirmed = false);
+    void moveLoopTrack (int from, int to);
     void startExport (bool stems);
     ProjectDraft draft;
     std::unique_ptr<ProjectWriter> writer;
@@ -242,7 +243,7 @@ private:
     std::unique_ptr<audio::AudioReconnect> reconnect;       // reopens the chosen interface after a drop
     bool settingsSaveFailed = false;
     int pendingMixerTrack = -1;   // a duplicated track to select once the engine added it
-    int gridTracks = 0;
+    TrackSlots gridTracks { 0, 0 };
     int gridScenes = 0;
     juce::String statusMessage;
     juce::Label toast;   // status messages, briefly, under the top bar

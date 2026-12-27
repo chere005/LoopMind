@@ -153,12 +153,14 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
         {
             if (onTrackInputChosen) onTrackInputChosen (channel, stereo);
         };
+        headers[(size_t) t]->onDragRow = [this, t] (juce::Point<int> position, bool ended) { dragRow (t, position, ended); };
         addChildComponent (*headers[(size_t) t]);
     }
 
     // the same new live track as the board's FUNCTION 1 (Engine::addTrack): selected, monitored,
     // with the live input track's sound
-    addTrack.onClick = [this] { engine.postAction (Action::AddTrack); };
+    addAudio.onClick = [this] { engine.postAction (Action::AddTrack); };
+    addInstrument.onClick = [this] { headers[(size_t) slots.nearest (0)]->addInstrumentTrack(); };
     addClick.onClick = [this]
     {
         engine.addClickTrack();
@@ -175,33 +177,20 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     };
     addChildComponent (clickRow);
     addScene.onClick = [this] { setGridSize (numTracks, numScenes + 1); };
-    removeTrack.onClick = [this]
-    {
-        // the grid's count is one refresh old: a + Track the engine has applied since (the board,
-        // a pedal) would make this remove the wrong track, so wait for the refresh
-        if (engine.transport().numTracks.load() != numTracks)
-            return;
-        if (numTracks > 1 && rowIsEmpty (numTracks - 1))
-        {
-            const auto removed = numTracks - 1;
-            setGridSize (removed, numScenes);
-            if (onLastTrackRemoved) onLastTrackRemoved (removed);
-        }
-        else if (onError) onError ("Clear the last track's clips before removing it.");
-    };
     removeScene.onClick = [this]
     {
         if (numScenes > 1 && columnIsEmpty (numScenes - 1)) setGridSize (numTracks, numScenes - 1);
         else if (onError) onError ("Clear the last scene's clips before removing it.");
     };
-    // Only + Track and + Scene are visible. The menus act on the clicked row or scene.
-    for (auto* b : { &addTrack, &addScene, &removeTrack, &removeScene })
+    // Of these only + Scene is visible. The menus act on the clicked row or scene.
+    for (auto* b : { &addScene, &removeScene })
     {
         b->setWantsKeyboardFocus (false);
         b->setComponentID ("compact-control");
         addChildComponent (b);
     }
-    addTrack.setVisible (true);
+    addAndMakeVisible (addAudio);
+    addAndMakeVisible (addInstrument);
     addScene.setVisible (true);
     sceneSwitchButton.setWantsKeyboardFocus (false);
     sceneSwitchButton.setComponentID ("compact-control");
@@ -209,9 +198,7 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     sceneSwitchButton.onClick = [this] { showSceneSwitchMenu(); };
     addAndMakeVisible (sceneSwitchButton);
     refreshSceneSwitch();
-    addTrack.setTooltip ("Add a track. Right-click a track name to duplicate or delete it.");
     addScene.setTooltip ("Add a scene (right-click a scene: remove the last one)");
-    removeTrack.setTooltip ("Remove last track");
     removeScene.setTooltip ("Remove last scene");
 }
 
@@ -367,8 +354,11 @@ void GridComponent::refresh()
     const auto& ts = engine.transport();
     const auto nt = ts.numTracks.load();
     const auto ns = ts.numScenes.load();
-    if (nt != numTracks || ns != numScenes)
+    if (nt != numTracks || ns != numScenes || ! (engine.trackSlots() == slots))
     {
+        slots = engine.trackSlots();
+        addAudio.setEnabled (! slots.full());
+        addInstrument.setEnabled (! slots.full());
         numTracks = nt;
         numScenes = ns;
         resized();
@@ -429,7 +419,8 @@ float GridComponent::rowTop (int t) const
 {
     auto y = (float) sceneRowHeight;
     for (int i = 0; i < t && i < kMaxTracks; ++i)
-        y += cellH + (float) rowExtra[(size_t) i];
+        if (slots.used (i))
+            y += cellH + (float) rowExtra[(size_t) i];
     return y;
 }
 
@@ -481,6 +472,8 @@ GridComponent::Cell GridComponent::cellAt (juce::Point<int> p) const
         return {};
     for (int t = 0; t < numTracks; ++t)
     {
+        if (! slots.used (t))
+            continue;
         const auto top = rowTop (t);
         if ((float) p.y >= top && (float) p.y < top + cellH)
             return { t, s };   // (the members under an expanded stack are not a cell)
@@ -505,19 +498,20 @@ void GridComponent::resized()
 {
     if (numTracks == 0)
     {
-        numTracks = engine.transport().numTracks.load();
+        slots = engine.trackSlots();
+        numTracks = slots.count;
         numScenes = engine.transport().numScenes.load();
     }
 
     headerWidth = juce::jlimit (minHeaderWidth, 242, juce::jmin (getWidth() / 5, getWidth() - minCellWidth * numScenes));
     cellW = juce::jmax ((float) minCellWidth, (float) (getWidth() - headerWidth) / (float) juce::jmax (1, numScenes));
     cellH = juce::jlimit ((float) minCellHeight, 190.0f,
-                          (float) (getHeight() - sceneRowHeight - expandedHeight()) / (float) juce::jmax (1, numTracks));
+                          (float) (getHeight() - sceneRowHeight - expandedHeight()) / (float) slots.number());
 
     for (int t = 0; t < kMaxTracks; ++t)
     {
         auto& h = *headers[(size_t) t];
-        h.setVisible (t < numTracks);
+        h.setVisible (slots.used (t));
         h.setBounds (0, (int) rowTop (t), headerWidth, (int) cellH);
     }
     layoutStackStrips();
@@ -536,9 +530,66 @@ void GridComponent::resized()
             area.removeFromLeft (gap);
         }
     };
-    row (corner.removeFromTop ((corner.getHeight() - gap) / 2), { &addTrack, &addClick });
+    row (corner.removeFromTop ((corner.getHeight() - gap) / 2), { &addAudio, &addInstrument, &addClick });
     corner.removeFromTop (gap);
     row (corner, { &addScene, &sceneSwitchButton });
+}
+
+int GridComponent::rowAt (int y) const
+{
+    auto found = slots.nearest (0);
+    for (int t = found; t >= 0 && (float) y >= rowTop (t); t = slots.next (t))
+        found = t;
+    return found;
+}
+
+void GridComponent::dragRow (int track, juce::Point<int> position, bool ended)
+{
+    if (auto* viewport = findParentComponentOfClass<juce::Viewport>(); viewport != nullptr && ! ended)
+    {
+        const auto at = viewport->getLocalPoint (this, position);
+        viewport->autoScroll (at.x, at.y, 24, 12);
+    }
+    rowDragFrom = track;
+    rowDragTo = rowAt (position.y);
+    if (ended)
+    {
+        const auto from = rowDragFrom, to = rowDragTo;
+        rowDragFrom = rowDragTo = -1;
+        if (from != to && onMoveTrack)
+        {
+            expanded.clear();   // the stacks' rows close: their cells move
+            onMoveTrack (from, to);
+        }
+    }
+    repaint();
+}
+
+void GridComponent::paintOverChildren (juce::Graphics& g)
+{
+    if (rowDragFrom < 0 || ! slots.used (rowDragFrom) || ! slots.used (rowDragTo))
+        return;
+    const auto row = [this] (int t) { return juce::Rectangle<float> (0.0f, rowTop (t), (float) getWidth(), cellH); };
+    g.setColour (Palette::accent.withAlpha (0.12f));
+    g.fillRoundedRectangle (row (rowDragFrom).reduced (3.0f), 8.0f);
+    if (rowDragFrom == rowDragTo)
+        return;
+    const auto target = row (rowDragTo);
+    const auto y = rowDragTo > rowDragFrom ? target.getBottom() + (float) rowExtra[(size_t) rowDragTo] : target.getY();
+    g.setColour (Palette::accent);
+    g.fillRoundedRectangle (3.0f, juce::jlimit (0.0f, (float) getHeight() - 3.0f, y - 1.5f), (float) getWidth() - 6.0f, 3.0f, 1.5f);
+}
+
+void GridComponent::removeEmptyTrack (int track)
+{
+    if (! engine.trackUsed (track))
+        return;
+    if (engine.trackSlots().number() > 1 && rowIsEmpty (track))
+    {
+        engine.setTrackSlots (engine.trackSlots().without (track), engine.transport().numScenes.load());
+        if (onTrackRemoved) onTrackRemoved (track);
+    }
+    else if (onError) onError ("Clear the track's loops before removing it.");
 }
 
 void GridComponent::paint (juce::Graphics& g)
@@ -611,7 +662,7 @@ void GridComponent::paint (juce::Graphics& g)
     }
 
     for (int t = 0; t < numTracks; ++t)
-        for (int s = 0; s < numScenes; ++s)
+        for (int s = 0; s < numScenes && slots.used (t); ++s)
             paintCell (g, t, s, now);
 
     if (sceneDrag && dragTarget.valid())
