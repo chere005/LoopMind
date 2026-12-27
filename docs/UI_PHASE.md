@@ -135,8 +135,9 @@ remember their own splits. **Reset split** restores the current layout's default
 - When Multitrack instruments receive keyboard notes, **Keys** shows the destination
   tracks and sounds above the keyboard. Use the Multitrack headers to change sounds.
   Otherwise the picker edits the selected Loops instrument or the keyboard's
-  focus track. In a short pane, **Controls** switches from the picker to the hardware
-  diagram and **Tools** opens pads and mapping.
+  focus track. The view has one layout: a pane smaller than its minimum scrolls
+  (`KeysOverlay::minimumSize`), it never collapses to the notes alone. The drawing's control
+  groups are in the Oxygen's order: faders with their buttons, knobs over the transport, pads.
 - **Learn targets.** Actions **Next / Previous instrument preset (keys' track)** (`nextInstrument`, `prevInstrument`, appended) can be put on any keyboard control (Keys view > Action) or learned on the board. The engine hands them to the message thread (a new instrument allocates), which steps the built-in presets in picker order. Layout defaults are unchanged.
 
 ## 3. Metronome

@@ -77,7 +77,8 @@ InstrumentSlotView::InstrumentSlotView (Engine& e, ProjectInfo& p, Style s) : en
         if (id == kNoneId) pick (InstrumentTracks::kNoInstrument);
         else if (id >= kPresetBase) pick (id - kPresetBase);
     };
-    addAndMakeVisible (sound);
+    addChildComponent (sound);
+    sound.setVisible (style == Style::Mixer);   // (the Keys look has a button per sound)
     if (style == Style::Keys)
     {
         for (int c = 0; c < InstrumentTracks::kPickerCategories; ++c)
@@ -434,27 +435,8 @@ void InstrumentSlotView::resized()
 
     // Keys
     auto top = r.removeFromTop (kKeysRow);
-    const auto compact = getHeight() < preferredHeight (getWidth());
-    sound.setVisible (compact);
-    heading.setVisible (! compact);
-    none.setVisible (! compact);
-    for (auto& tab : tabs) tab.setVisible (! compact);
-    for (auto& button : sounds) button->setVisible (! compact);
-    status.setVisible (! compact && status.getText().isNotEmpty());
-    newTrack.setButtonText (compact ? "+ Track" : "New instrument track");
-    if (compact)
-    {
-        newTrack.setBounds (top.removeFromRight (80).reduced (2, 0));
-        edit.setBounds (top.removeFromRight (62).reduced (2, 0));
-        power.setBounds (top.removeFromRight (48).reduced (2, 0));
-        next.setBounds (top.removeFromRight (34).reduced (2, 0));
-        prev.setBounds (top.removeFromRight (34).reduced (2, 0));
-        sound.setBounds (top.reduced (2, 0));
-        if (hasInstrument())
-            placeKnobs (r.withTrimmedTop (4));
-        return;
-    }
-    newTrack.setBounds (top.removeFromRight (juce::jlimit (110, 180, top.getWidth() / 5)).reduced (2, 0));
+    status.setVisible (status.getText().isNotEmpty());
+    newTrack.setBounds (top.removeFromRight (juce::jlimit (150, 180, top.getWidth() / 5)).reduced (2, 0));
     top.removeFromRight (6);
     edit.setBounds (top.removeFromRight (60).reduced (2, 0));
     power.setBounds (top.removeFromRight (52).reduced (2, 0));

@@ -70,6 +70,12 @@ public:
         resized();
     }
 
+    void setMinimum (juce::Point<int> scrollMinimum)
+    {
+        minimum = scrollMinimum;
+        resized();
+    }
+
     void resized() override
     {
         if (content == nullptr)
@@ -197,6 +203,11 @@ void PaneArea::setContent (Pane pane, juce::Component& content, juce::Point<int>
     holders[(size_t) pane]->set (content, scrollMinimum);
     splitMinimums[(size_t) pane] = splitMinimum.translated (0, kPaneHeader);
     content.setVisible (isPaneShown (pane));
+}
+
+void PaneArea::setScrollMinimum (Pane pane, juce::Point<int> scrollMinimum)
+{
+    holders[(size_t) pane]->setMinimum (scrollMinimum);
 }
 
 void PaneArea::setAction (Pane pane, const juce::String& label, const juce::String& hint, std::function<void()> callback)

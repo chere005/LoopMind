@@ -263,14 +263,21 @@ void KeysDiagram::timerCallback()
 
 void KeysDiagram::resized() { layout(); }
 
-void KeysDiagram::setKeyboardOnly (bool only, bool toSong)
+void KeysDiagram::setSongNotes (bool toSong)
 {
-    if (keyboardOnly == only && songNotes == toSong)
+    if (songNotes == toSong)
         return;
-    keyboardOnly = only;
     songNotes = toSong;
     layout();
     repaint();
+}
+
+/** Width over height of the drawing. */
+static float diagramAspect (KeyboardStyle style) noexcept { return style == KeyboardStyle::MiniLab ? 2.2f : 2.5f; }
+
+int KeysDiagram::minimumHeight (int width) const
+{
+    return 8 + (int) std::ceil ((float) (width - 8) / diagramAspect (engine.keyboardHub().layoutOf (profile).style));
 }
 
 void KeysDiagram::layout()
@@ -278,7 +285,7 @@ void KeysDiagram::layout()
     const auto& l = engine.keyboardHub().layoutOf (profile);
     shownLayout = engine.keyboardHub().getLayout (profile);
     auto r = getLocalBounds().toFloat().reduced (4.0f);
-    if (keyboardOnly)
+    if (songNotes)
     {
         body = r;
         stripArea = r.removeFromLeft (42.0f);
@@ -287,7 +294,7 @@ void KeysDiagram::layout()
         padArea = {};
         return;
     }
-    const auto aspect = l.style == KeyboardStyle::MiniLab ? 2.2f : 2.5f;
+    const auto aspect = diagramAspect (l.style);
     const bool keyStep = l.style == KeyboardStyle::KeyStep37 || l.style == KeyboardStyle::KeyStep;
     if (r.getWidth() / std::max (1.0f, r.getHeight()) > aspect)
         r = r.withSizeKeepingCentre (r.getHeight() * aspect, r.getHeight());
@@ -326,12 +333,13 @@ void KeysDiagram::layout()
     }
     else
     {
+        // as on the Oxygen: faders over their buttons, knobs over the transport, pads
         displayArea = {};
-        padArea = rel (body, 0.025f, 0.05f, 0.28f, 0.50f);
-        knobs = rel (body, 0.33f, 0.07f, 0.27f, 0.32f);
-        buttons = rel (body, 0.33f, 0.42f, 0.27f, 0.13f);
-        encoders = rel (body, 0.33f, 0.42f, 0.10f, 0.13f);
-        faders = rel (body, 0.62f, 0.05f, 0.36f, 0.50f);
+        faders = rel (body, 0.025f, 0.05f, 0.36f, 0.50f);
+        knobs = rel (body, 0.405f, 0.07f, 0.27f, 0.32f);
+        buttons = rel (body, 0.405f, 0.42f, 0.27f, 0.13f);
+        encoders = rel (body, 0.405f, 0.42f, 0.10f, 0.13f);
+        padArea = rel (body, 0.695f, 0.05f, 0.28f, 0.50f);
     }
 
     // buttons under the faders (the Oxygen MKV's fader buttons) take a row of their own
@@ -648,7 +656,7 @@ void KeysDiagram::paintKeyboard (juce::Graphics& g, double now, float unit)
     const auto& hub = engine.keyboardHub();
     const auto& l = hub.layoutOf (profile);
     const auto focus = hub.getFocusTrack();
-    if (! keyboardOnly)
+    if (! songNotes)
     {
         const auto* keysInstrument = focus >= 0 ? engine.getTrackInstrument (focus) : nullptr;
         g.setColour (Palette::text);
@@ -779,7 +787,7 @@ void KeysDiagram::paintKeyStepExtras (juce::Graphics& g, float unit)
 void KeysDiagram::paint (juce::Graphics& g)
 {
     const auto now = juce::Time::getMillisecondCounterHiRes();
-    if (keyboardOnly)
+    if (songNotes)
     {
         paintKeyboard (g, now, 1.0f);
         return;
@@ -886,7 +894,7 @@ void KeysDiagram::paint (juce::Graphics& g)
 
     g.setColour (Palette::textQuiet);
     g.setFont (font (Type::caption));
-    if (unit >= 0.6f)   // (a small diagram has no room: the name would sit on the first button)
+    if (unit >= (l.style == KeyboardStyle::MiniLab ? 0.95f : 0.6f))   // (a small diagram has no room: the name would sit on the first button)
         g.drawText (deviceName, body.reduced (14.0f * unit, 4.0f * unit).toNearestInt(), juce::Justification::topRight);
 }
 
@@ -1021,12 +1029,8 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
         addAndMakeVisible (c);
     tools.setTooltip ("Pad sounds, learn the pads, a pads track, this keyboard's default mapping");
     tools.onClick = [this] { showToolsMenu(); };
-    controls.setClickingTogglesState (true);
-    controls.setComponentID ("compact-control");
-    controls.setTooltip ("Switch between the instrument and the keyboard's control assignments");
-    controls.onClick = [this] { resized(); };
-    addChildComponent (controls);
     songDestination.setColour (juce::Label::textColourId, Palette::accent);
+    songDestination.setFont (uiFont (Type::label, true));
     songDestination.setMinimumHorizontalScale (Type::minimumScale);
     addChildComponent (songDestination);
     picker.onEdited = [this] { if (onEdited) onEdited(); };
@@ -1086,7 +1090,7 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
     diagram.onEdited = [this] { if (onEdited) onEdited(); };
 
     // "Learn this keyboard": one control at a time, saved as a map of this keyboard
-    learnPrompt.setFont (uiFont (Type::body, true));
+    learnPrompt.setFont (uiFont (Type::label, true));
     learnPrompt.setColour (juce::Label::textColourId, Palette::accent);
     learnPrompt.setMinimumHorizontalScale (Type::minimumScale);
     addChildComponent (learnPrompt);
@@ -1208,59 +1212,58 @@ void KeysOverlay::stepBank (int step)
 
 void KeysOverlay::paint (juce::Graphics& g) { g.fillAll (Palette::background); }
 
+juce::Point<int> KeysOverlay::minimumSize() const
+{
+    // as resized() lays it out
+    const auto width = juce::jmax (kMinimumWidth, getWidth());
+    if (songDestination.isVisible())
+        return { kMinimumWidth, 280 };   // heading, destination, sounds and the keys
+    return { kMinimumWidth, 20 + 44 + 4 + picker.preferredHeight (width - 32) + 4 + (learnShown ? 32 : 0) + 22 + 2
+                                + diagram.minimumHeight (kMinimumWidth - 32) };
+}
+
 void KeysOverlay::resized()
 {
-    const bool shortPane = getHeight() < 390;
-    const bool tight = shortPane || getWidth() < 680;
+    if (const auto minimum = minimumSize(); minimum != shownMinimum && ! tellingMinimum)
+    {
+        // the pane may give this view another size at once: that lays it out
+        const juce::ScopedValueSetter<bool> telling (tellingMinimum, true);
+        shownMinimum = minimum;
+        if (onMinimumChanged) onMinimumChanged();
+    }
     const bool toSong = songDestination.isVisible();
-    auto r = tight ? getLocalBounds().reduced (6, 4) : getLocalBounds().reduced (16, 10);
-    auto header = r.removeFromTop (tight ? 32 : 44);
-    heading.setFont (uiFont (tight ? Type::label : Type::headline, true));
-    tools.setButtonText (tight ? "Tools" : "Pads & mapping");
+    auto r = getLocalBounds().reduced (16, 10);
+    auto header = r.removeFromTop (44);
     tools.setVisible (! toSong);
     if (tools.isVisible())
-        tools.setBounds (header.removeFromRight (tight ? 84 : juce::jlimit (150, 190, header.getWidth() / 4)).reduced (2, tight ? 2 : 6));
-    controls.setVisible (shortPane && ! toSong);
-    if (controls.isVisible())
-        controls.setBounds (header.removeFromRight (84).reduced (2, 2));
-    const auto boxWidth = tight ? juce::jlimit (118, 180, (header.getWidth() - 60) / 2) : juce::jlimit (120, 170, header.getWidth() / 5);
-    layoutBox.setBounds (header.removeFromRight (boxWidth).reduced (2, tight ? 2 : 9));
+        tools.setBounds (header.removeFromRight (juce::jlimit (150, 190, header.getWidth() / 4)).reduced (2, 6));
+    layoutBox.setBounds (header.removeFromRight (juce::jlimit (120, 170, header.getWidth() / 5)).reduced (2, 9));
     if (deviceBox.isVisible())
-        deviceBox.setBounds (header.removeFromRight (tight ? boxWidth : juce::jlimit (140, 220, header.getWidth() / 3)).reduced (2, tight ? 2 : 9));
+        deviceBox.setBounds (header.removeFromRight (juce::jlimit (140, 220, header.getWidth() / 3)).reduced (2, 9));
     heading.setBounds (header);
 
     r.removeFromTop (4);
-    // The live keys stay full width in a short pane. Controls gives the whole
-    // space to the hardware diagram for mapping, without changing the instrument.
-    const bool mapping = controls.isVisible() && controls.getToggleState();
-    picker.setVisible (! toSong && ! mapping);
-    diagram.setKeyboardOnly (toSong || (shortPane && ! mapping), toSong);
+    picker.setVisible (! toSong);
+    diagram.setSongNotes (toSong);
     if (toSong)
+        songDestination.setBounds (r.removeFromTop (30));
+    else
     {
-        songDestination.setFont (uiFont (tight ? Type::body : Type::label, true));
-        songDestination.setBounds (r.removeFromTop (tight ? 24 : 30));
-    }
-    else if (! mapping)
-    {
-        const int preferred = picker.preferredHeight (r.getWidth());
-        const bool menu = shortPane || getWidth() < 600 || preferred > r.getHeight() - 180;
-        picker.setBounds (r.removeFromTop (menu ? picker.compactHeight() : preferred));
+        picker.setBounds (r.removeFromTop (picker.preferredHeight (r.getWidth())));
         r.removeFromTop (4);
     }
     if (learnShown)
     {
         // the learn step: what to do now, then Back / Skip / Save map / Cancel
-        auto row = r.removeFromTop (tight ? 26 : 32);
+        auto row = r.removeFromTop (32);
         for (auto* b : { &learnCancel, &learnSave, &learnSkip, &learnBack })
-            b->setBounds (row.removeFromRight (b == &learnSave ? 92 : 70).reduced (2, tight ? 1 : 3));
-        learnPrompt.setFont (uiFont (tight ? Type::body : Type::label, true));
+            b->setBounds (row.removeFromRight (b == &learnSave ? 92 : 70).reduced (2, 3));
         learnPrompt.setBounds (row);
     }
-    status.setFont (uiFont (tight ? Type::small : Type::body));
-    auto statusRow = r.removeFromTop (toSong ? juce::jlimit (38, 128, r.getHeight() / 3) : (tight ? 18 : 22));
+    auto statusRow = r.removeFromTop (toSong ? juce::jlimit (38, 128, r.getHeight() / 3) : 22);
     learnKeyboard.setVisible (offerLearn && ! learnShown && ! toSong);
     if (learnKeyboard.isVisible())
-        learnKeyboard.setBounds (statusRow.removeFromRight (tight ? 130 : 150).reduced (2, 0));
+        learnKeyboard.setBounds (statusRow.removeFromRight (150).reduced (2, 0));
     status.setBounds (statusRow);
     r.removeFromTop (2);
     diagram.setBounds (r);
@@ -1440,20 +1443,6 @@ void KeysOverlay::timerCallback()
         text = "Hit the pads in order: " + juce::String (hub.getPadLearnProgress (p)) + " learned";
     else if (unknownMap && ! devices.empty())
         text = mapText;
-    else if (controls.isVisible() && ! controls.getToggleState())
-    {
-        const auto track = InstrumentTracks::keysTrack (engine);
-        text = "Track " + juce::String (track + 1);
-        const auto name = trackLabel (project, track);
-        if (name != text)
-            text << "  -  " << name;
-        if (engine.getTrackInstrument (track) == nullptr)
-            text << "  /  Choose an instrument";
-        if (devices.empty())
-            text << "  /  No keyboard connected";
-        else if (mapText.isNotEmpty())
-            text << "  /  " << mapText;
-    }
     else if (devices.empty())
         text = "Plug in a USB MIDI keyboard: it is enabled automatically. Click a control to change it.";
     else

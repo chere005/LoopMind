@@ -31,8 +31,10 @@ public:
 
     /** Which connected keyboard (KeyboardHub profile) to show. */
     void setProfile (int profile);
-    /** Show just notes and wheels in compact mode or when keys are routed to Song. */
-    void setKeyboardOnly (bool, bool toSong);
+    /** Show just notes and wheels, while the keys play a Multitrack lane. */
+    void setSongNotes (bool);
+    /** The smallest height at which every label reads, `width` being the pane's smallest. */
+    int minimumHeight (int width) const;
     int getProfile() const noexcept { return profile; }
     /** Lay the controls out for the keyboard's current layout now (snapshots; the timer does it live). */
     void relayout() { layout(); timerCallback(); }
@@ -55,7 +57,7 @@ private:
     Engine& engine;
     ProjectInfo& project;
     int profile = 0, shownLayout = -1;
-    bool keyboardOnly = false, songNotes = false;
+    bool songNotes = false;
     juce::Rectangle<float> body, padArea, keyArea, displayArea, stripArea;
     std::array<juce::Rectangle<float>, kMaxKeyControls> controlRects {};
     std::array<juce::Rectangle<float>, 8> padRects {};
@@ -80,6 +82,11 @@ public:
     void resized() override;
     void visibilityChanged() override;
     bool keyPressed (const juce::KeyPress&) override;
+    /** The smallest size the view is laid out at: the pane scrolls below it, the view never collapses.
+        The height depends on the picker's rows of sounds. */
+    static constexpr int kMinimumWidth = 680;
+    juce::Point<int> minimumSize() const;
+    std::function<void()> onMinimumChanged;
     /** Pull everything from the engine now (snapshots). */
     void refreshNow();
 
@@ -98,6 +105,8 @@ public:
     void startMapLearn();
 
 private:
+    juce::Point<int> shownMinimum;
+    bool tellingMinimum = false;
     void timerCallback() override;
     int padsTrack() const;
     juce::Label learnPrompt;
@@ -121,7 +130,6 @@ private:
     juce::TextButton close { "Hide" }, prevBank { "< Sounds" }, nextBank { "Sounds >" }, learnPads { "Learn pads" },
                      addPads { "New pads track" }, defaults { "Default mapping" };
     MenuButton tools { "Pads & mapping", MenuButton::Glyph::Chevron };
-    juce::TextButton controls { "Controls" };
     void showToolsMenu();
 };
 } // namespace lm

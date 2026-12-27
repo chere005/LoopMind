@@ -542,8 +542,8 @@ picker. It edits the selected instrument track or the track the keyboard plays.
 It groups sounds under **Pianos**,
 **Organs**, **Synths**, **Moog-style**, **Pads / Drums** and **Plugins**.
 **New instrument track** adds a track with the
-last sound chosen. In a short Studio pane, use **Controls** for the keyboard diagram
-and **Tools** for pads and mapping.
+last sound chosen. **Pads & mapping** holds the pads and mapping tools. A small Keys pane
+scrolls; it always shows the picker and the whole keyboard, with its faders, knobs and pads.
 To step sounds from the keyboard, click a button or
 encoder in the Keys view and choose **Action > Next instrument preset** (or Previous); the
 same actions are in the MIDI learn panel for the FBV.

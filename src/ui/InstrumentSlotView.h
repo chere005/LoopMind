@@ -32,8 +32,6 @@ public:
     int getTrack() const noexcept { return track; }
     /** Height the look needs at `width`. */
     int preferredHeight (int width) const;
-    /** One sound menu instead of the category and preset rows, retaining the macros. */
-    int compactHeight() const { return hasInstrument() ? 90 : 40; }
     void refresh();
 
     /** The slot changed (the project is unsaved). */

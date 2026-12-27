@@ -262,7 +262,8 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     // Each has a usable minimum size: a pane given less scrolls.
     panes.setContent (Pane::Looper, looperPane, {}, { 420, 240 });
     panes.setContent (Pane::Pedalboard, pedalboard, { 480, 220 }, { 480, 220 });
-    panes.setContent (Pane::Keys, keys, { 480, 220 }, { 480, 220 });
+    panes.setContent (Pane::Keys, keys, keys.minimumSize(), { 480, 220 });
+    keys.onMinimumChanged = [this] { panes.setScrollMinimum (Pane::Keys, keys.minimumSize()); };
     panes.setContent (Pane::Song, songView, {}, { 480, 175 });
     panes.setContent (Pane::Edit, stemEditor, { 480, 190 }, { 480, 190 });
     song.onChanged = [this]
@@ -2640,6 +2641,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         }
         keys.refreshNow();
         resized();
+        if (keysDemo && (keys.getWidth() < keys.minimumSize().x || keys.getHeight() < keys.minimumSize().y))
+            snapshotIssue = "The Keys view is laid out below its minimum size";
         if (layoutDemo && layout.isVisible (Pane::Pedalboard))
         {
             pedalboard.refresh();

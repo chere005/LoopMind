@@ -31,6 +31,8 @@ public:
         scrolls below that); {} = it always fills its pane (it scrolls by itself). `splitMinimum`:
         what a divider leaves it. */
     void setContent (Pane, juce::Component& content, juce::Point<int> scrollMinimum, juce::Point<int> splitMinimum);
+    /** The content's smallest size changed (what it shows needs more or less room). */
+    void setScrollMinimum (Pane, juce::Point<int>);
     void setLayout (const PaneLayout&);
     const PaneLayout& getLayout() const noexcept { return layout; }
 
