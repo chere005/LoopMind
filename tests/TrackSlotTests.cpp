@@ -172,6 +172,65 @@ public:
             expectEquals (k.e().sceneValues (6, 0).preset, InstrumentPresets::defaultIndex());   // what the keys play
             expect (k.rig.state (6, 0) == ClipState::Recording);
             expectEquals (k.rig.callbackAllocations, 0LL);
+            expect (k.e().trackParams (0).monitor.load(), "an instrument needs no input: track 1 is still heard");
+            expect (k.e().trackParams (6).monitor.load());
+        }
+
+        beginTest ("an unused slot is silent: it holds no MON, whatever opens the gap");
+        for (const int how : { 0, 1, 2 })
+        {
+            Desk d (false);   // one track, its MON off (it is heard through the hardware)
+            d.input = 0.3f;
+            d.e().setTrackMonitor (0, false);
+            d.e().trackParams (2).monitor.store (true);   // (as a mixer reset leaves a slot not in use yet)
+            d.settle();
+            int created = -1;
+            juce::String error;
+            if (how == 0)
+                expect (InstrumentTracks::addInstrumentTrack (d.e(), d.project, 0, created, error), error);
+            else if (how == 1)
+                d.key (4);
+            else
+                d.e().trackParams (2).monitor.store (true);
+            d.settle();
+            if (how == 2)
+            {
+                // even a switch left on there is not heard
+                expect (InstrumentTracks::addInstrumentTrack (d.e(), d.project, 0, created, error), error);
+                d.settle();
+                d.e().trackParams (2).monitor.store (true);
+                d.settle();
+            }
+            else
+                for (int t = 0; t < 4; ++t)
+                    expect (! d.e().trackParams (t).monitor.load(), "track " + juce::String (t + 1));
+            expect (d.slots() == TrackSlots { 1, 0 }.with (4));
+            d.rig.run (24000);
+            float peak = 0.0f;
+            for (int i = 0; i < d.rig.lastBlock; ++i)
+                peak = std::max (peak, std::abs (d.rig.out[0][(size_t) i]));
+            expect (peak < 1.0e-4f, "way " + juce::String (how) + ": " + juce::String (peak));
+        }
+
+        beginTest ("a new project's first track is heard, wherever the last one's first track was");
+        {
+            Desk d;
+            d.action (Action::AddTrack);
+            d.e().setTrackSlots (d.slots().without (0), kDefaultSceneCount);
+            d.controller.trackRemoved (0);
+            d.settle();
+            expect (d.slots().nearest (0) == 1);
+            // as MainComponent::newProject: all of it posted before the engine applies any of it
+            d.rig.post (Command::Type::ResetAll);
+            ProjectIO::resetMixer (d.e());
+            d.project = ProjectInfo();
+            ProjectIO::installTrackChains (d.e(), d.project);
+            ProjectIO::installDefaultTracks (d.e(), d.project);
+            d.controller.projectChanged();
+            expect (d.controller.loadStartupSound (true, 0));
+            d.settle();
+            expect (d.slots() == TrackSlots { 1, 0 }.with (4));
+            expect (d.e().trackParams (0).monitor.load() && ! d.e().trackParams (1).monitor.load());
         }
 
         beginTest ("the selection steps over unused slots; an unused slot is never chosen or launched");
@@ -312,6 +371,10 @@ public:
             d.settle (60);
             expect (! d.e().transport().running.load());
 
+            // what an open kept unread names its tracks too
+            d.project.unloadedClips.add (juce::JSON::parse (R"({"track": 1, "scene": 3, "file": "x.wav", "stack": {"members": [{"sourceTrack": 4}, {"sourceTrack": 0}]}})"));
+            d.project.unloadedSongTakes.add (juce::JSON::parse (R"({"take": {}, "items": [{"track": 0, "sourceTrack": 4}, {"track": 0}]})"));
+
             ProjectHistory history;
             expect (history.push (d.e(), d.project, error), error);
             expect (history.moveLoopTrack (4, 0, d.e(), d.project, error), error);
@@ -346,6 +409,17 @@ public:
             {
                 expectEquals (stack->members[0].sourceTrack, 1);
                 expectEquals (stack->members[1].sourceTrack, 0);
+            }
+            expect (d.project.unloadedClips.size() == 1 && d.project.unloadedSongTakes.size() == 1);
+            if (d.project.unloadedClips.size() == 1 && d.project.unloadedSongTakes.size() == 1)
+            {
+                const auto kept = d.project.unloadedClips[0];
+                expectEquals ((int) kept["track"], 4);
+                expectEquals ((int) kept["stack"]["members"][0]["sourceTrack"], 0);
+                expectEquals ((int) kept["stack"]["members"][1]["sourceTrack"], 1);
+                const auto items = d.project.unloadedSongTakes[0]["items"];
+                expectEquals ((int) items[0]["sourceTrack"], 0);
+                expect (! items[1].hasProperty ("sourceTrack"));
             }
             const auto midi = MidiTakes::loopClip (d.e(), d.project, 0, 5);
             expect (midi != nullptr && midi->notes.size() == 1);
@@ -397,6 +471,22 @@ public:
             const auto before = d.project.songItems;
             const auto folder = folderFor ("LoopMindSlotSong-");
             juce::String error;
+            // what the looper's tracks are called later changes no item
+            const auto first = before.front();
+            expectEquals (SongNames::item (d.project, first), juce::String ("Guitar"));
+            d.project.trackNames[0] = "Vox";
+            d.project.clipNames[0][0] = "Verse vox";
+            expectEquals (SongNames::item (d.project, first), juce::String ("Guitar"));
+            d.e().setTrackSlots (d.slots().without (0), kDefaultSceneCount);
+            d.controller.trackRemoved (0);
+            d.settle();
+            d.project.clipNames[0] = {};
+            d.action (Action::AddTrack);
+            expect (d.slots().used (0));
+            expectEquals (SongNames::item (d.project, first), juce::String ("Guitar"));
+            auto old = first;   // (an item from before that was kept looks its track up)
+            old.sourceName.clear();
+            expect (SongNames::item (d.project, old) != "Guitar");
             expect (ProjectIO::save (d.e(), d.project, folder, error), error);
             Desk o (false);
             expect (ProjectIO::load (o.e(), o.project, folder, error), error);

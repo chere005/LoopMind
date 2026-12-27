@@ -61,7 +61,9 @@ namespace SceneStates
     void service (Engine&, ProjectInfo&);
     /** A track a keyboard records on in `scene` plays an instrument there: the keys' (track `focus`,
         -1: none), else this track's in the nearest other scene, else the nearest any track has, else
-        the default sound. */
-    void giveKeysInstrument (Engine&, ProjectInfo&, int track, int scene, int focus);
+        the default sound. The cell's playback stack goes (it was set for the loops there). `kept`
+        notes the track whose keyboard binding moved here, for an undo. */
+    void giveKeysInstrument (Engine&, ProjectInfo&, int track, int scene, int focus,
+                             ProjectInfo::KeptState* kept = nullptr);
 }
 } // namespace lm

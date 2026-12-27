@@ -121,8 +121,13 @@ struct ProjectInfo
         std::optional<bool> audioMonitor;
         bool monitor = true;
         juce::var plugins;   // only without the app's plugin rack
+        // the track whose keyboard binding moved to this one with the press (-1: none)
+        int boundTrack = -1;
+        uint32_t boundInput = 0;
+        juce::String boundName;
     };
     std::array<std::optional<KeptState>, kMaxTracks> keptStates;
+    int firstTrack = 0;   // the first track slot a load put in use (the engine applies the slots a block later)
     juce::File folder;   // empty until saved / loaded
     bool saveAsCopy = false;   // keep prior-format projects usable by their original app
 

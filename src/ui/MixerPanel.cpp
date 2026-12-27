@@ -1758,7 +1758,9 @@ void MixerPanel::selectStrip (MixerStripKind kind, int index)
     if (kind == MixerStripKind::SongTrack || kind == MixerStripKind::Track)
     {
         const bool wantSong = kind == MixerStripKind::SongTrack;
-        if (wantSong != showSong || (stackOnly && ! wantSong && index >= visibleTracks))
+        // (a track the engine added since the last tick has no strip here yet)
+        const bool fresh = ! wantSong && ! visibleSlots.used (index) && engine.trackUsed (index);
+        if (wantSong != showSong || fresh || (stackOnly && ! wantSong && index >= visibleTracks))
         {
             visibleSlots = engine.trackSlots(), visibleTracks = visibleSlots.count;
             showSong = wantSong;   // the strips of the other kind step aside

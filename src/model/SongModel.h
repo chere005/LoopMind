@@ -206,7 +206,7 @@ private:
     bool coverTrack (int track, const juce::String& hint = {});
     /** Write the engine's live settings of every SONG track into ProjectInfo (before the list changes). */
     void captureTracks();
-    void installTracks();
+    void installTracks (bool renumbered = false);   // renumbered: the selected lane only changed its number
     struct Print
     {
         std::shared_ptr<SongTake> take;

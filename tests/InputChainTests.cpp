@@ -516,6 +516,31 @@ public:
             key2();   // closes the take: track 2 holds a loop
             expect (s.rig.state (1, 0) != ClipState::Empty);
 
+            {
+                // the KeyStep's next track with no keys instrument anywhere: the default sound too
+                Stage k;
+                auto& e = *k.rig.engine;
+                std::vector<float> loop (4800, 0.1f);
+                const float* data[] { loop.data() };
+                expect (e.installClip (0, 0, data, 1, 4800, 0.0, 1));
+                k.settle();
+                e.keyboardHub().attachDevice (77, KeyboardLayouts::kKeyStep);
+                k.rig.block (64);
+                for (const uint8_t value : { 127, 0 })
+                {
+                    const uint8_t tap[] { 0xb0, 102, value };
+                    e.pushKeyboardMidi (77, tap, 3);
+                    k.rig.run (64);
+                }
+                k.settle();
+                expect (e.trackSlots() == TrackSlots { 1, 0 }.with (kFirstInstrumentSlot));
+                expectEquals (k.selected(), kFirstInstrumentSlot);
+                for (int scene = 0; scene < 4; ++scene)
+                    expect (e.getSceneInstrument (4, scene) != nullptr && e.sceneValues (4, scene).preset == InstrumentPresets::defaultIndex());
+                expect (e.trackParams (0).monitor.load(), "the guitar is still heard");
+                expect (k.rig.state (4, 0) == ClipState::Empty);
+            }
+
             // track 2 becomes a keys track; NextTrackOrNew from the KeyStep's Hold tap adds a track with it
             InstrumentTracks::chooseSlot (engine, s.project, 1, InstrumentPresets::indexOf ("grand"));
             s.settle();

@@ -144,6 +144,8 @@ namespace LoopStacks
         was. `note` (optional) gets what the user should know when a move became a copy. */
     bool dropLoop (Engine&, ProjectInfo&, int fromTrack, int fromScene, int toTrack, int toScene, bool copy,
                    juce::String& error, juce::String* note = nullptr);
+    /** The cell menu's Duplicate: a drag-copy onto the next empty scene of the track. That scene, or -1. */
+    int duplicateLoop (Engine&, ProjectInfo&, int track, int scene, juce::String& error);
 
     // ---- project file
     /** The "stack" value of a saved clip; member WAVs are written next to the clips. */

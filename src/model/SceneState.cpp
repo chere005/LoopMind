@@ -335,7 +335,7 @@ juce::var only (const juce::var& settings, int scene)
 }
 
 //==============================================================================
-void giveKeysInstrument (Engine& engine, ProjectInfo& info, int track, int scene, int focus)
+void giveKeysInstrument (Engine& engine, ProjectInfo& info, int track, int scene, int focus, ProjectInfo::KeptState* kept)
 {
     const auto active = follow (engine, info);
     if (! cell (track, scene) || engine.getSceneInstrument (track, scene) != nullptr)
@@ -365,23 +365,28 @@ void giveKeysInstrument (Engine& engine, ProjectInfo& info, int track, int scene
 
     const auto successor = InstrumentTracks::becomeInstrument (engine, info, track, scene);
     if (fromTrack < 0)
-    {
         InstrumentTracks::setInstrument (engine, info, track, InstrumentPresets::defaultIndex(), nullptr, true, scene);
-        InstrumentTracks::becameInstrument (engine, track, scene, successor);
-        return;
-    }
-    copyCell (engine, info, fromTrack, fromScene, track, scene);
-    // a playback stack belongs to the loops of the cell it was set for
+    else
+        copyCell (engine, info, fromTrack, fromScene, track, scene);
+    // a playback stack belongs to the loops of the cell it was set for: the cell is empty, and what
+    // it plays from now on is an instrument (the kept state holds the stack for an undo)
     engine.setScenePlaybackFx (track, scene, {});
     auto state = read (info, track, scene);
     state.playbackFx.clear();
-    if (fromTrack != track && fromScene == scene)
+    if (fromTrack >= 0 && fromTrack != track && fromScene == scene)
     {
         // a keyboard plays every track bound to it: the binding moves, so only the new one sounds
         auto values = engine.sceneValues (fromTrack, fromScene);
+        if (kept != nullptr && values.midiInput != 0)
+        {
+            kept->boundTrack = fromTrack;
+            kept->boundInput = values.midiInput;
+        }
         values.midiInput = 0;
         engine.setSceneValues (fromTrack, fromScene, values);
         auto source = read (info, fromTrack, fromScene);
+        if (kept != nullptr)
+            kept->boundName = source.midiInput;
         source.midiInput.clear();
         write (engine, info, fromTrack, fromScene, std::move (source));
     }
@@ -405,6 +410,7 @@ juce::String pressChanged (Engine& engine, ProjectInfo& info, const Engine::UiRe
         const auto was = std::move (*kept);
         kept.reset();
         const bool instrument = engine.keptInstrument (t) != nullptr;
+        const auto monitors = engine.monitorState (s, engine.trackSlots());
         if (instrument)
             ensureChain (engine, t);
         if (hooks.restoreScene)
@@ -414,13 +420,27 @@ juce::String pressChanged (Engine& engine, ProjectInfo& info, const Engine::UiRe
         engine.restoreSceneState (t, s);
         engine.setScenePlaybackFx (t, s, was.state.playbackFx);
         write (engine, info, t, s, was.state);
+        if (engine.hasTrackChain (t) && ! engine.playsInstrumentAnywhere (t))
+            engine.setTrackChain (t, nullptr);
+        if (const auto b = was.boundTrack; b >= 0 && engine.getSceneInstrument (b, s) != nullptr
+                                           && engine.sceneValues (b, s).midiInput == 0)
+        {
+            // the keyboard it was bound to plays the track it came from again
+            auto values = engine.sceneValues (b, s);
+            values.midiInput = was.boundInput;
+            engine.setSceneValues (b, s, values);
+            auto source = read (info, b, s);
+            source.midiInput = was.boundName;
+            write (engine, info, b, s, std::move (source));
+        }
         info.audioMonitorBeforeInstrument[(size_t) t] = was.audioMonitor;
         if (s == engine.stateScene())
         {
-            if (was.monitor)
-                engine.setTrackMonitor (t, true);
-            else
-                engine.trackParams (t).monitor.store (false);
+            // its MON as before the press, and the MON it took from (or left to) another track
+            auto now = engine.monitorState (s, engine.trackSlots());
+            now.on = was.monitor ? now.on | (1u << t) : now.on & ~(1u << t);
+            engine.settleMonitors (monitors, now, engine.transport().selectedTrack.load());
+            engine.postMonitors (now);
         }
         return trackName + (instrument ? " plays its instrument again in this scene" : " is an audio track again in this scene");
     }
@@ -438,10 +458,21 @@ juce::String pressChanged (Engine& engine, ProjectInfo& info, const Engine::UiRe
     kept = std::move (was);
     if (request.instance == Engine::kBecameAudio)
     {
+        const auto before = engine.monitorState (s, engine.trackSlots());
         InstrumentTracks::leaveInstrument (engine, info, t, s);
+        // it monitors its input now. Nobody did before: nobody takes that over when it leaves again
+        bool held = false;
+        for (int u = 0; u < kMaxTracks; ++u)
+            held = held || ((((before.used & before.audio & before.on) >> u) & 1u) != 0 && engine.sameTrackInput (u, t));
+        if (! held && s == engine.stateScene())
+        {
+            auto now = engine.monitorState (s, engine.trackSlots());
+            now.from[(size_t) t] = Engine::kNobodyHeld;
+            engine.postMonitors (now);
+        }
         return trackName + " records the input: an audio track in this scene";
     }
-    giveKeysInstrument (engine, info, t, s, request.keysTrack);
+    giveKeysInstrument (engine, info, t, s, request.keysTrack, &*kept);
     return trackName + " records " + InstrumentTracks::describe (engine, t) + ": an instrument track in this scene";
 }
 

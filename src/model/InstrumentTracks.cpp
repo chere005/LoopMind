@@ -235,7 +235,7 @@ void becameInstrument (Engine& engine, int track, int scene, int successor)
     if (scene != engine.stateScene())
         return;
     if (successor >= 0)
-        engine.setTrackMonitor (successor, true);
+        engine.lendMonitor (track, successor);   // (until the track is an audio track again)
     engine.setMonitorOfKind (track, true, true);   // a keys track has no input to share: it is heard (the rule may have turned its MON off as an audio track)
 }
 
@@ -330,7 +330,7 @@ bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int
 
     const auto& preset = InstrumentPresets::get (presetIndex);
     auto& tp = engine.trackParams (target);
-    // on the board input, as + Track: "Back to an audio input" then records the input chain
+    // on the board input, as an added audio track: "Back to an audio input" then records the input chain
     const auto board = engine.boardInput();
     tp.inputChannel.store (board.channel);
     tp.stereoInput.store (board.stereo);

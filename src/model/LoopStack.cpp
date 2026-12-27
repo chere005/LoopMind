@@ -632,6 +632,15 @@ bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int ts
     return true;
 }
 
+int duplicateLoop (Engine& engine, ProjectInfo& info, int track, int scene, juce::String& error)
+{
+    for (int s = scene + 1; s < engine.transport().numScenes.load(); ++s)
+        if (engine.slotStatus (track, s).getState() == ClipState::Empty)
+            return dropLoop (engine, info, track, scene, track, s, true, error) ? s : -1;
+    error = "No empty slot to the right on this track.";
+    return -1;
+}
+
 //==============================================================================
 juce::var save (const LoopStack& st, const juce::File& audioDir, const juce::String& baseName, double sampleRate,
                 ProjectIO::SaveJob& job)

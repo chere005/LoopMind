@@ -1179,9 +1179,9 @@ void GridComponent::showCellMenu (Cell c)
                 break;
             case 2:
             {
-                const auto s = engine.duplicateClip (c.track, c.scene);
-                if (s >= 0) project.clipNames[(size_t) c.track][(size_t) s] = project.clipNames[(size_t) c.track][(size_t) c.scene];
-                else if (onError) onError ("No empty slot to the right on this track.");
+                juce::String error;
+                if (LoopStacks::duplicateLoop (engine, project, c.track, c.scene, error) < 0 && onError)
+                    onError (error);
                 break;
             }
             case 3: post (Command::Type::Halve, c.track, c.scene); break;

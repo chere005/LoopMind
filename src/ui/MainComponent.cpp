@@ -335,7 +335,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         ProjectIO::setNewTrackInput (engine, 0, newTrackInput());
         ProjectIO::installTrackChains (engine, project);   // every track: the whole chain, all off
         ProjectIO::installDefaultTracks (engine, project);   // track 1 audio, track 5 instrument
-        boardController.loadStartupSound();
+        boardController.loadStartupSound (false, 0);
         markSessionSaved();
 
         update::AppUpdates::Hooks hooks;
@@ -1227,7 +1227,7 @@ void MainComponent::handleUiRequests()
             createPadsTrack (request.done);
     });
 
-    if (pendingMixerTrack >= 0 && pendingMixerTrack < engine.transport().numTracks.load())
+    if (pendingMixerTrack >= 0 && engine.trackUsed (pendingMixerTrack))   // (it may be a gap below the last track)
     {
         selectMixerTrack (pendingMixerTrack);
         pendingMixerTrack = -1;
@@ -1787,8 +1787,10 @@ void MainComponent::checkAddTrackRoutes()
 juce::Image MainComponent::snapshotPanel (const juce::String& requested)
 {
     // keys-oxygen / keys-minilab: the Keys view with that controller attached and a few
-    // knobs / faders moved on the hardware (some away from the sound's value, so the pickup ticks show)
-    const bool keysDemo = requested == "keys-oxygen" || requested == "keys-oxygen-learn" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
+    // knobs / faders moved on the hardware (some away from the sound's value, so the pickup ticks show).
+    // keys-oxygen-minimum / -below: the Keys pane alone, giving the view exactly its minimum, and 80 less each way.
+    const bool keysMinimum = requested == "keys-oxygen-minimum", keysBelow = requested == "keys-oxygen-below";
+    const bool keysDemo = keysMinimum || keysBelow || requested == "keys-oxygen" || requested == "keys-oxygen-learn" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
     const auto which = keysDemo ? juce::String ("panes-keys") : requested;
     if (which == "perform-clicks")
     {
@@ -2019,8 +2021,9 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     }
     if (which.startsWith ("tracks-demo"))
     {
-        // tracks-demo[-few][-bottom]: the Loops pane with every track, a long track name and the
-        // click track (-few: the tracks a new project has; -bottom: scrolled to the last rows)
+        // tracks-demo[-few][-noboard][-bottom]: the Loops pane with every track, a long track name and the
+        // click track (-few: the tracks a new project has; -noboard: the board strip closed; -bottom:
+        // scrolled to the last rows)
         const bool few = which.contains ("-few");
         if (! few)
         {
@@ -2049,6 +2052,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         PaneLayout layout;
         layout.showOnly (Pane::Looper);
         setPanes (layout);
+        if (which.contains ("-noboard"))
+            settings.footerBoard = FooterBoard::Hidden;
         timerCallback();
         resized();
         layoutGrid();
@@ -2106,7 +2111,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         ProjectIO::installTrackChains (engine, project);   // every track: the whole chain, all off
         ProjectIO::installDefaultTracks (engine, project);
         boardController.projectChanged();
-        boardController.loadStartupSound (true);
+        boardController.loadStartupSound (true, 0);
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
         return createComponentSnapshot (getLocalBounds());
@@ -2641,6 +2646,22 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         }
         keys.refreshNow();
         resized();
+        if (auto* view = keys.findParentComponentOfClass<juce::Viewport>(); view != nullptr && (keysMinimum || keysBelow))
+        {
+            settings.footerBoard = FooterBoard::Hidden;   // (it shares the window's height)
+            resized();
+            for (int pass = 0; pass < 6; ++pass)   // (the minimum's height follows the width)
+            {
+                const auto wanted = keys.minimumSize() - juce::Point<int> (keysBelow ? 80 : 0, keysBelow ? 80 : 0);
+                setSize (getWidth() + wanted.x - view->getWidth(), getHeight() + wanted.y - view->getHeight());
+                keys.refreshNow();
+            }
+            const bool scrolls = view->canScrollVertically() && view->canScrollHorizontally();
+            if (keysMinimum ? view->canScrollVertically() || view->canScrollHorizontally() || keys.getLocalBounds().getBottomRight() != keys.minimumSize()
+                            : ! scrolls)
+                snapshotIssue = "The Keys view is " + keys.getBounds().toString() + " in " + view->getBounds().toString() + ", minimum " + keys.minimumSize().toString();
+            return view->getParentComponent()->createComponentSnapshot (view->getParentComponent()->getLocalBounds());   // the pane
+        }
         if (keysDemo && (keys.getWidth() < keys.minimumSize().x || keys.getHeight() < keys.minimumSize().y))
             snapshotIssue = "The Keys view is laid out below its minimum size";
         if (layoutDemo && layout.isVisible (Pane::Pedalboard))
@@ -3382,6 +3403,7 @@ void MainComponent::moveLoopTrack (int from, int to)
     juce::String error;
     if (! history.moveLoopTrack (from, to, engine, project, error)) return showError (error);
     restoringHistory = true;
+    song.projectLoaded();   // (its own undo steps name the tracks by their numbers before the move)
     selectMixerTrack (history.current()->track);
     edited();
     historyVersion = editVersion;
@@ -3566,6 +3588,7 @@ void MainComponent::newProject()
         if (! canChangeProject()) return;
         engine.song().stop();
         songView.resetLoop();
+        engine.removeClickTrack();   // the metronome keeps what the click button shows in this scene
         Command c;
         c.type = Command::Type::ResetAll;
         engine.post (c);
@@ -3589,7 +3612,7 @@ void MainComponent::newProject()
         ProjectIO::installTrackChains (engine, project);   // every track: the whole chain, all off
         ProjectIO::installDefaultTracks (engine, project);   // track 1 audio, track 5 instrument
         boardController.projectChanged();
-        boardController.loadStartupSound (true);   // the reset is applied at the next block
+        boardController.loadStartupSound (true, 0);   // the reset and the slots are applied at the next block
         selectMixerTrack (0);
         mixerEdited = false;
         savedClipFingerprint = 0;   // baseline is captured after reset reaches the engine
@@ -3656,7 +3679,7 @@ void MainComponent::loadProjectFile (const juce::File& f)
     // a project that brought no sound for the input chain (an old one without audio tracks):
     // the saved default, else Clean
     if (! project.inputFxLoaded)
-        boardController.loadStartupSound();
+        boardController.loadStartupSound (false, project.firstTrack);
     selectMixerTrack (0);
     mixerEdited = false;
     markSessionSaved();
@@ -3772,7 +3795,9 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
 //==============================================================================
 uint64_t MainComponent::clipFingerprint() const
 {
-    // Include mixer changes from MIDI and pedals that bypass editor callbacks.
+    // Include mixer changes from MIDI and pedals that bypass editor callbacks. Nothing here may
+    // depend on which scene is active: launching a scene edits nothing (the click's per-scene mutes
+    // stand for the click with a click track).
     const auto& ts = engine.transport();
     uint64_t h = (uint64_t) juce::roundToInt (ts.bpm.load() * 100.0);
     const auto mix = [&h] (float v) { h = (h ^ (uint64_t) juce::roundToInt (v * 100000.0f)) * 1099511628211ull; };
@@ -3803,7 +3828,7 @@ uint64_t MainComponent::clipFingerprint() const
     for (int value : { (int) ts.numerator.load(), (int) ts.denominator.load(), (int) ts.quantize.load(),
                        (int) ts.mode.load(), (int) ts.countInBars.load(), (int) ts.freeBars.load(),
                        (int) ts.metronomeSubdivision.load(), (int) ts.metronomeSound.load(), (int) ts.metronomeTiming.load(),
-                       (int) ts.metronomeOn.load(), (int) ts.numTracks.load(), (int) ts.unusedTracks.load(), (int) ts.numScenes.load() })
+                       (int) (! engine.clickTrack().exists.load() && ts.metronomeOn.load()), (int) ts.numTracks.load(), (int) ts.unusedTracks.load(), (int) ts.numScenes.load() })
         h = (h ^ (uint64_t) value) * 1099511628211ull;
     for (int t = 0; t < kMaxTracks; ++t)
         for (int s = 0; s < kMaxScenes; ++s)

@@ -13,7 +13,7 @@ namespace lm
 
     The board plays ONE sound: the looper's input chain (docs/INPUT-FX.md), on the board input
     and before the looper. Loops are recorded through it and carry their sound, so nothing
-    here ever names a track: selecting a track, + Track, FUNCTION 1 and an empty track switch
+    here ever names a track: selecting a track, Add audio track, FUNCTION 1 and an empty track switch
     change no sound. This class
       - steps FX presets on the input chain (PEDALBOARD: hold BANK UP / DOWN) and reports the
         effect switches (StompSwitch) the engine flips on the audio thread; the former FX
@@ -54,8 +54,10 @@ public:
     /** The input chain gets the saved default sound (FxPresets::loadDefault) or, when there is
         none / it is unreadable, the factory "Clean" preset, when it plays nothing (every slot
         off) and has no plugins. `withBoard` (a new project or a reset): the default's switch
-        table too; the app opening keeps the switches the settings hold. Returns whether it did. */
-    bool loadStartupSound (bool withBoard = false);
+        table too; the app opening keeps the switches the settings hold. `first`: the first track in
+        use, which is heard; name it when the slots were only just posted (-1: as the engine has
+        them now). Returns whether it did. */
+    bool loadStartupSound (bool withBoard = false, int first = -1);
     /** The default's plugins, when the plugin rack did not exist yet at loadStartupSound(): the
         app calls this once the rack's hooks are installed. */
     void applyStartupPlugins();
@@ -180,7 +182,7 @@ private:
     /** Keep the project's copy of the input chain in step with the engine's live bypass. */
     void keepLiveCopy();
     bool hasPlugins() const;
-    void hearFirstTrack();
+    void hearFirstTrack (int first);
     void remember (const juce::String& name);
     void status (const juce::String& text) const { if (onStatus) onStatus (text); }
 

@@ -164,7 +164,7 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
     }
     {
         auto& click = engine.clickTrack();   // no click track, as in a project from before it
-        click.exists.store (false);
+        engine.removeClickTrack();   // (a metronome alone takes what the button showed)
         click.solo.store (false);
         click.pan.store (0.0f);
         click.songMute.store (false);
@@ -602,7 +602,7 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
         o->setProperty ("sceneMutes", sceneMutes);
     }
     o->setProperty ("solo", tp.solo.load());
-    o->setProperty ("monitor", tp.monitor.load());
+    o->setProperty ("monitor", e.savedMonitor (t, e.getSceneInstrument (t, 0) != nullptr));
     o->setProperty ("inputChannel", tp.inputChannel.load());
     o->setProperty ("stereoInput", tp.stereoInput.load());
     o->setProperty ("outputChannel", tp.outputChannel.load());
@@ -631,7 +631,7 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     if (const auto scenes = SceneStates::toVar (e, info, t); scenes.isArray())
     {
         o->setProperty ("sceneStates", scenes);
-        juce::Array<juce::var> monitors { e.monitorOfKind (t, false), e.monitorOfKind (t, true) };
+        juce::Array<juce::var> monitors { e.savedMonitor (t, false), e.savedMonitor (t, true) };
         o->setProperty ("kindMonitors", monitors);   // its MON as an audio track, as an instrument track
     }
     return juce::var (o);
@@ -1428,16 +1428,20 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
     // Older manifests without grid sizes used four tracks, even if fewer had clips.
     const auto nt = juce::jlimit (1, kMaxTracks, (int) root.getProperty ("numTracks", 4));
     const auto ns = juce::jlimit (1, kMaxScenes, (int) root.getProperty ("numScenes", kDefaultSceneCount));
+    int firstTrack = 0;
     {
         TrackSlots slots { nt, 0 };
         if (const auto* tracks = root.getProperty ("tracks", {}).getArray())
             for (int t = 0; t < tracks->size() && t < nt; ++t)
                 if ((bool) tracks->getReference (t).getProperty ("unused", false))
                     slots.unused = (uint16_t) (slots.unused | (1u << t));
-        engine.setTrackSlots (slots.trimmed(), ns);
+        slots = slots.trimmed();
+        engine.setTrackSlots (slots, ns);
+        firstTrack = slots.nearest (0);
     }
 
     info = ProjectInfo();
+    info.firstTrack = firstTrack;
     info.folder = folder;
     info.saveAsCopy = version1 || (int) root.getProperty ("version", 2) < kFormatVersion
                       || folder.getFileName().startsWith ("Unsaved-");
@@ -1476,14 +1480,15 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             tp.outputBus.store (readBus (v.getProperty ("outputBus", kMixerHardware)));
             tp.sendBus.store (readBus (v.getProperty ("sendBus", kMixerHardware)));
             tp.sendLevel.store (mixerValue (v.getProperty ("sendLevel", {}), 0.5f, 0.0f, 1.0f));
-            // What the track is in scene s (`state`: its own keys, or a "sceneStates" entry). The
-            // engine is about to be reset, so scene 0 is the active one.
+            // What the track is in scene s (`state`: its own keys, or a "sceneStates" entry). Scene 0
+            // is the one in view once the engine is reset, unless a pedal goes to another while
+            // this loads (follow moves the view then): each write asks which one it is.
             const auto loadState = [&] (const juce::var& state, int s)
             {
                 FxStackConfig playbackStack;
                 if (const auto playback = state.getProperty ("playbackFx", {}); playback.isArray() && playback.size() > 0)
                     playbackStack = trackChainFromVar (playback, info, t, -1);
-                (s == 0 ? info.playbackFx[(size_t) t] : info.sceneTracks[(size_t) t][(size_t) s].playbackFx) = playbackStack;
+                (s == info.viewScene ? info.playbackFx[(size_t) t] : info.sceneTracks[(size_t) t][(size_t) s].playbackFx) = playbackStack;
                 engine.setScenePlaybackFx (t, s, playbackStack);
                 InstrumentTracks::fromVar (engine, info, t, state.getProperty ("instrument", {}), s);
                 if (engine.getSceneInstrument (t, s) == nullptr)
@@ -1501,7 +1506,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 values.fx.count = std::min ((int) fx.size(), kMaxFxSlots);
                 std::copy_n (fx.begin(), values.fx.count, values.fx.slots.begin());
                 engine.setSceneValues (t, s, values);
-                if (s == 0)
+                if (s == info.viewScene)
                     info.trackFx[(size_t) t] = fx;
                 if (state.hasProperty ("plugins"))
                     SceneStates::loadPlugins (engine, t, s, state.getProperty ("plugins", {}));
@@ -1602,7 +1607,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
     }
     // a board input this device lacks or has disabled stays as chosen; the open message says so
     info.inputNote = boardInputNote (engine, usable);
-    // the tracks beyond the project's count wait on its board input (+ Track puts them there too)
+    // the tracks beyond the project's count wait on its board input (adding one puts it there too)
     setNewTrackInput (engine, nt, engine.boardInput());
     if (version1)
     {
@@ -2254,7 +2259,7 @@ juce::String applyDeviceTrackInput (Engine& engine, TrackInput input, bool fresh
         }
     }
     const auto note = boardInputNote (engine, usable);
-    // the tracks not in use wait on the board input, where + Track puts them
+    // the tracks not in use wait on the board input, where adding one puts it
     setNewTrackInput (engine, count, engine.boardInput());
     return note;
 }
@@ -2456,11 +2461,18 @@ bool ProjectHistory::deleteLoopTrack (int removed, Engine& engine, ProjectInfo& 
     const auto slots = engine.trackSlots();
     const auto left = slots.without (removed);
     const int selected = next->track == removed ? (slots.next (removed) >= 0 ? slots.next (removed) : slots.previous (removed)) : next->track;
-    if (engine.trackParams (removed).monitor.load())
+    // (the state it applies opens in the first scene: who monitors the input there)
+    if (engine.getSceneInstrument (removed, 0) == nullptr && engine.savedMonitor (removed, false))
     {
-        const int successor = engine.monitorSuccessor (removed, count, selected);
+        const int successor = engine.monitorSuccessor (removed, count, selected, 0);
         if (successor >= 0)
-            tracks->getReference (successor).getDynamicObject()->setProperty ("monitor", true);
+        {
+            auto* row = tracks->getReference (successor).getDynamicObject();
+            // (a track that differs by scene keeps its MON per kind too, and that one is read last)
+            if (const auto* kinds = row->getProperty ("kindMonitors").getArray(); kinds != nullptr && kinds->size() == 2)
+                row->setProperty ("kindMonitors", juce::Array<juce::var> { true, kinds->getReference (1) });
+            row->setProperty ("monitor", true);
+        }
     }
     // the slot is free: the other tracks stay on their switches
     next->track = selected;
@@ -2564,6 +2576,14 @@ bool ProjectHistory::moveLoopTrack (int from, int to, Engine& engine, ProjectInf
     moved[(size_t) from] = to;
     const auto target = [&] (int t) { return t >= 0 && t < kMaxTracks ? moved[(size_t) t] : t; };
 
+    const auto remapSources = [&] (const juce::var& list)
+    {
+        if (const auto* entries = list.getArray())
+            for (const auto& entry : *entries)
+                if (auto* o = entry.getDynamicObject(); o != nullptr && entry.hasProperty ("sourceTrack"))
+                    o->setProperty ("sourceTrack", target ((int) entry.getProperty ("sourceTrack", -1)));
+    };
+
     const auto rows = *tracks;
     const auto names = next->names;
     for (int t = 0; t < slots.count; ++t)
@@ -2588,6 +2608,12 @@ bool ProjectHistory::moveLoopTrack (int from, int to, Engine& engine, ProjectInf
     {
         entry = entry.clone();
         entry.getDynamicObject()->setProperty ("track", target ((int) entry.getProperty ("track", -1)));
+        remapSources (entry.getProperty ("stack", {}).getProperty ("members", {}));
+    }
+    for (auto& take : next->unloadedTakes)   // Multitrack takes kept unread: their items name their source
+    {
+        take = take.clone();
+        remapSources (take.getProperty ("items", {}));
     }
     if (auto* scenes = next->settings["sceneLoops"].getArray())
         for (auto& scene : *scenes)

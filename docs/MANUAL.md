@@ -177,7 +177,7 @@ named layouts stay in place when you switch. LoopMind remembers the board mode.
 
 | Control | Press | Hold (600 ms) |
 |---|---|---|
-| A, B, C, D in **TRACKS** (power-up) | Tracks 1–4 (or the page's four) of the scene: empty → record; recording → close loop and play; playing → mute; muted → unmute (in phase; press mode OVERDUB: playing → overdub, overdubbing → play); stopped → play, in sync on the launch quantisation. The pressed track becomes live. A switch past the last track adds it and records. | Undo that track's last layer; with one layer left, clear it. After a press that started a recording, hold 1 s to drop that take |
+| A, B, C, D in **TRACKS** (power-up) | Tracks 1–4 (or the page's four) of the scene: empty → record; recording → close loop and play; playing → mute; muted → unmute (in phase; press mode OVERDUB: playing → overdub, overdubbing → play); stopped → play, in sync on the launch quantisation. The pressed track becomes live. A switch on a track number not in use adds that track and records. | Undo that track's last layer; with one layer left, clear it. After a press that started a recording, hold 1 s to drop that take |
 | STOMP / MODULATION / DELAY / REVERB | Launch scenes 1 / 2 / 3 / 4, or select an empty scene for recording, when you lift your foot. These stay on scenes 1–4 when you page tracks. | Recall presets 1 / 2 / 3 / 4 of the current page on the Input FX (no scene launches) |
 | BANK ▲ / BANK ▼ | Page the tracks on A–D by four (when you lift your foot) | BANK ▲: scene switch **At loop end** ↔ **Immediately** (as HOLD FUNCTION 2). BANK ▼: redo the layer an undo took on the selected track. A hold never pages |
 | FUNCTION 1 | Add a track: a new empty track is selected and monitored on the Input FX input. The sound does not change: it is the Input FX, whatever track is selected. Records nothing, the transport keeps going. At 16 tracks the status bar says so | |
@@ -340,7 +340,7 @@ or MIDI-learn any switch or pedal in the MIDI panel (a learned control replaces 
 
 | FCB control | Sends | Does (LOOPER and PEDALBOARD alike) |
 |---|---|---|
-| Switch 1–4 | PC 1–4 | Tracks 1–4 (5–8 on page 2): the same press as A–D in TRACKS (empty → record; recording → close loop and play; playing → mute, or overdub in press mode OVERDUB; stopped → play; a switch past the last track adds it and records). The pressed track becomes live |
+| Switch 1–4 | PC 1–4 | Tracks 1–4 (5–8 on page 2): the same press as A–D in TRACKS (empty → record; recording → close loop and play; playing → mute, or overdub in press mode OVERDUB; stopped → play; a switch on a track number not in use adds that track and records). The pressed track becomes live |
 | Switch 5 | PC 5 | Track page 1–4 ↔ 5–8 ("FCB tracks 5–8" in the status bar) |
 | Switch 6–9 | PC 6–9 | Scenes 1–4 (5–8 on page 2): the same timing as the LOOPER scene buttons (at the playing scene's loop end, or at once with Scene switch: Immediately; an empty scene becomes the selected one) |
 | Switch 10 | PC 10 | Scene page 1–4 ↔ 5–8 ("FCB scenes 5–8") |
@@ -593,7 +593,7 @@ that plays; the mixer, the track headers and Keys show that scene's. Name, volum
 output and sends are the same in every scene. A new scene starts with the settings you see now.
 
 A new track started from a keyboard is an instrument track in every scene, playing the keys'
-instrument. When the keys' track was bound to that keyboard, the new track takes the binding. The FBV's
+instrument (the default sound when they play none). When the keys' track was bound to that keyboard, the new track takes the binding. The FBV's
 switches and **Add audio track** always add an audio track that records the input chain.
 
 **Tracks and their numbers.** A new project has an audio track on 1 and an instrument track on 5.
@@ -625,7 +625,7 @@ volume; the touch strips play the instrument; from the manual, not measured on a
 play the instrument; Record / Play / Stop send MMC by default and run Cycle / Play-Stop all /
 Stop all, or Learn them if set to CC in MIDI Control Center; the Hold button: set Hold Switch
 Function = Sustain, Mode = Gate, Sustain Message CC = 102 in MIDI Control Center; tap = next
-track (adds one empty track past the last), hold = undo; CC 64 stays sustain; from the manual,
+track (after the last one, adds an empty instrument track), hold = undo; CC 64 stays sustain; from the manual,
 not measured on a unit) and **Generic**. The layout is chosen from the MIDI device name (pick another in the Keys view);
 each keyboard keeps its own learned map. Both can be connected at once. The Oxygen 49 MKV map
 is measured on two presets (Dec 5: the full map; Dec 14: faders 1-2 and their buttons): **Pads &

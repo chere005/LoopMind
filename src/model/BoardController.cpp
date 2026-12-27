@@ -507,7 +507,7 @@ bool BoardController::handle (const Engine::UiRequest& request)
     }
     if (request.action == Action::AddTrack)
     {
-        // + Track (FUNCTION 1, the Loops pane's button) or an empty track switch (instance 1:
+        // Add audio track (FUNCTION 1, the Loops pane's button) or an empty track switch (instance 1:
         // it records at once): the engine appended the track and selected it. It monitors its
         // input from now on. No sound changes: it records the input chain like every track
         // on the board input.
@@ -518,11 +518,13 @@ bool BoardController::handle (const Engine::UiRequest& request)
         }
         if (request.track >= 0 && request.track < kMaxTracks)
         {
-            engine.setTrackMonitor (request.track, true);
-            // a keyboard added it: it plays the keys' instrument (a take it started records that)
+            // a keyboard added it: it plays the keys' instrument (a take it started records that).
+            // That needs no input: the track that monitors the board input keeps its MON.
             juce::String text = trackLabel (request.track) + " added";
             if ((request.keysTrack >= 0 || request.keys) && ProjectIO::takeKeysInstrument (engine, project, request.keysTrack, request.track))
                 text << ": " << InstrumentTracks::describe (engine, request.track) << ", the keys' instrument";
+            if (engine.getTrackInstrument (request.track) == nullptr)
+                engine.setTrackMonitor (request.track, true);
             status (text + (request.instance == 1 ? "" : " (nothing recording)"));
         }
         return true;
@@ -652,7 +654,7 @@ void BoardController::update (const std::function<void (const Engine::UiRequest&
 void BoardController::trackRemoved (int track)
 {
     // The engine only cleared the removed track's clips (SetGridSize): everything else the
-    // track held would come back with the next + Track. It returns to what a new project's
+    // track held would come back with the next added track. It returns to what a new project's
     // track has; the track that stays selected takes over the input monitor. The input chain
     // stays as it is: it never belonged to the track.
     if (track < 0 || track >= kMaxTracks)
@@ -696,7 +698,7 @@ void BoardController::trackRemoved (int track)
         engine.setTrackMonitor (track, false);
     if (successor >= 0)
         engine.setTrackMonitor (successor, true);
-    // its record input: the board input, where + Track puts it again (Engine::addTrack), not the
+    // its record input: the board input, where a new track goes again (Engine::addTrack), not the
     // input this track was moved to
     const auto board = engine.boardInput();
     engine.trackParams (track).inputChannel.store (board.channel);
@@ -726,7 +728,7 @@ void BoardController::applyWithBoard (const FxPreset& preset)
     applyBoard (preset.board);
 }
 
-bool BoardController::loadStartupSound (bool withBoard)
+bool BoardController::loadStartupSound (bool withBoard, int first)
 {
     // only a chain that plays nothing: a project that brought its sound keeps it
     if (! fxStackIsDry (project.inputFx) || hasPlugins())
@@ -745,7 +747,7 @@ bool BoardController::loadStartupSound (bool withBoard)
         if (! hooked && saved->plugins.isArray())
             startupPlugins = saved->plugins;
         remember (saved->name);
-        hearFirstTrack();
+        hearFirstTrack (first);
         return true;
     }
 
@@ -755,16 +757,17 @@ bool BoardController::loadStartupSound (bool withBoard)
         return false;
     FxPresets::applyToInput (engine, project, clean->stack);
     remember (clean->name);
-    hearFirstTrack();
+    hearFirstTrack (first);
     return true;
 }
 
-void BoardController::hearFirstTrack()
+void BoardController::hearFirstTrack (int first)
 {
     // A project that starts here (new, reset, or opened with no sound of its own): its first
-    // track is heard, and the tracks not in use yet that share its input are not (+ Track
+    // track is heard, and the tracks not in use yet that share its input are not (adding one
     // gives each its MON when it is added). An instrument track is heard anyway.
-    const auto first = engine.trackSlots().nearest (0);
+    if (first < 0)
+        first = engine.trackSlots().nearest (0);
     if (engine.getTrackInstrument (first) == nullptr)
         engine.setTrackMonitor (first, true);
 }

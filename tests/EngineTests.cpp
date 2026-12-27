@@ -1987,7 +1987,7 @@ public:
                     case 12: pushCC (*r.engine, 7, rng.nextInt (128)); break;
                     case 13: r.post (Command::Type::SetQuantize, 0, 0, rng.nextInt (4)); break;
                     case 14: r.engine->doubleClipLength (t, s); break;
-                    case 15: r.engine->duplicateClip (t, s); break;
+                    case 15: r.engine->copyClip (t, s, t, (s + 1) % 4); break;
                     case 16: r.engine->moveClip (t, s, rng.nextInt (4), rng.nextInt (4)); break;
                     case 17:
                     {

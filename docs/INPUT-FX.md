@@ -75,7 +75,9 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   What stays of the old hand-overs is about the input only: a track that becomes an instrument
   track remembers the MON it had as an audio track (`ProjectInfo::audioMonitorBeforeInstrument`,
   saved as the track's `audioMonitor`), so "Back to an audio input" never switches on a MON
-  the player had off; and a project that starts here (new, reset) has its first track heard
+  the player had off; a track that becomes an instrument without the player choosing it (a scene
+  launch, a keyboard's press, an undone pedal take) hands the MON on until it is an audio track
+  again (DESIGN.md, "MON follows the kind"); and a project that starts here (new, reset) has its first track heard
   (`BoardController::loadStartupSound`).
 - **Multitrack** is unchanged: every lane has its chain, monitor and playback instances. A
   loop moved to the Multitrack carries its audio as it is (wet for an audio loop); an

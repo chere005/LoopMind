@@ -162,6 +162,11 @@ Engine::Engine (EngineConfig cfg) : config (cfg)
         inMap[(size_t) i] = outMap[(size_t) i] = i;
     sceneMaster.fill (-1);
     setStompAssignments (BoardStomps::appFromVar ({}));
+    for (size_t t = 0; t < tracks.size(); ++t)
+    {
+        monitorFrom[t].store (kNoTrack);
+        monitorLoan[t].store (kNoTrack);
+    }
     retiredChains.reserve (64);
     pendingFree.reserve (2048);
     pendingUndo.reserve (256);
@@ -1173,7 +1178,7 @@ void Engine::KeysHost::action (Action a) noexcept
 {
     if (a >= Action::Count)
         return;
-    // a track this adds (a track button past the last track, NextTrackOrNew) takes the keys' instrument
+    // a track this adds (a track button on an unused slot, NextTrackOrNew) takes the keys' instrument
     const juce::ScopedValueSetter<int> source (e.keysSource, e.keysInstrumentTrack());
     const juce::ScopedValueSetter<PressSource> from (e.pressSource, PressSource::Keyboard);
     e.doAction (a);
@@ -1832,15 +1837,6 @@ bool Engine::clearMovedClip (int track, int scene, ClipBuffer* audio, uint32_t c
     return post (c);
 }
 
-int Engine::duplicateClip (int track, int scene)
-{
-    const auto ns = transport().numScenes.load();
-    for (int s = scene + 1; s < ns; ++s)
-        if (slotStatus (track, s).getState() == ClipState::Empty)
-            return copyClip (track, scene, track, s) ? s : -1;
-    return -1;
-}
-
 bool Engine::doubleClipLength (int track, int scene)
 {
     ClipSnapshot snap;
@@ -2174,7 +2170,7 @@ bool Engine::sceneRunning (int s, bool includeClick) const noexcept
         if (st == ClipState::Playing || st == ClipState::Overdubbing || st == ClipState::Recording)
             return true;
     }
-    return includeClick && s == activeScene && metronomeOn;
+    return includeClick && s == activeScene && clickOn();   // (heard here: a muted click holds no grid)
 }
 
 int64_t Engine::sceneBoundaryAtOrBefore (int s, int64_t p) const noexcept
@@ -2298,7 +2294,6 @@ void Engine::loadSceneState (int scene) noexcept
         const auto index = (size_t) t;
         auto& tp = tracks[index];
         const auto& c = cell (t, scene);
-        const bool wasInstrument = liveInstrument (t) != nullptr;
         auto* instrument = static_cast<Instrument*> (c.instrument.current.load (std::memory_order_acquire));
         if (printWhenDry[index] >= 0)
         {
@@ -2312,8 +2307,6 @@ void Engine::loadSceneState (int scene) noexcept
         tp.replayFxChanges.store (c.replayFxChanges.load (rl), rl);
         tp.captureFxChanges.store (c.captureFxChanges.load (rl), rl);
         trackMidiInputs[index].store (c.midiInput.load (rl), rl);
-        if (wasInstrument != (instrument != nullptr))
-            tp.monitor.store (! kindMonitorOff[index][instrument != nullptr ? 1 : 0].load (rl), rl);
         if (instrument != nullptr)
         {
             if (const auto preset = c.preset.load (rl); preset >= 0 && ! instrument->isPlugin() && instrument->getPresetIndex() != preset)
@@ -2422,11 +2415,20 @@ void Engine::activateScene (int s) noexcept
         // being posted and applied: the message thread is writing the next project's.)
         const bool swap = resetsPosted.load (std::memory_order_acquire) == resetsApplied.load (std::memory_order_relaxed);
         if (swap)
+        {
+            monitorSwaps.fetch_add (1, std::memory_order_acq_rel);
+            // (worked out before anything moves: the tracks that change kind there, and who
+            // monitors their inputs then)
+            const auto monitors = monitorsIn (s, monitorState (activeScene, slotsInUse()), selTrack);
             storeSceneState (activeScene);
-        activeScene = s;
-        if (swap)
+            activeScene = s;
             loadSceneState (s);
+            applyMonitors (monitors);
+        }
+        activeScene = s;
         transportStatus.activeScene.store (s, std::memory_order_release);   // whoever reads it finds the scene's values in place
+        if (swap)
+            monitorSwaps.fetch_add (1, std::memory_order_acq_rel);
     }
     activeScene = s;
     if (mode != LoopMode::Free)
@@ -2683,9 +2685,12 @@ void Engine::applyPressKind (int t, int s) noexcept
         if (! uiRequests.push (request))
             return;
         storeSceneState (s);   // what the scene had, for an undo
+        monitorSwaps.fetch_add (1, std::memory_order_acq_rel);
+        const auto before = monitorState (s, slotsInUse());
         cell (t, s).instrument.current.store (nullptr, std::memory_order_release);
+        applyMonitors (monitorsIn (s, before, selTrack));   // it takes the input's MON (an undo gives it back)
+        monitorSwaps.fetch_add (1, std::memory_order_acq_rel);
         keysWait[index] = false;
-        tracks[index].monitor.store (! kindMonitorOff[index][0].load (std::memory_order_relaxed), std::memory_order_relaxed);
         takeSceneProcessors (t, true);
         c.kindChanged = true;
     }
@@ -2837,6 +2842,7 @@ void Engine::requestEndRecord (int t, int s, bool stopAfter) noexcept
         c.state = ClipState::Empty;
         c.pending = Pending::None;
         c.recEnd = pos;
+        undoPressKind (t, s, c);
         return;
     }
 
@@ -2947,6 +2953,7 @@ void Engine::forceEndRecord (int t, int s) noexcept
         c.state = ClipState::Empty;
         c.pending = Pending::None;
         c.recEnd = pos;
+        undoPressKind (t, s, c);
         return;
     }
 
@@ -4050,6 +4057,11 @@ void Engine::resetAll() noexcept
     discardRegion();
     printWhenDry = kNoScenes;
     keysWait.fill (false);
+    for (size_t t = 0; t < tracks.size(); ++t)
+    {
+        monitorFrom[t].store (kNoTrack, std::memory_order_relaxed);
+        monitorLoan[t].store (kNoTrack, std::memory_order_relaxed);
+    }
     transportStatus.activeScene.store (0, std::memory_order_release);
     if (resetsApplied.load (std::memory_order_relaxed) != resetsPosted.load (std::memory_order_acquire))
         resetsApplied.fetch_add (1, std::memory_order_release);
@@ -4109,12 +4121,19 @@ void Engine::useSlot (int t) noexcept
 {
     onBoardInput (t, t + 1);
     const auto next = slotsInUse().with (t);
+    // silent until the message thread turns its MON on (AddTrack), as are the gaps it opens
+    for (int u = 0; u < next.count; ++u)
+        if (u == t || ! next.used (u))
+            tracks[(size_t) u].monitor.store (false, std::memory_order_relaxed);
     numTracks = next.count;
     unusedTracks = next.unused;
 }
 
 void Engine::setTrackSlots (TrackSlots next, int scenes) noexcept
 {
+    for (int t = 0; t < next.count; ++t)
+        if (! next.used (t))
+            tracks[(size_t) t].monitor.store (false);   // a gap holds no MON
     Command c;
     c.type = Command::Type::SetGridSize;
     c.track = next.count;
@@ -4126,7 +4145,7 @@ void Engine::setTrackSlots (TrackSlots next, int scenes) noexcept
 void Engine::onBoardInput (int first, int end) noexcept
 {
     // A track the board adds records the input chain, whatever input it was left on while unused
-    // (the remembered input, an opened project's other socket): + Track never changes the sound.
+    // (the remembered input, an opened project's other socket): adding a track never changes the sound.
     const auto board = boardInput();
     for (int t = std::max (0, first); t < std::min (end, kMaxTracks); ++t)
     {
@@ -4181,7 +4200,7 @@ void Engine::addTrack (int added, bool keys) noexcept
 {
     // a new empty track, selected: it is on the board input, so it records the input chain, and
     // the message thread turns its MON on. Nothing else changes: no sound is copied, the input
-    // chain plays on, nothing records and the transport is untouched. Every "+ Track" comes
+    // chain plays on, nothing records and the transport is untouched. Every "Add audio track" comes
     // here: FUNCTION 1, a mapped control and the Loops pane's button.
     UiRequest request;
     request.action = Action::AddTrack;
@@ -4192,9 +4211,11 @@ void Engine::addTrack (int added, bool keys) noexcept
         useSlot (added);
         selTrack = added;
         request.done = true;
-        // added from a keyboard (NextTrackOrNew): the keys' instrument
+        // added from a keyboard (NextTrackOrNew): the keys' instrument, or the default sound when
+        // the keys play none, as a keyboard's track button
         request.keysTrack = keys ? keysSource : -1;
-        keysWait[(size_t) selTrack] = request.keysTrack >= 0;
+        request.keys = keys;
+        keysWait[(size_t) selTrack] = keys;
     }
     request.track = selTrack;
     uiRequests.push (request);
@@ -4456,7 +4477,8 @@ void Engine::doAction (Action a) noexcept
                 selTrack = next;
             else if (numTracks < kMaxTracks && trackHasClips (selTrack))
                 // at most one: the new last track is empty, so the next press wraps
-                addTrack (slotsInUse().free (keysSource >= 0 ? std::max (numTracks, kFirstInstrumentSlot) : numTracks), true);
+                addTrack (slotsInUse().free (pressSource == PressSource::Keyboard ? std::max (numTracks, kFirstInstrumentSlot) : numTracks),
+                          pressSource == PressSource::Keyboard);
             else
                 selTrack = slotsInUse().nearest (0);
             break;
@@ -5501,12 +5523,168 @@ void Engine::setTrackMonitor (int track, bool on) noexcept
 {
     if (track < 0 || track >= kMaxTracks)
         return;
-    tracks[(size_t) track].monitor.store (on, std::memory_order_relaxed);
+    const bool was = tracks[(size_t) track].monitor.exchange (on, std::memory_order_relaxed);
+    monitorLoan[(size_t) track].store (kNoTrack, std::memory_order_relaxed);   // the player's now
     if (! on)
         return;
+    int from = kNoTrack;
     for (int t = 0; t < kMaxTracks; ++t)
-        if (sharesMonitorInput (t, track))
-            tracks[(size_t) t].monitor.store (false, std::memory_order_relaxed);
+        if (sharesMonitorInput (t, track) && tracks[(size_t) t].monitor.exchange (false, std::memory_order_relaxed) && trackUsed (t))
+            from = t;
+    if (from != kNoTrack || ! was)
+        monitorFrom[(size_t) track].store ((int8_t) from, std::memory_order_relaxed);
+}
+
+bool Engine::sameTrackInput (int a, int b) const noexcept
+{
+    const auto& x = tracks[(size_t) a];
+    const auto& y = tracks[(size_t) b];
+    return x.inputChannel.load (std::memory_order_relaxed) == y.inputChannel.load (std::memory_order_relaxed)
+        && x.stereoInput.load (std::memory_order_relaxed) == y.stereoInput.load (std::memory_order_relaxed);
+}
+
+Engine::MonitorState Engine::monitorState (int scene, TrackSlots inUse) const noexcept
+{
+    MonitorState m;
+    m.swaps = monitorSwaps.load (std::memory_order_acquire);
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        const auto bit = 1u << t;
+        if (inUse.used (t))
+            m.used |= bit;
+        if (cell (t, scene).instrument.current.load (std::memory_order_acquire) == nullptr)
+            m.audio |= bit;
+        if (tracks[(size_t) t].monitor.load (std::memory_order_relaxed))
+            m.on |= bit;
+        m.from[(size_t) t] = monitorFrom[(size_t) t].load (std::memory_order_relaxed);
+        m.loan[(size_t) t] = monitorLoan[(size_t) t].load (std::memory_order_relaxed);
+    }
+    return m;
+}
+
+Engine::MonitorState Engine::monitorsIn (int scene, const MonitorState& now, int selected) const noexcept
+{
+    auto next = now;
+    next.audio = 0;
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        const auto bit = 1u << t;
+        const bool audio = cell (t, scene).instrument.current.load (std::memory_order_acquire) == nullptr;
+        if (audio)
+            next.audio |= bit;
+        if (audio != ((now.audio & bit) != 0))   // another kind there: the MON it had as that kind
+            next.on = kindMonitorOff[(size_t) t][audio ? 0 : 1].load (std::memory_order_relaxed) ? next.on & ~bit : next.on | bit;
+    }
+    settleMonitors (now, next, selected);
+    return next;
+}
+
+void Engine::settleMonitors (const MonitorState& was, MonitorState& now, int selected) const noexcept
+{
+    const auto has = [] (uint32_t mask, int t) { return t >= 0 && t < kMaxTracks && ((mask >> t) & 1u) != 0; };
+    const auto holds = [&] (const MonitorState& m, int t) { return has (m.used & m.audio & m.on, t); };
+    const auto release = [&] (int t)
+    {
+        now.on &= ~(1u << t);
+        now.loan[(size_t) t] = kNoTrack;
+    };
+    // a MON that was only lent goes back once the track that lent it is an audio track with MON again
+    uint32_t returned = 0;
+    for (int t = 0; t < kMaxTracks; ++t)
+        if (const int lender = now.loan[(size_t) t]; holds (now, t) && holds (now, lender) && sameTrackInput (t, lender))
+        {
+            now.from[(size_t) lender] = (int8_t) t;
+            returned |= 1u << lender;
+            release (t);
+        }
+    // a track that came as an audio track with its MON on takes the input from whoever holds it
+    const auto arrive = [&] (int t)
+    {
+        if (! holds (now, t) || has (was.audio, t))
+            return;
+        int from = kNoTrack;
+        for (int u = 0; u < kMaxTracks; ++u)
+            if (u != t && holds (now, u) && sameTrackInput (u, t))
+            {
+                release (u);
+                from = u;
+            }
+        if (from == kNoTrack && has (returned, t))
+            return;
+        for (int u = 0; u < kMaxTracks && from == kNoTrack; ++u)
+            if (u != t && holds (was, u) && sameTrackInput (u, t))
+                from = u;
+        now.from[(size_t) t] = (int8_t) (from == kNoTrack ? kNobodyHeld : from);
+    };
+    if (selected >= 0 && selected < kMaxTracks)
+        arrive (selected);
+    for (int t = 0; t < kMaxTracks; ++t)
+        if (t != selected)
+            arrive (t);
+    // a track that held its input and is an instrument now: the input stays heard, through the
+    // track it had the MON from, else the selected one, else the lowest
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        if (! holds (was, t) || has (now.audio, t) || ! has (now.used, t) || now.from[(size_t) t] == kNobodyHeld)
+            continue;
+        int heir = kNoTrack;
+        bool held = false;
+        const auto takes = [&] (int u) { return u != t && has (now.used & now.audio, u) && sameTrackInput (u, t); };
+        for (int u = 0; u < kMaxTracks; ++u)
+            if (takes (u))
+            {
+                held = held || has (now.on, u);
+                heir = heir == kNoTrack ? u : heir;
+            }
+        if (held || heir == kNoTrack)
+            continue;
+        if (takes (now.from[(size_t) t]))
+            heir = now.from[(size_t) t];
+        else if (takes (selected))
+            heir = selected;
+        now.on |= 1u << heir;
+        now.loan[(size_t) heir] = (int8_t) t;
+        now.from[(size_t) t] = (int8_t) heir;
+    }
+}
+
+void Engine::applyMonitors (const MonitorState& m) noexcept
+{
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        tracks[(size_t) t].monitor.store (((m.on >> t) & 1u) != 0, std::memory_order_relaxed);
+        monitorFrom[(size_t) t].store (m.from[(size_t) t], std::memory_order_relaxed);
+        monitorLoan[(size_t) t].store (m.loan[(size_t) t], std::memory_order_relaxed);
+    }
+}
+
+void Engine::postMonitors (const MonitorState& m) noexcept
+{
+    if ((m.swaps & 1u) == 0 && m.swaps == monitorSwaps.load (std::memory_order_acquire))
+        applyMonitors (m);
+}
+
+void Engine::lendMonitor (int from, int to) noexcept
+{
+    if (! isCell (from, 0) || ! isCell (to, 0))
+        return;
+    setTrackMonitor (to, true);
+    monitorLoan[(size_t) to].store ((int8_t) from, std::memory_order_relaxed);
+    monitorFrom[(size_t) from].store ((int8_t) to, std::memory_order_relaxed);
+}
+
+bool Engine::savedMonitor (int track, bool instrument) const noexcept
+{
+    // a project opens in its first scene: its switches are written as they are there
+    const auto scene = stateScene();
+    const auto now = monitorState (scene, trackSlots());
+    const auto opened = scene == 0 ? now : monitorsIn (0, now, transportStatus.selectedTrack.load());
+    const auto bit = 1u << track;
+    if (instrument == ((opened.audio & bit) == 0))
+        return (opened.on & bit) != 0;
+    if (instrument != ((now.audio & bit) == 0))
+        return ! kindMonitorOff[(size_t) track][instrument ? 1 : 0].load();
+    return (now.on & bit) != 0 && now.loan[(size_t) track] == kNoTrack;
 }
 
 void Engine::setSongTrackMonitor (int songTrack, bool on) noexcept
@@ -5531,18 +5709,26 @@ void Engine::setTrackInput (int track, int channel, bool stereo) noexcept
         return;
     bool held = false;
     for (int t = 0, n = transport().numTracks.load(); t < n && ! held; ++t)
-        held = tracks[(size_t) t].monitor.load (std::memory_order_relaxed) && sharesMonitorInput (t, track);
+        held = trackUsed (t) && tracks[(size_t) t].monitor.load (std::memory_order_relaxed) && sharesMonitorInput (t, track);
     tracks[(size_t) track].monitor.store (! held, std::memory_order_relaxed);
 }
 
-int Engine::monitorSuccessor (int track, int count, int preferred) const noexcept
+int Engine::monitorSuccessor (int track, int count, int preferred, int scene) const noexcept
 {
     if (track < 0 || track >= kMaxTracks)
         return -1;
+    if (scene < 0)
+        scene = stateScene();
+    if (getSceneInstrument (track, scene) != nullptr)
+        return -1;
     count = std::clamp (count, 0, kMaxTracks);
-    const auto takes = [&] (int t) { return t != track && t < count && trackUsed (t) && sharesMonitorInput (t, track); };
+    const auto takes = [&] (int t) {
+        return t >= 0 && t != track && t < count && trackUsed (t) && getSceneInstrument (t, scene) == nullptr && sameTrackInput (t, track);
+    };
     if (takes (preferred))
         return preferred;
+    if (const int from = monitorFrom[(size_t) track].load (std::memory_order_relaxed); from >= 0 && takes (from))
+        return from;   // it had the MON before
     for (int t = 0; t < count; ++t)
         if (takes (t))
             return t;
@@ -5564,19 +5750,25 @@ void Engine::setSongTrackInput (int songTrack, int channel, bool stereo) noexcep
 void Engine::enforceMonitorRule (int minTracks, int selected) noexcept
 {
     const auto& ts = transport();
+    // (a scene change is moving the switches on the audio thread: the next tick looks at them)
+    const auto swaps = monitorSwaps.load (std::memory_order_acquire);
     const auto count = std::clamp (std::max (ts.numTracks.load(), minTracks), 0, kMaxTracks);
     const auto sel = selected >= 0 ? selected : ts.selectedTrack.load();
+    const auto inUse = trackSlots();
+    uint32_t lose = 0;
     // the selected track first, then the others in order: the first monitoring track on an input keeps it
     std::array<int, kMaxTracks> kept {};
     int keptCount = 0;
     const auto visit = [&] (int t)
     {
+        if (minTracks <= 0 && ! inUse.used (t))
+            return;   // (a load whose slots the engine has not applied yet: its gaps have no MON)
         if (! tracks[(size_t) t].monitor.load (std::memory_order_relaxed))
             return;
         for (int i = 0; i < keptCount; ++i)
             if (sharesMonitorInput (kept[(size_t) i], t))
             {
-                tracks[(size_t) t].monitor.store (false, std::memory_order_relaxed);
+                lose |= 1u << t;
                 return;
             }
         kept[(size_t) keptCount++] = t;
@@ -5586,6 +5778,10 @@ void Engine::enforceMonitorRule (int minTracks, int selected) noexcept
     for (int t = 0; t < count; ++t)
         if (t != sel)
             visit (t);
+    if ((swaps & 1u) == 0 && swaps == monitorSwaps.load (std::memory_order_acquire))
+        for (int t = 0; t < count; ++t)
+            if (((lose >> t) & 1u) != 0)
+                tracks[(size_t) t].monitor.store (false, std::memory_order_relaxed);
 
     const auto songCount = std::clamp (numSongTracksValue.load(), 0, kMaxSongTracks);
     const auto songSel = selectedSongTrack();
@@ -5610,18 +5806,27 @@ void Engine::enforceMonitorRule (int minTracks, int selected) noexcept
             visitSong (t);
 }
 
+void Engine::moveSelectedSongTrack (int st) noexcept
+{
+    st = std::clamp (st, 0, kMaxSongTracks - 1);
+    if (monitorSeenSongTrack == selectedSongTrack())
+        monitorSeenSongTrack = st;
+    selectedSongTrackValue.store (st);
+}
+
 void Engine::serviceMonitorRule() noexcept
 {
     const auto& ts = transport();
     // a track that becomes the selected one takes the monitor from the track that holds its input
     // (you hear what you record through the selected track's live effects)
-    if (const auto sel = ts.selectedTrack.load(); sel != monitorSeenTrack)
+    // (one a keyboard records is about to be an instrument: it takes no input's monitor)
+    if (const auto sel = ts.selectedTrack.load(); sel != monitorSeenTrack && ((keysWaiting.load (std::memory_order_acquire) >> std::max (0, sel)) & 1u) == 0)
     {
         monitorSeenTrack = sel;
-        if (sel >= 0 && sel < ts.numTracks.load() && ! tracks[(size_t) sel].monitor.load (std::memory_order_relaxed)
+        if (trackUsed (sel) && ! tracks[(size_t) sel].monitor.load (std::memory_order_relaxed)
              && getTrackInstrument (sel) == nullptr)
             for (int t = 0; t < ts.numTracks.load(); ++t)
-                if (tracks[(size_t) t].monitor.load (std::memory_order_relaxed) && sharesMonitorInput (t, sel))
+                if (trackUsed (t) && tracks[(size_t) t].monitor.load (std::memory_order_relaxed) && sharesMonitorInput (t, sel))
                 {
                     setTrackMonitor (sel, true);
                     break;
@@ -5681,11 +5886,12 @@ void Engine::computeMonitorOwners() noexcept
         monitorMask[(size_t) t] = mask;
     };
 
-    if (selTrack < numTracks && tracks[(size_t) selTrack].monitor.load (std::memory_order_relaxed))
+    const auto used = slotsInUse();
+    if (used.used (selTrack) && tracks[(size_t) selTrack].monitor.load (std::memory_order_relaxed))
         claim (selTrack);
 
     for (int t = 0; t < numTracks; ++t)
-        if (t != selTrack && tracks[(size_t) t].monitor.load (std::memory_order_relaxed))
+        if (t != selTrack && used.used (t) && tracks[(size_t) t].monitor.load (std::memory_order_relaxed))
             claim (t);
 }
 
@@ -5709,6 +5915,8 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
     destinations.fill (-1);
     for (int track = 0; track < numTracks; ++track)
     {
+        if (! slotsInUse().used (track) && ! trackFading (track))
+            continue;
         const auto index = (size_t) track;
         const auto& params = tracks[index];
         auto& mix = trackMix[index];
@@ -5822,6 +6030,8 @@ bool Engine::boardWanted() const noexcept
     const bool song = appMode() == AppMode::Song;
     for (int t = 0; t < numTracks; ++t)
     {
+        if (! slotsInUse().used (t) && ! trackFading (t) && ! (monLSm[(size_t) t].current > 0.0f))
+            continue;
         // (a track that just left the board input still reads it while it fades out)
         if (! recordsBoard (t) && trackSource[(size_t) t].kind != InputSource::Kind::Board)
             continue;
@@ -8059,9 +8269,9 @@ bool Engine::metronomeFollowsRecording() const noexcept
 
 bool Engine::clickOn() const noexcept
 {
-    return click.exists.load (std::memory_order_relaxed)
+    return click.exists.load (std::memory_order_acquire)
                ? ! click.mutes[(size_t) std::clamp (activeScene, 0, kMaxScenes - 1)].load (std::memory_order_relaxed)
-               : metronomeOn;
+               : metronomeOn.load (std::memory_order_relaxed);
 }
 
 void Engine::setClickOn (bool on) noexcept
@@ -8116,12 +8326,13 @@ void Engine::removeClickTrack()
 {
     if (! click.exists.load())
         return;
-    const bool on = ! click.mutes[(size_t) stateScene()].load();
+    // the metronome takes what the button shows, and takes it first: clickOn() answers the same on
+    // either side of the switch-over, with no block of a stale value between them
+    metronomeOn.store (! click.mutes[(size_t) std::clamp (transportStatus.activeScene.load(), 0, kMaxScenes - 1)].load());
     click.exists.store (false);
     click.solo.store (false);
     click.songMute.store (false);
     click.pan.store (0.0f);
-    setClickMuted (! on);
 }
 
 void Engine::renderMetronome (int off, int n, int64_t songAt) noexcept
@@ -8297,7 +8508,8 @@ void Engine::render (int offset, int numSamples) noexcept
             if (trackFading (t))
                 renderedTracks = t + 1;
         for (int t = 0; t < renderedTracks; ++t)
-            if (t < numTracks || trackFading (t))
+            if (slotsInUse().used (t) || trackFading (t)
+                || (t < numTracks && (monLSm[(size_t) t].current > 0.0f || monRSm[(size_t) t].current > 0.0f)))
                 renderTrack (t, off, n);
         {
             const auto songCount = numSongTracksValue.load (std::memory_order_relaxed);
@@ -8625,7 +8837,13 @@ void Engine::publish() noexcept
     ts.masterLength.store (masterLength, rl);
     for (size_t t = 0; t < muteAt.size(); ++t)
         ts.mutePending[t].store (muteAt[t] < 0 ? 0 : muteTo[t] ? 1 : 2, rl);
-    ts.selectedTrack.store (selTrack, rl);
+    {
+        uint32_t waiting = 0;
+        for (size_t t = 0; t < keysWait.size(); ++t)
+            waiting |= keysWait[t] ? 1u << t : 0u;
+        keysWaiting.store (waiting, std::memory_order_release);   // (before the selection that comes with it)
+    }
+    ts.selectedTrack.store (selTrack, std::memory_order_release);
     ts.selectedScene.store (selScene, rl);
     ts.unusedTracks.store (unusedTracks, rl);
     ts.numTracks.store (numTracks, rl);

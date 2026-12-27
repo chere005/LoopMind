@@ -517,6 +517,29 @@ public:
         so a scene where the track changes kind brings back the MON it had as that kind. */
     bool monitorOfKind (int track, bool instrument) const noexcept;
     void setMonitorOfKind (int track, bool instrument, bool on) noexcept;
+    /** What a project saves for monitorOfKind: a project opens in its first scene. */
+    bool savedMonitor (int track, bool instrument) const noexcept;
+    /** The LOOPER tracks' MON switches, for a change of kind the player did not choose (a scene
+        launch, a press that records, its undo). `from`: the track each one had the MON of its input
+        from. `loan`: the track it only holds the MON for, while that one is an instrument. */
+    static constexpr int kNoTrack = -1, kNobodyHeld = -2;
+    struct MonitorState
+    {
+        uint32_t used = 0, audio = 0, on = 0;   // one bit per track
+        std::array<int8_t, kMaxTracks> from {}, loan {};
+        uint32_t swaps = 0;   // monitorSwaps when it was read
+    };
+    MonitorState monitorState (int scene, TrackSlots) const noexcept;
+    /** Brings `now` to the rule after tracks changed kind since `was`: a track that comes back as an
+        audio track takes its input's MON back, and the MON of one that became an instrument goes to
+        an audio track on that input. Atomics only: any thread. */
+    void settleMonitors (const MonitorState& was, MonitorState& now, int selected) const noexcept;
+    void applyMonitors (const MonitorState&) noexcept;
+    /** The same from the message thread: not when a scene launch has moved the switches since. */
+    void postMonitors (const MonitorState&) noexcept;
+    bool sameTrackInput (int a, int b) const noexcept;
+    /** `to` holds the MON of the input `from` left by becoming an instrument, until it is back. */
+    void lendMonitor (int from, int to) noexcept;
 
     /** User plugins (src/plugins) of an INSTRUMENT track: two insert sets with the same plugins
         (two instances each): `live` runs at its insert points in the monitor path, `replay` in
@@ -593,7 +616,6 @@ public:
     bool clearMovedClip (int track, int scene, ClipBuffer* audio, uint32_t contentVersion, int dstTrack, int dstScene,
                          const ClipBuffer* copy);
     /** Copies the clip to the next empty scene on the same track. Returns the scene or -1. */
-    int duplicateClip (int track, int scene);
     bool doubleClipLength (int track, int scene);
     /** Read the published clip fields of a slot without tearing (retries across a publish). */
     bool readClip (int track, int scene, ClipSnapshot& out) const noexcept;
@@ -663,6 +685,9 @@ public:
     AppMode appMode() const noexcept                          { return (AppMode) appModeValue.load(); }
     void setSelectedSongTrack (int st) noexcept               { selectedSongTrackValue.store (std::clamp (st, 0, kMaxSongTracks - 1)); }
     int selectedSongTrack() const noexcept                    { return selectedSongTrackValue.load(); }
+    /** The selected SONG track has another number now (the lanes were reordered, one above it was
+        removed): the same selection, so MON stays where it is. Message thread. */
+    void moveSelectedSongTrack (int st) noexcept;
     /** Armed strips for monitoring. The mask passed at punch-in is frozen separately. */
     void setSongArmMask (uint32_t mask) noexcept              { songArmMaskValue.store (mask); }
     uint32_t songArmMask() const noexcept                     { return songArmMaskValue.load(); }
@@ -794,9 +819,10 @@ public:
     void setTrackInput (int track, int channel, bool stereo) noexcept;
     /** The audio track that takes the MON over when `track`, an audio track holding it, stops
         recording its input (-Track, or it becomes an instrument track): `preferred` when it is an
-        audio track among the first `count` on the same input, else the lowest such; -1: none. Ask
+        audio track among the first `count` on the same input, else the one it had the MON from, else
+        the lowest such; -1: none. As the tracks are in `scene` (-1: the active one). Ask
         before `track` changes (its input and instrument decide which tracks share it). */
-    int monitorSuccessor (int track, int count, int preferred = -1) const noexcept;
+    int monitorSuccessor (int track, int count, int preferred = -1, int scene = -1) const noexcept;
     void setSongTrackInput (int songTrack, int channel, bool stereo) noexcept;
     /** Bring the MON switches to the rule: one monitoring track per input, the selected track
         keeping it, else the lowest. `minTracks`: count at least that many tracks as in use (a
@@ -1495,7 +1521,7 @@ private:
     bool boardValid = false;        // scratchBoard holds this chunk's chain output
     int64_t pedalModeClock = -1;    // when a pedal CC last switched VOL/WAH
     int64_t lastDelayTapClock = -1;
-    bool metronomeOn = false;       // the player's last switch: keeps a transport running with no loop playing
+    std::atomic<bool> metronomeOn { false };   // the click with no click track (removeClickTrack writes it on the message thread)
     ClickTrack click;
     bool clickSilenced = false;     // a loop is soloed and the click track is not
     std::array<MetronomeRoute, kMetronomeRouteCount> metronomeRoutes = defaultMetronomeRoutes();
@@ -1838,6 +1864,10 @@ private:
         return s == stateScene() ? (tracks[(size_t) t].*live).load() : (cell (t, s).*stored).load();
     }
     std::array<std::array<std::atomic<bool>, 2>, kMaxTracks> kindMonitorOff {};   // monitorOfKind, inverted: [track][instrument]
+    std::array<std::atomic<int8_t>, kMaxTracks> monitorFrom {}, monitorLoan {};   // MonitorState (kNoTrack: the constructor)
+    std::atomic<uint32_t> monitorSwaps { 0 };   // odd while the audio thread changes tracks' kinds
+    std::atomic<uint32_t> keysWaiting { 0 };    // keysWait as last published
+    MonitorState monitorsIn (int scene, const MonitorState& now, int selected) const noexcept;   // as launching `scene` leaves them
     std::atomic<uint32_t> resetsPosted { 0 }, resetsApplied { 0 };   // ResetAll: the active scene is 0 once it was applied
     static SceneValues storedValues (const SceneCell&) noexcept;
     static void storeValues (SceneCell&, const SceneValues&) noexcept;

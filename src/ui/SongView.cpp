@@ -1665,6 +1665,13 @@ void SongView::mouseDown (const juce::MouseEvent& e)
         return;
     }
 
+    if (clickArea.contains (e.getPosition()))
+    {
+        if (e.mods.isPopupMenu())
+            clickRow.showMenu();   // the click's row is no lane
+        return;
+    }
+
     const auto hit = hitTest (e.getPosition());
     if (laneArea.contains (e.getPosition()))
     {
@@ -1701,7 +1708,7 @@ void SongView::mouseDown (const juce::MouseEvent& e)
                 selectGroup (group, false);
             showItemMenu (hit.id, hit.block);
         }
-        else if (clickLane >= 0)
+        else if (clickLane >= 0 && laneArea.contains (e.getPosition()))
             showLaneMenu (clickLane, clickSample);
         return;
     }

@@ -7,6 +7,7 @@
 #include "model/BoardController.h"
 #include "model/InstrumentTracks.h"
 #include "model/LoopStack.h"
+#include "model/MidiTakes.h"
 #include "model/Project.h"
 #include "model/ProjectState.h"
 #include "model/SceneMerge.h"
@@ -41,8 +42,17 @@ struct Stage
         for (int i = 0; i < rounds; ++i)
         {
             rig.block (64);
+            e().service();   // (the MON rule among them)
             controller.update();
         }
+    }
+    /** MON of the first three tracks. */
+    juce::String mon()
+    {
+        juce::String s;
+        for (int t = 0; t < 3; ++t)
+            s << (e().trackParams (t).monitor.load() ? "1" : "0");
+        return s;
     }
     /** Launches the scene (one with no loops never becomes the active one: a silent loop on the
         last track stands in). */
@@ -349,7 +359,296 @@ public:
             expect (! k.isAudio (0, 0));
             k.rig.post (Command::Type::Clear, 0, 0);
             k.settle (12);
-            expect (k.isAudio (0, 0) && k.e().getTrackChain (0) == nullptr);
+            expect (k.isAudio (0, 0) && ! k.e().hasTrackChain (0), "no chain is left behind");
+        }
+
+        beginTest ("a second press on the first sample cancels the take and gives the track back what it was");
+        for (const bool byLaunch : { false, true })
+        {
+            Stage s;
+            s.choose (0, "grand");
+            SceneStates::spread (s.e(), s.project, 0);
+            s.put (1, 1);
+            const juce::uint8 down[] { 0xb0, 28, 127 }, up[] { 0xb0, 28, 0 };
+            juce::MidiBuffer both, release;
+            both.addEvent (down, 3, 0);
+            both.addEvent (up, 3, 0);
+            both.addEvent (down, 3, 0);
+            release.addEvent (up, 3, 0);
+            if (byLaunch)   // the take is closed by a scene launch in the block of its press
+            {
+                Command press;
+                press.type = Command::Type::TrackButton;
+                press.track = 2;
+                press.flag = true;
+                s.e().post (press);   // a keyboard's, on an audio track
+                s.rig.post (Command::Type::LaunchScene, 0, 1);
+                s.settle (8);
+                expect (s.rig.state (2, 0) == ClipState::Empty);
+                expect (s.isAudio (2, 0) && ! s.project.keptStates[2]);
+                continue;
+            }
+            s.rig.block (64, &both);
+            s.rig.block (64, &release);
+            s.settle (8);
+            expect (s.rig.state (0, 0) == ClipState::Empty);
+            expectEquals (s.presetIn (0, 0), preset ("grand"));
+            expect (! s.project.keptStates[0] && s.e().keptInstrument (0) == nullptr);
+            expectEquals (s.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("MON: an input stays monitored when its track becomes an instrument, and comes back with it");
+        {
+            const auto prepare = [&] (Stage& s)
+            {
+                s.choose (1, "grand");
+                SceneStates::spread (s.e(), s.project, 1);
+                s.put (0, 1, 0.0f, 4800, true);
+                s.e().setTrackMonitor (2, true);   // (not the selected one, nor the lowest)
+                s.settle();
+                expectEquals (s.mon(), juce::String ("011"));
+            };
+            {
+                Stage s;   // a kept pedal take: track 2 is audio in scene 1, an instrument in scene 2
+                prepare (s);
+                s.board (1);
+                expect (s.isAudio (1, 0));
+                expectEquals (s.mon(), juce::String ("010"), "the pedal's track is heard");
+                s.rig.run (4800);
+                s.board (1);
+                s.rig.run (4800);
+                s.settle();
+                for (int round = 0; round < 2; ++round)
+                {
+                    s.activate (1);
+                    expect (! s.isAudio (1, 1));
+                    expectEquals (s.mon(), juce::String ("011"), "the track it came from has it again");
+                    s.activate (0);
+                    expectEquals (s.mon(), juce::String ("010"));
+                }
+                expectEquals (s.rig.callbackAllocations, 0LL);
+            }
+            {
+                Stage s;   // the same take undone
+                prepare (s);
+                s.board (1);
+                expectEquals (s.mon(), juce::String ("010"));
+                s.rig.post (Command::Type::Clear, 1, 0);
+                s.settle (12);
+                expect (! s.isAudio (1, 0));
+                expectEquals (s.mon(), juce::String ("011"));
+            }
+            {
+                Stage s;   // nobody monitored the input: nobody does after it
+                prepare (s);
+                s.e().setTrackMonitor (2, false);
+                s.board (1);
+                expectEquals (s.mon(), juce::String ("010"));
+                s.rig.post (Command::Type::Clear, 1, 0);
+                s.settle (12);
+                expectEquals (s.mon(), juce::String ("010"), "(the instrument's own)");
+            }
+            {
+                Stage s;   // the other way: a keyboard makes the track that holds the MON an instrument
+                s.put (2, 1, 0.0f, 4800, true);
+                s.e().setTrackMonitor (0, true);
+                s.settle();
+                expectEquals (s.mon(), juce::String ("100"));
+                s.key (0);
+                expect (! s.isAudio (0, 0));
+                expectEquals (s.mon(), juce::String ("110"), "track 2 monitors the input now");
+                s.rig.run (4800);
+                s.key (0);
+                s.rig.run (4800);
+                s.settle();
+                for (int round = 0; round < 2; ++round)
+                {
+                    s.activate (1);
+                    expect (s.isAudio (0, 1));
+                    expectEquals (s.mon(), juce::String ("100"), "an audio track again: its MON is back");
+                    s.activate (0);
+                    expectEquals (s.mon(), juce::String ("110"));
+                }
+                // a project opens in its first scene: saved in the other one, it opens as it is there
+                s.activate (1);
+                const auto folder = tempFolder();
+                juce::String error;
+                expect (ProjectIO::save (s.e(), s.project, folder, error), error);
+                Stage o;
+                expect (ProjectIO::load (o.e(), o.project, folder, error), error);
+                o.settle();
+                expectEquals (o.mon(), juce::String ("110"));
+                o.activate (1);
+                expectEquals (o.mon(), juce::String ("100"));
+                folder.deleteRecursively();
+            }
+            {
+                Stage s;   // and that press undone
+                s.e().setTrackMonitor (0, true);
+                s.settle();
+                s.key (0);
+                expectEquals (s.mon(), juce::String ("110"));
+                s.rig.post (Command::Type::Clear, 0, 0);
+                s.settle (12);
+                expect (s.isAudio (0, 0));
+                expectEquals (s.mon(), juce::String ("100"));
+            }
+        }
+
+        beginTest ("MON: the track that takes over from a deleted one keeps it when its scenes differ");
+        {
+            Stage s;
+            s.activate (1);
+            s.choose (1, "grand");   // track 2: audio in scene 1, an instrument in scene 2
+            s.activate (0);
+            s.put (0, 0);
+            s.e().setTrackMonitor (0, true);
+            s.rig.post (Command::Type::StopAll);
+            s.settle (60);
+            expectEquals (s.mon(), juce::String ("100"));
+            ProjectHistory history;
+            juce::String error;
+            expect (history.push (s.e(), s.project, error), error);
+            expect (history.deleteLoopTrack (0, s.e(), s.project, error), error);
+            s.settle();
+            expect (s.isAudio (1, 0) && ! s.isAudio (1, 1));
+            expectEquals (s.mon(), juce::String ("010"));
+            s.activate (1);
+            expect (s.e().trackParams (1).monitor.load() && s.e().trackParams (2).monitor.load(), "the instrument, and the input");
+        }
+
+        beginTest ("dropping a keyboard's take gives the keyboard back to the track it played, and the cell its playback stack");
+        for (const bool keysTrack : { true, false })
+        {
+            Stage s;
+            const juce::String keyboard ("Keys A");
+            const auto id = midiDeviceId (keyboard);
+            if (keysTrack)
+            {
+                s.choose (1, "ep-tine");
+                s.project.trackMidiInputs[1] = keyboard;
+                auto values = s.e().sceneValues (1, 0);
+                values.midiInput = id;
+                s.e().setSceneValues (1, 0, values);
+                s.rig.post (Command::Type::Select, 1, 0);
+            }
+            s.project.setPlaybackFx (s.e(), 0, withDelay());
+            s.settle();
+            s.key (0);
+            expect (! s.isAudio (0, 0));
+            expect (SceneStates::playbackFx (s.e(), s.project, 0, 0).empty(), "the instrument plays through its own FX");
+            if (keysTrack)
+            {
+                expect (s.e().sceneValues (0, 0).midiInput == id && s.e().sceneValues (1, 0).midiInput == 0);
+                expect (s.project.trackMidiInputs[0] == keyboard && s.project.trackMidiInputs[1].isEmpty());
+            }
+            s.rig.post (Command::Type::Clear, 0, 0);
+            s.settle (12);
+            expect (s.isAudio (0, 0));
+            expect (SceneStates::playbackFx (s.e(), s.project, 0, 0) == withDelay());
+            if (keysTrack)
+            {
+                expect (s.e().sceneValues (0, 0).midiInput == 0 && s.e().sceneValues (1, 0).midiInput == id);
+                expect (s.project.trackMidiInputs[0].isEmpty() && s.project.trackMidiInputs[1] == keyboard);
+            }
+        }
+
+        beginTest ("a loop's Duplicate into a scene where its track is audio is printed, as a drag-copy is");
+        {
+            Stage s;
+            s.choose (0, "grand");
+            auto fx = trackChain();
+            for (auto& slot : fx)
+                if (slot.type == FxType::Drive)
+                    slot.bypassed = false;
+            s.project.trackFx[0] = fx;
+            s.project.applyFxStack (s.e(), MixerStripKind::Track, 0);
+            s.settle();
+            s.put (0, 0, 0.1f, 4800, false);
+            s.project.clipNames[0][0] = "Riff";
+            s.put (0, 1, 0.1f, 4800, true);
+            juce::String error;
+            expectEquals (LoopStacks::duplicateLoop (s.e(), s.project, 0, 0, error), 2, error);
+            expect (LoopStacks::dropLoop (s.e(), s.project, 0, 0, 0, 3, true, error), error);
+            s.settle();
+            expect (s.isAudio (0, 2));
+            ClipSnapshot made, dragged;
+            expect (s.e().readClip (0, 2, made) && s.e().readClip (0, 3, dragged) && made.audio->printedFx);
+            float changed = 0.0f, worst = 0.0f;
+            for (int i = 0; i < 4800; ++i)
+            {
+                changed = std::max (changed, std::abs (made.audio->channel (0)[i] - 0.1f));
+                worst = std::max (worst, std::abs (made.audio->channel (0)[i] - dragged.audio->channel (0)[i]));
+            }
+            expect (changed > 1.0e-3f && worst < 1.0e-6f, juce::String (changed) + " " + juce::String (worst));
+            expect (s.project.clipNames[0][2].contains ("Riff"));
+            for (int scene = 0; scene < s.e().transport().numScenes.load(); ++scene)
+                if (s.rig.state (0, scene) == ClipState::Empty)
+                    s.put (0, scene);
+            expectEquals (LoopStacks::duplicateLoop (s.e(), s.project, 0, 0, error), -1);
+            expect (error.contains ("No empty slot"));
+        }
+
+        beginTest ("a take's notes name the instrument of its own scene, whatever scene plays when they are read");
+        {
+            Stage s;
+            s.choose (0, "grand");
+            s.put (2, 1, 0.0f, 4800, true);
+            s.rig.post (Command::Type::Cycle, 0, 0);
+            s.rig.run (4800);
+            s.rig.post (Command::Type::LaunchScene, 0, 1);   // no message thread between the two
+            s.rig.run (4800);
+            expectEquals (s.e().transport().activeScene.load(), 1);
+            MidiTakes::service (s.e(), s.project);
+            const auto& notes = s.project.loopMidi[0][0];
+            expect (notes != nullptr);
+            if (notes != nullptr)
+                expectEquals (notes->clip.instrument, juce::String ("grand"));
+        }
+
+        beginTest ("a pedal that starts a take in another scene while a project loads changes nothing it loads");
+        {
+            const auto folder = tempFolder();
+            juce::String error;
+            {
+                Stage s;
+                s.choose (0, "grand");
+                SceneStates::spread (s.e(), s.project, 0);
+                s.project.setPlaybackFx (s.e(), 1, withDelay());
+                SceneStates::spread (s.e(), s.project, 1);
+                s.settle();
+                expect (ProjectIO::save (s.e(), s.project, folder, error), error);
+            }
+            const auto file = folder.getChildFile (ProjectIO::kProjectFileName);
+            auto root = juce::JSON::parse (file);
+            root.getProperty ("tracks", {})[0].getProperty ("instrument", {}).getDynamicObject()
+                ->setProperty ("plugin", juce::var (new juce::DynamicObject()));
+            expect (file.replaceWithText (juce::JSON::toString (root)));
+
+            Stage o;
+            bool moved = false;
+            InstrumentTracks::pluginHooks().load = [&] (const juce::var&) -> std::unique_ptr<Instrument>
+            {
+                if (! moved)
+                {
+                    moved = true;   // a plugin takes its time: the reset is applied and a pedal records on scene 2
+                    o.rig.run (256);
+                    o.rig.post (Command::Type::Cycle, 2, 1);
+                    o.rig.run (256);
+                    expectEquals (o.e().transport().activeScene.load(), 1);
+                }
+                return std::make_unique<SignalInstrument> (0.0f);
+            };
+            expect (ProjectIO::load (o.e(), o.project, folder, error), error);
+            InstrumentTracks::pluginHooks().load = nullptr;
+            expect (moved);
+            for (int scene = 0; scene < 4; ++scene)
+            {
+                expect (SceneStates::playbackFx (o.e(), o.project, 1, scene) == withDelay(), "scene " + juce::String (scene + 1));
+                expect (SceneStates::playbackFx (o.e(), o.project, 2, scene).empty());
+                expect (! o.isAudio (0, scene) && o.isAudio (1, scene));
+            }
+            folder.deleteRecursively();
         }
 
         beginTest ("a new scene starts as the tracks are now; Duplicate scene copies the column, Duplicate track the row");

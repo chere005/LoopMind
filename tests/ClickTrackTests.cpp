@@ -286,6 +286,75 @@ public:
             expect (folder.deleteRecursively());
         }
 
+        beginTest ("a loop started alone in the active scene joins the click when it is on there, and starts from its top when it is muted there");
+        {
+            // Anchors by hand: `top` is the sample of the press, `grid` the click's last loop boundary before it.
+            const auto press = [&] (Clicks& c, int scene, bool take, bool joins, const char* what)
+            {
+                for (int t = 0; t < 2; ++t)
+                    c.rig.post (Command::Type::StopTrack, t, scene);
+                c.rig.run (512);
+                for (int64_t i = 0; i < 7040; i += 64)
+                    c.rig.block (64);
+                expect (c.e().transport().running.load(), what);
+                const auto origin = c.e().transport().origin.load();
+                const auto top = c.e().transport().position.load();
+                expect ((top - origin) % 24000 != 0, what);
+                const auto grid = origin + (top - origin) / 24000 * 24000;
+                c.rig.post (take ? Command::Type::Cycle : Command::Type::Launch, take ? 1 : 0, scene);
+                c.rig.block (64);
+                expectEquals (c.e().slotStatus (take ? 1 : 0, scene).anchor.load(), joins ? grid : top, what);
+                expectEquals (c.e().transport().origin.load(), joins ? origin : top, what);
+            };
+            for (const bool take : { false, true })
+            {
+                {
+                    Clicks c;   // muted in scene 2 by its own button, on in scene 1
+                    c.loop (0, 0);
+                    c.loop (0, 1);
+                    c.e().addClickTrack();
+                    c.e().clickTrack().mutes[1].store (true);
+                    c.launch (0);
+                    c.launch (1);
+                    press (c, 1, take, false, "muted here: from its top");
+                }
+                {
+                    Clicks c;   // switched off with M in scene 1, still on in scene 2
+                    c.loop (0, 0);
+                    c.loop (0, 1);
+                    c.e().addClickTrack();
+                    c.launch (0);
+                    c.e().setClickMuted (true);
+                    c.rig.block (64);
+                    c.launch (1);
+                    expect (c.e().transport().metronomeOn.load());
+                    press (c, 1, take, true, "heard here: on its grid");
+                }
+            }
+        }
+
+        beginTest ("removing it hands its state over at once, and a new project's metronome is what the button showed");
+        for (const bool muted : { false, true })
+        {
+            Clicks c;
+            c.loop (0, 0);
+            c.loop (0, 1);
+            c.e().addClickTrack();
+            c.launch (0);
+            c.e().setClickMuted (muted);
+            c.launch (1);
+            c.e().setClickMuted (! muted);   // the last press was the opposite, in the other scene
+            c.launch (0);
+            expect (c.e().transport().metronomeOn.load() != muted);
+            if (muted)
+                ProjectIO::resetMixer (c.e());
+            else
+                c.e().removeClickTrack();
+            const auto peak = c.peaks().first;   // from the very next sample
+            expect (muted ? peak < 1.0e-5f : peak > 0.05f, juce::String (peak));
+            expect (c.e().transport().metronomeOn.load() != muted);
+        }
+
         beginTest ("removing it leaves the click as the scene had it");
         for (const bool muted : { false, true })
         {

@@ -799,7 +799,7 @@ void SongModel::restore (Snapshot&& s)
             arms = (arms & common) | (s.arms & ~common);
         }
         info.songTracks = std::move (s.tracks);
-        installTracks();
+        installTracks (s.movedFrom >= 0);
         engine.setSongArmMask (arms);
     }
 }
@@ -835,11 +835,14 @@ void SongModel::captureTracks()
         info.songTracks[i].settings = SongTrackSettings::from (engine.songTrackParams ((int) i));
 }
 
-void SongModel::installTracks()
+void SongModel::installTracks (bool renumbered)
 {
     ProjectIO::installSongTracks (engine, info);
     selected = std::clamp (selected, 0, std::max (0, numTracks() - 1));
-    engine.setSelectedSongTrack (selected);
+    if (renumbered)
+        engine.moveSelectedSongTrack (selected);   // the same lane under another number: MON stays put
+    else
+        engine.setSelectedSongTrack (selected);
     engine.enforceMonitorRule();
 }
 
@@ -909,9 +912,10 @@ bool SongModel::removeTrack (int track)
             --item.track;
     removeKeptTrack (info.unloadedSongTakes, track);   // takes kept unread at open: the same
     info.songTracks.erase (info.songTracks.begin() + track);
-    if (selected > track || (selected == track && selected >= numTracks()))
+    const bool renumbered = selected > track;
+    if (renumbered || (selected == track && selected >= numTracks()))
         --selected;
-    installTracks();
+    installTracks (renumbered);
     engine.setSongArmMask (arms);
     changed();
     return true;
@@ -940,7 +944,7 @@ bool SongModel::moveTrack (int from, int to)
         item.track = movedLane (item.track, from, to);
     moveKeptTrack (info.unloadedSongTakes, from, to);
     selected = movedLane (selected, from, to);
-    installTracks();
+    installTracks (true);
     engine.setSongArmMask (arms);
     changed();
     return true;
@@ -1426,9 +1430,11 @@ juce::String item (const ProjectInfo& info, const SongItem& i)
 {
     if (i.name.isNotEmpty())
         return i.name;
+    if (i.sourceName.isNotEmpty())
+        return i.sourceName;   // what its loop was called then: the looper's tracks may have changed
     if (i.sourceScene >= 0 && i.sourceScene < kMaxScenes)
     {
-        // an item is named after the LOOPER track it was copied from
+        // an item from before that was kept is named after the LOOPER track it was copied from
         const auto own = i.sourceTrack >= 0 && i.sourceTrack < kMaxTracks ? i.sourceTrack : i.track;
         const auto& clip = info.clipNames[(size_t) own][(size_t) i.sourceScene];
         if (clip.isNotEmpty())

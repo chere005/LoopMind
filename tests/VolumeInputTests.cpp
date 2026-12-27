@@ -161,11 +161,15 @@ public:
             expectEquals (r.engine->transport().numTracks.load(), 2);
             expectEquals (r.engine->trackParams (1).inputChannel.load(), 1);
             expect (r.engine->trackParams (1).stereoInput.load());
-            expect (r.engine->postAction (Action::CycleTrack4));                // the board's D adds tracks 3 and 4
+            expect (r.engine->postAction (Action::CycleTrack4));                // the board's D adds track 4, not 3
             r.block (32);
-            expectEquals (r.engine->transport().numTracks.load(), 4);
-            for (const int t : { 2, 3 })
-                expect (r.engine->trackParams (t).inputChannel.load() == 1 && r.engine->trackParams (t).stereoInput.load());
+            expect (r.engine->trackSlots() == TrackSlots { 2, 0 }.with (3));
+            const auto onBoard = [&] (int t) { return r.engine->trackParams (t).inputChannel.load() == 1 && r.engine->trackParams (t).stereoInput.load(); };
+            expect (onBoard (3));
+            expectEquals (r.engine->trackParams (2).inputChannel.load(), 2, "slot 3 is not in use: nothing touched it");
+            expect (r.engine->postAction (Action::AddTrack));                   // the lowest unused slot: 3
+            r.block (32);
+            expect (r.engine->trackSlots() == TrackSlots { 4, 0 } && onBoard (2));
             r.post (Command::Type::SetGridSize, 2, kDefaultSceneCount);
             r.block (32);
 

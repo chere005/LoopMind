@@ -61,7 +61,8 @@ while playing. Clip editing and arrangement come later.
   - `TrackParams`, the live chain and the instrument slot hold the active scene's, as `mute` does.
     `activateScene` stores what the outgoing scene has and loads the incoming one's on the launch
     sample (`storeSceneState`, `loadSceneState`): atomics and pointers only, no allocation. The
-    instrument that leaves fades out over 5 ms (`takeInstrument`) with its FX.
+    instrument that leaves fades out over 10 ms (`kInstrumentFadeSeconds`, `takeInstrument`); its
+    FX fade over 5 ms (`kLoopDeclickSeconds`).
   - A track has one live chain and one replay rack. The FX values are applied to them in place.
     Scenes of a track with the same built-in sound share one instrument, so it rings over the change;
     scenes set alike share their plugin instances until one of them is edited.
@@ -75,6 +76,14 @@ while playing. Clip editing and arrangement come later.
   - The project saves `"sceneStates"` per track when its scenes differ: null (audio), `{"sameAs": n}` or
     the keys an instrument track has. The track's own keys hold the active scene's, which is what an
     older LoopMind plays. A file without it gives every scene the track's saved state.
+  - **MON follows the kind.** A track has one MON as an audio track and one as an instrument track
+    (`monitorOfKind`), and one audio track per input holds the MON. When the holder becomes an
+    instrument (a scene launch, a keyboard's press, an undone pedal take), the MON goes to the track
+    it had it from, else the selected one on that input, else the lowest. When it is an audio track
+    again it takes the MON back. If nobody monitored the input before a pedal's press, nobody does
+    after its undo. `Engine::settleMonitors` works this out with atomics only, on the launch sample
+    for a scene change. A project opens in its first scene, so it saves the switches as they are
+    there (`savedMonitor`).
 - **The device that starts a take decides its kind** (`Engine::PressSource`). Only a press that starts
   a take in an empty cell counts. A foot controller (all MIDI on the board path) makes the track an
   audio track in that scene (`applyPressKind`), recording the input chain from the press. A keyboard
@@ -83,7 +92,8 @@ while playing. Clip editing and arrangement come later.
   keys' instrument, else this track's from the nearest scene, else the nearest any track has, else
   the default sound (`SceneStates::giveKeysInstrument`). Other sources record what the track is. A
   take that is undone or cancelled gives the scene back what it had (`undoPressKind`,
-  `keepSceneState`).
+  `keepSceneState`), and a keyboard bound to the track the sound came from goes back to it. A
+  keyboard's press also drops the cell's playback stack: it was set for loops that are not there.
 - **Cell / clip slot** = track × scene. One clip per slot.
 - Clip state machine: `Empty → ArmedRecord → Recording → Playing ⇄ Overdubbing →
   Stopped`, plus `Queued*` variants while waiting for the quantize point.
@@ -122,8 +132,11 @@ while playing. Clip editing and arrangement come later.
 - **Click track**: the metronome shown as a track (`Engine::clickTrack`). It is not one of the 16
   tracks, holds no loops and records nothing. While it exists the click is on or off per scene
   (`ClickTrack::mutes`), can be soloed and panned; its level and first output are the metronome's.
-  What is heard (`clickOn`) is apart from what keeps the transport running (`metronomeOn`), so a
-  scene that mutes the click moves no loop and stops nothing. A count-in clicks whatever is muted
+  A click that is heard in the active scene (`clickOn`) holds that scene's timeline: a loop started
+  or recorded there with nothing else playing joins the click's grid. Where the click is muted, it
+  starts from its own top. That is read when the loop starts; launching a scene never starts, stops
+  or moves anything because of the click. Deleting the click track, or starting a new project,
+  leaves the metronome as the click button showed it. A count-in clicks whatever is muted
   or soloed. The project saves it as `clickTrack`; `metronome` stays the active scene's switch,
   which is what an older LoopMind plays.
 - **Free mode** (the app's default; the "Free Loop" recording preset): every scene has
@@ -137,9 +150,9 @@ while playing. Clip editing and arrangement come later.
   `renderMetronome` takes its beats from the song position on the ruler's grid; otherwise from the
   looper's. There is always one clock, so never two clicks, and a song click that is muted does not
   bring the looper's back. The count-in is the looper's. The row (`SongView::clickArea`) is not a
-  lane: no arm, FX or drops, and it does not scroll. Exports remove the click track.
+  lane: no arm, FX or drops, it does not scroll, and a right-click on it opens the click's menu. Exports remove the click track.
 - **Multitrack lanes** are reordered by `SongModel::moveTrack`: items, unread takes, arms and the
-  selection follow their lane. The undo step stores which lane moved where, so later fader moves stay.
+  selection follow their lane, and MON stays on the lane that has it. The undo step stores which lane moved where, so later fader moves stay.
 
 ### Track slots
 
@@ -147,13 +160,14 @@ The 16 tracks are slots: slot 4 is "track 5", what the board's second-page A and
 fifth track button address. A slot can be unused, so tracks 1 and 5 exist without 2 to 4
 (`TrackSlots` in Types.h: `count`, the last used slot + 1, and an `unused` mask below it;
 `Engine::trackSlots`). An unused slot has no loops, MON, solo or instrument, so it is silent, and
-the grid, the mixer and the selection skip it. The project saves it as `{ "unused": true }` in
+the grid, the mixer and the selection skip it. The engine renders and monitors used slots only (and
+a removed track until it has faded out). The project saves it as `{ "unused": true }` in
 `tracks`, which an older LoopMind shows as a plain empty track. A project without that key has every
 track up to `numTracks`.
 
 - A new project has an audio track in slot 1 and an instrument track (the default sound) in slot 5,
   in every scene (`ProjectIO::installDefaultTracks`).
-- **Add audio track** (also FUNCTION 1 and a learned + Track) takes the lowest unused slot. **Add
+- **Add audio track** (also FUNCTION 1 and the learned "Add track (live, not recording)" action) takes the lowest unused slot. **Add
   instrument track** takes the lowest from 5 up, else the lowest at all. A board switch or a
   keyboard's track button on an unused slot adds that very track and starts its take.
 - Removing a track frees its slot; the others stay on their switches. A track with no loops goes
@@ -459,8 +473,10 @@ expression pedal in the board's jack).
     track reads silence, never its board input; a take started at the press keeps its start
     and becomes the instrument's take when the instrument arrives (`adoptKeysInstrument`:
     instrument latency, stereo, not printed, FX capture, its MIDI from there on). Notes played before it arrives (a
-    UI tick, ~30 ms) still sound on the keys' track and are not in the take. The FBV, the FCB
-    and + Track never do this.
+    UI tick, ~30 ms) still sound on the keys' track and are not in the take. When the keys play no
+    instrument, the new track gets the default sound (`UiRequest::keys`). It never takes the board
+    input's MON: the audio track that has it keeps it. The FBV, the FCB and **Add audio track**
+    never do this.
   - FUNCTION 1 in LOOPER: add a track (`AddTrack`): a new empty track, selected, monitoring,
     on the board input (`Engine::addTrack` puts it there, whatever input it waited on: it records the input chain);
     nothing records, the transport is untouched; at 16 tracks a status message. The Loops
@@ -798,7 +814,7 @@ The cell menu's **Copy loop** keeps an independent copy of the loop (its audio, 
 
 ## Monitoring (one track per input)
 
-`Engine::setTrackMonitor` / `setSongTrackMonitor` (a track's MON on turns it off on every other track with the same `inputChannel` and `stereoInput`; instrument tracks never conflict), `setTrackInput` (the input menus: a free input starts monitoring, a monitored one is not taken over) and `enforceMonitorRule` (called by `service()` and at the end of a project load: the selected track keeps an input, else the lowest track). `service()` also moves MON to a newly selected track from the track that holds its input. The audio thread's `computeMonitorOwners` stays as the safety net (each channel is heard once). When the track holding an input's MON stops recording it (-Track, or it becomes an instrument track), `Engine::monitorSuccessor` hands MON to a track that stays on that input (the selected one, else the lowest). Back to an audio input: off stays off when the player had it off; else the selected track takes the input back, any other follows `setTrackInput`. UI and board code never store the flag directly (a test greps for it).
+`Engine::setTrackMonitor` / `setSongTrackMonitor` (a track's MON on turns it off on every other track with the same `inputChannel` and `stereoInput`; instrument tracks never conflict), `setTrackInput` (the input menus: a free input starts monitoring, a monitored one is not taken over) and `enforceMonitorRule` (called by `service()` and at the end of a project load: the selected track keeps an input, else the lowest track). `service()` also moves MON to a newly selected track from the track that holds its input. The audio thread's `computeMonitorOwners` stays as the safety net (each channel is heard once). When the track holding an input's MON stops recording it (-Track, or it becomes an instrument track), `Engine::monitorSuccessor` hands MON to a track that stays on that input (the selected one, else the one it had the MON from, else the lowest). Back to an audio input: off stays off when the player had it off; else the selected track takes the input back, any other follows `setTrackInput`. UI and board code never store the flag directly (a test greps for it).
 
 A monitored instrument is scaled by its track's volume and pan in `renderTrack` (smoothed, up to +12 dB; mute and solo still affect only the loops); the guitar's live input is not. Presets carry `trimDb`, applied before the instrument's output knee, so a velocity-100 triad lands near the monitored guitar (the pianos are peak-limited and stay a few dB under). The master level uses the track law (`VolumeLaw`, 0 dB in the middle, +12 dB at the top) in the transport bar's OUT slider, the mixer's Master strip, fader 9, and the project file.
 

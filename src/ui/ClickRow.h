@@ -22,10 +22,10 @@ public:
     void setHeaderWidth (int width) { headerWidth = width; resized(); }
 
     std::function<void()> onEdited, onDelete;
-
-private:
+    /** The click's own menu (its button, a right-click on the row). */
     void showMenu();
 
+private:
     Engine& engine;
     const bool song;
     juce::Slider level { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };

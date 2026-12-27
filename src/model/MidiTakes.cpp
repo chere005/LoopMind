@@ -150,7 +150,7 @@ void drain (Engine& engine, ProjectInfo& info)
                 auto cell = std::make_shared<LoopMidi>();
                 cell->tag = e.tag;
                 cell->clip.cyclic = true;
-                describeInstrument (cell->clip, engine.getTrackInstrument (e.track), engine.trackParams (e.track).inputTrim.load());
+                describeInstrument (cell->clip, engine.getSceneInstrument (e.track, e.scene), engine.trackParams (e.track).inputTrim.load());
                 info.loopMidi[(size_t) e.track][(size_t) e.scene] = std::move (cell);
                 break;
             }
@@ -171,7 +171,7 @@ void drain (Engine& engine, ProjectInfo& info)
                         cell->otherSoundName = {};
                     }
                     MidiClip now;
-                    describeInstrument (now, e.track >= 0 && e.track < kMaxTracks ? engine.getTrackInstrument (e.track) : nullptr,
+                    describeInstrument (now, engine.getSceneInstrument (e.track, e.scene),   // (null outside the grid)
                                         e.track >= 0 && e.track < kMaxTracks ? engine.trackParams (e.track).inputTrim.load() : 1.0f);
                     if (cell->otherSoundLayer == 0 && ! sameSound (cell->clip, now))
                     {

@@ -283,6 +283,36 @@ public:
             check ({ 0, 1, 2, 3 }, "a take records");
         }
 
+        beginTest ("a lane's new number moves no MON: move, undo, redo and a lane removed above it");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            for (const auto* name : { "C", "A", "B" })
+                song.addTrack (name);
+            song.selectTrack (1);
+            r.engine->service();
+            r.engine->setSongTrackMonitor (2, true);   // B's own button: A stays selected
+            r.engine->service();
+            const auto check = [&] (int a, int b, const char* what)
+            {
+                r.engine->service();
+                r.engine->service();
+                expectEquals (song.selectedTrack(), a, what);
+                for (int t = 0; t < song.numTracks(); ++t)
+                    expect (r.engine->songTrackParams (t).monitor.load() == (t == b), juce::String (what) + ", lane " + juce::String (t + 1));
+            };
+            check (1, 2, "before");
+            expect (song.moveTrack (1, 2));
+            check (2, 1, "A below B");
+            expect (song.undo());
+            check (1, 2, "undone");
+            expect (song.redo());
+            check (2, 1, "done again");
+            expect (song.removeTrack (0));
+            check (1, 0, "C removed");
+        }
+
         beginTest ("an instrument lane is one undo step and plays its sound");
         {
             Rig r;
