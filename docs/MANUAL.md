@@ -663,6 +663,13 @@ on macOS (no VST2, no CLAP). It never downloads anything.
 
 Click the time signature in the transport to choose the accent pattern, click sound, and subdivisions.
 Open the **Tempo** dropdown and choose **No count-in** or a count-in of 1–4 bars.
+
+**Click track.** The metronome button with a plus in the corner of Loops shows the click as a track,
+in a slim row under the tracks and as a strip in the Mixer. The click is then on or off per scene
+with **M**, **S** solos it, and it has level, pan and output in the Mixer. The transport's click button
+and the row's **M** are the same switch. Soloing a loop silences the click. Adding the track never
+starts playback, and **Delete click track** in its menu leaves the click as it was.
+
 Count-in uses the click even when the regular click is disabled. Send it to up to four mono or stereo
 destinations with separate levels. They are saved per audio interface and stay across restarts, new or opened projects and device restarts. Scarlett 18i20 defaults to outputs 7/8, Scarlett 8i8 to 3/4, and other
 devices to 1/2 when available. Use **Audio / Settings** to enable the outputs you want to send to.

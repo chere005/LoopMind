@@ -36,7 +36,7 @@ struct Command
         SetMode,            // i64
         SetCountIn,         // i64 bars
         SetFreeBars,        // i64 (0 = auto)
-        SetMetronome,       // i64 = on
+        SetMetronome,       // i64 = on (channels 0: a project's, which leaves the click track's scene mutes)
         SetMetronomeLevel,  // value = linear gain
         SetMetronomeOutput, // legacy: i64 = first device channel of destination 1 (stereo)
         SetMetronomeRoute,  // track = destination index, i64 = first channel, channels, value = dB, flag = enabled

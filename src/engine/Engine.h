@@ -145,6 +145,17 @@ struct MetronomeRouteStatus
     }
 };
 
+/** The click track: the metronome shown as a track (docs/DESIGN.md "Metronome"). It holds no loops
+    and is not one of the kMaxTracks. While it exists the click is on or off per scene (`mutes`),
+    can be soloed and panned; its level and outputs are the metronome's. */
+struct ClickTrack
+{
+    std::atomic<bool> exists { false };
+    std::array<std::atomic<bool>, kMaxScenes> mutes {};
+    std::atomic<bool> solo { false };
+    std::atomic<float> pan { 0.0f };
+};
+
 struct TransportStatus
 {
     TransportStatus()
@@ -168,7 +179,7 @@ struct TransportStatus
     std::atomic<int> selectedScene { 0 };
     std::atomic<int> numTracks { kDefaultTrackCount };
     std::atomic<int> numScenes { kDefaultSceneCount };
-    std::atomic<bool> metronomeOn { false };
+    std::atomic<bool> metronomeOn { false };   // the click is on (with a click track: in the active scene)
     std::atomic<float> metronomeLevel { 0.5f };
     std::array<MetronomeRouteStatus, kMetronomeRouteCount> metronomeRoutes;
     std::array<std::atomic<MetronomeBeat>, kMetronomeBeatCount> metronomeBeats;
@@ -476,6 +487,13 @@ public:
     /** The FX chain an instrument track plays through is in the engine (one per track; every scene's
         settings are applied to it). */
     bool hasTrackChain (int track) const noexcept { return track >= 0 && track < kMaxTracks && trackChains[(size_t) track].owned != nullptr; }
+    /** The click track. Adding it (message thread) turns the click on in every scene and never starts
+        the transport; removing it leaves the click as the active scene had it. */
+    ClickTrack& clickTrack() noexcept             { return click; }
+    const ClickTrack& clickTrack() const noexcept { return click; }
+    void addClickTrack();
+    void removeClickTrack();
+    void setClickMuted (bool muted) noexcept;   // the active scene's, as the click button
     /** The track plays an instrument in any scene. */
     bool playsInstrumentAnywhere (int track) const noexcept;
     /** MON of a track as an audio track, and as an instrument track: it is the player's per kind,
@@ -1398,6 +1416,9 @@ private:
     void publishWaveforms() noexcept;
     int waveformCursor = 0;
     void renderMetronome (int offset, int numSamples) noexcept;
+    /** The click's switch: the active scene's with a click track, else the metronome's. */
+    bool clickOn() const noexcept;
+    void setClickOn (bool on) noexcept;
     void publish() noexcept;
 
     // message thread helpers
@@ -1457,7 +1478,9 @@ private:
     bool boardValid = false;        // scratchBoard holds this chunk's chain output
     int64_t pedalModeClock = -1;    // when a pedal CC last switched VOL/WAH
     int64_t lastDelayTapClock = -1;
-    bool metronomeOn = false;
+    bool metronomeOn = false;       // the player's last switch: keeps a transport running with no loop playing
+    ClickTrack click;
+    bool clickSilenced = false;     // a loop is soloed and the click track is not
     std::array<MetronomeRoute, kMetronomeRouteCount> metronomeRoutes = defaultMetronomeRoutes();
     std::array<MetronomeBeat, kMetronomeBeatCount> metronomeBeats = defaultMetronomeBeats();
     MetronomeSubdivision metronomeSubdivision = MetronomeSubdivision::None;
@@ -1478,7 +1501,7 @@ private:
     std::atomic<float> metronomeLevelTarget { 0.5f };
     std::atomic<float> inputMonitorTarget { 1.0f };
     Smoothed masterSm, feedbackSm, metroSm, inputMonitorSm;
-    Smoothed metroAccentSm, metroDivisionSm;
+    Smoothed metroAccentSm, metroDivisionSm, metroPanL, metroPanR;
     std::array<Smoothed, kMetronomeRouteCount> metroRouteSm;
     std::array<Smoothed, kMaxTracks> panLSm {}, panRSm {};
     std::array<Smoothed, kMaxTracks> instLSm {}, instRSm {};   // a monitored instrument's track fader and pan

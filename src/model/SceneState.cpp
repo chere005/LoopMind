@@ -167,6 +167,7 @@ void copyScene (Engine& engine, ProjectInfo& info, int from, int to)
     for (int t = 0; t < kMaxTracks; ++t)
         share (engine, info, t, from, to);
     engine.setSceneMutes (to, engine.sceneMuteMask (from));
+    engine.clickTrack().mutes[(size_t) to].store (engine.clickTrack().mutes[(size_t) from].load());
 }
 
 void copyCell (Engine& engine, ProjectInfo& info, int track, int scene, int toTrack, int toScene)
@@ -226,8 +227,11 @@ void setGridSize (Engine& engine, ProjectInfo& info, int tracks, int scenes)
     tracks = juce::jlimit (1, kMaxTracks, tracks);
     scenes = juce::jlimit (1, kMaxScenes, scenes);
     for (int s = engine.transport().numScenes.load(); s < scenes; ++s)
+    {
         for (int t = 0; t < kMaxTracks; ++t)
             share (engine, info, t, active, s);
+        engine.clickTrack().mutes[(size_t) s].store (engine.clickTrack().mutes[(size_t) active].load());
+    }
     Command c;
     c.type = Command::Type::SetGridSize;
     c.track = tracks;

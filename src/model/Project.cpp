@@ -162,6 +162,14 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
         for (int s = 0; s < kMaxScenes; ++s)
             engine.setSceneValues (t, s, {});   // every scene's switches
     }
+    {
+        auto& click = engine.clickTrack();   // no click track, as in a project from before it
+        click.exists.store (false);
+        click.solo.store (false);
+        click.pan.store (0.0f);
+        for (auto& mute : click.mutes)
+            mute.store (false);
+    }
     // the input chain: on the input new tracks record, at unity. Its stack is the project's
     // (installTrackChains); its plugins go with the previous project's, below.
     engine.setBoardInput (newTrackInput.valid() ? newTrackInput : TrackInput {});
@@ -797,6 +805,18 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
     root->setProperty ("countInBars", ts.countInBars.load());
     root->setProperty ("freeBars", ts.freeBars.load());
     root->setProperty ("metronome", ts.metronomeOn.load());
+    if (const auto& click = engine.clickTrack(); click.exists.load())
+    {
+        // the click track: per scene mutes ("metronome" is the active scene's, for an older LoopMind)
+        auto* o = new juce::DynamicObject();
+        juce::Array<juce::var> mutes;
+        for (int s = 0; s < ts.numScenes.load(); ++s)
+            mutes.add (click.mutes[(size_t) s].load());
+        o->setProperty ("sceneMutes", mutes);
+        o->setProperty ("solo", click.solo.load());
+        o->setProperty ("pan", click.pan.load());
+        root->setProperty ("clickTrack", juce::var (o));
+    }
     root->setProperty ("metronomeLevel", ts.metronomeLevel.load());
     root->setProperty ("metronomeAccentDb", ts.metronomeAccentDb.load());
     root->setProperty ("metronomeSubdivisionDb", ts.metronomeSubdivisionDb.load());
@@ -1880,7 +1900,17 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
     postSimple (engine, Command::Type::SetQuantize, (int) root.getProperty ("quantize", (int) Quantize::Bar));
     postSimple (engine, Command::Type::SetCountIn, (int) root.getProperty ("countInBars", 0));
     postSimple (engine, Command::Type::SetFreeBars, (int) root.getProperty ("freeBars", 0));
-    postSimple (engine, Command::Type::SetMetronome, (bool) root.getProperty ("metronome", false) ? 1 : 0);
+    if (const auto saved = root.getProperty ("clickTrack", {}); saved.isObject())
+    {
+        auto& click = engine.clickTrack();
+        const auto* mutes = saved.getProperty ("sceneMutes", {}).getArray();
+        for (int s = 0; s < kMaxScenes; ++s)
+            click.mutes[(size_t) s].store (mutes != nullptr && s < mutes->size() ? (bool) mutes->getReference (s) : false);
+        click.solo.store ((bool) saved.getProperty ("solo", false));
+        click.pan.store (juce::jlimit (-1.0f, 1.0f, (float) (double) saved.getProperty ("pan", 0.0)));
+        click.exists.store (true);
+    }
+    postSimple (engine, Command::Type::SetMetronome, (bool) root.getProperty ("metronome", false) ? 1 : 0, 0.0, 0);
     postSimple (engine, Command::Type::SetMetronomeLevel, 0, (double) root.getProperty ("metronomeLevel", 0.5));
     postSimple (engine, Command::Type::SetMetronomeAccentLevel, 0, (double) root.getProperty ("metronomeAccentDb", 0.0));
     postSimple (engine, Command::Type::SetMetronomeSubdivisionLevel, 0, (double) root.getProperty ("metronomeSubdivisionDb", -12.0));

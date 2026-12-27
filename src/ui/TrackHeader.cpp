@@ -1,4 +1,5 @@
 #include "TrackHeader.h"
+#include "AddButtons.h"
 #include "InputSelector.h"
 #include "VolumeSlider.h"
 #include "InstrumentPanel.h"
@@ -81,22 +82,7 @@ void TrackHeader::SourceSwitch::paintButton (juce::Graphics& g, bool over, bool 
 {
     getLookAndFeel().drawButtonBackground (g, *this, findColour (buttonColourId), over, down);
     g.setColour (findColour (textColourOffId).withMultipliedAlpha (isEnabled() ? 1.0f : 0.4f));
-    g.setOrigin (getLocalBounds().getCentre());
-    if (toAudio)
-    {
-        // Audio waveform, centred on the same axis as the keys.
-        constexpr int heights[] { 6, 16, 8, 12, 4 };
-        for (int i = 0; i < 5; ++i)
-            g.fillRoundedRectangle ((float) (i * 4 - 9), -0.5f * (float) heights[i], 2.0f, (float) heights[i], 1.0f);
-        return;
-    }
-
-    // Four piano keys and the two raised keys between C, D and E.
-    g.drawRoundedRectangle (-9.0f, -6.5f, 18.0f, 13.0f, 2.0f, 1.5f);
-    for (const int x : { -5, 0, 4 })
-        g.fillRect (x, -6, 1, 12);
-    for (const int x : { -5, 0 })
-        g.fillRect (x - 1, -6, 3, 8);
+    drawTrackIcon (g, toAudio ? TrackIcon::Audio : TrackIcon::Instrument, getLocalBounds().getCentre().toFloat());
 }
 
 juce::String TrackHeader::storedName() const

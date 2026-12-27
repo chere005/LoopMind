@@ -49,6 +49,8 @@ public:
     /** The Input strip's Presets menu: recall the preset as the board does (switch table too). */
     std::function<void (const FxPreset&)> onRecallInputPreset;
     std::function<void (int)> onDuplicateTrack;
+    /** The click strip's output: the first of the metronome's routes (stored per device). */
+    std::function<void (int route, MetronomeRoute)> onClickRoute;
     std::function<void (int channel, bool stereo)> onTrackInputChosen;   // the user picked an input
     /** A SONG track strip's name was edited (the song model owns the name). */
     std::function<void (int songTrack, const juce::String&)> onRenameSongTrack;
@@ -59,6 +61,7 @@ public:
 private:
     class Strip;
     class StreamStrip;
+    class ClickStrip;
     class FxRow;
     enum class Page { Effects, Plugins, Instrument };
     void showPage (Page);
@@ -127,6 +130,7 @@ private:
     std::vector<std::unique_ptr<Strip>> tracks, songTracks, buses, outputs;
     std::unique_ptr<Strip> master;
     std::unique_ptr<StreamStrip> streamStrip;
+    std::unique_ptr<ClickStrip> clickStrip;   // while the click track exists
     std::unique_ptr<FxRow> editor;
     std::unique_ptr<PluginStripView> pluginView;
     std::unique_ptr<InstrumentSlotView> instrumentSlot;   // a track's instrument (None = its audio input)

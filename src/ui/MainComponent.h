@@ -135,6 +135,7 @@ private:
     void installInstrumentHooks();
     void attachKeyboards();   // a profile (layout + learned map) for every connected keyboard
     void applyDeviceMetronomeRoutes();
+    void storeMetronomeRoute (int index, MetronomeRoute);
     bool selectDeviceMetronomeRoutes();   // settings follow the open device; false: none open
     void layoutGrid();
     void prepareSnapshotDemo();

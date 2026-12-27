@@ -1,4 +1,6 @@
 #include "MixerPanel.h"
+#include "AddButtons.h"
+#include "../model/MetronomeRouteEdit.h"
 #include "InputSelector.h"
 #include "ScrollReveal.h"
 #include "InstrumentSlotView.h"
@@ -106,6 +108,25 @@ void updateSlider (juce::Slider& slider, double value)
 {
     if (! slider.isMouseButtonDown (true) && std::abs (slider.getValue() - value) >= 0.05)
         slider.setValue (value, quiet);
+}
+
+void configurePan (juce::Slider& pan)
+{
+    pan.setRange (-100.0, 100.0, 1.0);
+    pan.setScrollWheelEnabled (false);
+    pan.setColour (juce::Slider::backgroundColourId, Palette::line);
+    pan.setTextBoxStyle (juce::Slider::TextBoxRight, false, 49, 22);
+    pan.textFromValueFunction = [] (double value)
+    {
+        return value == 0 ? juce::String ("C") : juce::String (std::abs ((int) value)) + (value < 0 ? " L" : " R");
+    };
+    pan.valueFromTextFunction = [] (const juce::String& text)
+    {
+        const auto value = text.retainCharacters ("-0123456789").getDoubleValue();
+        return text.containsIgnoreCase ("L") ? -std::abs (value) : value;
+    };
+    pan.updateText();
+    pan.setDoubleClickReturnValue (true, 0.0);
 }
 
 void configureToggle (juce::TextButton& button, const char* description, juce::Colour colour)
@@ -545,21 +566,7 @@ private:
             edited();
         };
 
-        pan.setRange (-100.0, 100.0, 1.0);
-        pan.setScrollWheelEnabled (false);
-        pan.setColour (juce::Slider::backgroundColourId, Palette::line);
-        pan.setTextBoxStyle (juce::Slider::TextBoxRight, false, 49, 22);
-        pan.textFromValueFunction = [] (double value)
-        {
-            return value == 0 ? juce::String ("C") : juce::String (std::abs ((int) value)) + (value < 0 ? " L" : " R");
-        };
-        pan.valueFromTextFunction = [] (const juce::String& text)
-        {
-            const auto value = text.retainCharacters ("-0123456789").getDoubleValue();
-            return text.containsIgnoreCase ("L") ? -std::abs (value) : value;
-        };
-        pan.updateText();
-        pan.setDoubleClickReturnValue (true, 0.0);
+        configurePan (pan);
         pan.setTooltip ("Stereo pan. Double-click to centre.");
         pan.setTitle ("Pan");
         pan.onValueChange = [this]
@@ -943,6 +950,130 @@ private:
     juce::Slider fader;
     juce::TextButton mute { "Mute" };
     StereoMeter meter { true };
+};
+
+/** The click track: the metronome's own controls as a strip. Its level is the click's one level, its
+    mute the active scene's, its output the first of the click's destinations. */
+class MixerPanel::ClickStrip final : public juce::Component
+{
+public:
+    explicit ClickStrip (MixerPanel& panel) : owner (panel)
+    {
+        configureLabel (category, Type::caption, true);
+        configureLabel (name, Type::label, true);
+        for (auto* label : { &routeLabel, &panLabel, &volumeLabel })
+            configureLabel (*label, Type::caption);
+        category.setText ("CLICK", quiet);
+        name.setText ("Click", quiet);
+        styleSelector (route);
+        route.setTitle ("Click output");
+        route.setTooltip ("Where the click plays. The metronome's settings can send it to more outputs.");
+        route.onChange = [this]
+        {
+            auto next = owner.engine.transport().metronomeRoutes[0].get();
+            const auto pair = route.getSelectedId() - 1;
+            if (pair < 0)
+                return;
+            next.channel = pair * 2;
+            next.channels = 2;
+            next.enabled = true;
+            row.posted (next, owner.engine.transport().blocksProcessed.load());
+            owner.engine.postMetronomeRoute (0, next);
+            if (owner.onClickRoute) owner.onClickRoute (0, next);
+        };
+        configurePan (pan);
+        pan.setTooltip ("Click pan, on stereo outputs. Double-click to centre.");
+        pan.setTitle ("Click pan");
+        pan.onValueChange = [this] { owner.engine.clickTrack().pan.store ((float) pan.getValue() * 0.01f); edited(); };
+        fader.setLookAndFeel (&owner.faderLook);
+        configureGain (fader, 6.0, true);
+        fader.setTitle ("Click level");
+        fader.setTooltip ("Click level in dB");
+        fader.onValueChange = [this]
+        {
+            Command c;
+            c.type = Command::Type::SetMetronomeLevel;
+            c.value = linearGain (fader.getValue());
+            owner.engine.post (c);
+            edited();
+        };
+        configureToggle (mute, "Mute the click in the scene that plays", Palette::muted);
+        configureToggle (solo, "Solo the click", Palette::playing);
+        mute.onClick = [this] { owner.engine.setClickMuted (mute.getToggleState()); edited(); };
+        solo.onClick = [this] { owner.engine.clickTrack().solo.store (solo.getToggleState()); edited(); };
+        for (auto* c : std::initializer_list<juce::Component*> { &category, &name, &routeLabel, &route, &panLabel, &pan,
+                                                                  &volumeLabel, &fader, &mute, &solo })
+            addAndMakeVisible (c);
+    }
+    ~ClickStrip() override { fader.setLookAndFeel (nullptr); }
+
+    void rebuildSelectors()
+    {
+        route.clear (quiet);
+        for (int pair = 0; pair < owner.outputCount(); ++pair)
+            route.addItem (owner.outputDescription (pair), pair + 1);
+        refresh();
+    }
+
+    void refresh()
+    {
+        const auto& ts = owner.engine.transport();
+        const auto current = ts.metronomeRoutes[0].get();
+        row.refresh (current, ts.blocksProcessed.load());
+        route.setSelectedId (row.shown.channel / 2 + 1, quiet);
+        updateSlider (pan, owner.engine.clickTrack().pan.load() * 100.0f);
+        updateSlider (fader, decibels (ts.metronomeLevel.load()));
+        mute.setToggleState (! ts.metronomeOn.load(), quiet);
+        solo.setToggleState (owner.engine.clickTrack().solo.load(), quiet);
+    }
+
+    void paint (juce::Graphics& g) override
+    {
+        const auto area = getLocalBounds().toFloat().reduced (0.5f);
+        g.setColour (Palette::panel);
+        g.fillRoundedRectangle (area, 7.0f);
+        g.setColour (Palette::line);
+        g.drawRoundedRectangle (area, 7.0f, 1.0f);
+        g.drawHorizontalLine (volumeLabel.getY() - 4, 10.0f, (float) getWidth() - 10.0f);
+        g.setColour (Palette::textDim);
+        g.fillPath (trackIconPath (TrackIcon::Click), juce::AffineTransform::scale (0.8f).translated (16.0f, 19.0f));
+    }
+
+    void resized() override
+    {
+        auto area = getLocalBounds().reduced (10, 10);
+        category.setBounds (area.removeFromTop (18).withTrimmedLeft (18));
+        name.setBounds (area.removeFromTop (28));
+        auto switches = area.removeFromBottom (27);
+        area.removeFromBottom (4);
+        mute.setBounds (switches.removeFromLeft ((switches.getWidth() - 4) / 2));
+        switches.removeFromLeft (4);
+        solo.setBounds (switches);
+        auto panRow = area.removeFromBottom (27);
+        panLabel.setBounds (panRow.removeFromLeft (32));
+        pan.setBounds (panRow);
+        // the level lies on the tracks' line: they have three selectors above it
+        auto levelArea = area.removeFromBottom (std::max (0, area.getHeight() - trackControlHeight - 10));
+        volumeLabel.setBounds (levelArea.removeFromTop (18));
+        layoutLevel (levelArea, fader, spacer);
+        routeLabel.setBounds (area.removeFromTop (comboLabelHeight));
+        route.setBounds (area.removeFromTop (comboHeight));
+    }
+
+private:
+    void edited()
+    {
+        if (owner.onEdited)
+            owner.onEdited();
+    }
+
+    MixerPanel& owner;
+    juce::Label category, name, routeLabel { {}, "Main output" }, panLabel { {}, "Pan" }, volumeLabel { {}, "Output level" };
+    juce::ComboBox route;
+    juce::Slider fader, pan { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+    juce::TextButton mute { "Mute" }, solo { "Solo" };
+    juce::Component spacer;   // where a track's meter is
+    MetronomeRouteRow row;
 };
 
 class MixerPanel::FxRow final : public juce::Component
@@ -1567,6 +1698,9 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     addAndMakeVisible (*master);
     streamStrip = std::make_unique<StreamStrip> (*this);
     stripBank.addAndMakeVisible (*streamStrip);
+    clickStrip = std::make_unique<ClickStrip> (*this);
+    stripBank.addChildComponent (*clickStrip);
+    clickStrip->rebuildSelectors();
     streamStrip->rebuildSelectors();
 
     editor = std::make_unique<FxRow> (*this);
@@ -1814,6 +1948,13 @@ void MixerPanel::timerCallback()
     master->refresh (! streamSelected && selectedKind == MixerStripKind::Master);
     goToStream.setToggleState (streamSelected, quiet);
     streamStrip->refresh();
+    if (engine.clickTrack().exists.load() != clickStrip->isVisible())
+    {
+        clickStrip->setVisible (engine.clickTrack().exists.load());
+        layoutStrips();
+    }
+    if (clickStrip->isVisible())
+        clickStrip->refresh();
     if (selectedKind == MixerStripKind::Track
         && (instrumentTrackSelected() != shownInstrumentTrack || (! stackOnly && engine.recordsBoardInput (selectedIndex) != sharedInput)))
     {
@@ -1937,6 +2078,8 @@ void MixerPanel::refreshSelectors()
             strip->rebuildSelectors();
     if (streamStrip != nullptr)
         streamStrip->rebuildSelectors();
+    if (clickStrip != nullptr)
+        clickStrip->rebuildSelectors();
     populateInputSelector (boardInputPick, inputNames, activeInputs);
 }
 
@@ -1966,6 +2109,11 @@ void MixerPanel::layoutStrips()
     };
     layout (tracks, showSong ? 0 : visibleTracks);
     layout (songTracks, showSong ? visibleSongTracks : 0);
+    if (clickStrip != nullptr && clickStrip->isVisible())
+    {
+        clickStrip->setBounds (x, 0, stripWidth, height);
+        x += stripWidth + stripGap;
+    }
     layout (buses, kMixerBusCount);
     layout (outputs, outputCount());
     if (streamStrip != nullptr && ! streamSelected)

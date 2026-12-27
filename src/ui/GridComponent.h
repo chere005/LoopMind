@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TrackHeader.h"
+#include "ClickRow.h"
 #include "LoopMindLookAndFeel.h"
 #include "LoopRegionEditor.h"
 #include "MidiEditor.h"
@@ -29,7 +30,8 @@ public:
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
                           const juce::BigInteger& activeInputs);
     static juce::Point<int> minimumContentSize (int tracks, int scenes);
-    /** Height the expanded loop stacks add under their rows (add it to minimumContentSize). */
+    /** Height the expanded loop stacks add under their rows, and the click track's row under the
+        tracks (add it to minimumContentSize). */
     int expandedHeight() const noexcept;
     /** The expanded stacks changed the rows' heights: lay the grid out again. */
     std::function<void()> onLayoutChanged;
@@ -145,6 +147,8 @@ private:
     std::array<std::unique_ptr<TrackHeader>, kMaxTracks> headers;
     std::array<std::array<Wave, kMaxScenes>, kMaxTracks> waves {};
     juce::TextButton addTrack { "+ Track" }, addScene { "+ Scene" }, removeTrack { "-Track" }, removeScene { "-Scene" };
+    AddIconButton addClick { TrackIcon::Click, "Add click track" };
+    ClickRow clickRow { engine };
     MenuButton sceneSwitchButton { "At end", MenuButton::Glyph::Chevron };
     int importsInFlight = 0;
     bool merging = false;   // a merge or a scene drop is rendering
@@ -159,7 +163,7 @@ private:
     std::unique_ptr<juce::FileChooser> chooser;
 
     int numTracks = 0, numScenes = 0;
-    static constexpr int minHeaderWidth = 210, sceneRowHeight = 50, minCellWidth = 94, minCellHeight = 104;
+    static constexpr int minHeaderWidth = 210, sceneRowHeight = 62, minCellWidth = 94, minCellHeight = 104;
     int headerWidth = minHeaderWidth;
     float cellW = 100, cellH = 100;
 

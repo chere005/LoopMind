@@ -85,6 +85,8 @@ public:
         engine->streamParams().destination.store (-1);
         for (int t = 0; t < kMaxTracks; ++t) engine->trackParams (t).monitor.store (false);
         for (int t = 0; t < kMaxSongTracks; ++t) engine->songTrackParams (t).monitor.store (false);
+        engine->clickTrack().exists.store (false);   // the click is in no export, and its solo silences none
+        engine->clickTrack().solo.store (false);
         Command click;
         click.type = Command::Type::SetMetronome;
         click.i64 = 0;

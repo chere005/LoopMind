@@ -159,6 +159,21 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
     // the same new live track as the board's FUNCTION 1 (Engine::addTrack): selected, monitored,
     // with the live input track's sound
     addTrack.onClick = [this] { engine.postAction (Action::AddTrack); };
+    addClick.onClick = [this]
+    {
+        engine.addClickTrack();
+        refresh();
+        if (onProjectEdited) onProjectEdited();
+    };
+    addAndMakeVisible (addClick);
+    clickRow.onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
+    clickRow.onDelete = [this]
+    {
+        engine.removeClickTrack();
+        refresh();
+        if (onProjectEdited) onProjectEdited();
+    };
+    addChildComponent (clickRow);
     addScene.onClick = [this] { setGridSize (numTracks, numScenes + 1); };
     removeTrack.onClick = [this]
     {
@@ -361,6 +376,15 @@ void GridComponent::refresh()
 
     for (int t = 0; t < numTracks; ++t)
         headers[(size_t) t]->refresh();
+    if (const bool click = engine.clickTrack().exists.load(); click != clickRow.isVisible())
+    {
+        clickRow.setVisible (click);
+        addClick.setEnabled (! click);
+        resized();
+        if (onLayoutChanged) onLayoutChanged();
+    }
+    if (clickRow.isVisible())
+        clickRow.refresh();
 
     for (int t = 0; t < numTracks; ++t)
         for (int s = 0; s < numScenes; ++s)
@@ -440,7 +464,7 @@ int GridComponent::expandedHeight() const noexcept
     int h = 0;
     for (int t = 0; t < numTracks; ++t)
         h += rowExtra[(size_t) t];
-    return h;
+    return h + (clickRow.isVisible() ? ClickRow::kHeight : 0);
 }
 
 juce::Rectangle<float> GridComponent::sceneBounds (int s) const
@@ -497,16 +521,24 @@ void GridComponent::resized()
         h.setBounds (0, (int) rowTop (t), headerWidth, (int) cellH);
     }
     layoutStackStrips();
+    clickRow.setHeaderWidth (juce::jmax (headerWidth, 320));   // no cells beside it: room for the level
+    clickRow.setBounds (0, (int) rowTop (numTracks), getWidth(), ClickRow::kHeight);
 
-    // Match the scene headers and leave the switch a little more room for its chevron.
+    // Two rows beside the scene headers: what adds tracks, then the scenes' own controls.
     auto corner = juce::Rectangle<int> (0, 0, headerWidth, sceneRowHeight).reduced (4, 5);
-    constexpr int gap = 2, chevron = 12;
-    const auto addWidth = (corner.getWidth() - 2 * gap - chevron) / 3;
-    addTrack.setBounds (corner.removeFromLeft (addWidth));
-    corner.removeFromLeft (gap);
-    addScene.setBounds (corner.removeFromLeft (addWidth));
-    corner.removeFromLeft (gap);
-    sceneSwitchButton.setBounds (corner);
+    constexpr int gap = 2;
+    const auto row = [] (juce::Rectangle<int> area, std::initializer_list<juce::Component*> buttons)
+    {
+        const auto width = (area.getWidth() - gap * ((int) buttons.size() - 1)) / (int) buttons.size();
+        for (auto* b : buttons)
+        {
+            b->setBounds (b == *(buttons.end() - 1) ? area : area.removeFromLeft (width));
+            area.removeFromLeft (gap);
+        }
+    };
+    row (corner.removeFromTop ((corner.getHeight() - gap) / 2), { &addTrack, &addClick });
+    corner.removeFromTop (gap);
+    row (corner, { &addScene, &sceneSwitchButton });
 }
 
 void GridComponent::paint (juce::Graphics& g)

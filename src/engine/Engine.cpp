@@ -318,6 +318,8 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     masterSm.current = masterVolumeTarget.load();
     feedbackSm.current = feedbackTarget.load();
     metroSm.current = metronomeLevelTarget.load();
+    metroPanL.current = std::min (1.0f, 1.0f - click.pan.load());
+    metroPanR.current = std::min (1.0f, 1.0f + click.pan.load());
     metroAccentSm.current = metronomeAccentGain;
     metroDivisionSm.current = metronomeSubdivisionGain;
     for (size_t i = 0; i < metroRouteSm.size(); ++i)
@@ -4447,12 +4449,12 @@ void Engine::doAction (Action a) noexcept
         case Action::ToggleMetronome:
             if (! running || stopping)
             {
-                metronomeOn = true;
+                setClickOn (true);
                 ensureRunning (false);
             }
             else
             {
-                metronomeOn = ! metronomeOn;
+                setClickOn (! clickOn());
             }
             break;
         case Action::TapTempo:        tapTempo(); break;
@@ -5214,7 +5216,7 @@ void Engine::handleCommand (const Command& c) noexcept
             break;
         case Command::Type::SetCountIn:    countInBars = (int) std::clamp<int64_t> (c.i64, 0, 4); break;
         case Command::Type::SetFreeBars:   freeBars = (int) std::clamp<int64_t> (c.i64, 0, 64); break;
-        case Command::Type::SetMetronome:  metronomeOn = c.i64 != 0; break;
+        case Command::Type::SetMetronome:  if (c.channels == 0) metronomeOn = c.i64 != 0; else setClickOn (c.i64 != 0); break;
         case Command::Type::SetMetronomeLevel:
             metronomeLevelTarget.store ((float) std::clamp (c.value, 0.0, (double) metronomeGainFromDb (6.0f)));
             break;
@@ -8031,16 +8033,65 @@ bool Engine::metronomeFollowsRecording() const noexcept
     return false;
 }
 
+bool Engine::clickOn() const noexcept
+{
+    return click.exists.load (std::memory_order_relaxed)
+               ? ! click.mutes[(size_t) std::clamp (activeScene, 0, kMaxScenes - 1)].load (std::memory_order_relaxed)
+               : metronomeOn;
+}
+
+void Engine::setClickOn (bool on) noexcept
+{
+    metronomeOn = on;
+    if (click.exists.load (std::memory_order_relaxed))
+        click.mutes[(size_t) std::clamp (activeScene, 0, kMaxScenes - 1)].store (! on, std::memory_order_relaxed);
+}
+
+void Engine::setClickMuted (bool muted) noexcept
+{
+    Command c;
+    c.type = Command::Type::SetMetronome;
+    c.i64 = muted ? 0 : 1;
+    post (c);
+}
+
+void Engine::addClickTrack()
+{
+    if (click.exists.load())
+        return;
+    for (auto& mute : click.mutes)
+        mute.store (false);
+    click.solo.store (false);
+    click.pan.store (0.0f);
+    click.exists.store (true);
+    setClickMuted (false);
+}
+
+void Engine::removeClickTrack()
+{
+    if (! click.exists.load())
+        return;
+    const bool on = ! click.mutes[(size_t) stateScene()].load();
+    click.exists.store (false);
+    click.solo.store (false);
+    click.pan.store (0.0f);
+    setClickMuted (! on);
+}
+
 void Engine::renderMetronome (int off, int n) noexcept
 {
     const auto target = metronomeLevelTarget.load (std::memory_order_relaxed);
     const bool active = running && ! stopping;
-    const bool steadyClick = active && metronomeOn && metronomeFollowsRecording();
+    const bool steadyClick = active && clickOn() && ! clickSilenced && metronomeFollowsRecording();
     const bool countIn = active && pos < countInEnd;
+    const auto pan = click.pan.load (std::memory_order_relaxed);
+    const auto panL = std::min (1.0f, 1.0f - pan), panR = std::min (1.0f, 1.0f + pan);
     if (! steadyClick && ! countIn)
     {
         for (int i = 0; i < n; ++i)
         {
+            metroPanL.next (panL, smoothCoeff);
+            metroPanR.next (panR, smoothCoeff);
             metroSm.next (target, smoothCoeff);
             metroAccentSm.next (metronomeAccentGain, smoothCoeff);
             metroDivisionSm.next (metronomeSubdivisionGain, smoothCoeff);
@@ -8101,11 +8152,13 @@ void Engine::renderMetronome (int off, int n) noexcept
         const auto accent = metroAccentSm.next (metronomeAccentGain, smoothCoeff);
         const auto division = metroDivisionSm.next (metronomeSubdivisionGain, smoothCoeff);
         const auto v = metronome.next (accent, division) * metroSm.next (target, smoothCoeff);
+        const auto l = metroPanL.next (panL, smoothCoeff), r = metroPanR.next (panR, smoothCoeff);
         for (size_t route = 0; route < metroRouteSm.size(); ++route)
         {
             const auto sample = v * metroRouteSm[route].next (metronomeRouteGains[route], smoothCoeff);
-            if (left[route] != nullptr)  left[route][off + i] += sample;
-            if (right[route] != nullptr) right[route][off + i] += sample;
+            const bool stereo = right[route] != nullptr;   // (a click on one output has no sides)
+            if (left[route] != nullptr) left[route][off + i] += stereo ? sample * l : sample;
+            if (stereo)                 right[route][off + i] += sample * r;
         }
     }
 }
@@ -8135,6 +8188,10 @@ void Engine::render (int offset, int numSamples) noexcept
     bool anySolo = false;
     for (int t = 0; t < numTracks; ++t)
         anySolo = anySolo || tracks[(size_t) t].solo.load (std::memory_order_relaxed);
+    // with a click track, solo covers it as any track (a count-in clicks whatever is soloed)
+    const bool clickSolo = click.exists.load (std::memory_order_relaxed) && click.solo.load (std::memory_order_relaxed);
+    clickSilenced = click.exists.load (std::memory_order_relaxed) && anySolo && ! clickSolo;
+    anySolo = anySolo || clickSolo;
 
     const auto fbTarget = feedbackTarget.load (std::memory_order_relaxed);
     const auto masterTarget = masterVolumeTarget.load (std::memory_order_relaxed);
@@ -8509,7 +8566,7 @@ void Engine::publish() noexcept
     ts.numTracks.store (numTracks, rl);
     ts.numScenes.store (numScenes, rl);
     ts.boardLatency.store (boardLatencyNow(), rl);
-    ts.metronomeOn.store (metronomeOn, rl);
+    ts.metronomeOn.store (clickOn(), rl);
     ts.metronomeLevel.store (metronomeLevelTarget.load (rl), rl);
     for (size_t i = 0; i < metronomeRoutes.size(); ++i)
     {

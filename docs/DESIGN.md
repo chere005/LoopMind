@@ -119,6 +119,13 @@ while playing. Clip editing and arrangement come later.
   preallocated buffer).
 - **Transport**: tempo (BPM), time signature, metronome (click on a chosen output pair,
   on/off, level), count-in (0/1/2 bars), quantize (off / beat / bar / loop).
+- **Click track**: the metronome shown as a track (`Engine::clickTrack`). It is not one of the 16
+  tracks, holds no loops and records nothing. While it exists the click is on or off per scene
+  (`ClickTrack::mutes`), can be soloed and panned; its level and first output are the metronome's.
+  What is heard (`clickOn`) is apart from what keeps the transport running (`metronomeOn`), so a
+  scene that mutes the click moves no loop and stops nothing. A count-in clicks whatever is muted
+  or soloed. The project saves it as `clickTrack`; `metronome` stays the active scene's switch,
+  which is what an older LoopMind plays.
 - **Free mode** (the app's default; the "Free Loop" recording preset): every scene has
   its own loop length L and BPM, set by the scene's first loop (rule below).
   **Tempo mode** (the 4/4, 3/4, 6/8, 7/8 presets): loop lengths are whole bars at the

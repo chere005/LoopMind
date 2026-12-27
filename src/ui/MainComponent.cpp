@@ -519,6 +519,15 @@ void MainComponent::applyDeviceMetronomeRoutes()
         engine.postMetronomeRoute (i, settings.metronomeRoutes[(size_t) i]);
 }
 
+void MainComponent::storeMetronomeRoute (int index, MetronomeRoute route)
+{
+    // store the edit for the device it was made on, even when the device-change message
+    // that switches the settings to that device has not arrived yet
+    selectDeviceMetronomeRoutes();
+    settings.setMetronomeRoute (index, route);
+    saveSettings();
+}
+
 bool MainComponent::selectDeviceMetronomeRoutes()
 {
     auto* device = deviceManager.getCurrentAudioDevice();
@@ -1074,14 +1083,7 @@ void MainComponent::showMetronome()
         return;
     }
     auto* panel = new MetronomePanel (engine, deviceManager);
-    panel->onRouteChanged = [this] (int index, MetronomeRoute route)
-    {
-        // store the edit for the device it was made on, even when the device-change message
-        // that switches the settings to that device has not arrived yet
-        selectDeviceMetronomeRoutes();
-        settings.setMetronomeRoute (index, route);
-        saveSettings();
-    };
+    panel->onRouteChanged = [this] (int index, MetronomeRoute route) { storeMetronomeRoute (index, route); };
 
     juce::DialogWindow::LaunchOptions options;
     options.content.setOwned (panel);
@@ -1155,6 +1157,7 @@ void MainComponent::openMixer (MixerStripKind kind, int index, bool stackOnly)
         edited();
     };
     panel->onDuplicateTrack = [this] (int t) { duplicateTrack (t); };
+    panel->onClickRoute = [this] (int index, MetronomeRoute route) { storeMetronomeRoute (index, route); };
     panel->onTrackInputChosen = [this] (int channel, bool stereo) { trackInputChosen (channel, stereo); };
     panel->onRenameSongTrack = [this] (int st, const juce::String& text) { song.renameTrack (st, text); };
 
@@ -2011,6 +2014,32 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         resized();
         return createComponentSnapshot (getLocalBounds());
     }
+    if (which.startsWith ("tracks-demo"))
+    {
+        // tracks-demo[-few][-bottom]: the Loops pane with every track, a long track name and the
+        // click track (-few: the tracks a new project has; -bottom: scrolled to the last rows)
+        const bool few = which.contains ("-few");
+        if (! few)
+        {
+            Command size;
+            size.type = Command::Type::SetGridSize;
+            size.track = kMaxTracks;
+            size.scene = kDefaultSceneCount;
+            engine.post (size);
+            project.trackNames[0] = "Acoustic guitar, close microphone and room";
+        }
+        engine.addClickTrack();
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        PaneLayout layout;
+        layout.showOnly (Pane::Looper);
+        setPanes (layout);
+        timerCallback();
+        resized();
+        layoutGrid();
+        if (which.contains ("-bottom"))
+            gridViewport.setViewPosition (0, grid.getHeight());
+        return createComponentSnapshot (getLocalBounds());
+    }
     if (which == "first-loop")
     {
         Command clear;
@@ -2779,6 +2808,11 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             song.setInstrumentPreset (1, InstrumentPresets::indexOf ("ep-tine"));
             setAppMode (true, false);
         }
+        if (which == "mixer-click")
+        {
+            engine.addClickTrack();
+            engine.process (nullptr, 0, nullptr, 0, 128);
+        }
         pluginLibrary = std::make_unique<PluginLibrary> (juce::File());
         if (which == "mixer-plugins")
             for (const auto* label : { "Analog Echo", "Chamber", "Console EQ", "Stereo Compressor", "Tape Drive" })
@@ -2872,6 +2906,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                 press ("Edit Delay");
             }
         }
+        if (which == "mixer-click")
+            preview->setSize (2000, 744);
         if (which == "mixer" || which == "mixer-compact")
         {
             if (which == "mixer-compact")
@@ -3668,6 +3704,13 @@ uint64_t MainComponent::clipFingerprint() const
     mix (engine.getMasterVolume());
     mix (ts.feedback.load());
     mix (ts.metronomeLevel.load());
+    if (const auto& click = engine.clickTrack(); click.exists.load())
+    {
+        mix (1.0f + click.pan.load());
+        mix (click.solo.load() ? 1.0f : 0.0f);
+        for (const auto& mute : click.mutes)
+            mix (mute.load() ? 1.0f : 0.0f);
+    }
     mix (ts.metronomeAccentDb.load());
     mix (ts.metronomeSubdivisionDb.load());
     for (const auto& beat : ts.metronomeBeats)

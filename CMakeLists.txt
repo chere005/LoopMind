@@ -192,6 +192,7 @@ target_sources(LoopMind PRIVATE
     src/midi/MidiInputRouter.cpp
     src/ui/MainComponent.cpp
     src/ui/GridComponent.cpp
+    src/ui/ClickRow.cpp
     src/ui/LoopRegionEditor.cpp
     src/ui/MidiEditor.cpp
     src/ui/TrackHeader.cpp
@@ -347,6 +348,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/MidiEditTests.cpp
         tests/SceneMuteTests.cpp
         tests/SceneStateTests.cpp
+    tests/ClickTrackTests.cpp
         tests/InputChainTests.cpp
         tests/MigrationTests.cpp
         tests/PianoLoopTests.cpp
@@ -418,6 +420,7 @@ if(LOOPMIND_BUILD_TESTS)
         SceneMuteEngine
         SceneMuteModel
         SceneState
+        ClickTrack
         CopyLoop
         MasterVolume
         AkCabs
