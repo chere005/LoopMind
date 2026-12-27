@@ -965,6 +965,15 @@ Instrument* Engine::getSongInstrument (int st) const noexcept
                ? static_cast<Instrument*> (songInstruments[(size_t) st].current.load()) : nullptr;
 }
 
+uint32_t Engine::songKeysMask() const noexcept
+{
+    uint32_t instruments = 0;
+    for (int st = 0, n = getNumSongTracks(); st < n; ++st)
+        if (getSongInstrument (st) != nullptr)
+            instruments |= songTrackBit (st);
+    return songKeysMask (instruments);
+}
+
 bool Engine::songInputIsStereo (int st) const noexcept
 {
     return st >= 0 && st < kMaxSongTracks && (getSongInstrument (st) != nullptr || songTracks[(size_t) st].stereoInput.load());
@@ -1091,7 +1100,11 @@ bool Engine::KeysHost::songPerformance (const uint8_t* data, int size, bool pad)
     if (! songMode && ! release)
         return false;
 
-    const auto targets = e.songPerformanceMask();
+    uint32_t instruments = 0;
+    for (int st = 0, n = e.getNumSongTracks(); st < n; ++st)
+        if (e.songInstruments[(size_t) st].active != nullptr)
+            instruments |= songTrackBit (st);
+    const auto targets = e.songKeysMask (instruments);
     bool routed = false;
     for (int st = 0, n = e.getNumSongTracks(); st < n; ++st)
     {

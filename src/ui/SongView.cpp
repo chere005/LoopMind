@@ -1463,6 +1463,7 @@ int SongView::edgeScroll (int x) const noexcept
 
 void SongView::timerCallback()
 {
+    homeHeld = homeHeld && juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::homeKey);
     const auto rate = engine.getSampleRate();
     if (loopSampleRate > 0.0 && rate != loopSampleRate)
         resetLoop();
@@ -1593,6 +1594,13 @@ void SongView::stopAndReturn()
     pendingLocate = shownPosition = target;
     followPlayhead (target);
     repaint();
+}
+
+void SongView::homePressed()
+{
+    if (std::exchange (homeHeld, true))
+        return;
+    stopAndReturn();
 }
 
 void SongView::songChanged()
@@ -2340,7 +2348,7 @@ bool SongView::keyPressed (const juce::KeyPress& key)
         return false;
     if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { deleteSelection(); return true; }
     if (code == juce::KeyPress::spaceKey) { togglePlay(); return true; }
-    if (code == juce::KeyPress::homeKey) { stopAndReturn(); return true; }
+    if (code == juce::KeyPress::homeKey) { homePressed(); return true; }
     if (code == 'S' && ! mods.isShiftDown()) { splitAtPlayhead(); return true; }
     return false;
 }

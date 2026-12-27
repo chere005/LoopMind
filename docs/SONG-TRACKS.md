@@ -28,8 +28,9 @@ some kind of toggle between being in loop mode and song mode".
      channel of a stereo pair. One instrument lane is armed at a time, because the keyboard
      plays every armed instrument. An instrument and audio lanes can be armed together.
      With no arms, the selected track records. The keyboard plays the armed Multitrack
-     instrument, or the selected Multitrack instrument when no tracks are armed. During
-     a punch it follows the recording tracks. **Keys** shows the receiving instruments.
+     instrument, or the selected Multitrack instrument when no instrument lane is
+     armed, whatever audio lanes are. During a punch it plays the instrument lane being recorded,
+     else the selected one (`Engine::songKeysMask`). **Keys** shows the receiving instruments.
      If there are none, keyboard notes follow the routing in Loops.
    - Enable **MON** to hear a selected or armed track through its effects. One track
      monitors a given input, including either channel of a stereo pair. An instrument

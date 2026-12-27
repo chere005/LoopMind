@@ -693,7 +693,8 @@ public:
     /** Armed strips for monitoring. The mask passed at punch-in is frozen separately. */
     void setSongArmMask (uint32_t mask) noexcept              { songArmMaskValue.store (mask); }
     uint32_t songArmMask() const noexcept                     { return songArmMaskValue.load(); }
-    /** Current Song performance destinations. A pedal punch can override the armed set. */
+    /** The SONG tracks Record takes: those recording, else the armed ones, else the selected one.
+        A pedal punch can override the armed set. */
     uint32_t songPerformanceMask() const noexcept
     {
         if (songRecRequested.load())
@@ -701,6 +702,15 @@ public:
         const auto arms = songArmMask();
         return arms != 0 ? arms : songTrackBit (selectedSongTrack());
     }
+    /** The SONG tracks the keys play, given which are instruments: those Record takes, else (they
+        are all audio) the selected one. 0: the keys follow the routing in Loops. Any thread. */
+    uint32_t songKeysMask (uint32_t instruments) const noexcept
+    {
+        const auto targets = songPerformanceMask() & instruments;
+        return targets != 0 ? targets : songTrackBit (selectedSongTrack()) & instruments;
+    }
+    /** The same for the message thread, from the instruments installed now. */
+    uint32_t songKeysMask() const noexcept;
 
     /** Punch in on song track `st` at the song position (the song transport starts if stopped).
         False (nothing happens) when a take is already running or requested, or `st` is not a

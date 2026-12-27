@@ -865,7 +865,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (code == juce::KeyPress::F5Key) { cycleArrangement(); return true; }
     if (engine.appMode() == AppMode::Song)
     {
-        if (code == juce::KeyPress::homeKey)                { songView.stopAndReturn(); return true; }
+        if (code == juce::KeyPress::homeKey)                { songView.homePressed(); return true; }
         // The Song arm buttons keep focus on the previous control. A Delete
         // that didn't reach the timeline must never fall through to ClearSlot.
         if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)
@@ -1406,8 +1406,12 @@ juce::String MainComponent::checkSongReturn()
     expectAt (0, "second press");
     play();
     keyPressed (juce::KeyPress (juce::KeyPress::homeKey));
+    keyPressed (juce::KeyPress (juce::KeyPress::homeKey));   // the system's key repeat: not another press
     run (4);
-    expectAt (start, "Home");
+    expectAt (start, "Home, held");
+    keyPressed (juce::KeyPress (juce::KeyPress::homeKey));
+    run (4);
+    expectAt (0, "Home again");
     // a take ends as with Record, is kept, and the playhead still rests at the target
     juce::String said;
     const auto message = song.onMessage;

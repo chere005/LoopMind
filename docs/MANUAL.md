@@ -533,7 +533,8 @@ switching sources.
 **Multitrack** records a built-in instrument's stereo audio. The project remembers the
 sound and you can undo the switch between audio and instrument. In Multitrack mode,
 your keyboard plays the armed instrument, or the selected instrument if
-no tracks are armed. One instrument track is armed at a time. During recording, it follows the tracks being recorded.
+no instrument track is armed. Armed audio tracks do not change that. One instrument track is armed at a time.
+During recording, the keyboard plays the instrument being recorded, or the selected one if the take is audio only.
 The **Keys** pane shows the receiving tracks in Multitrack by number, name and sound.
 Change a Multitrack sound in the track header.
 

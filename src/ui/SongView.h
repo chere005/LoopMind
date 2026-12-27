@@ -58,6 +58,8 @@ public:
         the start of the selected items, else of the loop region when it is on, else of the song. Again
         while it rests there: the start of the song. The view follows. */
     void stopAndReturn();
+    /** Home: once per press. A held key repeats, which would alternate between the two places. */
+    void homePressed();
     /** The song changed (any edit, undo, load): prune the selection and repaint. */
     void songChanged();
     /** Sync controls and playhead for a snapshot taken between timer ticks. */
@@ -283,6 +285,7 @@ private:
 
     int hoverId = 0;
     bool recordingShown = false;
+    bool homeHeld = false;
     int64_t shownPosition = 0, pendingLocate = -1;
     int shownPlayX = -1000;
 };

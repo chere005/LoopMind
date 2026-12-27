@@ -1363,12 +1363,12 @@ void KeysOverlay::timerCallback()
     if (layoutBox.getSelectedId() != hub.getLayout (p) + 1)
         layoutBox.setSelectedId (hub.getLayout (p) + 1, juce::dontSendNotification);
 
-    // Use the same punch / arm / selection mask as the audio thread. A mask
-    // containing only audio tracks leaves the keyboard routed to the Looper.
+    // Use the same punch / arm / selection mask as the audio thread. With no
+    // instrument in it the keyboard stays routed to the Looper.
     juce::StringArray destinations, sounds;
     if (engine.appMode() == AppMode::Song)
     {
-        const auto mask = engine.songPerformanceMask();
+        const auto mask = engine.songKeysMask();
         for (int t = 0; t < engine.getNumSongTracks(); ++t)
         {
             if ((mask & songTrackBit (t)) == 0) continue;

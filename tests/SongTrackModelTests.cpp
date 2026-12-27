@@ -482,9 +482,57 @@ public:
             expectEquals ((int) song.armedMask(), 1);
 
             // a take running: nothing changes
+            expect (song.toggleArm (1) && song.armedMask() == 3);
             expect (song.startArmedRecording());
-            song.inputChanged (0);
-            expect (! song.toggleArm (2) && song.armedMask() == 1);
+            e.setSongTrackInput (1, 2, false);   // onto lane 1's input
+            song.inputChanged (1);
+            expectEquals ((int) song.armedMask(), 3, "an input change during a take disarms nothing");
+            expect (! song.toggleArm (2) && song.armedMask() == 3);
+        }
+
+        beginTest ("the keys play the armed instrument lane, else the selected one, whatever audio lanes are armed");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            auto& e = *r.engine;
+            song.addTrack ("Guitar");
+            expectEquals (song.addInstrumentTrack (0), 1);
+            expect (song.toggleArm (1));   // off: only audio is armed from here
+            expectEquals (song.addTrack ("Voice"), 2);
+            e.setAppMode (AppMode::Song);
+            r.run (256);
+            const auto playsOnly = [&] (int lane, const char* what)
+            {
+                const uint8_t on[3] { 0x90, 60, 100 }, off[3] { 0x80, 60, 0 }, silence[3] { 0xb0, 120, 0 };
+                e.pushKeyboardMidi (3, on, 3);
+                r.run (256);
+                for (int t = 0; t < song.numTracks(); ++t)
+                    if (const auto* sound = e.getSongInstrument (t))
+                        expect ((sound->activeVoices() > 0) == (t == lane), juce::String (what) + ", lane " + juce::String (t + 1));
+                expectEquals ((int) e.songKeysMask(), lane >= 0 ? (int) songTrackBit (lane) : 0, what);
+                e.pushKeyboardMidi (3, off, 3);
+                e.pushKeyboardMidi (3, silence, 3);
+                r.run (4096);
+            };
+            expectEquals ((int) song.armedMask(), 4);
+            playsOnly (-1, "Voice armed and selected: no lane");
+            song.selectTrack (1);
+            playsOnly (1, "Voice armed, Keys selected");
+            expectEquals ((int) e.songPerformanceMask(), 4, "Record still takes the armed lane");
+            expect (song.startArmedRecording());
+            r.run (512);
+            playsOnly (1, "and while Voice records");
+            e.stopSongRecord();
+            r.run (1024);
+            song.serviceRecording();
+            expect (song.toggleArm (1));
+            playsOnly (1, "Keys armed and selected");
+            expectEquals (song.addInstrumentTrack (1), 3);
+            song.selectTrack (1);
+            r.run (256);
+            playsOnly (3, "another instrument lane armed");
+            expectEquals (r.callbackAllocations, 0LL);
         }
 
         beginTest ("one armed instrument lane: they all play the same keys; audio arms are apart from it");
