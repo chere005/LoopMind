@@ -132,6 +132,14 @@ while playing. Clip editing and arrangement come later.
   set tempo, with quantize and count-in (the transport shows those menus only here).
 - Overdub = sum new input into the existing clip at the playhead, wrapping at the
   clip end; optional feedback/decay (default 1.0).
+- **Click in the Multitrack** (`ClickTrack::songMute`, `clickTrack.songMute` in the project): one
+  mute for the song. While the song plays and the Multitrack is the target, or nothing else runs,
+  `renderMetronome` takes its beats from the song position on the ruler's grid; otherwise from the
+  looper's. There is always one clock, so never two clicks, and a song click that is muted does not
+  bring the looper's back. The count-in is the looper's. The row (`SongView::clickArea`) is not a
+  lane: no arm, FX or drops, and it does not scroll. Exports remove the click track.
+- **Multitrack lanes** are reordered by `SongModel::moveTrack`: items, unread takes, arms and the
+  selection follow their lane. The undo step stores which lane moved where, so later fader moves stay.
 
 ### Track slots
 

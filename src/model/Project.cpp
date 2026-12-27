@@ -167,6 +167,7 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
         click.exists.store (false);
         click.solo.store (false);
         click.pan.store (0.0f);
+        click.songMute.store (false);
         for (auto& mute : click.mutes)
             mute.store (false);
     }
@@ -813,6 +814,7 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
         for (int s = 0; s < ts.numScenes.load(); ++s)
             mutes.add (click.mutes[(size_t) s].load());
         o->setProperty ("sceneMutes", mutes);
+        o->setProperty ("songMute", click.songMute.load());
         o->setProperty ("solo", click.solo.load());
         o->setProperty ("pan", click.pan.load());
         root->setProperty ("clickTrack", juce::var (o));
@@ -1924,6 +1926,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         const auto* mutes = saved.getProperty ("sceneMutes", {}).getArray();
         for (int s = 0; s < kMaxScenes; ++s)
             click.mutes[(size_t) s].store (mutes != nullptr && s < mutes->size() ? (bool) mutes->getReference (s) : false);
+        click.songMute.store ((bool) saved.getProperty ("songMute", false));
         click.solo.store ((bool) saved.getProperty ("solo", false));
         click.pan.store (juce::jlimit (-1.0f, 1.0f, (float) (double) saved.getProperty ("pan", 0.0)));
         click.exists.store (true);

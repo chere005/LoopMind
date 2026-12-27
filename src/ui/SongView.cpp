@@ -3,6 +3,7 @@
 #include "../engine/Resampler.h"
 #include "VolumeSlider.h"
 #include "InstrumentPanel.h"
+#include "../model/InstrumentTracks.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -350,13 +351,28 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
             if (onWorking) onWorking (WorkFocus::SongTrackSelect);
             repaintHeaders();
         };
+        h->onDragRow = [this, t] (juce::Point<int> position, bool ended) { dragLane (t, position, ended); };
         headerHost.addChildComponent (*h);
         headers[(size_t) t] = std::move (h);
     }
-    addTrackButton.setTooltip ("Add a Multitrack lane with its own input, effects and mixer strip");
-    addTrackButton.onClick = [this] { song.addTrack(); };
-    addTrackButton.setWantsKeyboardFocus (false);
-    headerHost.addChildComponent (addTrackButton);
+    addAudio.onClick = [this] { song.addTrack(); };
+    addInstrument.onClick = [this] { song.addInstrumentTrack (keysSound()); };
+    headerHost.addChildComponent (addAudio);
+    headerHost.addChildComponent (addInstrument);
+    clickRow.setHeaderWidth (kNameWidth - 1);
+    clickRow.onEdited = [this]
+    {
+        if (onProjectEdited) onProjectEdited();
+        repaint (clickArea);
+    };
+    clickRow.onDelete = [this]
+    {
+        engine.removeClickTrack();
+        if (onProjectEdited) onProjectEdited();
+        resized();
+        repaint();
+    };
+    addChildComponent (clickRow);
     armFirst.setComponentID ("compact-control");
     armFirst.setTitle ("Create and arm the first Multitrack lane");
     armFirst.setTooltip (armFirst.getTitle());
@@ -426,6 +442,37 @@ void SongView::deleteTrack (int lane)
             if (safe != nullptr && result == 1)
                 safe->song.removeTrack (lane);
         }));
+}
+
+int SongView::keysSound() const
+{
+    if (const auto* sound = engine.getTrackInstrument (InstrumentTracks::keysTrack (engine));
+        sound != nullptr && juce::String (sound->displayName()) == sound->preset().name)   // (else a plugin: a lane cannot play it)
+        return sound->getPresetIndex();
+    return InstrumentUi::lastPreset ? InstrumentUi::lastPreset() : InstrumentPresets::defaultIndex();
+}
+
+void SongView::dragLane (int lane, juce::Point<int> position, bool ended)
+{
+    const auto y = position.y + nameArea.getY();   // (the headers' host fills the name column)
+    if (const auto range = contentHeight() - laneArea.getHeight(); range > 0 && ! ended)
+        if (const auto step = y < laneArea.getY() + 24 ? -12 : y > laneArea.getBottom() - 24 ? 12 : 0; step != 0)
+        {
+            scrollY = std::clamp (scrollY + step, 0, range);
+            updateScrollBars();
+            layoutTrackHeaders();
+        }
+    laneDragFrom = lane;
+    laneDragTo = laneAtY (y, true);
+    if (ended)
+    {
+        const auto to = laneDragTo;
+        laneDragFrom = laneDragTo = -1;
+        clickLane = -1;   // (a paste goes to its own lane again)
+        if (song.moveTrack (lane, to) && dropLoader != nullptr)
+            dropLoader->track = movedLane (dropLoader->track, lane, to);
+    }
+    repaint();
 }
 
 void SongView::renameTrack (int lane)
@@ -703,14 +750,17 @@ void SongView::layoutTrackHeaders()
         if (t < n)
             headers[(size_t) t]->setBounds (0, laneTopOf (t) - laneArea.getY(), kNameWidth - 1, laneHeight);
     }
-    // + Track sits under the last lane
-    addTrackButton.setVisible (n < kMaxSongTracks);
+    // the add buttons sit under the last lane
+    addAudio.setVisible (n < kMaxSongTracks);
+    addInstrument.setVisible (n < kMaxSongTracks);
     auto addRow = juce::Rectangle<int> (10, laneTopOf (n) - laneArea.getY() + 6, kNameWidth - 22, kAddRow - 12);
     armFirst.setVisible (n == 0);
     if (n == 0)
         armFirst.setBounds (addRow.removeFromRight (TrackHeader::kToggleWidth + 6).withTrimmedLeft (6)
                                   .withSizeKeepingCentre (TrackHeader::kToggleWidth, TrackHeader::kToggleHeight));
-    addTrackButton.setBounds (addRow);
+    addAudio.setBounds (addRow.removeFromLeft ((addRow.getWidth() - 2) / 2));
+    addRow.removeFromLeft (2);
+    addInstrument.setBounds (addRow);
     shownTracks = n;
     syncStrips();
 }
@@ -782,7 +832,11 @@ void SongView::resized()
 
     const auto top = panel.getY() + headerHeight;
     rulerArea = { panel.getX() + kNameWidth, top, 0, kRulerHeight };
-    const auto lanesTop = top + kRulerHeight;
+    clickRow.setVisible (engine.clickTrack().exists.load());
+    if (clickRow.isVisible())
+        clickRow.refresh();
+    const auto clickHeight = clickRow.isVisible() ? ClickRow::kHeight : 0;
+    const auto lanesTop = top + kRulerHeight + clickHeight;
     const auto lanesBottom = panel.getBottom() - 14;
     const auto h = std::max (0, lanesBottom - lanesTop);
     const auto n = numTracks();
@@ -798,6 +852,8 @@ void SongView::resized()
     laneArea = { timeLeft, lanesTop, std::max (0, timeRight - timeLeft), h };
     nameArea = { panel.getX(), lanesTop, kNameWidth, h };
     rulerArea.setWidth (laneArea.getWidth());
+    clickArea = { panel.getX(), rulerArea.getBottom(), timeRight - panel.getX(), clickHeight };
+    clickRow.setBounds (clickArea.withWidth (kNameWidth - 1));
     scrollY = std::clamp (scrollY, 0, std::max (0, contentHeight() - h));
 
     hbar.setBounds (timeLeft, lanesBottom + 2, laneArea.getWidth(), 10);
@@ -853,6 +909,7 @@ void SongView::paint (juce::Graphics& g)
     g.drawText ("Snap", snapLabelArea, juce::Justification::centredLeft, false);
 
     paintRuler (g);
+    paintClickLane (g);
     paintLanes (g);
     paintTrackColumn (g);
     paintPlayhead (g);
@@ -911,6 +968,40 @@ void SongView::paintRuler (juce::Graphics& g)
         g.fillRect (a, (float) rulerArea.getBottom() - 3.0f, b - a, 3.0f);
         g.fillRect (a, (float) rulerArea.getY(), 2.0f, (float) rulerArea.getHeight());
         g.fillRect (b - 2.0f, (float) rulerArea.getY(), 2.0f, (float) rulerArea.getHeight());
+    }
+    g.restoreState();
+}
+
+void SongView::paintClickLane (juce::Graphics& g)
+{
+    if (clickArea.isEmpty())
+        return;
+    const auto area = clickArea.withLeft (timeLeft);
+    g.saveState();
+    g.reduceClipRegion (clickArea);
+    g.setColour (Palette::panel);
+    g.fillRect (clickArea);
+    g.setColour (Palette::line);
+    g.drawHorizontalLine (clickArea.getBottom() - 1, (float) clickArea.getX(), (float) clickArea.getRight());
+    g.drawVerticalLine (timeLeft - 1, (float) clickArea.getY(), (float) clickArea.getBottom());
+    g.reduceClipRegion (area);
+    const auto bar = song.barSamples(), beat = song.beatSamples();
+    const auto barPx = (double) bar * pps, beatPx = (double) beat * pps;
+    int step = 1;
+    while ((double) step * barPx < 5.0 && step < 4096)
+        step *= 2;
+    const auto beats = beatPx >= 5.0 ? (int) (bar / beat) : 1;
+    const bool on = engine.songClickOn();
+    const auto tick = [&] (int64_t at, float height, float alpha)
+    {
+        g.setColour ((on ? Palette::text : Palette::textQuiet).withMultipliedAlpha (on ? alpha : alpha * 0.6f));
+        g.fillRect ((float) xOf (at), (float) area.getCentreY() - height * 0.5f, 1.5f, height);
+    };
+    for (auto b = std::max<int64_t> (0, viewStart / bar / step * step); b <= (viewStart + viewSamples()) / bar + 1; b += step)
+    {
+        tick (b * bar, 18.0f, 0.9f);
+        for (int k = 1; k < beats; ++k)
+            tick (b * bar + k * beat, 8.0f, 0.55f);
     }
     g.restoreState();
 }
@@ -1382,18 +1473,31 @@ void SongView::timerCallback()
         repaint();
     }
     engine.song().collectGarbage();
-    if (numTracks() != shownTracks)
+    if (numTracks() != shownTracks || clickRow.isVisible() != engine.clickTrack().exists.load())
+    {
         resized();
+        repaint();
+    }
     if (const auto status = engine.songRecordStatus(); status.active || status.requested || recordingShown)
     {
         recordingShown = status.active || status.requested;
-        addTrackButton.setEnabled (! recordingShown);
+        addAudio.setEnabled (! recordingShown);
+        addInstrument.setEnabled (! recordingShown);
         repaint (laneArea);   // the take grows
         repaintHeaders();     // the armed tracks
     }
     if (++headerTick >= 3)
     {
         headerTick = 0;
+        if (clickRow.isVisible())
+        {
+            clickRow.refresh();
+            if (const auto on = engine.songClickOn(); std::exchange (clickShownOn, on) != on)
+            {
+                clickRow.repaint();
+                repaint (clickArea);
+            }
+        }
         for (int t = 0; t < shownTracks; ++t)
             headers[(size_t) t]->refresh();
     }
@@ -2225,6 +2329,8 @@ bool SongView::parse (const juce::var& d, juce::String& kind, int& track, int& s
 bool SongView::computeGhosts (juce::Point<int> p, const juce::var& description)
 {
     ghosts.clear();
+    if (clickArea.contains (p))
+        return false;   // the click's row takes no loops
     juce::String kind;
     int track = 0, scene = 0;
     if (! parse (description, kind, track, scene))
@@ -2530,6 +2636,8 @@ void SongView::filesDropped (const juce::StringArray& dropped, int x, int y)
 {
     filesOver = false;
     repaint();
+    if (clickArea.contains (x, y))
+        return;   // the click's row takes no audio
     if (dropLoader != nullptr)
     {
         if (onMessage)
@@ -2599,6 +2707,23 @@ void SongView::finishDrop()
 
 void SongView::paintOverChildren (juce::Graphics& g)
 {
+    if (laneDragFrom >= 0 && std::max (laneDragFrom, laneDragTo) < numTracks())
+    {
+        const auto left = (float) nameArea.getX(), width = (float) (laneArea.getRight() - nameArea.getX());
+        const auto top = (float) laneTopOf (laneDragFrom), bottom = (float) laneTopOf (laneDragFrom + 1);
+        g.saveState();
+        g.reduceClipRegion (nameArea.getUnion (laneArea));
+        g.setColour (Palette::accent.withAlpha (0.12f));
+        g.fillRect (left, top, width, bottom - top);
+        if (laneDragTo != laneDragFrom)
+        {
+            g.setColour (Palette::accent);
+            const auto y = juce::jlimit ((float) laneArea.getY(), (float) laneArea.getBottom() - 3.0f,
+                                         (float) laneTopOf (laneDragTo > laneDragFrom ? laneDragTo + 1 : laneDragTo) - 1.5f);
+            g.fillRoundedRectangle (left + 3.0f, y, width - 6.0f, 3.0f, 1.5f);
+        }
+        g.restoreState();
+    }
     if (! filesOver)
         return;
     g.setColour (Palette::accent.withAlpha (0.7f));

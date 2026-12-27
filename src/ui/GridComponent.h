@@ -151,7 +151,7 @@ private:
     juce::TextButton addScene { "+ Scene" }, removeScene { "-Scene" };
     AddIconButton addAudio { TrackIcon::Audio, "Add audio track" }, addInstrument { TrackIcon::Instrument, "Add instrument track" };
     AddIconButton addClick { TrackIcon::Click, "Add click track" };
-    ClickRow clickRow { engine };
+    ClickRow clickRow { engine, false };
     MenuButton sceneSwitchButton { "At end", MenuButton::Glyph::Chevron };
     int importsInFlight = 0;
     bool merging = false;   // a merge or a scene drop is rendering

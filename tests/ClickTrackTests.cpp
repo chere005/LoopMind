@@ -2,6 +2,7 @@
 
 #include "TestRig.h"
 #include "model/Project.h"
+#include "model/ProjectExport.h"
 #include "model/SceneState.h"
 
 #include <juce_core/juce_core.h>
@@ -47,6 +48,25 @@ struct Clicks
         rig.run (samples);
         rig.onBlock = nullptr;
         return p;
+    }
+    /** Where clicks start over the next `samples`, counted from now (a click rings for less than 0.1 s). */
+    std::vector<int> onsets (int samples)
+    {
+        std::vector<int> found;
+        int at = 0, quiet = 4800;
+        rig.onBlock = [&] (int n)
+        {
+            for (int i = 0; i < n; ++i, ++at)
+            {
+                const bool loud = std::abs (rig.out[0][(size_t) i]) > 1.0e-4f;
+                if (loud && quiet >= 4800)
+                    found.push_back (at);
+                quiet = loud ? 0 : quiet + 1;
+            }
+        };
+        rig.run (samples);
+        rig.onBlock = nullptr;
+        return found;
     }
     Rig rig;
     ProjectInfo project;
@@ -156,6 +176,116 @@ public:
             expect (c.peaks().first < 1.0e-4f);
         }
 
+        const auto expectClicks = [this] (const std::vector<int>& found, std::vector<int> wanted, const char* what)
+        {
+            juce::String shown;
+            for (const auto f : found) shown << f << " ";
+            expectEquals ((int) found.size(), (int) wanted.size(), juce::String (what) + ": " + shown);
+            for (size_t i = 0; i < std::min (found.size(), wanted.size()); ++i)
+                expect (std::abs (found[i] - wanted[i]) <= 8, juce::String (what) + ": " + shown);
+        };
+
+        beginTest ("in the Multitrack it lands on the song's beats, after a locate and over a loop's end");
+        {
+            Clicks c;
+            c.e().addClickTrack();
+            c.e().setAppMode (AppMode::Song);
+            c.e().song().setStopAtEnd (false);
+            c.rig.run (9600);
+            expectClicks (c.onsets (48000), {}, "stopped");
+            c.e().song().play();
+            expectClicks (c.onsets (90000), { 0, 24000, 48000, 72000 }, "from the top");
+            c.e().song().locate (130000);
+            expectClicks (c.onsets (48000), { 14000, 38000 }, "after a locate");
+            c.e().song().setLoop (60000, 110000, true);
+            c.e().song().locate (60000);
+            expectClicks (c.onsets (100000), { 12000, 36000, 62000, 86000 }, "over the loop's end");
+            c.e().song().setLoop (0, 0, false);
+            expect (! c.e().transport().running.load(), "the looper stays stopped");
+            c.e().song().locate (0);
+            c.e().setSongClickOn (false);
+            expectClicks (c.onsets (48000), {}, "muted for the song");
+            expect (! c.e().clickTrack().mutes[0].load(), "the scene's mute is its own");
+            c.e().removeClickTrack();
+            c.e().setClickMuted (false);
+            expectClicks (c.onsets (48000), {}, "no click track: the song has no click");
+            expectEquals (c.rig.callbackAllocations, 0LL);
+        }
+
+        beginTest ("with the song and the looper running there is one click, of what Play controls");
+        {
+            Clicks c;
+            c.e().addClickTrack();
+            c.e().song().setStopAtEnd (false);
+            c.rig.post (Command::Type::TransportPlay);
+            c.rig.run (64 * 125);   // the looper is 8000 ahead
+            c.e().setAppMode (AppMode::Song);
+            c.e().song().play();
+            c.rig.run (9600);
+            expect (c.e().transport().running.load());
+            const auto song = (int) (c.e().song().position() % 24000);
+            const auto looper = (int) (c.e().transport().position.load() % 24000);
+            expect (std::abs (song - looper) > 1000);
+            expectClicks (c.onsets (48000), { 24000 - song, 48000 - song }, "the song's");
+            c.e().setSongClickOn (false);
+            expectClicks (c.onsets (48000), {}, "the song's is off: the looper's does not take over");
+            c.e().setAppMode (AppMode::Loop);
+            const auto now = (int) (c.e().transport().position.load() % 24000);
+            expectClicks (c.onsets (48000), { 24000 - now, 48000 - now }, "the looper's");
+        }
+
+        beginTest ("the click button in the Multitrack: on and off for the song, and it never starts the looper");
+        {
+            Clicks c;
+            c.e().setAppMode (AppMode::Song);
+            const auto press = [&] { c.e().postAction (Action::ToggleMetronome); c.rig.run (512); };
+            press();   // no click track yet: it adds one, and the loops' click stays off
+            expect (c.e().clickTrack().exists.load() && c.e().songClickOn());
+            expect (! c.e().transport().metronomeOn.load());
+            press();
+            expect (! c.e().songClickOn() && c.e().clickTrack().exists.load());
+            press();
+            expect (c.e().songClickOn());
+            expect (! c.e().transport().running.load());
+            c.e().setAppMode (AppMode::Loop);
+            press();
+            expect (c.e().transport().running.load() && c.e().transport().metronomeOn.load());
+        }
+
+        beginTest ("the click is in no export of the timeline");
+        {
+            Clicks c;
+            auto take = std::make_shared<SongTake>();
+            take->channels.assign (1, std::vector<float> (48000, 0.1f));
+            c.project.songTracks.push_back (ProjectIO::makeSongTrack (0, "One"));
+            SongItem item;
+            item.id = c.project.songNextId++;
+            item.take = take;
+            item.length = take->length();
+            c.project.songItems.push_back (item);
+            ProjectIO::installSongTracks (c.e(), c.project);
+            const auto folder = juce::File::createTempFile ("click-export");
+            expect (folder.createDirectory().wasOk());
+            juce::MemoryBlock files[2];
+            for (int with = 0; with < 2; ++with)
+            {
+                if (with == 1)
+                {
+                    c.e().addClickTrack();
+                    c.rig.run (512);
+                }
+                ProjectHistory history;
+                juce::String error;
+                expect (history.push (c.e(), c.project, error), error);
+                auto job = std::make_unique<ProjectExport>();
+                expect (job->prepare (*history.current(), true, 0, false, folder), job->error);
+                job->run();
+                expect (job->result.loadFileAsData (files[with]) && files[with].getSize() > 48000);
+            }
+            expect (files[0] == files[1]);
+            expect (folder.deleteRecursively());
+        }
+
         beginTest ("removing it leaves the click as the scene had it");
         for (const bool muted : { false, true })
         {
@@ -177,6 +307,7 @@ public:
             c.e().clickTrack().mutes[2].store (true);
             c.e().clickTrack().pan.store (0.25f);
             c.e().clickTrack().solo.store (true);
+            c.e().setSongClickOn (false);
             SceneStates::copyScene (c.e(), c.project, 2, 3);
             expect (c.e().clickTrack().mutes[3].load());
             const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
@@ -191,7 +322,7 @@ public:
             expect (ProjectIO::load (open.e(), open.project, folder, error), error);
             open.rig.run (512);
             const auto& click = open.e().clickTrack();
-            expect (click.exists.load() && click.solo.load());
+            expect (click.exists.load() && click.solo.load() && click.songMute.load());
             expectWithinAbsoluteError (click.pan.load(), 0.25f, 0.001f);
             for (int s = 0; s < 8; ++s)
                 expect (click.mutes[(size_t) s].load() == (s == 2 || s == 3));

@@ -8,6 +8,7 @@
 #include "../stems/StemModelFile.h"
 #include "../stems/StemSplitter.h"
 #include "TrackHeader.h"
+#include "ClickRow.h"
 #include "MidiEditor.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -164,6 +165,8 @@ private:
     // painting
     void paintRuler (juce::Graphics&);
     void paintLanes (juce::Graphics&);
+    /** The click's beats along its row, on the ruler's grid. */
+    void paintClickLane (juce::Graphics&);
     void paintTrackColumn (juce::Graphics&);
     /** `where` (a stack member's sub-row): the compact look, no title band or fade handles. */
     void paintItem (juce::Graphics&, const SongItem&, bool isSelected, const juce::Rectangle<float>* where = nullptr);
@@ -177,6 +180,9 @@ private:
     void paintCaptureSpans (juce::Graphics&);
     void repaintHeaders();
     void deleteTrack (int lane);
+    void dragLane (int lane, juce::Point<int> position, bool ended);
+    /** The built-in sound the keys play now, else the last one chosen, else the default. */
+    int keysSound() const;
     void renameTrack (int lane);
     const SongLayout::Peaks& peaksFor (const std::shared_ptr<const SongTake>&);
     juce::String itemName (const SongItem&) const;
@@ -224,11 +230,15 @@ private:
     juce::ScrollBar hbar { false }, vbar { true };
     juce::Component headerHost;   // clipped to the name column; the headers scroll inside it
     std::array<std::unique_ptr<TrackHeader>, kMaxSongTracks> headers;
-    juce::TextButton addTrackButton { "+ Track" }, armFirst { "R" };
+    AddIconButton addAudio { TrackIcon::Audio, "Add audio lane" }, addInstrument { TrackIcon::Instrument, "Add instrument lane" };
+    juce::TextButton armFirst { "R" };
+    ClickRow clickRow { engine, true };
+    bool clickShownOn = true;
+    int laneDragFrom = -1, laneDragTo = -1;   // a header being dragged, and the lane it is over
     int shownTracks = 0, headerTick = 0;
 
     // layout (set by resized)
-    juce::Rectangle<int> panel, laneArea, rulerArea, nameArea, snapLabelArea;
+    juce::Rectangle<int> panel, laneArea, rulerArea, clickArea, nameArea, snapLabelArea;   // clickArea: the click's row, header included (empty: no click track)
     int timeLeft = 0, timeRight = 0, laneHeight = 64, scrollY = 0, headerHeight = 38;
     static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 108, kBar = 12, kSubRow = 34, kAddRow = 40;
 

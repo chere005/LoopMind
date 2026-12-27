@@ -2,9 +2,11 @@
 
 namespace lm
 {
-ClickRow::ClickRow (Engine& e) : engine (e)
+ClickRow::ClickRow (Engine& e, bool forSong) : engine (e), song (forSong)
 {
-    setTitle ("Click track");
+    setTitle (song ? "Multitrack click" : "Click track");
+    if (song)
+        setTooltip ("The click along the song. It is never in a mixdown, stems or any other export.");
     level.setRange (-60.0, 6.0, 0.1);
     level.setDoubleClickReturnValue (true, metronomeDbFromGain (0.5f));
     level.setTextValueSuffix (" dB");
@@ -30,7 +32,8 @@ ClickRow::ClickRow (Engine& e) : engine (e)
         addAndMakeVisible (b);
     };
     toggle (solo, "Solo click", "Solo the click: the loops go silent", Palette::playing);
-    toggle (mute, "Mute click", "Mute the click in the scene that plays. A count-in still clicks.", Palette::muted);
+    toggle (mute, "Mute click", song ? "Mute the click for the song. Loops keeps its own, scene by scene."
+                                     : "Mute the click in the scene that plays. A count-in still clicks.", Palette::muted);
     solo.onClick = [this]
     {
         engine.clickTrack().solo.store (solo.getToggleState());
@@ -38,7 +41,10 @@ ClickRow::ClickRow (Engine& e) : engine (e)
     };
     mute.onClick = [this]
     {
-        engine.setClickMuted (mute.getToggleState());
+        if (song)
+            engine.setSongClickOn (! mute.getToggleState());
+        else
+            engine.setClickMuted (mute.getToggleState());
         if (onEdited) onEdited();
     };
     more.setTooltip ("Click track menu");
@@ -49,6 +55,8 @@ ClickRow::ClickRow (Engine& e) : engine (e)
         c->setWantsKeyboardFocus (false);
         addAndMakeVisible (c);
     }
+    solo.setVisible (! song);
+    more.setVisible (! song);
     refresh();
 }
 
@@ -57,7 +65,7 @@ void ClickRow::refresh()
     constexpr auto quiet = juce::dontSendNotification;
     if (! level.isMouseButtonDown())
         level.setValue (metronomeDbFromGain (engine.transport().metronomeLevel.load()), quiet);
-    mute.setToggleState (! engine.transport().metronomeOn.load(), quiet);
+    mute.setToggleState (song ? ! engine.songClickOn() : ! engine.transport().metronomeOn.load(), quiet);
     solo.setToggleState (engine.clickTrack().solo.load(), quiet);
 }
 
@@ -74,12 +82,12 @@ void ClickRow::paint (juce::Graphics& g)
 void ClickRow::resized()
 {
     auto r = getLocalBounds().withWidth (juce::jmin (headerWidth, getWidth())).reduced (6, 5);
-    more.setBounds (r.removeFromRight (26));
-    r.removeFromRight (4);
-    mute.setBounds (r.removeFromRight (26));
-    r.removeFromRight (4);
-    solo.setBounds (r.removeFromRight (26));
-    r.removeFromRight (4);
+    for (auto* b : std::initializer_list<juce::Component*> { &more, &mute, &solo })
+        if (b->isVisible())
+        {
+            b->setBounds (r.removeFromRight (26));
+            r.removeFromRight (4);
+        }
     r.removeFromLeft (66);
     level.setBounds (r);
 }
@@ -94,7 +102,7 @@ void ClickRow::showMenu()
 {
     juce::PopupMenu m;
     m.addItem (1, "Delete click track");
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&more),
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (song ? static_cast<juce::Component*> (this) : &more),
                      [safe = juce::Component::SafePointer<ClickRow> (this)] (int result)
     {
         if (safe != nullptr && result == 1 && safe->onDelete)

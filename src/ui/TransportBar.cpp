@@ -507,8 +507,8 @@ void TransportBar::refresh (double cpuUsage, float peakLoad, uint32_t overloads,
     if (! tempo.isMouseButtonDown() && std::abs (tempo.getValue() - bpm) > 0.005)
         tempo.setValue (bpm, juce::dontSendNotification);
     timeSig.setButtonText (juce::String (numerator) + "/" + juce::String (denominator));
-    metronome.setButtonText (clickCommandLabel (ts));
-    metronome.setToggleState (running && ts.metronomeOn.load(), juce::dontSendNotification);
+    metronome.setButtonText (clickCommandLabel (engine));
+    metronome.setToggleState ((songMode || running) && engine.clickOnForTarget(), juce::dontSendNotification);
     if (! inputMonitor.isMouseButtonDown())
         inputMonitor.setValue (engine.getInputMonitorLevel(), juce::dontSendNotification);
     if (const auto outPosition = VolumeLaw::gainToFader (engine.getMasterVolume());

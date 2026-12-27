@@ -1380,7 +1380,7 @@ void MainComponent::songRecordToggle (int track)
         song.addTrack();   // the next new track: its empty switch adds and records on it
     if (track < 0 || track >= song.numTracks())
     {
-        showError ("No Multitrack lane " + juce::String (track + 1) + " (add one with + Track)");
+        showError ("No Multitrack lane " + juce::String (track + 1) + " (add one with the buttons under the lanes)");
         return;
     }
     song.selectTrack (track);
@@ -2053,6 +2053,45 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         layoutGrid();
         if (which.contains ("-bottom"))
             gridViewport.setViewPosition (0, grid.getHeight());
+        return createComponentSnapshot (getLocalBounds());
+    }
+    if (which.startsWith ("multitrack-demo"))
+    {
+        // multitrack-demo[-empty|-many]: the Multitrack with the click's row under the ruler
+        while (song.numTracks() > 0)
+            song.removeTrack (0);
+        engine.addClickTrack();
+        engine.setAppMode (AppMode::Song);
+        auto take = std::make_shared<SongTake>();
+        take->channels.resize (1);
+        for (int i = 0; i < 192000; ++i)
+            take->channels[0].push_back (0.5f * std::sin ((float) i * 0.02f) * (float) (i % 24000) / 24000.0f);
+        const auto add = [&] (int lane, int64_t start)
+        {
+            SongItem item;
+            item.track = lane;
+            item.start = start;
+            item.take = take;
+            item.length = take->length();
+            song.insert (item);
+        };
+        if (! which.contains ("-empty"))
+        {
+            song.addTrack ("Acoustic guitar, close microphone and room");
+            song.addInstrumentTrack (InstrumentPresets::defaultIndex());
+            add (0, 0);
+            add (1, 96000);
+            if (which.contains ("-many"))
+                while (song.numTracks() < 8)
+                    add (song.addTrack(), 48000);
+        }
+        engine.process (nullptr, 0, nullptr, 0, 128);
+        PaneLayout layout;
+        layout.showOnly (Pane::Song);
+        setPanes (layout);
+        timerCallback();
+        resized();
+        songView.refreshNow();
         return createComponentSnapshot (getLocalBounds());
     }
     if (which == "first-loop")
@@ -3741,6 +3780,7 @@ uint64_t MainComponent::clipFingerprint() const
     {
         mix (1.0f + click.pan.load());
         mix (click.solo.load() ? 1.0f : 0.0f);
+        mix (click.songMute.load() ? 1.0f : 0.0f);
         for (const auto& mute : click.mutes)
             mix (mute.load() ? 1.0f : 0.0f);
     }

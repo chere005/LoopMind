@@ -373,9 +373,10 @@ track: pressing a track switch moves the pedal to that track.
 ## Multitrack recording, stems and audio imports
 
 **Multitrack** has up to 16 tracks, separate from Loops. Click a track header to select
-it, double-click its name to rename it, or use **+ Track** below the lanes. Right-click
-a header to delete a track and its items together. Each track has its own input, level,
-pan, mute, solo and **FX** chain. The **Mixer** shows the timeline tracks when Multitrack is active.
+it, double-click its name to rename it, or drag the header up or down to reorder the tracks (Undo puts
+them back; not while a take records). The two buttons below the lanes add an audio track (the
+waveform) or a track that plays a built-in instrument (the piano keys). Right-click a header
+to delete a track and its items together. Each track has its own input, level, pan, mute, solo and **FX** chain. The **Mixer** shows the timeline tracks when Multitrack is active.
 
 **LOOPS TARGET** or **MULTITRACK TARGET** tells you what Play and Record control. Click in
 Loops or Multitrack to switch, or press **F12** to switch and reveal the other pane.
@@ -385,7 +386,7 @@ take is starting or running, clicking in the other pane leaves the target alone.
 
 ### Record several tracks together
 
-1. When Multitrack is empty, click **R** to create and arm your first track. Use **+ Track** to add more.
+1. When Multitrack is empty, click **R** to create and arm your first track. Use the buttons beside it to add more.
    Choose a source in each track header. For a guitar and keyboard duet, pick your
    guitar input on one track and a built-in piano on another.
 2. Click **R** to arm or disarm individual tracks. Selection can move independently. With no tracks
@@ -680,6 +681,12 @@ in a slim row under the tracks and as a strip in the Mixer. The click is then on
 with **M**, **S** solos it, and it has level, pan and output in the Mixer. The transport's click button
 and the row's **M** are the same switch. Soloing a loop silences the click. Adding the track never
 starts playback, and **Delete click track** in its menu leaves the click as it was.
+
+In Multitrack the click is a slim row under the ruler, with a tick on every beat. It plays along the
+song, wherever you move the playhead. Its **M** is the song's own, apart from the scenes' mutes, and
+while Multitrack is the target the click button at the top switches it (adding the click track if
+there is none) without starting the loops. The level is the same one everywhere. The click is never
+in a mixdown, stems or any other export.
 
 Count-in uses the click even when the regular click is disabled. Send it to up to four mono or stereo
 destinations with separate levels. They are saved per audio interface and stay across restarts, new or opened projects and device restarts. Scarlett 18i20 defaults to outputs 7/8, Scarlett 8i8 to 3/4, and other

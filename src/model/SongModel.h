@@ -13,6 +13,16 @@
 
 namespace lm
 {
+/** Where lane `track` is once lane `from` has moved to `to` (SongModel::moveTrack). */
+constexpr int movedLane (int track, int from, int to) noexcept
+{
+    if (track == from)
+        return to;
+    if (from < track && track <= to)
+        return track - 1;
+    return to <= track && track < from ? track + 1 : track;
+}
+
 /** The multitrack song on the message thread: what the SONG view shows and edits, kept in
     ProjectInfo::songItems (saved with the project) and published to the engine's SongPlayer
     after every change. Items copy loop audio when they are made (a loop's later overdubs do
@@ -38,6 +48,12 @@ public:
     /** Remove a track with its items (later tracks move up), the items of takes kept unread at
         open (ProjectInfo::unloadedSongTakes) included. False when `track` does not exist. */
     bool removeTrack (int track);
+    /** Put lane `from` at `to`; the lanes between move over by one. A lane keeps its items, stacks,
+        name, colour, sound, chain, settings, arm, captured scene and takes kept unread. One undo
+        step. False, with a message, while a take records. */
+    bool moveTrack (int from, int to);
+    /** A new lane that plays built-in sound `presetIndex`: one undo step. Its index, or -1. */
+    int addInstrumentTrack (int presetIndex);
     bool renameTrack (int track, const juce::String& name);
     /** -1 returns the track to its audio input. */
     bool setInstrumentPreset (int track, int presetIndex);
@@ -172,14 +188,17 @@ private:
         std::vector<SongTrackInfo> tracks;   // settings as they were when the step was recorded
         uint32_t arms;                       // restore only arms of tracks coming back
         int deletedTrack;                    // -1 when tracks were appended or unchanged
+        int movedFrom, movedTo;              // the step moved this lane there (-1: moved none)
         juce::Array<juce::var> kept;         // ProjectInfo::unloadedSongTakes (a deep copy)
     };
-    Snapshot snapshot (int deletedTrack = -1);
+    Snapshot snapshot (int deletedTrack = -1, int movedFrom = -1, int movedTo = -1);
+    /** The step on the other side of `s`: what brings back the state before it is applied. */
+    Snapshot opposite (const Snapshot& s) { return snapshot (s.deletedTrack, s.movedTo, s.movedFrom); }
     bool changesTracks (const Snapshot&) const;
     /** Back to `s`: the items always; the track list (names, chains, settings) only when its
         structure differs, so an item undo never undoes a fader move. */
     void restore (Snapshot&&);
-    void remember (int deletedTrack = -1);
+    void remember (int deletedTrack = -1, int movedFrom = -1, int movedTo = -1);
     void changed();
     void notify();
     int nextId() { return info.songNextId++; }

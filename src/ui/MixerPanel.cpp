@@ -953,7 +953,7 @@ private:
 };
 
 /** The click track: the metronome's own controls as a strip. Its level is the click's one level, its
-    mute the active scene's, its output the first of the click's destinations. */
+    mute the active scene's (the song's while the Multitrack is the target), its output the first of the click's destinations. */
 class MixerPanel::ClickStrip final : public juce::Component
 {
 public:
@@ -999,7 +999,7 @@ public:
         };
         configureToggle (mute, "Mute the click in the scene that plays", Palette::muted);
         configureToggle (solo, "Solo the click", Palette::playing);
-        mute.onClick = [this] { owner.engine.setClickMuted (mute.getToggleState()); edited(); };
+        mute.onClick = [this] { owner.engine.setClickOnForTarget (! mute.getToggleState()); edited(); };
         solo.onClick = [this] { owner.engine.clickTrack().solo.store (solo.getToggleState()); edited(); };
         for (auto* c : std::initializer_list<juce::Component*> { &category, &name, &routeLabel, &route, &panLabel, &pan,
                                                                   &volumeLabel, &fader, &mute, &solo })
@@ -1023,7 +1023,10 @@ public:
         route.setSelectedId (row.shown.channel / 2 + 1, quiet);
         updateSlider (pan, owner.engine.clickTrack().pan.load() * 100.0f);
         updateSlider (fader, decibels (ts.metronomeLevel.load()));
-        mute.setToggleState (! ts.metronomeOn.load(), quiet);
+        const bool song = owner.engine.appMode() == AppMode::Song;
+        mute.setToggleState (! owner.engine.clickOnForTarget(), quiet);
+        mute.setTooltip (song ? "Mute the click for the song" : "Mute the click in the scene that plays");
+        solo.setEnabled (! song);   // (solo is among the loops)
         solo.setToggleState (owner.engine.clickTrack().solo.load(), quiet);
     }
 

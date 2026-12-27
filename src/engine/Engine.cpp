@@ -4463,7 +4463,9 @@ void Engine::doAction (Action a) noexcept
         case Action::NextScene:       selScene = std::min (numScenes - 1, selScene + 1); break;
         case Action::LaunchScene:     launchScene (selScene); break;
         case Action::ToggleMetronome:
-            if (! running || stopping)
+            if (appMode() == AppMode::Song)
+                setSongClickOn (! songClickOn());
+            else if (! running || stopping)
             {
                 setClickOn (true);
                 ensureRunning (false);
@@ -8077,6 +8079,26 @@ void Engine::setClickMuted (bool muted) noexcept
     post (c);
 }
 
+void Engine::setSongClickOn (bool on) noexcept
+{
+    click.songMute.store (! on);
+    if (! on || click.exists.load())
+        return;
+    for (auto& mute : click.mutes)
+        mute.store (! transportStatus.metronomeOn.load());
+    click.solo.store (false);
+    click.pan.store (0.0f);
+    click.exists.store (true);
+}
+
+void Engine::setClickOnForTarget (bool on) noexcept
+{
+    if (appMode() == AppMode::Song)
+        setSongClickOn (on);
+    else
+        setClickMuted (! on);
+}
+
 void Engine::addClickTrack()
 {
     if (click.exists.load())
@@ -8085,6 +8107,7 @@ void Engine::addClickTrack()
         mute.store (false);
     click.solo.store (false);
     click.pan.store (0.0f);
+    click.songMute.store (false);
     click.exists.store (true);
     setClickMuted (false);
 }
@@ -8096,16 +8119,23 @@ void Engine::removeClickTrack()
     const bool on = ! click.mutes[(size_t) stateScene()].load();
     click.exists.store (false);
     click.solo.store (false);
+    click.songMute.store (false);
     click.pan.store (0.0f);
     setClickMuted (! on);
 }
 
-void Engine::renderMetronome (int off, int n) noexcept
+void Engine::renderMetronome (int off, int n, int64_t songAt) noexcept
 {
     const auto target = metronomeLevelTarget.load (std::memory_order_relaxed);
     const bool active = running && ! stopping;
-    const bool steadyClick = active && clickOn() && ! clickSilenced && metronomeFollowsRecording();
     const bool countIn = active && pos < countInEnd;
+    // One click, from one clock: the song's while the song plays and is what Play controls (or
+    // nothing else runs), else the looper's. A count-in is always the looper's.
+    const bool onSong = songAt >= 0 && ! countIn && click.exists.load (std::memory_order_relaxed)
+                        && (! active || appMode() == AppMode::Song);
+    const bool songClick = onSong && ! click.songMute.load (std::memory_order_relaxed)
+                           && (metronomeTiming == MetronomeTiming::Always || songRec.state != SongRecAudio::State::Idle);
+    const bool steadyClick = songClick || (! onSong && active && clickOn() && ! clickSilenced && metronomeFollowsRecording());
     const auto pan = click.pan.load (std::memory_order_relaxed);
     const auto panL = std::min (1.0f, 1.0f - pan), panR = std::min (1.0f, 1.0f + pan);
     if (! steadyClick && ! countIn)
@@ -8139,10 +8169,21 @@ void Engine::renderMetronome (int off, int n) noexcept
     const auto interval = g.beatLength() / (double) subdivisions;
     // Start below the requested position so a fractional boundary rounded up to this
     // sample is still found when it lands at the start of a render segment.
-    auto index = (int64_t) std::floor ((double) (pos - g.origin) / interval);
-    const auto eventPosition = [&] { return g.origin + (int64_t) std::llround ((double) index * interval); };
+    // The song's grid is the ruler's (SongModel::barSamples, beatSamples), from its first sample.
+    const auto from = songClick ? songAt : pos;
+    const auto songBar = std::max<int64_t> (1, bpm > 1.0 ? (int64_t) std::llround (60.0 / bpm * 4.0 / (double) denominator * numerator * sampleRate)
+                                                         : (int64_t) std::llround (2.0 * sampleRate));
+    const auto songBeat = std::max<int64_t> (1, songBar / numerator);
+    auto index = songClick ? songAt / songBar * subdivisionsPerBar : (int64_t) std::floor ((double) (pos - g.origin) / interval);
+    const auto eventPosition = [&]
+    {
+        if (! songClick)
+            return g.origin + (int64_t) std::llround ((double) index * interval);
+        const auto inBar = index % subdivisionsPerBar;
+        return index / subdivisionsPerBar * songBar + inBar / subdivisions * songBeat + inBar % subdivisions * songBeat / subdivisions;
+    };
     auto event = eventPosition();
-    while (event < pos)
+    while (event < from)
     {
         ++index;
         event = eventPosition();
@@ -8150,7 +8191,7 @@ void Engine::renderMetronome (int off, int n) noexcept
 
     for (int i = 0; i < n; ++i)
     {
-        const auto p = pos + i;
+        const auto p = from + i;
         const auto audible = steadyClick || p < countInEnd;
         if (! audible)
             metronome.reset();
@@ -8269,6 +8310,7 @@ void Engine::render (int offset, int numSamples) noexcept
             songPlayer.setHoldOpen (songRec.state != SongRecAudio::State::Idle);
             songCaptureScan (songPlayer.audioPosition());
         }
+        const auto songAt = songPlayer.audioPlaying() ? songPlayer.audioPosition() : (int64_t) -1;
         songPlayer.advance (n);
         renderBuses (off, n);
 
@@ -8276,7 +8318,7 @@ void Engine::render (int offset, int numSamples) noexcept
         renderOutputEffects (off, n);
         const bool clickInStream = stream.includeClick.load (std::memory_order_relaxed);
         if (! clickInStream) captureStream (off, n);
-        renderMetronome (off, n);
+        renderMetronome (off, n, songAt);
         if (clickInStream) captureStream (off, n);
         mixStream (off, n);
         renderOutputFaders (off, n);

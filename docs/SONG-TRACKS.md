@@ -11,7 +11,7 @@ some kind of toggle between being in loop mode and song mode".
    to Multitrack. The top bar shows **MULTITRACK TARGET**. If you change layouts and the timeline is
    hidden, **Show Multitrack** brings it back. Pane buttons and layouts leave the target alone.
    **Space** or **P** plays and stops the song. **Home** returns to the beginning.
-2. **Set up independent tracks.** Click **+ Track** to add a lane, up to 16. Each has
+2. **Set up independent tracks.** The two buttons under the lanes add an audio or an instrument lane, up to 16. Each has
    its own input, colour, name, monitor, mute, solo, level, pan, output, send and 16-slot
    effects chain. Solo applies only to the timeline tracks. Playback and monitoring use
    separate instances of that chain with the same settings.
@@ -54,7 +54,7 @@ some kind of toggle between being in loop mode and song mode".
    for each index in use, with the original Loops track's name, default settings and
    all effects off. Items that used to play through a Loops track's replay effects
    now play dry. Drag the loop in again to bring its sound. If the project has no
-   timeline items, click **+ Track** in Multitrack to create the first track.
+   timeline items, use the add buttons in Multitrack to create the first track.
 6. **Mixer.** In Multitrack, the mixer shows the timeline tracks alongside buses and outputs.
 
 ## Original implementation phases (LoopMind 1.10)
@@ -67,7 +67,7 @@ some kind of toggle between being in loop mode and song mode".
   owner per mode, a punched take lands at the right sample, chunk starvation stops cleanly, zero
   audio-thread allocations while recording and playing).
 - **Phase 2, model and UI:** `ProjectInfo` song tracks (save / load, migration above), SongModel
-  track list (+ Track, delete, rename, reorder later), SONG lane headers with input, MON, M, S,
+  track list (add, delete, rename, reorder), SONG lane headers with input, MON, M, S,
   volume, pan, FX (opens the song track's chain in the existing chain editor), selected-track
   highlight; addClip / addScene / addSceneStack print; LOOP | SONG switch, Record / space / FBV in
   Song mode; growing take; mixer strips; README; snapshot panels for both modes.

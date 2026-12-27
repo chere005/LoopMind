@@ -209,6 +209,92 @@ public:
             expect (! song.removeTrack (5));
         }
 
+        beginTest ("a lane moves with everything it owns, as one undo step, and never while a take records");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            for (const auto* name : { "Same", "Same", "Same", "D" })   // (equal names: the step must still be seen)
+                song.addTrack (name);
+            for (auto& track : info.songTracks)
+                track.colour = 3;
+            std::array<int, 4> ids {};
+            for (int t = 0; t < 4; ++t)
+            {
+                ids[(size_t) t] = song.insert (constItem (t, t * 500, 1000, 0.1f));
+                r.engine->songTrackParams (t).volume.store (0.2f * (float) (t + 1));
+                r.engine->songTrackParams (t).solo.store (t == 0);
+            }
+            auto stacked = constItem (0, 4000, 1000, 0.2f);
+            stacked.stack = 7;
+            const auto member = song.insert (stacked);
+            info.songTracks[0].captureScene = 2;
+            expect (song.setInstrumentPreset (0, 1));
+            info.songTracks[0].fx[0].bypassed = ! info.songTracks[0].fx[0].bypassed;
+            const auto fx = info.songTracks[0].fx;
+            expect (fx != info.songTracks[1].fx);
+            juce::var kept (new juce::DynamicObject()), keptItem (new juce::DynamicObject());
+            keptItem.getDynamicObject()->setProperty ("track", 0);
+            kept.getDynamicObject()->setProperty ("items", juce::Array<juce::var> { keptItem });
+            info.unloadedSongTakes.add (kept);
+            const auto keptTrack = [&] { return (int) info.unloadedSongTakes[0].getProperty ("items", {})[0].getProperty ("track", -1); };
+            expect (song.toggleArm (0) && song.toggleArm (3));
+            song.selectTrack (0);
+
+            const auto check = [&] (std::array<int, 4> at, const char* what)   // at[t]: where lane t is now
+            {
+                for (int t = 0; t < 4; ++t)
+                {
+                    expectEquals (song.find (ids[(size_t) t])->track, at[(size_t) t], what);
+                    expectWithinAbsoluteError (r.engine->songTrackParams (at[(size_t) t]).volume.load(), 0.2f * (float) (t + 1), 1.0e-6f, what);
+                    expect (r.engine->songTrackParams (at[(size_t) t]).solo.load() == (t == 0), what);
+                    expect (song.isArmed (at[(size_t) t]) == (t == 0 || t == 3), what);
+                }
+                const auto first = at[0];
+                expect (song.find (member)->track == first && song.find (member)->stack == 7, what);
+                expectEquals (info.songTracks[(size_t) first].captureScene, 2, what);
+                expectEquals (info.songTracks[(size_t) first].instrumentPreset, 1, what);
+                expect (r.engine->getSongInstrument (first) != nullptr && r.engine->getSongInstrument (at[1]) == nullptr, what);
+                expect (info.songTracks[(size_t) first].fx == fx, what);
+                expectEquals (keptTrack(), first, what);
+                expect (song.selectedTrack() == first && r.engine->selectedSongTrack() == first, what);
+                expectEquals (song.trackName (at[3]), juce::String ("D"), what);
+            };
+            check ({ 0, 1, 2, 3 }, "before");
+            expect (song.moveTrack (0, 2));
+            check ({ 2, 0, 1, 3 }, "moved down");
+            expect (song.undo());
+            check ({ 0, 1, 2, 3 }, "undone");
+            expect (song.redo());
+            check ({ 2, 0, 1, 3 }, "done again");
+            expect (song.moveTrack (2, 0));
+            check ({ 0, 1, 2, 3 }, "moved up");
+            expect (song.moveTrack (3, 1));
+            check ({ 0, 2, 3, 1 }, "another past it");
+            expect (song.undo() && song.undo() && song.undo());
+            check ({ 0, 1, 2, 3 }, "all undone");
+            expect (! song.moveTrack (0, 0) && ! song.moveTrack (-1, 0) && ! song.moveTrack (0, 4));
+
+            juce::String said;
+            song.onMessage = [&said] (const juce::String& m) { said = m; };
+            expect (r.engine->startSongRecord (1));
+            r.run (512);
+            expect (! song.moveTrack (0, 2) && said.isNotEmpty());
+            check ({ 0, 1, 2, 3 }, "a take records");
+        }
+
+        beginTest ("an instrument lane is one undo step and plays its sound");
+        {
+            Rig r;
+            ProjectInfo info;
+            SongModel song (*r.engine, info);
+            expectEquals (song.addInstrumentTrack (2), 0);
+            expect (info.songTracks[0].instrumentPreset == 2 && r.engine->getSongInstrument (0) != nullptr);
+            expect (song.undo() && song.numTracks() == 0);
+            expect (song.redo() && r.engine->getSongInstrument (0) != nullptr);
+            expectEquals (song.addInstrumentTrack (-1), -1);
+        }
+
         beginTest ("an item undo does not undo a fader move; there is room for 16 tracks and no more");
         {
             Rig r;

@@ -460,7 +460,7 @@ BoardSwitchText describeBoardSwitch (const Engine& engine, const BoardController
             text.meaning = engine.fbv().pedalWah() ? juce::String (pedalAimLabel (engine.fbv().pedalAim())) + juce::String::fromUTF8 (" \xe2\x86\x92 VOL")
                                                    : juce::String::fromUTF8 ("VOL \xe2\x86\x92 ") + pedalAimLabel (engine.fbv().pedalAim());
             break;
-        case Action::ToggleMetronome: text.meaning = clickCommandLabel (ts); break;
+        case Action::ToggleMetronome: text.meaning = clickCommandLabel (engine); break;
         case Action::ToggleBoardMode:
             text.meaning = mode == BoardMode::Loop ? juce::String::fromUTF8 ("\xe2\x86\x92 PEDALBOARD") : juce::String::fromUTF8 ("\xe2\x86\x92 LOOPER");
             text.colour = Palette::selected;

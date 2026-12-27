@@ -19,6 +19,15 @@ uint32_t removeArm (uint32_t arms, int track) noexcept
     return (arms & before) | ((arms >> 1) & ~before);
 }
 
+uint32_t moveArm (uint32_t arms, int from, int to) noexcept
+{
+    uint32_t moved = 0;
+    for (int t = 0; t < kMaxSongTracks; ++t)
+        if ((arms & songTrackBit (t)) != 0)
+            moved |= songTrackBit (movedLane (t, from, to));
+    return moved;
+}
+
 bool recording (const Engine& engine)
 {
     const auto status = engine.songRecordStatus();
@@ -65,6 +74,15 @@ int keptItemCount (const juce::Array<juce::var>& kept, int track = -1)
 /** Song track `track` is deleted: its kept items go, later ones move up a track. A kept take
     left without items stays in the list (save() no longer writes it, and its file is never
     deleted: an undo brings its items back). */
+void moveKeptTrack (juce::Array<juce::var>& kept, int from, int to)
+{
+    for (auto& k : kept)
+        if (auto* list = keptItems (k))
+            for (auto& item : *list)
+                if (auto* o = item.getDynamicObject())
+                    o->setProperty ("track", movedLane ((int) item.getProperty ("track", 0), from, to));
+}
+
 void removeKeptTrack (juce::Array<juce::var>& kept, int track)
 {
     for (auto& k : kept)
@@ -676,10 +694,10 @@ int SongModel::itemCount (int track) const
     return n;
 }
 
-SongModel::Snapshot SongModel::snapshot (int deletedTrack)
+SongModel::Snapshot SongModel::snapshot (int deletedTrack, int movedFrom, int movedTo)
 {
     captureTracks();
-    return { info.songItems, info.songTracks, armedMask(), deletedTrack, cloneKept (info.unloadedSongTakes) };
+    return { info.songItems, info.songTracks, armedMask(), deletedTrack, movedFrom, movedTo, cloneKept (info.unloadedSongTakes) };
 }
 
 void SongModel::beginGesture()
@@ -713,11 +731,11 @@ void SongModel::endGesture()
     }
 }
 
-void SongModel::remember (int deletedTrack)
+void SongModel::remember (int deletedTrack, int movedFrom, int movedTo)
 {
     if (gestureDepth > 0)
         return;
-    undoStack.push_back (snapshot (deletedTrack));
+    undoStack.push_back (snapshot (deletedTrack, movedFrom, movedTo));
     if (undoStack.size() > kMaxUndo)
         undoStack.erase (undoStack.begin());
     redoStack.clear();
@@ -725,7 +743,7 @@ void SongModel::remember (int deletedTrack)
 
 bool SongModel::changesTracks (const Snapshot& s) const
 {
-    if (s.tracks.size() != info.songTracks.size())
+    if (s.tracks.size() != info.songTracks.size() || s.movedFrom >= 0)
         return true;
     for (size_t i = 0; i < s.tracks.size(); ++i)
     {
@@ -750,7 +768,8 @@ void SongModel::restore (Snapshot&& s)
             for (size_t i = 0; i < s.tracks.size(); ++i)
             {
                 auto& dest = s.tracks[i];
-                const auto& live = info.songTracks[i];
+                // (a lane that moved is live where the step put it)
+                const auto& live = info.songTracks[s.movedFrom >= 0 ? (size_t) movedLane ((int) i, s.movedFrom, s.movedTo) : i];
                 const bool monitor = dest.settings.monitor;
                 dest.settings = live.settings;
                 dest.fx = live.fx;
@@ -760,7 +779,12 @@ void SongModel::restore (Snapshot&& s)
 
         // Arms are live. Preserve later toggles on surviving lanes, even across a delete/undo.
         auto arms = armedMask();
-        if (s.deletedTrack >= 0)
+        if (s.movedFrom >= 0)
+        {
+            arms = moveArm (arms, s.movedTo, s.movedFrom);
+            selected = movedLane (selected, s.movedTo, s.movedFrom);
+        }
+        else if (s.deletedTrack >= 0)
         {
             const auto bit = songTrackBit (s.deletedTrack), before = bit - 1u;
             if (s.tracks.size() > info.songTracks.size())
@@ -784,7 +808,7 @@ bool SongModel::undo()
 {
     if (undoStack.empty() || (recording (engine) && changesTracks (undoStack.back())))
         return false;
-    redoStack.push_back (snapshot (undoStack.back().deletedTrack));
+    redoStack.push_back (opposite (undoStack.back()));
     auto s = std::move (undoStack.back());
     undoStack.pop_back();
     restore (std::move (s));
@@ -796,7 +820,7 @@ bool SongModel::redo()
 {
     if (redoStack.empty() || (recording (engine) && changesTracks (redoStack.back())))
         return false;
-    undoStack.push_back (snapshot (redoStack.back().deletedTrack));
+    undoStack.push_back (opposite (redoStack.back()));
     auto s = std::move (redoStack.back());
     redoStack.pop_back();
     restore (std::move (s));
@@ -891,6 +915,47 @@ bool SongModel::removeTrack (int track)
     engine.setSongArmMask (arms);
     changed();
     return true;
+}
+
+bool SongModel::moveTrack (int from, int to)
+{
+    if (from == to || std::min (from, to) < 0 || std::max (from, to) >= numTracks())
+        return false;
+    if (recording (engine))
+    {
+        if (onMessage)
+            onMessage ("Stop recording before moving a track");
+        return false;
+    }
+    serviceRecording();   // a finished punch lands on the lanes it was recorded on
+    remember (-1, from, to);
+    const auto arms = moveArm (armedMask(), from, to);
+    captureTracks();
+    auto& tracks = info.songTracks;
+    if (from < to)
+        std::rotate (tracks.begin() + from, tracks.begin() + from + 1, tracks.begin() + to + 1);
+    else
+        std::rotate (tracks.begin() + to, tracks.begin() + from, tracks.begin() + from + 1);
+    for (auto& item : info.songItems)
+        item.track = movedLane (item.track, from, to);
+    moveKeptTrack (info.unloadedSongTakes, from, to);
+    selected = movedLane (selected, from, to);
+    installTracks();
+    engine.setSongArmMask (arms);
+    changed();
+    return true;
+}
+
+int SongModel::addInstrumentTrack (int presetIndex)
+{
+    if (numTracks() >= kMaxSongTracks || recording (engine) || presetIndex < 0 || presetIndex >= InstrumentPresets::count())
+        return -1;
+    remember();
+    selected = appendTrack ({});
+    info.songTracks.back().instrumentPreset = presetIndex;
+    installTracks();
+    changed();
+    return selected;
 }
 
 bool SongModel::renameTrack (int track, const juce::String& name)

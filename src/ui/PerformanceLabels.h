@@ -4,8 +4,12 @@
 
 namespace lm
 {
-inline const char* clickCommandLabel (const TransportStatus& transport)
+/** What the click button does next: for the song while the Multitrack is what Play controls. */
+inline const char* clickCommandLabel (const Engine& engine)
 {
+    if (engine.appMode() == AppMode::Song)
+        return engine.songClickOn() ? "Mute Click" : "Start Click";
+    const auto& transport = engine.transport();
     return transport.running.load() && transport.metronomeOn.load() ? "Mute Click" : "Start Click";
 }
 

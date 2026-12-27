@@ -6,11 +6,12 @@
 namespace lm
 {
 /** The click track's row: metronome icon, name, level (the click's one level), S, M and a menu. It
-    holds no loops. In the Loops pane it lies under the tracks and M is the active scene's. */
-class ClickRow final : public juce::Component
+    holds no loops. In the Loops pane it lies under the tracks and M is the active scene's; in the
+    Multitrack it is pinned under the ruler, M is the song's, and there is no S or menu button. */
+class ClickRow final : public juce::Component, public juce::SettableTooltipClient
 {
 public:
-    explicit ClickRow (Engine&);
+    ClickRow (Engine&, bool forSong);
     void refresh();
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -26,6 +27,7 @@ private:
     void showMenu();
 
     Engine& engine;
+    const bool song;
     juce::Slider level { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::TextButton solo { "S" }, mute { "M" };
     MenuButton more;

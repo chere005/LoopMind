@@ -154,6 +154,7 @@ struct ClickTrack
     std::array<std::atomic<bool>, kMaxScenes> mutes {};
     std::atomic<bool> solo { false };
     std::atomic<float> pan { 0.0f };
+    std::atomic<bool> songMute { false };   // the Multitrack's one mute
 };
 
 struct TransportStatus
@@ -503,6 +504,13 @@ public:
     void addClickTrack();
     void removeClickTrack();
     void setClickMuted (bool muted) noexcept;   // the active scene's, as the click button
+    /** The Multitrack's click: on for the song, or off. Never starts a transport. Turning it on with
+        no click track adds one and leaves the loops' click as it is. Any thread. */
+    bool songClickOn() const noexcept { return click.exists.load() && ! click.songMute.load(); }
+    void setSongClickOn (bool on) noexcept;
+    /** The click of what Play controls: the song's in Multitrack, else the active scene's. */
+    bool clickOnForTarget() const noexcept { return appMode() == AppMode::Song ? songClickOn() : transportStatus.metronomeOn.load(); }
+    void setClickOnForTarget (bool on) noexcept;
     /** The track plays an instrument in any scene. */
     bool playsInstrumentAnywhere (int track) const noexcept;
     /** MON of a track as an audio track, and as an instrument track: it is the player's per kind,
@@ -1424,7 +1432,7 @@ private:
     bool metronomeFollowsRecording() const noexcept;
     void publishWaveforms() noexcept;
     int waveformCursor = 0;
-    void renderMetronome (int offset, int numSamples) noexcept;
+    void renderMetronome (int offset, int numSamples, int64_t songAt) noexcept;   // songAt: the playing song's position (-1: stopped)
     /** The click's switch: the active scene's with a click track, else the metronome's. */
     bool clickOn() const noexcept;
     void setClickOn (bool on) noexcept;

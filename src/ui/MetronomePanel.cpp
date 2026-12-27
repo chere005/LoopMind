@@ -38,7 +38,7 @@ MetronomePanel::MetronomePanel (Engine& e, juce::AudioDeviceManager& dm)
              &sound, &when, &division, &master, &accent, &divisionLevel })
         addAndMakeVisible (c);
 
-    click.onClick = [this] { post (Command::Type::SetMetronome, click.getToggleState() ? 1 : 0); };
+    click.onClick = [this] { engine.setClickOnForTarget (click.getToggleState()); };
     beats.setRange (1, kMetronomeBeatCount, 1);
     beats.setTextBoxStyle (juce::Slider::TextBoxLeft, false, 42, 26);
     beats.onValueChange = [this] { requestTimeSignature(); };
@@ -259,7 +259,7 @@ void MetronomePanel::timerCallback()
             beats.setValue (numerator, quiet);
         unit.setSelectedId (denominator, quiet);
     }
-    click.setToggleState (status.metronomeOn.load(), quiet);
+    click.setToggleState (engine.clickOnForTarget(), quiet);
     sound.setSelectedId ((int) status.metronomeSound.load() + 1, quiet);
     when.setSelectedId ((int) status.metronomeTiming.load() + 1, quiet);
     division.setSelectedId ((int) status.metronomeSubdivision.load() + 1, quiet);
