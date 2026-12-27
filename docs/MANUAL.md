@@ -386,7 +386,7 @@ take is starting or running, clicking in the other pane leaves the target alone.
 
 ### Record several tracks together
 
-1. When Multitrack is empty, click **R** to create and arm your first track. Use the buttons beside it to add more.
+1. When Multitrack is empty, click **R** to create and arm your first track. Use the buttons beside it to add audio and instrument tracks, or the click.
    A track you add comes armed.
    Choose a source in each track header. For a guitar and keyboard duet, pick your
    guitar input on one track and a built-in piano on another.
@@ -691,7 +691,8 @@ with **M**, **S** solos it, and it has level, pan and output in the Mixer. The t
 and the row's **M** are the same switch. Soloing a loop silences the click. Adding the track never
 starts playback, and **Delete click track** in its menu leaves the click as it was.
 
-In Multitrack the click is a slim row under the ruler, with a tick on every beat. It plays along the
+In Multitrack the click is a slim row under the ruler, with a tick on every beat. The metronome button
+with a plus, under the last track, adds it without turning on the loops' click. It plays along the
 song, wherever you move the playhead. Its **M** is the song's own, apart from the scenes' mutes, and
 while Multitrack is the target the click button at the top switches it (adding the click track if
 there is none) without starting the loops. The level is the same one everywhere. The click is never

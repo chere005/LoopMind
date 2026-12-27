@@ -62,6 +62,8 @@ public:
     void homePressed();
     /** The song changed (any edit, undo, load): prune the selection and repaint. */
     void songChanged();
+    /** The "Add click track" button (the app's own multitrack-demo-addclick check presses it). */
+    juce::Button& addClickButton() noexcept { return addClick; }
     /** Sync controls and playhead for a snapshot taken between timer ticks. */
     void refreshNow() { songChanged(); timerCallback(); }
     /** Move the song's playhead (also shown at once while stopped). */
@@ -236,6 +238,7 @@ private:
     juce::Component headerHost;   // clipped to the name column; the headers scroll inside it
     std::array<std::unique_ptr<TrackHeader>, kMaxSongTracks> headers;
     AddIconButton addAudio { TrackIcon::Audio, "Add audio lane" }, addInstrument { TrackIcon::Instrument, "Add instrument lane" };
+    AddIconButton addClick { TrackIcon::Click, "Add click track" };
     juce::TextButton armFirst { "R" };
     ClickRow clickRow { engine, true };
     bool clickShownOn = true;

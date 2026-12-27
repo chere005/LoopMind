@@ -118,6 +118,7 @@ private:
     /** Record and R punch the armed set or the selected track. An unarmed A-D
         switch punches its own track. A second press ends the whole take. */
     void songRecordToggle (int track = -1);
+    juce::String checkSongAddClick();   // snapshots: presses the Multitrack's Add click track; what went wrong
     juce::String checkSongReturn();   // snapshots: presses Stop and go to the beginning; what went wrong
     void handleSongPad (const Engine::SongPadEvent&);
     /** The panes (LOOPER / SONG / KEYS / PEDALBOARD / EDIT, any combination): the pane buttons, F6 / F10 / F8 / F7 / F11. */

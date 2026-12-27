@@ -362,8 +362,16 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     }
     addAudio.onClick = [this] { song.addTrack(); };
     addInstrument.onClick = [this] { song.addInstrumentTrack (keysSound()); };
+    addClick.onClick = [this]
+    {
+        engine.setSongClickOn (true);   // heard in the song; the loops' click stays as it was
+        if (onProjectEdited) onProjectEdited();
+        resized();
+        repaint();
+    };
     headerHost.addChildComponent (addAudio);
     headerHost.addChildComponent (addInstrument);
+    headerHost.addChildComponent (addClick);
     clickRow.setHeaderWidth (kNameWidth - 1);
     clickRow.onEdited = [this]
     {
@@ -755,17 +763,24 @@ void SongView::layoutTrackHeaders()
         if (t < n)
             headers[(size_t) t]->setBounds (0, laneTopOf (t) - laneArea.getY(), kNameWidth - 1, laneHeight);
     }
-    // the add buttons sit under the last lane
+    // the add buttons sit under the last lane; with every lane used, only a missing click can be added
+    const bool click = engine.clickTrack().exists.load();
     addAudio.setVisible (n < kMaxSongTracks);
     addInstrument.setVisible (n < kMaxSongTracks);
+    addClick.setVisible (n < kMaxSongTracks || ! click);
+    addClick.setEnabled (! click);
     auto addRow = juce::Rectangle<int> (10, laneTopOf (n) - laneArea.getY() + 6, kNameWidth - 22, kAddRow - 12);
     armFirst.setVisible (n == 0);
     if (n == 0)
         armFirst.setBounds (addRow.removeFromRight (TrackHeader::kToggleWidth + 6).withTrimmedLeft (6)
                                   .withSizeKeepingCentre (TrackHeader::kToggleWidth, TrackHeader::kToggleHeight));
-    addAudio.setBounds (addRow.removeFromLeft ((addRow.getWidth() - 2) / 2));
-    addRow.removeFromLeft (2);
-    addInstrument.setBounds (addRow);
+    const auto addWidth = (addRow.getWidth() - 4) / 3;
+    for (auto* b : { &addAudio, &addInstrument })
+    {
+        b->setBounds (addRow.removeFromLeft (addWidth));
+        addRow.removeFromLeft (2);
+    }
+    addClick.setBounds (addRow);
     shownTracks = n;
     syncStrips();
 }

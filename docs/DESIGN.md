@@ -150,7 +150,8 @@ while playing. Clip editing and arrangement come later.
   mute for the song. While the song plays and the Multitrack is the target, or nothing else runs,
   `renderMetronome` takes its beats from the song position on the ruler's grid; otherwise from the
   looper's. There is always one clock, so never two clicks, and a song click that is muted does not
-  bring the looper's back. The count-in is the looper's. The row (`SongView::clickArea`) is not a
+  bring the looper's back. The add button (`SongView::addClick`) and the top bar's click button both use
+  `setSongClickOn`, which adds the track and leaves the scenes' click as it was. The count-in is the looper's. The row (`SongView::clickArea`) is not a
   lane: no arm, FX or drops, it does not scroll, and a right-click on it opens the click's menu. Exports remove the click track.
 - **Multitrack lanes** are reordered by `SongModel::moveTrack`: items, unread takes, arms and the
   selection follow their lane, and MON stays on the lane that has it. The undo step stores which lane moved where, so later fader moves stay.

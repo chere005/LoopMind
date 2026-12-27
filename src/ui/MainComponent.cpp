@@ -1357,6 +1357,47 @@ void MainComponent::followWork (WorkFocus focus)
         setAppMode (song, false);   // never with a take running: songModeAfter refuses, so nothing is stopped
 }
 
+juce::String MainComponent::checkSongAddClick()
+{
+    // The Multitrack's "Add click track", hit-tested in the window and pressed for real, with the
+    // loops' click off: the song gets its click and row, and the loops' click stays off.
+    juce::StringArray errors;
+    setVisible (true);   // JUCE hit testing requires a visible root even offscreen
+    const auto run = [this]
+    {
+        for (int i = 0; i < 4; ++i)
+            engine.process (nullptr, 0, nullptr, 0, 128);
+        timerCallback();
+        songView.refreshNow();
+    };
+    engine.removeClickTrack();
+    engine.setClickMuted (true);
+    run();
+    auto& button = songView.addClickButton();
+    if (! button.isEnabled() || button.onClick == nullptr
+        || getComponentAt (getLocalPoint (&button, button.getLocalBounds().getCentre())) != &button)
+        return "Add click track is unreachable";
+    const auto version = editVersion;
+    button.onClick();
+    const bool marked = editVersion != version;
+    run();
+    if (! engine.songClickOn())
+        errors.add ("the song has no click");
+    if (engine.transport().metronomeOn.load())
+        errors.add ("the loops' click came on");
+    if (! marked)
+        errors.add ("the project is not marked as changed");
+    if (button.isEnabled())
+        errors.add ("a second click track can be added");
+    engine.removeClickTrack();
+    run();
+    if (! button.isEnabled())
+        errors.add ("the click track cannot be added again");
+    button.onClick();
+    run();
+    return errors.joinIntoString ("; ");
+}
+
 juce::String MainComponent::checkSongReturn()
 {
     // The top bar's button, hit-tested in the window and pressed for real, then Home.
@@ -2138,11 +2179,15 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     }
     if (which.startsWith ("multitrack-demo"))
     {
-        // multitrack-demo[-empty|-many|-return]: the Multitrack with the click's row under the ruler
-        // (-return also presses Stop and go to the beginning)
+        // multitrack-demo[-empty|-many][-noclick|-addclick|-return]: the Multitrack with the click's row under
+        // the ruler (-noclick: without it; -addclick presses Add click track, -return Stop and go to
+        // the beginning)
         while (song.numTracks() > 0)
             song.removeTrack (0);
-        engine.addClickTrack();
+        if (which.contains ("-noclick"))
+            engine.removeClickTrack();
+        else
+            engine.addClickTrack();
         engine.setAppMode (AppMode::Song);
         auto take = std::make_shared<SongTake>();
         take->channels.resize (1);
@@ -2176,6 +2221,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         songView.refreshNow();
         if (which.contains ("-return"))
             snapshotIssue = checkSongReturn();
+        if (which.contains ("-addclick"))
+            snapshotIssue = checkSongAddClick();
         return createComponentSnapshot (getLocalBounds());
     }
     if (which == "first-loop")
