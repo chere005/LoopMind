@@ -214,19 +214,16 @@ private:
                                          + " Hz\nEvery file is the same length. Put them all at bar 1.\n\n" + files.joinIntoString ("\n") + "\n", false, false, "\n");
         };
         error = "A stem file is in use or the disk is full";
-        auto both = names;
-        both.addArray (stale);
         if (! folder.createDirectory()) return;
         const auto keep = [] (const juce::File& file) { return ! file.exists() || file.moveFileTo (file.getNonexistentSibling()); };
         if (! ours && ! keep (list)) return;
+        for (const auto& name : stale)   // first: on some drives a new name differs from an old one only by case
+            if (! folder.getChildFile (name).deleteFile()) return;
         for (const auto& name : names)   // the player's own file with a stem's name
             if (! listed.contains (name, ignoreCase) && ! keep (folder.getChildFile (name))) return;
-        if (! write (both)) return;   // listed first: a run cut short is cleaned up by the next
+        if (! write (names)) return;   // listed first: a run cut short is cleaned up by the next
         for (const auto& file : created)
             if (! file.replaceFileIn (folder.getChildFile (file.getFileName()))) return;
-        for (const auto& name : stale)
-            if (! folder.getChildFile (name).deleteFile()) return;
-        if (! write (names)) return;
         error.clear();
         result = folder;
     }

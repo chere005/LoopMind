@@ -169,6 +169,7 @@ private:
     std::vector<std::pair<juce::File, std::shared_ptr<ProjectState>>> stemsDue;   // saved while an export ran: each project's newest
     std::weak_ptr<ProjectState> stemsWritten;   // what the Stems folder of this project holds
     juce::File stemsFolder;
+    bool stemsRefused = false;                  // by the last Save: a quit or an update stays open to say why
     bool quitAfterStems = false;                // the player has answered for this version of the project
     uint64_t quitVersion = 0, quitFingerprint = 0;
     std::function<void (bool written)> afterStems;   // an update waiting to restart the app

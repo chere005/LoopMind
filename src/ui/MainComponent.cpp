@@ -348,7 +348,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
                 if (saved && exporter)   // the restart waits for the stems this save started
                     afterStems = [this, done] (bool written) { done (written && ! updateSession().unsaved); };
                 else
-                    done (saved);
+                    done (saved && ! stemsRefused);
             });
         };
         hooks.skippedVersion = [this] { return settings.updateSkippedVersion; };
@@ -3804,8 +3804,10 @@ void MainComponent::requestQuit()
         return;
     }
     quitAfterStems = false;
+    stemsRefused = false;
     confirmLeave ([this, leave]
     {
+        if (stemsRefused) return;
         if (! exporter) { leave(); return; }
         quitAfterStems = true;
         quitVersion = editVersion;
@@ -3999,6 +4001,7 @@ void MainComponent::loadProjectFile (const juce::File& f)
 void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> done)
 {
     const auto finished = [done] (bool saved) { if (done) done (saved); };
+    quitAfterStems = stemsRefused = false;   // a Save takes back an earlier Discard
     if (! canChangeProject())
     {
         finished (false);
@@ -4056,8 +4059,8 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
             savedHistory = mark;
             if (current) clearDraft();
             showError (current ? "Saved " + folder.getFullPathName() : "Saved snapshot. New edits still need saving.");
-            const bool stemsRefused = ! startStems (stems, folder);
-            finished (current && ! stemsRefused);   // a quit stays open to say why
+            stemsRefused = ! startStems (stems, folder);
+            finished (current);
         });
     };
     if (! saveAs && ! project.saveAsCopy && project.folder != juce::File())
