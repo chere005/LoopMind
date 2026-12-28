@@ -373,30 +373,15 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     }
     addAudio.onClick = [this] { song.addTrack(); };
     addInstrument.onClick = [this] { song.addInstrumentTrack (keysSound()); };
-    addClick.onClick = [this]
-    {
-        engine.setSongClickOn (true);   // heard in the song; the loops' click stays as it was
-        if (onProjectEdited) onProjectEdited();
-        resized();
-        repaint();
-    };
     headerHost.addChildComponent (addAudio);
     headerHost.addChildComponent (addInstrument);
-    headerHost.addChildComponent (addClick);
     clickRow.setHeaderWidth (kNameWidth - 1);
     clickRow.onEdited = [this]
     {
         if (onProjectEdited) onProjectEdited();
         repaint (clickArea);
     };
-    clickRow.onDelete = [this]
-    {
-        engine.removeClickTrack();
-        if (onProjectEdited) onProjectEdited();
-        resized();
-        repaint();
-    };
-    addChildComponent (clickRow);
+    addAndMakeVisible (clickRow);
     armFirst.setComponentID ("compact-control");
     armFirst.setTitle ("Create and arm the first Multitrack lane");
     armFirst.setTooltip (armFirst.getTitle());
@@ -774,24 +759,16 @@ void SongView::layoutTrackHeaders()
         if (t < n)
             headers[(size_t) t]->setBounds (0, laneTopOf (t) - laneArea.getY(), kNameWidth - 1, laneHeight);
     }
-    // the add buttons sit under the last lane; with every lane used, only a missing click can be added
-    const bool click = engine.clickTrack().exists.load();
+    // the add buttons sit under the last lane, until every lane is used
     addAudio.setVisible (n < kMaxSongTracks);
     addInstrument.setVisible (n < kMaxSongTracks);
-    addClick.setVisible (n < kMaxSongTracks || ! click);
-    addClick.setEnabled (! click);
     auto addRow = juce::Rectangle<int> (10, laneTopOf (n) - laneArea.getY() + 6, kNameWidth - 22, kAddRow - 12);
     armFirst.setVisible (n == 0);
     if (n == 0)
         armFirst.setBounds (addRow.removeFromRight (TrackHeader::kToggleWidth + 6).withTrimmedLeft (6)
                                   .withSizeKeepingCentre (TrackHeader::kToggleWidth, TrackHeader::kToggleHeight));
-    const auto addWidth = (addRow.getWidth() - 4) / 3;
-    for (auto* b : { &addAudio, &addInstrument })
-    {
-        b->setBounds (addRow.removeFromLeft (addWidth));
-        addRow.removeFromLeft (2);
-    }
-    addClick.setBounds (addRow);
+    addAudio.setBounds (addRow.removeFromLeft ((addRow.getWidth() - 2) / 2));
+    addInstrument.setBounds (addRow.withTrimmedLeft (2));
     shownTracks = n;
     syncStrips();
 }
@@ -867,11 +844,8 @@ void SongView::resized()
 
     const auto top = panel.getY() + headerHeight;
     rulerArea = { panel.getX() + kNameWidth, top, 0, kRulerHeight };
-    clickRow.setVisible (engine.clickTrack().exists.load());
-    if (clickRow.isVisible())
-        clickRow.refresh();
-    const auto clickHeight = clickRow.isVisible() ? ClickRow::kHeight : 0;
-    const auto lanesTop = top + kRulerHeight + clickHeight;
+    clickRow.refresh();
+    const auto lanesTop = top + kRulerHeight + ClickRow::kHeight;
     const auto lanesBottom = panel.getBottom() - 14;
     const auto h = std::max (0, lanesBottom - lanesTop);
     const auto n = numTracks();
@@ -887,7 +861,7 @@ void SongView::resized()
     laneArea = { timeLeft, lanesTop, std::max (0, timeRight - timeLeft), h };
     nameArea = { panel.getX(), lanesTop, kNameWidth, h };
     rulerArea.setWidth (laneArea.getWidth());
-    clickArea = { panel.getX(), rulerArea.getBottom(), timeRight - panel.getX(), clickHeight };
+    clickArea = { panel.getX(), rulerArea.getBottom(), timeRight - panel.getX(), ClickRow::kHeight };
     clickRow.setBounds (clickArea.withWidth (kNameWidth - 1));
     scrollY = std::clamp (scrollY, 0, std::max (0, contentHeight() - h));
 
@@ -1015,8 +989,6 @@ void SongView::paintRuler (juce::Graphics& g)
 
 void SongView::paintClickLane (juce::Graphics& g)
 {
-    if (clickArea.isEmpty())
-        return;
     const auto area = clickArea.withLeft (timeLeft);
     g.saveState();
     g.reduceClipRegion (clickArea);
@@ -1025,6 +997,11 @@ void SongView::paintClickLane (juce::Graphics& g)
     g.setColour (Palette::line);
     g.drawHorizontalLine (clickArea.getBottom() - 1, (float) clickArea.getX(), (float) clickArea.getRight());
     g.drawVerticalLine (timeLeft - 1, (float) clickArea.getY(), (float) clickArea.getBottom());
+    if (! engine.songClickEnabled())   // off: no beats to show
+    {
+        g.restoreState();
+        return;
+    }
     g.reduceClipRegion (area);
     const auto bar = song.barSamples(), beat = song.beatSamples();
     const auto barPx = (double) bar * pps, beatPx = (double) beat * pps;
@@ -1515,7 +1492,7 @@ void SongView::timerCallback()
         repaint();
     }
     engine.song().collectGarbage();
-    if (numTracks() != shownTracks || clickRow.isVisible() != engine.clickTrack().exists.load())
+    if (numTracks() != shownTracks)
     {
         resized();
         repaint();
@@ -1532,15 +1509,9 @@ void SongView::timerCallback()
     {
         headerTick = 0;
         refreshStemsButton();   // a project opened, undo
-        if (clickRow.isVisible())
-        {
-            clickRow.refresh();
-            if (const auto on = engine.songClickOn(); std::exchange (clickShownOn, on) != on)
-            {
-                clickRow.repaint();
-                repaint (clickArea);
-            }
-        }
+        clickRow.refresh();
+        if (const std::pair now { engine.songClickEnabled(), engine.songClickOn() }; std::exchange (clickShown, now) != now)
+            repaint (clickArea);   // its row included
         for (int t = 0; t < shownTracks; ++t)
             headers[(size_t) t]->refresh();
     }
@@ -1745,11 +1716,7 @@ void SongView::mouseDown (const juce::MouseEvent& e)
     }
 
     if (clickArea.contains (e.getPosition()))
-    {
-        if (e.mods.isPopupMenu())
-            clickRow.showMenu();   // the click's row is no lane
-        return;
-    }
+        return;   // the click's row is no lane
 
     const auto hit = hitTest (e.getPosition());
     if (laneArea.contains (e.getPosition()))

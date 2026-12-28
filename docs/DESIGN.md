@@ -150,9 +150,12 @@ while playing. Clip editing and arrangement come later.
   mute for the song. While the song plays and the Multitrack is the target, or nothing else runs,
   `renderMetronome` takes its beats from the song position on the ruler's grid; otherwise from the
   looper's. There is always one clock, so never two clicks, and a song click that is muted does not
-  bring the looper's back. The add button (`SongView::addClick`) and the top bar's click button both use
-  `setSongClickOn`, which adds the track and leaves the scenes' click as it was. The count-in is the looper's. The row (`SongView::clickArea`) is not a
-  lane: no arm, FX or drops, it does not scroll, and a right-click on it opens the click's menu. Exports remove the click track.
+  bring the looper's back. The top bar's click button uses `setSongClickOn`, which adds
+  the track when there is none and leaves the scenes' click as it was. The switch in the row uses
+  `setSongClickEnabled`: off also sets `songMute`, so the audio side knows only the mute, and
+  `ClickTrack::songOff` (`clickTrack.songOff`, written only when set) folds the row; anything that makes the
+  click heard again clears it. The count-in is the looper's. The row (`SongView::clickArea`) is always there and is
+  not a lane: no arm, FX, menu or drops, and it does not scroll. Exports remove the click track.
 - **Stems** (`ProjectInfo::equalStems`, the root's `equalStems`): while it is on, a Save that has finished
   renders the state it wrote with `ProjectExport::keepEqual` into the project's `Stems` folder
   (`MainComponent::startStems`; an autosave does not). Every file has `SongLayout::stemsLength`: the bar

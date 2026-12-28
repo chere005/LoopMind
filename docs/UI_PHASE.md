@@ -101,8 +101,9 @@ remember their own splits. **Reset split** restores the current layout's default
 
 ### Multitrack timeline
 
-- The add buttons under the last lane match those in Loops: audio, instrument and click. The click's
-  is off while there is a click track, and stays when all 16 lanes are used and there is none.
+- The add buttons under the last lane add an audio or an instrument lane. The click needs none: its row
+  is always there under the ruler, with a metronome switch at the right end. While the click is on, the
+  row also has its level and **M**, and a tick on every beat.
 - With Loops and Multitrack together, **Add to Multitrack** copies a recorded loop onto the
   selected timeline track at the playhead, following Snap. Dragging a cell or scene
   header shows a preview of where it will land. The Multitrack header has Snap, Stop at

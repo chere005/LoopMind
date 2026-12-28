@@ -509,13 +509,16 @@ if(LOOPMIND_BUILD_TESTS)
                 "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel})
             set_tests_properties(MixerUI-${panel} PROPERTIES TIMEOUT 30)
         endforeach()
-        # the Multitrack's "Add click track" (with lanes, and in an empty song where R shares the row) and
-        # Stems, pressed in the app itself (exit 1 when a button is covered or does the wrong thing)
-        foreach(panel IN ITEMS multitrack-demo-addclick multitrack-demo-empty-addclick multitrack-demo-stems)
+        # the switch in the Multitrack's click row (with lanes, and in an empty song) and Stems, pressed in
+        # the app itself (exit 1 when a button is covered or does the wrong thing)
+        foreach(panel IN ITEMS multitrack-demo-click multitrack-demo-empty-click multitrack-demo-stems)
             add_test(NAME MultitrackUI-${panel} COMMAND LoopMind --snapshot
                 "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel})
             set_tests_properties(MultitrackUI-${panel} PROPERTIES TIMEOUT 60)
         endforeach()
+        add_test(NAME MultitrackUI-multitrack-demo-click-compact COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/multitrack-demo-click-compact.png" --panel multitrack-demo-click --compact)
+        set_tests_properties(MultitrackUI-multitrack-demo-click-compact PROPERTIES TIMEOUT 60)
         # the MIDI editor at the compact and the wide window size (exit 1 when its layout check fails)
         foreach(panel IN ITEMS midi-edit midi-edit-song midi-edit-plugin)
             add_test(NAME MidiEditUI-${panel}-compact COMMAND LoopMind --snapshot

@@ -50,13 +50,21 @@ ClickRow::ClickRow (Engine& e, bool forSong) : engine (e), song (forSong)
     more.setTooltip ("Click track menu");
     more.setTitle ("Click track menu");
     more.onClick = [this] { showMenu(); };
-    for (auto* c : std::initializer_list<juce::Component*> { &level, &solo, &mute, &more })
+    onOff.setTooltip ("Turn the click on or off for the song. Loops keeps its own.");
+    onOff.onClick = [this]
+    {
+        engine.setSongClickEnabled (onOff.getToggleState());
+        refresh();
+        if (onEdited) onEdited();
+    };
+    for (auto* c : std::initializer_list<juce::Component*> { &level, &solo, &mute, &more, &onOff })
     {
         c->setWantsKeyboardFocus (false);
         addAndMakeVisible (c);
     }
     solo.setVisible (! song);
     more.setVisible (! song);
+    onOff.setVisible (song);
     refresh();
 }
 
@@ -67,34 +75,49 @@ void ClickRow::refresh()
         level.setValue (metronomeDbFromGain (engine.transport().metronomeLevel.load()), quiet);
     mute.setToggleState (song ? ! engine.songClickOn() : ! engine.transport().metronomeOn.load(), quiet);
     solo.setToggleState (engine.clickTrack().solo.load(), quiet);
+    if (song)
+    {
+        const bool on = engine.songClickEnabled();
+        onOff.setToggleState (on, quiet);
+        level.setVisible (on);
+        mute.setVisible (on);
+    }
 }
 
 void ClickRow::paint (juce::Graphics& g)
 {
     g.setColour (Palette::panel);
     g.fillRect (getLocalBounds().reduced (0, 2));
-    g.setColour (mute.getToggleState() ? Palette::textQuiet : Palette::text);
-    drawTrackIcon (g, TrackIcon::Click, { 20.0f, (float) (getHeight() / 2) });
+    g.setColour (mute.getToggleState() ? Palette::textQuiet : Palette::text);   // (off is muted)
+    if (! song)
+        drawTrackIcon (g, TrackIcon::Click, { 20.0f, (float) (getHeight() / 2) });
     g.setFont (uiFont (Type::small, true));
-    drawFitted (g, "Click", { 34, 0, 36, getHeight() }, juce::Justification::centredLeft);
+    drawFitted (g, "Click", { song ? 12 : 34, 0, 36, getHeight() }, juce::Justification::centredLeft);
 }
 
 void ClickRow::resized()
 {
     auto r = getLocalBounds().withWidth (juce::jmin (headerWidth, getWidth())).reduced (6, 5);
-    for (auto* b : std::initializer_list<juce::Component*> { &more, &mute, &solo })
-        if (b->isVisible())
-        {
-            b->setBounds (r.removeFromRight (26));
-            r.removeFromRight (4);
-        }
-    r.removeFromLeft (66);
+    const auto place = [&r] (juce::Component& b, int width)
+    {
+        b.setBounds (r.removeFromRight (width));
+        r.removeFromRight (4);
+    };
+    if (song)   // the same places whether they show or not
+    {
+        place (onOff, 28);
+        place (mute, 26);
+    }
+    else
+        for (auto* b : { static_cast<juce::Component*> (&more), static_cast<juce::Component*> (&mute), static_cast<juce::Component*> (&solo) })
+            place (*b, 26);
+    r.removeFromLeft (song ? 44 : 66);
     level.setBounds (r);
 }
 
 void ClickRow::mouseDown (const juce::MouseEvent& e)
 {
-    if (e.mods.isPopupMenu())
+    if (! song && e.mods.isPopupMenu())
         showMenu();
 }
 
@@ -102,7 +125,7 @@ void ClickRow::showMenu()
 {
     juce::PopupMenu m;
     m.addItem (1, "Delete click track");
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (song ? static_cast<juce::Component*> (this) : &more),
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&more),
                      [safe = juce::Component::SafePointer<ClickRow> (this)] (int result)
     {
         if (safe != nullptr && result == 1 && safe->onDelete)

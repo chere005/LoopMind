@@ -155,6 +155,7 @@ struct ClickTrack
     std::atomic<bool> solo { false };
     std::atomic<float> pan { 0.0f };
     std::atomic<bool> songMute { false };   // the Multitrack's one mute
+    std::atomic<bool> songOff { false };    // switched off in the Multitrack (always muted there then): its row is folded
 };
 
 struct TransportStatus
@@ -508,6 +509,10 @@ public:
         no click track adds one and leaves the loops' click as it is. Any thread. */
     bool songClickOn() const noexcept { return click.exists.load() && ! click.songMute.load(); }
     void setSongClickOn (bool on) noexcept;
+    /** The switch of the Multitrack's click row: there is a click for the song, heard or muted. */
+    bool songClickEnabled() const noexcept { return click.exists.load() && ! click.songOff.load(); }
+    /** On is heard, whatever the mute was; off mutes it. The loops' click stays as it was. */
+    void setSongClickEnabled (bool on) noexcept;
     /** The click of what Play controls: the song's in Multitrack, else the active scene's. */
     bool clickOnForTarget() const noexcept { return appMode() == AppMode::Song ? songClickOn() : transportStatus.metronomeOn.load(); }
     void setClickOnForTarget (bool on) noexcept;

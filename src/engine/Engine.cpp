@@ -8310,13 +8310,23 @@ void Engine::setClickMuted (bool muted) noexcept
 void Engine::setSongClickOn (bool on) noexcept
 {
     click.songMute.store (! on);
-    if (! on || click.exists.load())
+    if (! on)
+        return;
+    click.songOff.store (false);
+    if (click.exists.load())
         return;
     for (auto& mute : click.mutes)
         mute.store (! transportStatus.metronomeOn.load());
     click.solo.store (false);
     click.pan.store (0.0f);
     click.exists.store (true);
+}
+
+void Engine::setSongClickEnabled (bool on) noexcept
+{
+    setSongClickOn (on);
+    if (! on)
+        click.songOff.store (true);
 }
 
 void Engine::setClickOnForTarget (bool on) noexcept
@@ -8336,6 +8346,7 @@ void Engine::addClickTrack()
     click.solo.store (false);
     click.pan.store (0.0f);
     click.songMute.store (false);
+    click.songOff.store (false);
     click.exists.store (true);
     setClickMuted (false);
 }
@@ -8350,6 +8361,7 @@ void Engine::removeClickTrack()
     click.exists.store (false);
     click.solo.store (false);
     click.songMute.store (false);
+    click.songOff.store (false);
     click.pan.store (0.0f);
 }
 

@@ -62,8 +62,8 @@ public:
     void homePressed();
     /** The song changed (any edit, undo, load): prune the selection and repaint. */
     void songChanged();
-    /** The "Add click track" button (the app's own multitrack-demo-addclick check presses it). */
-    juce::Button& addClickButton() noexcept { return addClick; }
+    /** The click's row (the app's own multitrack-demo-click check presses its switch). */
+    ClickRow& songClickRow() noexcept { return clickRow; }
     /** Sync controls and playhead for a snapshot taken between timer ticks. */
     void refreshNow() { songChanged(); timerCallback(); }
     /** Move the song's playhead (also shown at once while stopped). */
@@ -239,15 +239,14 @@ private:
     juce::Component headerHost;   // clipped to the name column; the headers scroll inside it
     std::array<std::unique_ptr<TrackHeader>, kMaxSongTracks> headers;
     AddIconButton addAudio { TrackIcon::Audio, "Add audio lane" }, addInstrument { TrackIcon::Instrument, "Add instrument lane" };
-    AddIconButton addClick { TrackIcon::Click, "Add click track" };
     juce::TextButton armFirst { "R" };
     ClickRow clickRow { engine, true };
-    bool clickShownOn = true;
+    std::pair<bool, bool> clickShown;   // what the click's row was last drawn for: on, heard
     int laneDragFrom = -1, laneDragTo = -1;   // a header being dragged, and the lane it is over
     int shownTracks = 0, headerTick = 0;
 
     // layout (set by resized)
-    juce::Rectangle<int> panel, laneArea, rulerArea, clickArea, nameArea, snapLabelArea;   // clickArea: the click's row, header included (empty: no click track)
+    juce::Rectangle<int> panel, laneArea, rulerArea, clickArea, nameArea, snapLabelArea;   // clickArea: the click's row, header included
     int timeLeft = 0, timeRight = 0, laneHeight = 64, scrollY = 0, headerHeight = 38;
     static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 108, kBar = 12, kSubRow = 34, kAddRow = 40;
 

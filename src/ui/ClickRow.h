@@ -6,8 +6,10 @@
 namespace lm
 {
 /** The click track's row: metronome icon, name, level (the click's one level), S, M and a menu. It
-    holds no loops. In the Loops pane it lies under the tracks and M is the active scene's; in the
-    Multitrack it is pinned under the ruler, M is the song's, and there is no S or menu button. */
+    holds no loops. In the Loops pane it lies under the tracks and M is the active scene's. In the
+    Multitrack it is always there, pinned under the ruler: the metronome is a switch at its right end
+    that turns the song's click on and off, and only while it is on are there a level and M (the
+    song's); no S and no menu. */
 class ClickRow final : public juce::Component, public juce::SettableTooltipClient
 {
 public:
@@ -22,15 +24,21 @@ public:
     void setHeaderWidth (int width) { headerWidth = width; resized(); }
 
     std::function<void()> onEdited, onDelete;
-    /** The click's own menu (its button, a right-click on the row). */
-    void showMenu();
+    /** The Multitrack's on / off switch, its level and its M (the app's own multitrack-demo-click check). */
+    juce::Button& onOffSwitch() noexcept { return onOff; }
+    juce::Component& levelSlider() noexcept { return level; }
+    juce::Button& muteButton() noexcept { return mute; }
 
 private:
+    /** The click's own menu in Loops (its button, a right-click on the row). */
+    void showMenu();
+
     Engine& engine;
     const bool song;
     juce::Slider level { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };
     juce::TextButton solo { "S" }, mute { "M" };
     MenuButton more;
+    IconSwitch onOff { TrackIcon::Click, "Click on / off" };
     int headerWidth = 210;
 };
 } // namespace lm

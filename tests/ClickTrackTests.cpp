@@ -252,6 +252,34 @@ public:
             expect (c.e().transport().running.load() && c.e().transport().metronomeOn.load());
         }
 
+        beginTest ("the Multitrack's switch: off is silent and leaves the loops' click, on is heard whatever the mute was");
+        {
+            Clicks c;
+            c.e().setAppMode (AppMode::Song);
+            expect (! c.e().songClickEnabled());
+            c.e().setSongClickEnabled (false);   // nothing to switch off: no click track comes of it
+            expect (! c.e().clickTrack().exists.load() && ! c.e().songClickEnabled());
+            c.e().addClickTrack();
+            c.rig.run (512);
+            expect (c.e().songClickEnabled() && c.e().transport().metronomeOn.load());
+            c.e().setSongClickEnabled (false);
+            c.rig.run (512);
+            expect (! c.e().songClickEnabled() && ! c.e().songClickOn());
+            expect (c.e().clickTrack().exists.load() && c.e().transport().metronomeOn.load());
+            c.e().postAction (Action::ToggleMetronome);   // the button at the top brings it back
+            c.rig.run (512);
+            expect (c.e().songClickEnabled() && c.e().songClickOn());
+            c.e().setSongClickOn (false);
+            expect (c.e().songClickEnabled(), "muted is not off");
+            c.e().setSongClickEnabled (false);
+            c.e().setSongClickEnabled (true);
+            expect (c.e().songClickOn());
+            c.e().setSongClickEnabled (false);
+            c.e().removeClickTrack();
+            c.e().addClickTrack();
+            expect (c.e().songClickEnabled() && c.e().songClickOn());
+        }
+
         beginTest ("the click is in no export of the timeline");
         {
             Clicks c;
@@ -384,6 +412,9 @@ public:
             const auto file = folder.getChildFile (ProjectIO::kProjectFileName);
             juce::String error;
             expect (ProjectIO::save (c.e(), c.project, folder, error), error);
+            expect (! juce::JSON::parse (file).getProperty ("clickTrack", {}).hasProperty ("songOff"));   // muted, not off
+            c.e().setSongClickEnabled (false);
+            expect (ProjectIO::save (c.e(), c.project, folder, error), error);
             const auto saved = juce::JSON::parse (file);
             expect ((bool) saved.getProperty ("metronome", false));   // what an older LoopMind plays
 
@@ -391,10 +422,16 @@ public:
             expect (ProjectIO::load (open.e(), open.project, folder, error), error);
             open.rig.run (512);
             const auto& click = open.e().clickTrack();
-            expect (click.exists.load() && click.solo.load() && click.songMute.load());
+            expect (click.exists.load() && click.solo.load() && click.songMute.load() && click.songOff.load());
             expectWithinAbsoluteError (click.pan.load(), 0.25f, 0.001f);
             for (int s = 0; s < 8; ++s)
                 expect (click.mutes[(size_t) s].load() == (s == 2 || s == 3));
+
+            saved.getProperty ("clickTrack", {}).getDynamicObject()->removeProperty ("songOff");
+            file.replaceWithText (juce::JSON::toString (saved));   // a muted click from before the switch: on, muted
+            expect (ProjectIO::load (open.e(), open.project, folder, error), error);
+            open.rig.run (512);
+            expect (open.e().songClickEnabled() && ! open.e().songClickOn());
 
             saved.getDynamicObject()->removeProperty ("clickTrack");
             file.replaceWithText (juce::JSON::toString (saved));

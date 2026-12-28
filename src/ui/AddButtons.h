@@ -85,4 +85,29 @@ public:
 private:
     const TrackIcon icon;
 };
+
+/** An on / off switch that shows an icon: lit while it is on. */
+class IconSwitch final : public juce::Button
+{
+public:
+    IconSwitch (TrackIcon i, const juce::String& description) : juce::Button (description), icon (i)
+    {
+        setTitle (description);
+        setTooltip (description);
+        setComponentID ("compact-control");
+        setClickingTogglesState (true);
+        setWantsKeyboardFocus (false);
+    }
+
+    void paintButton (juce::Graphics& g, bool over, bool down) override
+    {
+        const bool on = getToggleState();
+        getLookAndFeel().drawButtonBackground (g, *this, on ? Palette::accent : findColour (juce::TextButton::buttonColourId), over, down);
+        g.setColour (on ? Palette::background : Palette::textDim);
+        drawTrackIcon (g, icon, getLocalBounds().toFloat().getCentre());
+    }
+
+private:
+    const TrackIcon icon;
+};
 } // namespace lm
