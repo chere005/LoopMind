@@ -43,10 +43,16 @@ public:
                 preview.setSize (1000, 640);
             else if (args.contains ("--wide"))
                 preview.setSize (2560, 1280);
+            // --size 2048x1092: that window; --scale 1.25: the window's pixels at that display scaling
+            else if (const auto size = args.indexOf ("--size"); size >= 0 && size + 1 < args.size())
+                preview.setSize (juce::jlimit (1000, 8192, args[size + 1].upToFirstOccurrenceOf ("x", false, true).getIntValue()),
+                                 juce::jlimit (640, 8192, args[size + 1].fromFirstOccurrenceOf ("x", false, true).getIntValue()));
             const auto panel = args.indexOf ("--panel");
-            const auto image = panel >= 0 && panel + 1 < args.size()
-                                   ? preview.snapshotPanel (args[panel + 1])
-                                   : preview.createComponentSnapshot (preview.getLocalBounds());
+            auto image = panel >= 0 && panel + 1 < args.size()
+                             ? preview.snapshotPanel (args[panel + 1])
+                             : preview.createComponentSnapshot (preview.getLocalBounds());
+            if (const auto scale = args.indexOf ("--scale"); scale >= 0 && scale + 1 < args.size())
+                image = preview.createComponentSnapshot (preview.getLocalBounds(), true, juce::jlimit (1.0f, 4.0f, args[scale + 1].getFloatValue()));
             const juce::File target (args[index + 1].unquoted());
             juce::MemoryOutputStream png;
             if (! juce::PNGImageFormat().writeImageToStream (image, png)
@@ -113,7 +119,7 @@ public:
             const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getBounds());
             if (main == nullptr || display == nullptr || getConstrainer() == nullptr)
                 return;
-            auto screen = display->userBounds;
+            auto screen = display->userBounds.toNearestInt();
             if (const auto* peer = getPeer())
                 if (const auto frame = peer->getFrameSizeIfPresent())
                     screen = frame->subtractedFrom (screen);
