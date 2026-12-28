@@ -446,7 +446,6 @@ if(LOOPMIND_BUILD_TESTS)
         KeyStepMaps
         InstrumentTrack
         MidiDeviceGroups
-        InstrumentCpu
         SoakFx
         SoakEngine
         SourceText
@@ -501,6 +500,19 @@ if(LOOPMIND_BUILD_TESTS)
         ProjectMigration)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
+    endforeach()
+    # The cases that judge processor time: never beside another test, and in quiet time where there is a POSIX shell
+    # (tools/quiet-time.sh: 77 = skipped, the machine was too busy to judge a limit).
+    set(LOOPMIND_TIMING_TESTS InstrumentCpu NamCpu TrackChainCpu)
+    find_program(LOOPMIND_SH NAMES sh HINTS "C:/Program Files/Git/bin")
+    foreach(name IN LISTS LOOPMIND_TIMING_TESTS)
+        if(LOOPMIND_SH)
+            add_test(NAME ${name} COMMAND "${LOOPMIND_SH}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/quiet-time.sh"
+                run "LoopMind ${name}" -- $<TARGET_FILE:LoopMindTests> ${name})
+        else()
+            add_test(NAME ${name} COMMAND LoopMindTests ${name})
+        endif()
+        set_tests_properties(${name} PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77)
     endforeach()
     add_test(NAME Palette COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/Palette.cmake")
     if(TARGET LoopMind)

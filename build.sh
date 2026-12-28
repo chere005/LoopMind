@@ -33,6 +33,7 @@ cmake --build "$BUILD" --config "$CONFIG" --parallel
 
 if [ "$SKIP_TESTS" = 0 ]; then
   ctest --test-dir "$BUILD" --output-on-failure -C "$CONFIG"
+  grep -h '^SKIPPED ' "$BUILD/Testing/Temporary/LastTest.log" || true   # why a timing test was skipped
 fi
 
 if [ "$(uname)" = "Darwin" ]; then

@@ -78,6 +78,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 if (-not $SkipTests) {
     & $ctest --test-dir $buildDir --output-on-failure -C $Config
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
+    Get-Content "$buildDir\Testing\Temporary\LastTest.log" | Where-Object { $_ -like 'SKIPPED *' }   # why a timing test was skipped
 }
 
 $exe = Join-Path $buildDir "LoopMind_artefacts\$Config\LoopMind.exe"

@@ -389,6 +389,12 @@ std::vector<float> testSignal (int n)
     return x;
 }
 
+juce::File localTwinReverb()
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
+        .getChildFile ("LoopMind").getChildFile ("Models").getChildFile ("73 Twin Reverb V 555 DI 2.nam");
+}
+
 class NamModelTest : public juce::UnitTest
 {
 public:
@@ -540,8 +546,7 @@ public:
 
         beginTest ("the local TONE3000 Twin Reverb model (A2 SlimmableContainer) plays clean");
         {
-            const auto file = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory)
-                                  .getChildFile ("LoopMind").getChildFile ("Models").getChildFile ("73 Twin Reverb V 555 DI 2.nam");
+            const auto file = localTwinReverb();
             if (! file.existsAsFile())
             {
                 logMessage ("  (skipped: " + file.getFullPathName() + " is not on this machine)");
@@ -583,22 +588,53 @@ public:
                                 + " dBFS (sine-equivalent peak), THD " + juce::String (100.0 * thd, 2) + " %");
                     expectGreaterThan (rms, 1.0e-4);
                     expectLessThan (thd, 0.10);
-
-                    // CPU: 5 s of audio in 32-sample blocks, one channel.
-                    std::vector<float> long_ ((size_t) (rate * 5.0));
-                    for (size_t i = 0; i < long_.size(); ++i)
-                        long_[i] = x[i % x.size()];
-                    const auto begin = std::chrono::steady_clock::now();
-                    for (size_t offset = 0; offset < long_.size(); offset += 32)
-                        runner.process (long_.data() + offset, long_.data() + offset, 32);
-                    const auto seconds = std::chrono::duration<double> (std::chrono::steady_clock::now() - begin).count();
-                    logMessage ("  realtime factor (32-sample blocks, one channel): " + juce::String (5.0 / seconds, 1) + "x");
-                    expectGreaterThan (5.0 / seconds, 3.0);
                 }
             }
         }
     }
 };
 
+/** Judges processor time, so it is a case of its own: ctest runs it alone, in quiet time (CMakeLists.txt). */
+class NamCpuTest : public juce::UnitTest
+{
+public:
+    NamCpuTest() : juce::UnitTest ("NamCpu", "LoopMind") {}
+
+    void runTest() override
+    {
+        beginTest ("the local TONE3000 Twin Reverb model runs at 3x real time or better");
+        const auto file = localTwinReverb();
+        if (! file.existsAsFile())
+        {
+            logMessage ("  (skipped: " + file.getFullPathName() + " is not on this machine)");
+            return;
+        }
+        juce::String error;
+        const auto model = loadNamModel (file, error);
+        expect (model != nullptr, error);
+        if (model == nullptr)
+            return;
+        NamRunner runner;
+        runner.prepare (namStateFloats (*model));
+        expect (runner.bind (model.get()));
+
+        // 5 s of audio in 32-sample blocks, one channel, after a second to warm up.
+        constexpr double rate = 48000.0;
+        std::vector<float> audio ((size_t) (rate * 5.0));
+        for (size_t i = 0; i < audio.size(); ++i)
+            audio[i] = 0.1f * (float) std::sin (2.0 * std::numbers::pi * 220.0 * (double) i / rate);
+        auto warm = std::vector<float> (audio.begin(), audio.begin() + (int) rate);
+        for (size_t offset = 0; offset < warm.size(); offset += 32)
+            runner.process (warm.data() + offset, warm.data() + offset, 32);
+        const auto begin = std::chrono::steady_clock::now();
+        for (size_t offset = 0; offset < audio.size(); offset += 32)
+            runner.process (audio.data() + offset, audio.data() + offset, 32);
+        const auto seconds = std::chrono::duration<double> (std::chrono::steady_clock::now() - begin).count();
+        logMessage ("  realtime factor (32-sample blocks, one channel): " + juce::String (5.0 / seconds, 1) + "x");
+        expectGreaterThan (5.0 / seconds, 3.0);
+    }
+};
+
 NamModelTest namModelTest;
+NamCpuTest namCpuTest;
 } // namespace

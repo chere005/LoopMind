@@ -105,6 +105,7 @@ build_arch() {
     say "an Intel Mac cannot run the Apple silicon tests; built only ($A)"
   else
     ctest --test-dir "$B" --output-on-failure -C Release || die "tests failed ($A)"
+    grep -h '^SKIPPED ' "$B/Testing/Temporary/LastTest.log" || true   # why a timing test was skipped
   fi
 }
 

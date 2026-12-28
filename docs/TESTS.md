@@ -6,6 +6,11 @@ of many block sizes and a sample-index ramp as input, so every recorded sample p
 exactly when it arrived. Every `process()` call runs under a counting global
 `operator new`/`delete` guard that must stay at zero.
 
+The cases that judge processor time (`LOOPMIND_TIMING_TESTS` in `CMakeLists.txt`) run alone, through
+`tools/quiet-time.sh`: other projects' heavy jobs pause for them, and on a machine that stays busy ctest
+reports them as `Skipped`, with the measured load in `Testing/Temporary/LastTest.log` (`build.sh` prints it).
+A limit is never loosened for a busy machine.
+
 | Test | What it proves |
 |---|---|
 | RecordLengthFreeMode | first loop of a scene = press-to-press samples and sets its tempo; later takes start at once, phase-locked to the scene loop, and are k × L long (k = recorded span in loops, rounded half up): a close before that end keeps recording to it, a close past it ends at once and folds the overshoot into the clip start (fills a late take's silent start, crossfades instead of stacking); exact 1.5 L rounds up; overdub/undo on a folded clip; block sizes 32–1000 |
@@ -46,7 +51,10 @@ exactly when it arrived. Every `process()` call runs under a counting global
 | AudioDeviceSetup | simulated duplex interface, full input selection, small buffers and driver fallback |
 | AmpCab | every amp voicing and cabinet gives finite, bounded output; cabs and user IRs add 0 samples; IR import; allocation-free switching live, on replay and in the engine callback |
 | FxPresets | the four factory presets are full track chains; user presets save, list and round-trip; an older user preset maps onto the chain and names what was left out; recall replaces the input chain in place whatever track and scene are selected, and no track's chain; FBV recall/bank actions reach the UI |
-| TrackChain | the documented 16-slot order, all off on a new track; every factory preset keeps the chain with its expected slots on and is applied in place; bypassed slots cost about nothing (in-chain Amp+Cab within 1.3x of the pair alone, all off under 10 %) and all off is an exact pass-through; a delay switched off rings out, then sleeps; switching is allocation-free |
+| TrackChain | the documented 16-slot order, all off on a new track; every factory preset keeps the chain with its expected slots on and is applied in place; all off is an exact pass-through; a delay switched off rings out, then sleeps; switching is allocation-free |
+| TrackChainCpu | processor time: bypassed slots cost about nothing (in-chain Amp+Cab within 1.3x of the pair alone, all off under 10 %) |
+| InstrumentCpu | processor time: every instrument preset's cost per block at 32 / 64 / 128 samples with 8 and 16 voices; at 64 samples and 16 voices the piano stays under 25 % of real time and every preset under 50 % |
+| NamCpu | processor time: the local Twin Reverb model runs at 3x real time or better in 32-sample blocks (skipped where that file is not there) |
 | TrackVolumeAndInput | track fader law (0 dB in the middle, +12 dB top, silence at the bottom), old-project gains, smooth boost, the volume pedal never boosts, new tracks on the board input (not the remembered one; a board switch adds its own track and leaves the unused slots below it alone), the remembered input's fallback to the first enabled input, the remembered input reaching track 1 when the device opens late, unused tracks on the board input after a device change, click destinations that stay picked |
 | DuplicateTrack | a duplicate of an audio track gets its input, routing and levels with empty clips and no sound of its own (the input chain is untouched); a duplicate of an instrument track gets the instrument and its FX (live bypass included); the track limit is reported |
 | LegacyProjectFx | a project saved before Amp/Cab existed loads into the input chain; unknown effect types are skipped; a project with a high-pass, three drives and a post-amp compressor is rebuilt into the chain, reports the High-pass and Drive 3 it left out, and saves and reloads clean |

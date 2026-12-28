@@ -431,10 +431,11 @@ public:
     }
 };
 
-class TrackChainTest : public juce::UnitTest
+/** Judges processor time, so it is a case of its own: ctest runs it alone, in quiet time (CMakeLists.txt). */
+class TrackChainCpuTest : public juce::UnitTest
 {
 public:
-    TrackChainTest() : juce::UnitTest ("TrackChain", "Mixer FX") {}
+    TrackChainCpuTest() : juce::UnitTest ("TrackChainCpu", "Mixer FX") {}
 
     /** Best of three: seconds to run a stereo guitar-like signal of the given length through a stack. */
     static double timeStack (const FxStackConfig& config, double seconds)
@@ -459,6 +460,26 @@ public:
         }
         return best;
     }
+
+    void runTest() override
+    {
+        beginTest ("switched-off slots cost next to nothing");
+        auto ampCab = FxStackConfig { defaultFxSlot (FxType::Amp), defaultFxSlot (FxType::Cab) };
+        auto chain = trackChain();
+        chain[TrackSlot::Amp].bypassed = false;
+        chain[TrackSlot::Cab].bypassed = false;
+        const auto alone = timeStack (ampCab, 4.0), inChain = timeStack (chain, 4.0), allOff = timeStack (trackChain(), 4.0);
+        logMessage ("Amp + Cab alone " + juce::String (alone * 1000.0, 1) + " ms, in the full chain "
+                    + juce::String (inChain * 1000.0, 1) + " ms, chain all off " + juce::String (allOff * 1000.0, 1) + " ms (4 s of audio)");
+        expectLessThan (inChain, alone * 1.3 + 0.002);
+        expectLessThan (allOff, alone * 0.1 + 0.002);
+    }
+};
+
+class TrackChainTest : public juce::UnitTest
+{
+public:
+    TrackChainTest() : juce::UnitTest ("TrackChain", "Mixer FX") {}
 
     void runTest() override
     {
@@ -528,18 +549,8 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("switched-off slots cost next to nothing; the whole chain off is the input");
+        beginTest ("the whole chain off is the input");
         {
-            auto ampCab = FxStackConfig { defaultFxSlot (FxType::Amp), defaultFxSlot (FxType::Cab) };
-            auto chain = trackChain();
-            chain[TrackSlot::Amp].bypassed = false;
-            chain[TrackSlot::Cab].bypassed = false;
-            const auto alone = timeStack (ampCab, 4.0), inChain = timeStack (chain, 4.0), allOff = timeStack (trackChain(), 4.0);
-            logMessage ("Amp + Cab alone " + juce::String (alone * 1000.0, 1) + " ms, in the full chain "
-                        + juce::String (inChain * 1000.0, 1) + " ms, chain all off " + juce::String (allOff * 1000.0, 1) + " ms (4 s of audio)");
-            expectLessThan (inChain, alone * 1.3 + 0.002);
-            expectLessThan (allOff, alone * 0.1 + 0.002);
-
             MixerFxStack off (trackChain());
             off.prepare (48000.0, 64);
             std::array<float, 64> left {}, right {};
@@ -890,6 +901,7 @@ public:
 FxPresetTest fxPresetTest;
 BoardPresetsTest boardPresetsTest;
 TrackChainTest trackChainTest;
+TrackChainCpuTest trackChainCpuTest;
 DuplicateTrackTest duplicateTrackTest;
 LegacyProjectFxTest legacyProjectFxTest;
 } // namespace

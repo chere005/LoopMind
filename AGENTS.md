@@ -10,7 +10,7 @@ The shared `dtp` and `tdtp` definitions, authorization, and installed result app
 - Run one case with `LoopMindTests <Case>`; `ctest --test-dir build` runs them all. With the app built, ctest also renders panels through `LoopMind --snapshot out.png`, which opens no window.
 - Anything `Engine::process()` reaches must not allocate, lock, log or do I/O: the tests run it under an allocation guard. The UI sends a `Command` (`src/engine/Command.h`) through the FIFO and reads atomics or snapshots.
 - `src/engine`, `src/midi`, `src/model` and `src/instruments` compile into the offline tests without a GUI; keep JUCE GUI code in `src/ui`.
-- Source lists in `CMakeLists.txt` are explicit. A new test needs its file in the `LoopMindTests` sources and its name in `LOOPMIND_TEST_NAMES`, or ctest never runs it; describe it in `docs/TESTS.md`.
+- Source lists in `CMakeLists.txt` are explicit. A new test needs its file in the `LoopMindTests` sources and its name in `LOOPMIND_TEST_NAMES` (`LOOPMIND_TIMING_TESTS` if it judges processor time), or ctest never runs it; describe it in `docs/TESTS.md`.
 - Code the app and the plugins share is listed in `cmake/LoopMindShared.cmake`; a change there changes all three products.
 - Saved files depend on ids and order: append new `Action`, `FxType`, effect parameter and pane values, never reorder or rename their ids. Older projects open through `src/model/ProjectMigration`; `tests/data/v4-project` is a fixture of one.
 - Wrap every non-ASCII string literal in `src` in `juce::String::fromUTF8` or `juce::CharPointer_UTF8`; the `SourceText` test fails otherwise.
