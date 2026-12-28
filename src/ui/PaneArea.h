@@ -35,6 +35,12 @@ public:
     void setContent (Pane, juce::Component& content, juce::Point<int> scrollMinimum, juce::Point<int> splitMinimum);
     /** The smallest area in which every shown pane keeps its splitMinimum (headers and dividers included). */
     juce::Point<int> minimumSize() const;
+    /** The width at which a main pane shows what it usually holds. In columns the tools go below the main
+        panes, not beside them, while those would get less than this. */
+    void setRoomyWidth (Pane, int);
+    /** From this pane width on, the content also covers the title row and puts its toolbar there: it is told
+        what the row keeps free on the left (the pane's name) and right (Focus and the action), or 0, 0. */
+    void setTitleRowToolbar (Pane, int fromWidth, std::function<void (int left, int right)>);
     void setLayout (const PaneLayout&);
     const PaneLayout& getLayout() const noexcept { return layout; }
 
@@ -71,6 +77,8 @@ private:
     void dragDivider (int which, juce::Point<int> inArea, bool reset);
     /** The visible panes of the main and the tool group, in screen order. */
     std::pair<std::vector<Pane>, std::vector<Pane>> visibleGroups() const;
+    /** In columns: do the tools go below the main panes in the size this area has now? */
+    bool toolsGoBelow (const std::vector<Pane>& mainPanes, const std::vector<Pane>& toolPanes) const;
     juce::Point<int> groupMinimum (const std::vector<Pane>&, bool horizontal) const;
     void layoutGroup (juce::Rectangle<int> area, const std::vector<Pane>&, bool horizontal, int& dividerIndex);
 
@@ -80,6 +88,7 @@ private:
     std::array<std::unique_ptr<Holder>, (size_t) kPaneCount> holders;
     std::array<std::unique_ptr<Divider>, (size_t) kMaxDividers> dividers;
     std::array<juce::Point<int>, (size_t) kPaneCount> splitMinimums {};
+    std::array<int, (size_t) kPaneCount> roomyWidths {};
     std::array<Link, (size_t) kMaxDividers> links;
 };
 } // namespace lm

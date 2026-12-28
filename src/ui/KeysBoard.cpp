@@ -1220,16 +1220,16 @@ void KeysOverlay::resized()
     if (learnShown)
     {
         // the learn step has the header: what to do now, then Back / Skip / Save map / Cancel
-        auto row = header.reduced (0, 7);
+        auto row = header.reduced (0, 4);
         for (auto* b : { &learnCancel, &learnSave, &learnSkip, &learnBack })
             b->setBounds (row.removeFromRight (b == &learnSave ? 92 : 70).reduced (2, 0));
         learnPrompt.setBounds (row);
     }
     if (tools.isVisible())
-        tools.setBounds (header.removeFromRight (juce::jlimit (150, 190, header.getWidth() / 4)).reduced (2, 6));
-    layoutBox.setBounds (header.removeFromRight (juce::jlimit (120, 170, header.getWidth() / 5)).reduced (2, 9));
+        tools.setBounds (header.removeFromRight (juce::jlimit (150, 190, header.getWidth() / 4)).reduced (2, 4));
+    layoutBox.setBounds (header.removeFromRight (juce::jlimit (120, 170, header.getWidth() / 5)).reduced (2, 6));
     if (deviceBox.isVisible())
-        deviceBox.setBounds (header.removeFromRight (juce::jlimit (140, 220, header.getWidth() / 3)).reduced (2, 9));
+        deviceBox.setBounds (header.removeFromRight (juce::jlimit (140, 220, header.getWidth() / 3)).reduced (2, 6));
     heading.setBounds (header);
 
     r.removeFromTop (4);

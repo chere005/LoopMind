@@ -356,6 +356,12 @@ PaneLayout PaneLayout::fromVar (const juce::var& v, BoardMode legacyMode)
     layout.defaultSplit = split ("defaultSplit", layout.defaultSplit);
     layout.defaultLoops = split ("defaultLoops", layout.defaultLoops);
     layout.defaultStack = split ("defaultStack", layout.defaultStack);
+    if (std::abs (layout.defaultLoops - kDefaultLoopsBefore64) < 1.0e-9)   // the old default, not a choice
+    {
+        layout.defaultLoops = kDefaultLoops;
+        if (layout.preset() == PanePreset::Default)
+            layout.applyPreset (PanePreset::Default);
+    }
     // Read the base layout first so legacy divider settings still seed the correct preset.
     if (const auto focus = v.getProperty ("focused", {}); focus.isString())
         for (int p = 0; p < kPaneCount; ++p)

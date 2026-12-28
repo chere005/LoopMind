@@ -267,6 +267,11 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     panes.setContent (Pane::Keys, keys, {}, { KeysOverlay::kMinimumWidth, KeysOverlay::kMinimumHeight });
     panes.setContent (Pane::Song, songView, {}, { 480, 175 });
     panes.setContent (Pane::Edit, stemEditor, { 480, 190 }, { 480, 190 });
+    // Loops with all its scenes (its viewport has 9 px each side), and as much for Multitrack
+    const auto roomy = GridComponent::minimumContentSize (1, kDefaultSceneCount).x + 18;
+    panes.setRoomyWidth (Pane::Looper, roomy);
+    panes.setRoomyWidth (Pane::Song, roomy);
+    panes.setTitleRowToolbar (Pane::Song, 860, [this] (int left, int right) { songView.setTitleRow (left, right); });
     song.onChanged = [this]
     {
         edited();
@@ -2063,12 +2068,15 @@ juce::String MainComponent::checkKeysMinimum()
     engine.keyboardHub().cancelMapLearn();
     keys.refreshNow();
 
-    // a wide window: the columns stay side by side, and the divider still stops
-    setPanes (with ({ Pane::Looper, Pane::Song, Pane::Pedalboard, Pane::Keys }, PaneArrangement::Columns));
-    setSize (2048, 1094);
-    keys.refreshNow();
-    if (const auto text = keys.layoutProblem(); text.isNotEmpty())
-        problems.add ("2048 x 1094: " + text);
+    // two wide windows (the second keeps the tools in a column): the divider still stops
+    for (const auto width : { 2048, 3200 })
+    {
+        setPanes (with ({ Pane::Looper, Pane::Song, Pane::Pedalboard, Pane::Keys }, PaneArrangement::Columns));
+        setSize (width, 1094);
+        keys.refreshNow();
+        if (const auto text = keys.layoutProblem(); text.isNotEmpty())
+            problems.add (juce::String (width) + " x 1094: " + text);
+    }
     check (with ({ Pane::Looper, Pane::Keys }, PaneArrangement::Columns), "Loops and Keys");
     return problems.joinIntoString ("; ");
 }
@@ -2951,6 +2959,14 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             snapshotIssue = checkKeysMinimum();
         else if (keysDemo && snapshotIssue.isEmpty())   // (the learn panel has its own)
             snapshotIssue = keys.layoutProblem();
+        if (which == "layout-default" && getWidth() >= 2048)
+        {
+            // Tiles on a 1440p screen at 125% and wider: every scene and track of Loops shows, Keys fits
+            if (gridViewport.canScrollHorizontally() || gridViewport.canScrollVertically())
+                snapshotIssue = "Loops scrolls: " + grid.getBounds().toString() + " in " + gridViewport.getBounds().toString();
+            else
+                snapshotIssue = keys.layoutProblem();
+        }
         if (layoutDemo && layout.isVisible (Pane::Pedalboard))
         {
             pedalboard.refresh();

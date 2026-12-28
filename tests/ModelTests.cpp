@@ -896,6 +896,28 @@ public:
             expectEquals (panes.weights[(size_t) Pane::Looper], 1.6);
         }
 
+        beginTest ("Tiles from 6.3 with its untouched Loops divider takes the wider default; a dragged one stays");
+        {
+            const auto saved = [] (double loops, const char* visible)
+            {
+                auto v = PaneLayout (PanePreset::Default).toVar();
+                auto* o = v.getDynamicObject();
+                o->setProperty ("visible", juce::JSON::parse (visible));
+                o->setProperty ("defaultLoops", loops);
+                auto* w = o->getProperty ("weights").getDynamicObject();
+                w->setProperty ("looper", 2.0 * loops);
+                w->setProperty ("song", 2.0 - 2.0 * loops);
+                return PaneLayout::fromVar (juce::JSON::parse (juce::JSON::toString (v)));
+            };
+            const char* tiles = R"(["looper","song","pedalboard","keys"])";
+            expect (saved (0.45, tiles) == PaneLayout (PanePreset::Default));
+            expectEquals (saved (0.4, tiles).weights[(size_t) Pane::Looper], 0.8);
+            auto alone = saved (0.45, R"(["looper"])");   // another layout was up
+            expect (alone.preset() == PanePreset::Perform);
+            alone.applyPreset (PanePreset::Default);
+            expectEquals (alone.weights[(size_t) Pane::Looper], 2.0 * PaneLayout::kDefaultLoops);
+        }
+
         beginTest ("an existing four-view layout seeds Tiles and keeps all three dividers independently");
         {
             const auto old = juce::JSON::parse (R"({"visible":["looper","song","pedalboard","keys"],"mainSplit":0.72,"weights":{"looper":0.8,"song":1.2,"pedalboard":1.1,"keys":0.9}})");

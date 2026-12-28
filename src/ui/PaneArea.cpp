@@ -86,6 +86,14 @@ public:
         }
         if (! scrolls)
         {
+            if (toolbarInTitle)
+            {
+                // the title row's name shows through the content, its buttons stay on top
+                const bool shared = ! fullSize && getWidth() >= toolbarWidth;
+                toolbarInTitle (shared ? kNameRoom : 0, shared ? getWidth() - header.getRight() : 0);
+                if (shared) r = getLocalBounds();
+                content->toBack();
+            }
             content->setBounds (r);
             return;
         }
@@ -106,8 +114,11 @@ public:
     juce::Component* content = nullptr;
     Pane pane = Pane::Count;
     juce::TextButton focus, action;
+    int toolbarWidth = 0;
+    std::function<void (int, int)> toolbarInTitle;
 
 private:
+    static constexpr int kNameRoom = 104;
     juce::Viewport viewport;
     juce::Point<int> minimum;
     bool scrolls = false, fullSize = false;
@@ -197,6 +208,20 @@ void PaneArea::setContent (Pane pane, juce::Component& content, juce::Point<int>
     holders[(size_t) pane]->set (content, scrollMinimum);
     splitMinimums[(size_t) pane] = splitMinimum.translated (0, kPaneHeader);
     content.setVisible (isPaneShown (pane));
+}
+
+void PaneArea::setRoomyWidth (Pane pane, int width)
+{
+    roomyWidths[(size_t) pane] = width;
+    resized();
+}
+
+void PaneArea::setTitleRowToolbar (Pane pane, int fromWidth, std::function<void (int, int)> tell)
+{
+    auto& holder = *holders[(size_t) pane];
+    holder.toolbarWidth = fromWidth;
+    holder.toolbarInTitle = std::move (tell);
+    holder.resized();
 }
 
 void PaneArea::setAction (Pane pane, const juce::String& label, const juce::String& hint, std::function<void()> callback)
@@ -316,6 +341,23 @@ juce::Point<int> PaneArea::minimumSize() const
     return { juce::jmin (beside.x, below.x), juce::jmax (beside.y, below.y) };
 }
 
+bool PaneArea::toolsGoBelow (const std::vector<Pane>& mainPanes, const std::vector<Pane>& toolPanes) const
+{
+    // Keep adjacent main panes usable when adding tools: unless the window is wide, the tools share a row
+    // below them. An explicit Row or Stack wins.
+    if (layout.arrangement != PaneArrangement::Columns || mainPanes.size() < 2 || toolPanes.empty())
+        return false;
+    const auto mainMinimum = groupMinimum (mainPanes, true), below = groupMinimum (toolPanes, true);
+    const auto column = kDividerSize + groupMinimum (toolPanes, false).x;
+    if (getWidth() < mainMinimum.x + column)
+        return true;
+    auto roomy = kDividerSize * ((int) mainPanes.size() - 1);
+    for (auto p : mainPanes)
+        roomy += juce::jmax (roomyWidths[(size_t) p], splitMinimums[(size_t) p].x);
+    return getWidth() < roomy + column && getWidth() >= below.x
+           && getHeight() >= mainMinimum.y + kDividerSize + below.y;
+}
+
 // one run of panes along x or y, a divider between each neighbouring pair
 void PaneArea::layoutGroup (juce::Rectangle<int> area, const std::vector<Pane>& panes, bool horizontal, int& dividerIndex)
 {
@@ -362,11 +404,7 @@ void PaneArea::resized()
 
     const auto [mainPanes, toolPanes] = visibleGroups();
 
-    // Keep adjacent main panes usable when adding tools. On narrow
-    // windows the tools share a row below them. An explicit Row or Stack wins.
-    const bool toolsBelow = layout.arrangement == PaneArrangement::Columns && mainPanes.size() >= 2
-                            && ! toolPanes.empty()
-                            && getWidth() < groupMinimum (mainPanes, true).x + kDividerSize + groupMinimum (toolPanes, false).x;
+    const bool toolsBelow = toolsGoBelow (mainPanes, toolPanes);
     const bool mainHorizontal = layout.arrangement != PaneArrangement::Stack;
     const bool outerHorizontal = mainHorizontal && ! toolsBelow;
     const bool toolHorizontal = layout.arrangement == PaneArrangement::Row || toolsBelow;

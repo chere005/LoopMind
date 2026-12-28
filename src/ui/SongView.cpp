@@ -815,9 +815,7 @@ void SongView::layoutHeader (juce::Rectangle<int> inner)
 {
     // one row: snap, stop-at-end, loop and stems on the left, zoom on the right (Play, Start and the
     // position live in the top bar). A narrow pane drops the Snap caption.
-    const int rowH = 28;
-    headerHeight = rowH + 6 + 4;
-
+    const int rowH = kToolbarRow;
     auto row = inner.removeFromTop (rowH);
     zoomIn.setBounds (row.removeFromRight (30));
     row.removeFromRight (4);
@@ -837,10 +835,31 @@ void SongView::layoutHeader (juce::Rectangle<int> inner)
     stemsButton.setBounds (row.removeFromLeft (narrow ? 60 : 68));
 }
 
+void SongView::setTitleRow (int left, int right)
+{
+    if (left == titleLeft && right == titleRight)
+        return;
+    titleLeft = left;
+    titleRight = right;
+    resized();
+    repaint();
+}
+
 void SongView::resized()
 {
-    panel = getLocalBounds().reduced (6);
-    layoutHeader (panel.reduced (10, 6));
+    if (titleLeft > 0)
+    {
+        auto area = getLocalBounds();
+        layoutHeader (area.removeFromTop (kTitleRow).withTrimmedLeft (titleLeft).withTrimmedRight (titleRight + 8).reduced (0, (kTitleRow - kToolbarRow) / 2));
+        panel = area.reduced (6).withTop (area.getY() + 2);
+        headerHeight = 2;
+    }
+    else
+    {
+        panel = getLocalBounds().reduced (6);
+        layoutHeader (panel.reduced (10, 6));
+        headerHeight = kToolbarRow + 6 + 4;
+    }
 
     const auto top = panel.getY() + headerHeight;
     rulerArea = { panel.getX() + kNameWidth, top, 0, kRulerHeight };

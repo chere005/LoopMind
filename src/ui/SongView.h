@@ -48,6 +48,10 @@ public:
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
                           const juce::BigInteger& activeInputs);
 
+    /** The toolbar moves up into the pane's title row, which this view then covers: keep `left` and `right` px
+        of it free. 0, 0: a toolbar row of its own (PaneArea::setTitleRowToolbar). */
+    void setTitleRow (int left, int right);
+
     /** Play / stop the song transport (Space in the SONG view; the top bar's Play and Space in Song mode). */
     void togglePlay();
     void toggleLoop();
@@ -247,8 +251,9 @@ private:
 
     // layout (set by resized)
     juce::Rectangle<int> panel, laneArea, rulerArea, clickArea, nameArea, snapLabelArea;   // clickArea: the click's row, header included
+    int titleLeft = 0, titleRight = 0;   // the toolbar is in the pane's title row (kTitleRow), between these
     int timeLeft = 0, timeRight = 0, laneHeight = 64, scrollY = 0, headerHeight = 38;
-    static constexpr int kRulerHeight = 24, kNameWidth = 200, kMinLane = 108, kBar = 12, kSubRow = 34, kAddRow = 40;
+    static constexpr int kTitleRow = 32, kToolbarRow = 28, kRulerHeight = 24, kNameWidth = 200, kMinLane = 108, kBar = 12, kSubRow = 34, kAddRow = 40;
 
     // rows (rebuilt by rebuildRows: the stacks, which are expanded, where every lane starts)
     std::vector<int> laneTops;                            // numTracks + 1 entries, from the lane area's top

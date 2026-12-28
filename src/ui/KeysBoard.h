@@ -85,7 +85,7 @@ public:
     /** The smallest pane: the panels and a readable keyboard side by side, whichever keyboard, sound or
         step is shown. Dividers and the window stop there (PaneArea, MainComponent::minimumWindowSize);
         the view never scrolls. On a screen without that room the keyboard shrinks and the knobs move closer. */
-    static constexpr int kMarginX = 12, kMarginY = 8, kHeader = 44, kStatusRow = 24, kKeyboardMinimum = 560;
+    static constexpr int kMarginX = 12, kMarginY = 8, kHeader = 38, kStatusRow = 24, kKeyboardMinimum = 560;
     static constexpr int kMinimumWidth = 2 * kMarginX + 2 * (InstrumentSlotView::kMinimumSide + InstrumentSlotView::kKeyboardGap) + kKeyboardMinimum;
     static constexpr int kMinimumHeight = 2 * kMarginY + kHeader + 4 + InstrumentSlotView::kMinimumPanelHeight + 4 + kStatusRow;
     /** What does not fit as laid out now (snapshot checks). */

@@ -103,7 +103,7 @@ opens **Tiles**. LoopMind remembers the layout, including the active Focus view.
 
 | Layout | What stays visible | When to use it |
 |---|---|---|
-| **Tiles** | Loops on the left, Multitrack in the middle, Pedalboard above Keys on the right | Record loops, arrange them and play instruments together |
+| **Tiles** | Loops and Multitrack above Pedalboard and Keys; in a very wide window those two are a column on the right | Record loops, arrange them and play instruments together |
 | **Perform** | Full-width Loops, the optional board strip and a rack with live knobs and whole-effect pages | Record and launch loops from the floor |
 | **Arrange** | Loops on the left, Multitrack on the right | Drag a loop or scene onto the timeline |
 | **Studio** | Loops on the left, Pedalboard above Keys on the right | Switch effects and sounds while watching the grid |

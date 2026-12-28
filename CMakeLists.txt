@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
 include("${CMAKE_CURRENT_LIST_DIR}/cmake/LoopMindMacTarget.cmake")   # macOS 14.0 minimum
-project(LoopMind VERSION 6.3.0 LANGUAGES C CXX)
+project(LoopMind VERSION 6.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -525,6 +525,12 @@ if(LOOPMIND_BUILD_TESTS)
             add_test(NAME KeysUI-${panel} COMMAND LoopMind --snapshot
                 "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel})
             set_tests_properties(KeysUI-${panel} PROPERTIES TIMEOUT 60)
+        endforeach()
+        # Tiles in a 1440p window at 125% and in a wider one: Loops shows every scene and track without scrolling
+        foreach(size IN ITEMS 2048x1092 2560x1365)
+            add_test(NAME TilesUI-${size} COMMAND LoopMind --snapshot
+                "${CMAKE_CURRENT_BINARY_DIR}/tiles-${size}.png" --panel layout-default --size ${size})
+            set_tests_properties(TilesUI-${size} PROPERTIES TIMEOUT 60)
         endforeach()
         # the MIDI editor at the compact and the wide window size (exit 1 when its layout check fails)
         foreach(panel IN ITEMS midi-edit midi-edit-song midi-edit-plugin)

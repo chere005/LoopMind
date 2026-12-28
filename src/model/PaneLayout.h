@@ -19,7 +19,7 @@ constexpr int kPaneCount = (int) Pane::Count;
 
 /** How the visible panes share the main area. Two groups: the main group (Looper, Song, Edit) and the
     tool group (Pedalboard, Keys), each in that order.
-      Columns: tools stack on the right, or sit below the main panes if another column won't fit.
+      Columns: tools stack on the right, or sit below two or more main panes that another column would cramp.
       Row:     every pane side by side (wide windows).
       Stack:   every pane above the next (narrow, tall windows).
     One visible pane always fills the area. */
@@ -53,8 +53,10 @@ struct PaneLayout
 
     static constexpr double kMinSplit = 0.15, kMaxSplit = 0.85;
     static constexpr double kArrangeSplit = 0.46, kStudioSplit = 0.48;
-    // Loops and Multitrack share the left 70%, with Pedalboard above Keys on the right.
-    static constexpr double kDefaultSplit = 0.70, kDefaultLoops = 0.45, kDefaultStack = 0.485;
+    // Tiles: Loops and Multitrack over Pedalboard and Keys; in a very wide window the two are a column on the
+    // right. Loops' share shows eight scenes from 2048 px.
+    static constexpr double kDefaultSplit = 0.70, kDefaultLoops = 0.485, kDefaultStack = 0.485;
+    static constexpr double kDefaultLoopsBefore64 = 0.45;   // saved by 6.3 and older when it was never dragged
 
     /** The groups, each in screen order: Looper | Song | Edit, and Pedalboard / Keys. */
     static constexpr std::array<Pane, 3> kMainGroup { Pane::Looper, Pane::Song, Pane::Edit };

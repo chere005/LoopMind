@@ -70,6 +70,7 @@ Each preset hold names its preset ("hold: Clean"; an empty slot on the page read
 
 | Preset | Initial split | Common action |
 |---|---|---|
+| **Tiles** | Loops 48.5% and Multitrack above Pedalboard and Keys. The two go in a column on the right only where Loops still shows eight scenes and Multitrack as much | Record, arrange and play instruments together |
 | **Perform** | Full-width Loops with the board strip in Auto | Trigger loops using the visible footswitch guide |
 | **Arrange** | Loops 46% left, Multitrack 54% right | Copy loops to the timeline |
 | **Studio** | Loops 48% left, Pedalboard above Keys in equal shares on the right | Adjust sounds and see the grid together |
@@ -90,7 +91,7 @@ remember their own splits. **Reset split** restores the current layout's default
   Clicking **Focus** in a pane header opens that view directly.
   The Loops inspector appears at 1180 px of pane width. Loops and Multitrack scroll
   their own content. Dividers and the window stop where Pedalboard (480 × 220), Track (480 × 190) and
-  Keys (944 × 355, its panels beside a readable keyboard) still fit; showing one in a smaller window
+  Keys (944 × 349, its panels beside a readable keyboard) still fit; showing one in a smaller window
   makes the window larger, as far as the screen allows. Keys never scrolls.
 - Changing layouts keeps the transport target and the board mode. **Show Multitrack** or
   **Show Loops** reveals a hidden target. All four named layouts stay in place
@@ -108,7 +109,7 @@ remember their own splits. **Reset split** restores the current layout's default
 - With Loops and Multitrack together, **Add to Multitrack** copies a recorded loop onto the
   selected timeline track at the playhead, following Snap. Dragging a cell or scene
   header shows a preview of where it will land. The Multitrack header has Snap, Stop at
-  end, Loop, Stems and zoom; a narrow pane drops the Snap caption. Click or drag the ruler to move the playhead.
+  end, Loop, Stems and zoom; from 860 px these share the row of the pane's name, and a narrow pane drops the Snap caption. Click or drag the ruler to move the playhead.
 - Select one Multitrack item and click **Edit clip** when both panes are visible, or
   double-click the item to open the **Track** pane. Drag items to move them, Option-drag
   to copy, drag the edges to trim and use the top corners for fades. Right-click for
