@@ -140,6 +140,7 @@ private:
     /** The footer board: shown or hidden (FooterBoard, the LoopMind menu's Board submenu). */
     int rackHeight() const;
     static constexpr int kSmallestFooter = 210;
+    static int footerPercent (const PaneLayout& layout) { return layout.visibleCount() > 1 ? 26 : 36; }
     int footerHeight() const;
     void layoutToast();
     void installInstrumentHooks();

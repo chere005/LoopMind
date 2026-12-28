@@ -1712,8 +1712,10 @@ juce::Point<int> MainComponent::minimumWindowSize() const
     if (! (layout.isShown (Pane::Keys) || layout.isShown (Pane::Pedalboard) || layout.isShown (Pane::Edit)))
         return { kSmallestWidth, kSmallestHeight };
     const auto wanted = panes.minimumSize();
-    const int strip = footerBoardHidden (settings.footerBoard, layout) ? 0 : kSmallestFooter;
-    return { juce::jmax (kSmallestWidth, wanted.x), juce::jmax (kSmallestHeight, TransportBar::kHeight + wanted.y + strip) };
+    int height = wanted.y;
+    if (! footerBoardHidden (settings.footerBoard, layout))   // the board strip takes its share of the height (footerHeight)
+        height = juce::jmax (height + kSmallestFooter, height * 100 / (100 - footerPercent (layout)) + 1);
+    return { juce::jmax (kSmallestWidth, wanted.x), juce::jmax (kSmallestHeight, TransportBar::kHeight + height) };
 }
 
 void MainComponent::cycleArrangement()
@@ -4320,7 +4322,7 @@ int MainComponent::footerHeight() const
     const int available = getHeight() - TransportBar::kHeight - rack;
     // Standing rule: mode changes never move or resize the Perform switch tiles.
     const int strip = rack > 0 ? juce::jlimit (kSmallestFooter, 382, available * 45 / 100)
-                               : juce::jlimit (kSmallestFooter, 330, available * (layout.visibleCount() > 1 ? 26 : 36) / 100);
+                               : juce::jlimit (kSmallestFooter, 330, available * footerPercent (layout) / 100);
     // Leave space for the Loops title, viewport margins and scrollbar around an open drawer.
     if (rack > 0 && settings.footerBoard == FooterBoard::Auto && grid.expandedHeight() > 0
         && available - strip < grid.expandedHeight() + 60)
