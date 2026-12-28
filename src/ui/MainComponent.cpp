@@ -1658,11 +1658,7 @@ void MainComponent::selectLayout (PanePreset preset, bool reset)
 {
     auto layout = panes.getLayout();
     if (preset == PanePreset::Custom)
-    {
         layout.centreAll();
-        if (reset)
-            layout.setBelowSplit (PaneLayout::kDefaultBelow);
-    }
     else if (preset == PanePreset::Focus && engine.appMode() == AppMode::Song && layout.isShown (Pane::Song))
         layout.setFocus (Pane::Song);
     else
@@ -2964,12 +2960,13 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             snapshotIssue = checkKeysMinimum();
         else if (keysDemo && snapshotIssue.isEmpty())   // (the learn panel has its own)
             snapshotIssue = keys.layoutProblem();
-        if (which == "layout-default" && getWidth() >= 2048)
+        if ((which == "layout-default" || which == "panes-looper-song-pedalboard") && getWidth() >= 2048)
         {
-            // Tiles on a 1440p screen at 125% and wider: every scene and track of Loops shows, Keys fits
+            // Loops and Multitrack with tools, on a 1440p screen at 125% and wider: every scene and track of
+            // Loops shows, and Keys fits
             if (gridViewport.canScrollHorizontally() || gridViewport.canScrollVertically())
                 snapshotIssue = "Loops scrolls: " + grid.getBounds().toString() + " in " + gridViewport.getBounds().toString();
-            else
+            else if (layout.isVisible (Pane::Keys))
                 snapshotIssue = keys.layoutProblem();
         }
         if (layoutDemo && layout.isVisible (Pane::Pedalboard))

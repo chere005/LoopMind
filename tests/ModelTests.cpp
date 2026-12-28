@@ -938,6 +938,21 @@ public:
             expectEquals (panes.mainSplit, 0.55);
             auto back = PaneLayout::fromVar (panes.toVar());
             expect (back == panes);
+            for (const auto other : { PanePreset::Arrange, PanePreset::Studio })
+            {
+                back.applyPreset (other);
+                back.applyPreset (other, true);   // its own dividers only
+                back = PaneLayout::fromVar (back.toVar());
+                back.applyPreset (PanePreset::Default);
+                expectEquals (back.belowSplit, 0.6);
+            }
+            back.setVisible (Pane::Edit, true);   // a custom layout's divider stays its own
+            expectEquals (back.belowSplit, PaneLayout::kDefaultBelow);
+            back.setBelowSplit (0.8);
+            back = PaneLayout::fromVar (back.toVar());
+            expectEquals (back.belowSplit, 0.8);
+            back.setVisible (Pane::Edit, false);
+            expectEquals (back.belowSplit, 0.6);
             back.applyPreset (PanePreset::Default, true);
             expectEquals (back.belowSplit, PaneLayout::kDefaultBelow);
         }

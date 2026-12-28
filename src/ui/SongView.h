@@ -49,7 +49,7 @@ public:
                           const juce::BigInteger& activeInputs);
 
     /** The toolbar moves up into the pane's title row, which this view then covers: keep `left` and `right` px
-        of it free. 0, 0: a toolbar row of its own (PaneArea::setTitleRowToolbar). */
+        of it free. Left 0: a toolbar row of its own, with `right` px free (PaneArea::setTitleRowToolbar). */
     void setTitleRow (int left, int right);
 
     /** Play / stop the song transport (Space in the SONG view; the top bar's Play and Space in Song mode). */

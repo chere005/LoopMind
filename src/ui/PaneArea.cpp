@@ -93,7 +93,7 @@ public:
                 const bool corner = getY() == 0 && getRight() == area->getWidth();
                 const auto right = juce::jmax (getWidth() - header.getRight(), corner ? area->topRightCover : 0);
                 const bool shared = ! fullSize && getWidth() >= toolbarWidth && getWidth() - kNameRoom - right >= kToolbarRoom;
-                toolbarInTitle (shared ? kNameRoom : 0, shared ? right : 0);
+                toolbarInTitle (shared ? kNameRoom : 0, shared ? right : fullSize && corner ? area->topRightCover : 0);
                 if (shared) r = getLocalBounds();
                 content->toBack();
             }
@@ -367,7 +367,15 @@ bool PaneArea::toolsGoBelow (const std::vector<Pane>& mainPanes, const std::vect
     auto roomy = kDividerSize * ((int) mainPanes.size() - 1);
     for (auto p : mainPanes)
         roomy += juce::jmax (roomyWidths[(size_t) p], splitMinimums[(size_t) p].x);
-    return getWidth() < roomy + column && getWidth() >= below.x
+    auto needed = roomy + column;
+    if (layout.preset() != PanePreset::Default && layout.isVisible (Pane::Looper))
+    {
+        // equal shares, and the tools may get more than they need: Loops still has to fit in its share
+        const auto count = (int) mainPanes.size();
+        const auto main = count * roomyWidths[(size_t) Pane::Looper] + kDividerSize * (count - 1);
+        needed = juce::jmax (needed, kDividerSize + (int) std::ceil (main / layout.balancedMainSplit()));
+    }
+    return getWidth() < needed && getWidth() >= below.x
            && getHeight() >= mainMinimum.y + kDividerSize + below.y;
 }
 

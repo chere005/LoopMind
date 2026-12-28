@@ -857,7 +857,7 @@ void SongView::resized()
     else
     {
         panel = getLocalBounds().reduced (6);
-        layoutHeader (panel.reduced (10, 6));
+        layoutHeader (panel.reduced (10, 6).withTrimmedRight (titleRight));
         headerHeight = kToolbarRow + 6 + 4;
     }
 

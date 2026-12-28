@@ -532,6 +532,10 @@ if(LOOPMIND_BUILD_TESTS)
                 "${CMAKE_CURRENT_BINARY_DIR}/tiles-${size}.png" --panel layout-default --size ${size})
             set_tests_properties(TilesUI-${size} PROPERTIES TIMEOUT 60)
         endforeach()
+        # Pedalboard as the only tool
+        add_test(NAME TilesUI-pedalboard COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/tiles-pedalboard.png" --panel panes-looper-song-pedalboard --size 2560x1365)
+        set_tests_properties(TilesUI-pedalboard PROPERTIES TIMEOUT 60)
         # the MIDI editor at the compact and the wide window size (exit 1 when its layout check fails)
         foreach(panel IN ITEMS midi-edit midi-edit-song midi-edit-plugin)
             add_test(NAME MidiEditUI-${panel}-compact COMMAND LoopMind --snapshot

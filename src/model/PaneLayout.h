@@ -46,7 +46,7 @@ struct PaneLayout
     PaneArrangement arrangement = PaneArrangement::Columns;
     /** Main / tool divider: the main group's share (Columns / Row: width; Stack: height). */
     double mainSplit = 0.5;
-    /** The main group's share of the height while Columns puts the tools below it. */
+    /** The main group's share of the height while Columns puts the tools below it. Tiles remembers its own. */
     double belowSplit = kDefaultBelow;
     /** The Pedalboard's share of the space Pedalboard and Keys share (kept in step with weights). */
     double stackSplit = 0.5;
@@ -105,7 +105,7 @@ private:
     // Custom arrangements share the same panes but their divider changes stay local.
     double arrangeSplit = kArrangeSplit;
     double studioSplit = kStudioSplit, studioStack = 0.5;
-    double defaultSplit = kDefaultSplit, defaultLoops = kDefaultLoops, defaultStack = kDefaultStack;
+    double defaultSplit = kDefaultSplit, defaultLoops = kDefaultLoops, defaultStack = kDefaultStack, defaultBelow = kDefaultBelow;
     void rememberPresetSplits() noexcept;
 };
 

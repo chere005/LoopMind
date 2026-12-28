@@ -39,7 +39,8 @@ public:
         panes, not beside them, while those would get less than this. */
     void setRoomyWidth (Pane, int);
     /** From this pane width on, the content also covers the title row and puts its toolbar there: it is told
-        what the row keeps free on the left (the pane's name) and right (Focus and the action), or 0, 0. */
+        what the row keeps free on the left (the pane's name) and right (Focus and the action). Left 0: the
+        toolbar has a row of its own, and only the right is kept free. */
     void setTitleRowToolbar (Pane, int fromWidth, std::function<void (int left, int right)>);
     /** The window's top right corner is covered this far in (the update badge): a toolbar in the title row
         there keeps clear of it, or gets its own row back when too little is left. */

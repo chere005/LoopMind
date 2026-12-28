@@ -132,12 +132,11 @@ void PaneLayout::applyPreset (PanePreset p, bool reset) noexcept
         return;
     }
     setFocus (Pane::Count);
-    if (reset)
-        belowSplit = kDefaultBelow;
     arrangement = PaneArrangement::Columns;
     visible = presetPanes[(size_t) p];
     if (p == PanePreset::Default)
     {
+        belowSplit = reset ? kDefaultBelow : defaultBelow;   // before setSplits, which remembers what is up
         const auto loops = reset ? kDefaultLoops : defaultLoops;
         weights[(size_t) Pane::Looper] = clampWeight (2.0 * loops);
         weights[(size_t) Pane::Song] = clampWeight (2.0 - 2.0 * loops);
@@ -171,6 +170,7 @@ void PaneLayout::rememberPresetSplits() noexcept
         defaultSplit = mainSplit;
         defaultLoops = share (Pane::Looper, Pane::Song);
         defaultStack = share (Pane::Pedalboard, Pane::Keys);
+        defaultBelow = belowSplit;
     }
 }
 
@@ -238,6 +238,7 @@ void PaneLayout::setMainSplit (double main) noexcept
 void PaneLayout::setBelowSplit (double main) noexcept
 {
     belowSplit = clampSplit (main, belowSplit);
+    rememberPresetSplits();
 }
 
 void PaneLayout::setPairSplit (Pane a, Pane b, double fraction) noexcept
@@ -272,6 +273,7 @@ void PaneLayout::centreAll() noexcept
     weights.fill (1.0);
     mainSplit = balancedMainSplit();
     stackSplit = 0.5;
+    belowSplit = kDefaultBelow;
 }
 
 void PaneLayout::boardModeChanged (BoardMode now)
@@ -308,6 +310,7 @@ juce::var PaneLayout::toVar() const
     o->setProperty ("defaultSplit", defaultSplit);
     o->setProperty ("defaultLoops", defaultLoops);
     o->setProperty ("defaultStack", defaultStack);
+    o->setProperty ("defaultBelow", defaultBelow);
     auto* w = new juce::DynamicObject();
     for (int p = 0; p < kPaneCount; ++p)
         w->setProperty (paneId ((Pane) p), weights[(size_t) p]);
@@ -352,19 +355,20 @@ PaneLayout PaneLayout::fromVar (const juce::var& v, BoardMode legacyMode)
             if (value.isDouble() || value.isInt() || value.isInt64())
                 layout.weights[(size_t) p] = clampWeight ((double) value);
         }
+    layout.belowSplit = clampSplit (number ("belowSplit", layout.belowSplit), layout.belowSplit);
     // An older layout that matches a preset contributes its actual on-screen divider positions.
     layout.rememberPresetSplits();
     const auto split = [&number] (const char* key, double fallback)
     {
         return clampSplit (number (key, fallback), fallback);
     };
-    layout.belowSplit = split ("belowSplit", layout.belowSplit);
     layout.arrangeSplit = split ("arrangeSplit", layout.arrangeSplit);
     layout.studioSplit = split ("studioSplit", layout.studioSplit);
     layout.studioStack = split ("studioStack", layout.studioStack);
     layout.defaultSplit = split ("defaultSplit", layout.defaultSplit);
     layout.defaultLoops = split ("defaultLoops", layout.defaultLoops);
     layout.defaultStack = split ("defaultStack", layout.defaultStack);
+    layout.defaultBelow = split ("defaultBelow", layout.defaultBelow);
     if (std::abs (layout.defaultLoops - kDefaultLoopsBefore64) < 1.0e-9)   // the old default, not a choice
     {
         layout.defaultLoops = kDefaultLoops;

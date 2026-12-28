@@ -76,9 +76,10 @@ Each preset hold names its preset ("hold: Clean"; an empty slot on the page read
 | **Studio** | Loops 48% left, Pedalboard above Keys in equal shares on the right | Adjust sounds and see the grid together |
 | **Focus** | One view fills the area under the transport and layout controls | Switch views without changing the saved split |
 
-Use the **Layout** dropdown to choose a preset. Arrange is the first-launch layout.
-Existing settings restore the saved panes and divider positions. Arrange and Studio
-remember their own splits. **Reset split** restores the current layout's defaults.
+Use the **Layout** dropdown to choose a preset. Tiles is the first-launch layout.
+Existing settings restore the saved panes and divider positions. Tiles, Arrange and Studio
+remember their own splits. The divider above tools placed below the main panes has its own
+position, 70% at first. **Reset split** restores the current layout's defaults.
 
 ### Panes
 
@@ -94,7 +95,7 @@ remember their own splits. **Reset split** restores the current layout's default
   Keys (944 × 349, its panels beside a readable keyboard) still fit; showing one in a smaller window
   makes the window larger, as far as the screen allows. Keys never scrolls.
 - Changing layouts keeps the transport target and the board mode. **Show Multitrack** or
-  **Show Loops** reveals a hidden target. All four named layouts stay in place
+  **Show Loops** reveals a hidden target. All named layouts stay in place
   when the board mode changes. In custom arrangements with Loops visible and
   Pedalboard hidden, switching to FBV Pedals replaces Loops with Pedalboard.
 - Clicking in Loops or Multitrack targets it unless a pending or active recording prevents
