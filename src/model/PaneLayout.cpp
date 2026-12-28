@@ -132,6 +132,8 @@ void PaneLayout::applyPreset (PanePreset p, bool reset) noexcept
         return;
     }
     setFocus (Pane::Count);
+    if (reset)
+        belowSplit = kDefaultBelow;
     arrangement = PaneArrangement::Columns;
     visible = presetPanes[(size_t) p];
     if (p == PanePreset::Default)
@@ -233,6 +235,11 @@ void PaneLayout::setMainSplit (double main) noexcept
     rememberPresetSplits();
 }
 
+void PaneLayout::setBelowSplit (double main) noexcept
+{
+    belowSplit = clampSplit (main, belowSplit);
+}
+
 void PaneLayout::setPairSplit (Pane a, Pane b, double fraction) noexcept
 {
     if (a >= Pane::Count || b >= Pane::Count || a == b || ! std::isfinite (fraction))
@@ -294,6 +301,7 @@ juce::var PaneLayout::toVar() const
     o->setProperty ("arrangement", juce::String (arrangementId (arrangement)));
     o->setProperty ("mainSplit", mainSplit);
     o->setProperty ("stackSplit", stackSplit);
+    o->setProperty ("belowSplit", belowSplit);
     o->setProperty ("arrangeSplit", arrangeSplit);
     o->setProperty ("studioSplit", studioSplit);
     o->setProperty ("studioStack", studioStack);
@@ -350,6 +358,7 @@ PaneLayout PaneLayout::fromVar (const juce::var& v, BoardMode legacyMode)
     {
         return clampSplit (number (key, fallback), fallback);
     };
+    layout.belowSplit = split ("belowSplit", layout.belowSplit);
     layout.arrangeSplit = split ("arrangeSplit", layout.arrangeSplit);
     layout.studioSplit = split ("studioSplit", layout.studioSplit);
     layout.studioStack = split ("studioStack", layout.studioStack);
@@ -359,8 +368,13 @@ PaneLayout PaneLayout::fromVar (const juce::var& v, BoardMode legacyMode)
     if (std::abs (layout.defaultLoops - kDefaultLoopsBefore64) < 1.0e-9)   // the old default, not a choice
     {
         layout.defaultLoops = kDefaultLoops;
-        if (layout.preset() == PanePreset::Default)
-            layout.applyPreset (PanePreset::Default);
+        auto& loops = layout.weights[(size_t) Pane::Looper];
+        auto& song = layout.weights[(size_t) Pane::Song];
+        if (layout.preset() == PanePreset::Default && std::abs (loops / (loops + song) - kDefaultLoopsBefore64) < 1.0e-6)
+        {
+            loops = clampWeight (2.0 * kDefaultLoops);
+            song = clampWeight (2.0 - 2.0 * kDefaultLoops);
+        }
     }
     // Read the base layout first so legacy divider settings still seed the correct preset.
     if (const auto focus = v.getProperty ("focused", {}); focus.isString())

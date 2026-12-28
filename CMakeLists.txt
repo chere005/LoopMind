@@ -526,8 +526,8 @@ if(LOOPMIND_BUILD_TESTS)
                 "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel})
             set_tests_properties(KeysUI-${panel} PROPERTIES TIMEOUT 60)
         endforeach()
-        # Tiles in a 1440p window at 125% and in a wider one: Loops shows every scene and track without scrolling
-        foreach(size IN ITEMS 2048x1092 2560x1365)
+        # Tiles in a 1440p window at 125%, wider, and on both sides of the width where the tools become a column: Loops shows every scene and track without scrolling
+        foreach(size IN ITEMS 2048x1092 2560x1365 2984x1092 2985x1092)
             add_test(NAME TilesUI-${size} COMMAND LoopMind --snapshot
                 "${CMAKE_CURRENT_BINARY_DIR}/tiles-${size}.png" --panel layout-default --size ${size})
             set_tests_properties(TilesUI-${size} PROPERTIES TIMEOUT 60)

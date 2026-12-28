@@ -267,10 +267,11 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     panes.setContent (Pane::Keys, keys, {}, { KeysOverlay::kMinimumWidth, KeysOverlay::kMinimumHeight });
     panes.setContent (Pane::Song, songView, {}, { 480, 175 });
     panes.setContent (Pane::Edit, stemEditor, { 480, 190 }, { 480, 190 });
-    // Loops with all its scenes (its viewport has 9 px each side), and as much for Multitrack
+    // Loops with all its scenes (its viewport has 9 px each side), and Multitrack in the default proportion
     const auto roomy = GridComponent::minimumContentSize (1, kDefaultSceneCount).x + 18;
     panes.setRoomyWidth (Pane::Looper, roomy);
-    panes.setRoomyWidth (Pane::Song, roomy);
+    panes.setRoomyWidth (Pane::Song, (int) std::ceil (roomy * (1.0 - PaneLayout::kDefaultLoops) / PaneLayout::kDefaultLoops));
+    panes.setRoomyWidth (Pane::Edit, roomy);
     panes.setTitleRowToolbar (Pane::Song, 860, [this] (int left, int right) { songView.setTitleRow (left, right); });
     song.onChanged = [this]
     {
@@ -1657,7 +1658,11 @@ void MainComponent::selectLayout (PanePreset preset, bool reset)
 {
     auto layout = panes.getLayout();
     if (preset == PanePreset::Custom)
+    {
         layout.centreAll();
+        if (reset)
+            layout.setBelowSplit (PaneLayout::kDefaultBelow);
+    }
     else if (preset == PanePreset::Focus && engine.appMode() == AppMode::Song && layout.isShown (Pane::Song))
         layout.setFocus (Pane::Song);
     else
@@ -4401,6 +4406,7 @@ void MainComponent::resized()
         const auto width = juce::jlimit (150, 360, juce::GlyphArrangement::getStringWidthInt (uiFont (Type::body),
                                                                                            badge.getButtonText()) + 28);
         badge.setBounds (getWidth() - width - 12, TransportBar::kHeight + 4, width, 24);
+        panes.setTopRightCover (badge.isVisible() ? width + 16 : 0);
     }
     if (toast.isVisible())
         layoutToast();

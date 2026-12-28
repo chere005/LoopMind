@@ -41,6 +41,9 @@ public:
     /** From this pane width on, the content also covers the title row and puts its toolbar there: it is told
         what the row keeps free on the left (the pane's name) and right (Focus and the action), or 0, 0. */
     void setTitleRowToolbar (Pane, int fromWidth, std::function<void (int left, int right)>);
+    /** The window's top right corner is covered this far in (the update badge): a toolbar in the title row
+        there keeps clear of it, or gets its own row back when too little is left. */
+    void setTopRightCover (int width);
     void setLayout (const PaneLayout&);
     const PaneLayout& getLayout() const noexcept { return layout; }
 
@@ -89,6 +92,7 @@ private:
     std::array<std::unique_ptr<Divider>, (size_t) kMaxDividers> dividers;
     std::array<juce::Point<int>, (size_t) kPaneCount> splitMinimums {};
     std::array<int, (size_t) kPaneCount> roomyWidths {};
+    int topRightCover = 0;
     std::array<Link, (size_t) kMaxDividers> links;
 };
 } // namespace lm

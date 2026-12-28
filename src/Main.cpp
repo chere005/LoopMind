@@ -157,6 +157,8 @@ public:
         void minimisationStateChanged (bool minimised) override
         {
             juce::DocumentWindow::minimisationStateChanged (minimised);
+            if (! minimised)
+                screenChanged();   // a minimised window reports no frame, so its limit may be too small
             growWhenBack();
         }
 

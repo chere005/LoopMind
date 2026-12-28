@@ -46,6 +46,8 @@ struct PaneLayout
     PaneArrangement arrangement = PaneArrangement::Columns;
     /** Main / tool divider: the main group's share (Columns / Row: width; Stack: height). */
     double mainSplit = 0.5;
+    /** The main group's share of the height while Columns puts the tools below it. */
+    double belowSplit = kDefaultBelow;
     /** The Pedalboard's share of the space Pedalboard and Keys share (kept in step with weights). */
     double stackSplit = 0.5;
     /** Each pane's size relative to the others in its group (1 = an equal share). */
@@ -55,7 +57,7 @@ struct PaneLayout
     static constexpr double kArrangeSplit = 0.46, kStudioSplit = 0.48;
     // Tiles: Loops and Multitrack over Pedalboard and Keys; in a very wide window the two are a column on the
     // right. Loops' share shows eight scenes from 2048 px.
-    static constexpr double kDefaultSplit = 0.70, kDefaultLoops = 0.485, kDefaultStack = 0.485;
+    static constexpr double kDefaultSplit = 0.70, kDefaultLoops = 0.485, kDefaultStack = 0.485, kDefaultBelow = 0.70;
     static constexpr double kDefaultLoopsBefore64 = 0.45;   // saved by 6.3 and older when it was never dragged
 
     /** The groups, each in screen order: Looper | Song | Edit, and Pedalboard / Keys. */
@@ -80,6 +82,7 @@ struct PaneLayout
     /** The main / tool divider and the Pedalboard / Keys one (weights follow the second). */
     void setSplits (double main, double stack) noexcept;
     void setMainSplit (double main) noexcept;
+    void setBelowSplit (double main) noexcept;
     /** Drag the divider between neighbours `a` and `b`: `a` gets `fraction` of their joint weight. */
     void setPairSplit (Pane a, Pane b, double fraction) noexcept;
     /** Double-click a divider between `a` and `b`: equal shares. */

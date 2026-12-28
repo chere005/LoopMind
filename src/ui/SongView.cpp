@@ -945,8 +945,15 @@ void SongView::paint (juce::Graphics& g)
 
 void SongView::paintRuler (juce::Graphics& g)
 {
-    g.setColour (Palette::panelLight);
-    g.fillRect (juce::Rectangle<int> (panel.getX() + 1, rulerArea.getY(), panel.getWidth() - 2, kRulerHeight));
+    {
+        // in the title-row layout the ruler reaches the panel's rounded corners
+        const juce::Graphics::ScopedSaveState state (g);
+        juce::Path inside;
+        inside.addRoundedRectangle (panel.toFloat().reduced (1.0f), 9.0f);
+        g.reduceClipRegion (inside);
+        g.setColour (Palette::panelLight);
+        g.fillRect (juce::Rectangle<int> (panel.getX() + 1, rulerArea.getY(), panel.getWidth() - 2, kRulerHeight));
+    }
     g.setColour (Palette::line);
     g.drawHorizontalLine (rulerArea.getBottom() - 1, (float) panel.getX() + 1.0f, (float) panel.getRight() - 1.0f);
 

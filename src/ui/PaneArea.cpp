@@ -16,6 +16,7 @@ public:
     void setup (Pane p, PaneArea& owner)
     {
         pane = p;
+        area = &owner;
         for (auto* button : { &focus, &action })
         {
             button->setWantsKeyboardFocus (false);
@@ -89,8 +90,10 @@ public:
             if (toolbarInTitle)
             {
                 // the title row's name shows through the content, its buttons stay on top
-                const bool shared = ! fullSize && getWidth() >= toolbarWidth;
-                toolbarInTitle (shared ? kNameRoom : 0, shared ? getWidth() - header.getRight() : 0);
+                const bool corner = getY() == 0 && getRight() == area->getWidth();
+                const auto right = juce::jmax (getWidth() - header.getRight(), corner ? area->topRightCover : 0);
+                const bool shared = ! fullSize && getWidth() >= toolbarWidth && getWidth() - kNameRoom - right >= kToolbarRoom;
+                toolbarInTitle (shared ? kNameRoom : 0, shared ? right : 0);
                 if (shared) r = getLocalBounds();
                 content->toBack();
             }
@@ -118,7 +121,8 @@ public:
     std::function<void (int, int)> toolbarInTitle;
 
 private:
-    static constexpr int kNameRoom = 104;
+    static constexpr int kNameRoom = 104, kToolbarRoom = 460;
+    PaneArea* area = nullptr;
     juce::Viewport viewport;
     juce::Point<int> minimum;
     bool scrolls = false, fullSize = false;
@@ -222,6 +226,15 @@ void PaneArea::setTitleRowToolbar (Pane pane, int fromWidth, std::function<void 
     holder.toolbarWidth = fromWidth;
     holder.toolbarInTitle = std::move (tell);
     holder.resized();
+}
+
+void PaneArea::setTopRightCover (int width)
+{
+    if (topRightCover == width)
+        return;
+    topRightCover = width;
+    for (auto& holder : holders)
+        holder->resized();
 }
 
 void PaneArea::setAction (Pane pane, const juce::String& label, const juce::String& hint, std::function<void()> callback)
@@ -415,7 +428,7 @@ void PaneArea::resized()
     {
         const auto mainMin = groupMinimum (mainPanes, mainHorizontal), toolMin = groupMinimum (toolPanes, toolHorizontal);
         const auto total = (outerHorizontal ? area.getWidth() : area.getHeight()) - kDividerSize;
-        const auto size = paneSplitPixels (total, layout.mainSplit, outerHorizontal ? mainMin.x : mainMin.y,
+        const auto size = paneSplitPixels (total, toolsBelow ? layout.belowSplit : layout.mainSplit, outerHorizontal ? mainMin.x : mainMin.y,
                                            outerHorizontal ? toolMin.x : toolMin.y);
         const auto whole = area;
         const auto first = outerHorizontal ? area.removeFromLeft (size) : area.removeFromTop (size);
@@ -447,7 +460,10 @@ void PaneArea::dragDivider (int which, juce::Point<int> at, bool reset)
         return;
     const auto offset = (link.horizontal ? at.x - link.region.getX() : at.y - link.region.getY()) - kDividerSize / 2;
     const auto fraction = (double) offset / (double) extent;
-    if (link.b == Pane::Count)
+    const auto [mainPanes, toolPanes] = visibleGroups();
+    if (link.b == Pane::Count && toolsGoBelow (mainPanes, toolPanes))
+        layout.setBelowSplit (reset ? PaneLayout::kDefaultBelow : fraction);
+    else if (link.b == Pane::Count)
         layout.setMainSplit (reset ? layout.balancedMainSplit() : fraction);
     else if (reset)
         layout.resetPair (link.a, link.b);

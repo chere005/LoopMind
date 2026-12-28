@@ -916,6 +916,30 @@ public:
             expect (alone.preset() == PanePreset::Perform);
             alone.applyPreset (PanePreset::Default);
             expectEquals (alone.weights[(size_t) Pane::Looper], 2.0 * PaneLayout::kDefaultLoops);
+
+            // Tiles reached by adding panes: equal shares on screen, the old default only remembered
+            PaneLayout balanced (PanePreset::Arrange);
+            balanced.setVisible (Pane::Pedalboard, true);
+            balanced.setVisible (Pane::Keys, true);
+            auto v = balanced.toVar();
+            v.getDynamicObject()->setProperty ("defaultLoops", 0.45);
+            auto back = PaneLayout::fromVar (v);
+            expect (back == balanced);
+            back.applyPreset (PanePreset::Default);
+            expectEquals (back.weights[(size_t) Pane::Looper], 2.0 * PaneLayout::kDefaultLoops);
+        }
+
+        beginTest ("the divider above tools placed below has its own saved position");
+        {
+            PaneLayout panes (PanePreset::Default);
+            panes.setMainSplit (0.55);
+            expectEquals (panes.belowSplit, PaneLayout::kDefaultBelow);
+            panes.setBelowSplit (0.6);
+            expectEquals (panes.mainSplit, 0.55);
+            auto back = PaneLayout::fromVar (panes.toVar());
+            expect (back == panes);
+            back.applyPreset (PanePreset::Default, true);
+            expectEquals (back.belowSplit, PaneLayout::kDefaultBelow);
         }
 
         beginTest ("an existing four-view layout seeds Tiles and keeps all three dividers independently");
