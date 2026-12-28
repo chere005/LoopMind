@@ -89,8 +89,9 @@ remember their own splits. **Reset split** restores the current layout's default
   return to the prior panes, dividers and board strip, even after a restart.
   Clicking **Focus** in a pane header opens that view directly.
   The Loops inspector appears at 1180 px of pane width. Loops and Multitrack scroll
-  their own content. Pedalboard and Keys scroll below 480 × 220, Track
-  below 480 × 190.
+  their own content. Dividers and the window stop where Pedalboard (480 × 220), Track (480 × 190) and
+  Keys (944 × 355, its panels beside a readable keyboard) still fit; showing one in a smaller window
+  makes the window larger, as far as the screen allows. Keys never scrolls.
 - Changing layouts keeps the transport target and the board mode. **Show Multitrack** or
   **Show Loops** reveals a hidden target. All four named layouts stay in place
   when the board mode changes. In custom arrangements with Loops visible and
@@ -137,10 +138,10 @@ remember their own splits. **Reset split** restores the current layout's default
   knobs and Edit. Older projects with an instrument as the input open with that
   sound in the slot and an audio input available for None.
 - When Multitrack instruments receive keyboard notes, **Keys** shows the destination
-  tracks and sounds above the keyboard. Use the Multitrack headers to change sounds.
+  tracks and sounds above the keyboard, without the panels. Use the Multitrack headers to change sounds.
   Otherwise the picker edits the selected Loops instrument or the keyboard's
-  focus track. The view has one layout: a pane smaller than its minimum scrolls
-  (`KeysOverlay::minimumSize`), it never collapses to the notes alone. The drawing's control
+  focus track. The view has one layout: the sounds on the left, the keyboard in the
+  middle, the slot and its knobs on the right (`KeysOverlay::kMinimumWidth`, `kMinimumHeight`). The drawing's control
   groups are in the Oxygen's order: faders with their buttons, knobs over the transport, pads.
 - **Learn targets.** Actions **Next / Previous instrument preset (keys' track)** (`nextInstrument`, `prevInstrument`, appended) can be put on any keyboard control (Keys view > Action) or learned on the board. The engine hands them to the message thread (a new instrument allocates), which steps the built-in presets in picker order. Layout defaults are unchanged.
 

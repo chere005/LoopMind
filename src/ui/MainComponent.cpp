@@ -210,6 +210,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         boardStrip.setFooterChoice (choice);
         saveSettings();
         resized();
+        if (onMinimumSizeChanged) onMinimumSizeChanged();
     };
     addAndMakeVisible (boardStrip);
     performPedals.onAssignmentsChanged = pedalboard.onAssignmentsChanged;
@@ -263,8 +264,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     // Each has a usable minimum size: a pane given less scrolls.
     panes.setContent (Pane::Looper, looperPane, {}, { 420, 240 });
     panes.setContent (Pane::Pedalboard, pedalboard, { 480, 220 }, { 480, 220 });
-    panes.setContent (Pane::Keys, keys, keys.minimumSize(), { 480, 220 });
-    keys.onMinimumChanged = [this] { panes.setScrollMinimum (Pane::Keys, keys.minimumSize()); };
+    panes.setContent (Pane::Keys, keys, {}, { KeysOverlay::kMinimumWidth, KeysOverlay::kMinimumHeight });
     panes.setContent (Pane::Song, songView, {}, { 480, 175 });
     panes.setContent (Pane::Edit, stemEditor, { 480, 190 }, { 480, 190 });
     song.onChanged = [this]
@@ -1703,6 +1703,17 @@ void MainComponent::setPanes (const PaneLayout& layout)
         settings.panes = layout;
         saveSettings();
     }
+    if (onMinimumSizeChanged) onMinimumSizeChanged();
+}
+
+juce::Point<int> MainComponent::minimumWindowSize() const
+{
+    const auto& layout = panes.getLayout();
+    if (! (layout.isShown (Pane::Keys) || layout.isShown (Pane::Pedalboard) || layout.isShown (Pane::Edit)))
+        return { kSmallestWidth, kSmallestHeight };
+    const auto wanted = panes.minimumSize();
+    const int strip = footerBoardHidden (settings.footerBoard, layout) ? 0 : kSmallestFooter;
+    return { juce::jmax (kSmallestWidth, wanted.x), juce::jmax (kSmallestHeight, TransportBar::kHeight + wanted.y + strip) };
 }
 
 void MainComponent::cycleArrangement()
@@ -2005,13 +2016,65 @@ void MainComponent::checkAddTrackRoutes()
     snapshotIssue = problems.joinIntoString ("; ");
 }
 
+juce::String MainComponent::checkKeysMinimum()
+{
+    juce::StringArray problems;
+    const auto check = [&] (PaneLayout layout, const juce::String& name)
+    {
+        setPanes (layout);
+        for (int pass = 0; pass < 2; ++pass)   // (the board strip comes and goes with the panes)
+        {
+            const auto smallest = minimumWindowSize();
+            setSize (smallest.x, smallest.y);
+        }
+        keys.refreshNow();
+        if (const auto text = keys.layoutProblem(); text.isNotEmpty())
+            problems.add (name + " at " + juce::String (getWidth()) + " x " + juce::String (getHeight()) + ": " + text);
+        if (keys.findParentComponentOfClass<juce::Viewport>() != nullptr)
+            problems.add (name + ": Keys scrolls");
+    };
+    const auto with = [] (std::initializer_list<Pane> shown, PaneArrangement arrangement)
+    {
+        PaneLayout layout;
+        layout.visible.fill (false);
+        for (auto p : shown) layout.visible[(size_t) p] = true;
+        layout.arrangement = arrangement;
+        layout.setSplits (PaneLayout::kMaxSplit, PaneLayout::kMaxSplit);   // the dividers as far into Keys as they go
+        return layout;
+    };
+    for (auto preset : { PanePreset::Default, PanePreset::Studio })
+        check (PaneLayout (preset), panePresetName (preset));
+    for (auto arrangement : { PaneArrangement::Columns, PaneArrangement::Row, PaneArrangement::Stack })
+    {
+        const juce::String name (paneArrangementName (arrangement));
+        check (with ({ Pane::Looper, Pane::Song, Pane::Edit, Pane::Pedalboard, Pane::Keys }, arrangement), name + ", every pane");
+        check (with ({ Pane::Looper, Pane::Song, Pane::Pedalboard, Pane::Keys }, arrangement), name + ", without Track");
+        check (with ({ Pane::Pedalboard, Pane::Keys }, arrangement), name + ", tools");
+        check (with ({ Pane::Song, Pane::Keys }, arrangement), name + ", Multitrack and Keys");
+    }
+    auto focus = with ({ Pane::Looper, Pane::Keys }, PaneArrangement::Columns);
+    focus.setFocus (Pane::Keys);
+    check (focus, "Focus");
+    check (with ({ Pane::Keys }, PaneArrangement::Columns), "Keys alone");
+
+    // a wide window: the columns stay side by side, and the divider still stops
+    setPanes (with ({ Pane::Looper, Pane::Song, Pane::Pedalboard, Pane::Keys }, PaneArrangement::Columns));
+    setSize (2048, 1094);
+    keys.refreshNow();
+    if (const auto text = keys.layoutProblem(); text.isNotEmpty())
+        problems.add ("2048 x 1094: " + text);
+    check (with ({ Pane::Looper, Pane::Keys }, PaneArrangement::Columns), "Loops and Keys");
+    return problems.joinIntoString ("; ");
+}
+
 juce::Image MainComponent::snapshotPanel (const juce::String& requested)
 {
     // keys-oxygen / keys-minilab: the Keys view with that controller attached and a few
     // knobs / faders moved on the hardware (some away from the sound's value, so the pickup ticks show).
-    // keys-oxygen-minimum / -below: the Keys pane alone, giving the view exactly its minimum, and 80 less each way.
-    const bool keysMinimum = requested == "keys-oxygen-minimum", keysBelow = requested == "keys-oxygen-below";
-    const bool keysDemo = keysMinimum || keysBelow || requested == "keys-oxygen" || requested == "keys-oxygen-learn" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
+    // keys-<keyboard>-minimum: every arrangement of the panes in its smallest window, dividers pushed against Keys;
+    // the picture is the last one (Keys and Loops). Keys must fit in each and nothing may scroll.
+    const bool keysMinimum = requested.startsWith ("keys-") && requested.endsWith ("-minimum");
+    const bool keysDemo = keysMinimum || requested == "keys-oxygen" || requested == "keys-oxygen-learn" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
     const auto which = keysDemo ? juce::String ("panes-keys") : requested;
     if (which == "perform-clicks")
     {
@@ -2719,7 +2782,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             songView.setLoopRange (song.barSamples(), 3 * song.barSamples(), true);
         if (keysDemo)
         {
-            const bool keyStep37 = requested == "keys-keystep37", keyStep = requested == "keys-keystep";
+            const bool keyStep37 = requested.startsWith ("keys-keystep37"), keyStep = ! keyStep37 && requested.startsWith ("keys-keystep");
             const auto name = requested.startsWith ("keys-oxygen") ? juce::String ("Oxygen 49 MKV")
                             : keyStep37 ? juce::String ("KeyStep 37") : keyStep ? juce::String ("KeyStep") : juce::String ("MiniLab37 MIDI");
             const auto key = MidiDuplicateFilter::deviceOf (name);
@@ -2751,12 +2814,12 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             const int knobValues[] = { 100, 30, 64, 127 };
             const int faderCCs[] = { oxygen ? 20 : 82, oxygen ? 21 : 83, oxygen ? 22 : 85 };
             const int faderValues[] = { 20, 100, 64 };
-            for (int i = 0; i < (oxygen || requested == "keys-minilab" ? 4 : 0); ++i)
+            for (int i = 0; i < (oxygen || requested.startsWith ("keys-minilab") ? 4 : 0); ++i)
             {
                 const uint8_t m[3] { 0xb0, (uint8_t) knobCCs[i], (uint8_t) knobValues[i] };
                 engine.pushKeyboardMidi (id, m, 3, 1);
             }
-            for (int i = 0; i < (oxygen || requested == "keys-minilab" ? 3 : 0); ++i)
+            for (int i = 0; i < (oxygen || requested.startsWith ("keys-minilab") ? 3 : 0); ++i)
             {
                 const uint8_t m[3] { 0xb0, (uint8_t) faderCCs[i], (uint8_t) faderValues[i] };
                 engine.pushKeyboardMidi (id, m, 3, 1);
@@ -2878,24 +2941,10 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         }
         keys.refreshNow();
         resized();
-        if (auto* view = keys.findParentComponentOfClass<juce::Viewport>(); view != nullptr && (keysMinimum || keysBelow))
-        {
-            settings.footerBoard = FooterBoard::Hidden;   // (it shares the window's height)
-            resized();
-            for (int pass = 0; pass < 6; ++pass)   // (the minimum's height follows the width)
-            {
-                const auto wanted = keys.minimumSize() - juce::Point<int> (keysBelow ? 80 : 0, keysBelow ? 80 : 0);
-                setSize (getWidth() + wanted.x - view->getWidth(), getHeight() + wanted.y - view->getHeight());
-                keys.refreshNow();
-            }
-            const bool scrolls = view->canScrollVertically() && view->canScrollHorizontally();
-            if (keysMinimum ? view->canScrollVertically() || view->canScrollHorizontally() || keys.getLocalBounds().getBottomRight() != keys.minimumSize()
-                            : ! scrolls)
-                snapshotIssue = "The Keys view is " + keys.getBounds().toString() + " in " + view->getBounds().toString() + ", minimum " + keys.minimumSize().toString();
-            return view->getParentComponent()->createComponentSnapshot (view->getParentComponent()->getLocalBounds());   // the pane
-        }
-        if (keysDemo && (keys.getWidth() < keys.minimumSize().x || keys.getHeight() < keys.minimumSize().y))
-            snapshotIssue = "The Keys view is laid out below its minimum size";
+        if (keysMinimum)
+            snapshotIssue = checkKeysMinimum();
+        else if (keysDemo)
+            snapshotIssue = keys.layoutProblem();
         if (layoutDemo && layout.isVisible (Pane::Pedalboard))
         {
             pedalboard.refresh();
@@ -4270,8 +4319,8 @@ int MainComponent::footerHeight() const
     const int rack = rackHeight();
     const int available = getHeight() - TransportBar::kHeight - rack;
     // Standing rule: mode changes never move or resize the Perform switch tiles.
-    const int strip = rack > 0 ? juce::jlimit (210, 382, available * 45 / 100)
-                               : juce::jlimit (210, 330, available * (layout.visibleCount() > 1 ? 26 : 36) / 100);
+    const int strip = rack > 0 ? juce::jlimit (kSmallestFooter, 382, available * 45 / 100)
+                               : juce::jlimit (kSmallestFooter, 330, available * (layout.visibleCount() > 1 ? 26 : 36) / 100);
     // Leave space for the Loops title, viewport margins and scrollbar around an open drawer.
     if (rack > 0 && settings.footerBoard == FooterBoard::Auto && grid.expandedHeight() > 0
         && available - strip < grid.expandedHeight() + 60)

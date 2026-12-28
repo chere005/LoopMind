@@ -70,12 +70,6 @@ public:
         resized();
     }
 
-    void setMinimum (juce::Point<int> scrollMinimum)
-    {
-        minimum = scrollMinimum;
-        resized();
-    }
-
     void resized() override
     {
         if (content == nullptr)
@@ -205,11 +199,6 @@ void PaneArea::setContent (Pane pane, juce::Component& content, juce::Point<int>
     content.setVisible (isPaneShown (pane));
 }
 
-void PaneArea::setScrollMinimum (Pane pane, juce::Point<int> scrollMinimum)
-{
-    holders[(size_t) pane]->setMinimum (scrollMinimum);
-}
-
 void PaneArea::setAction (Pane pane, const juce::String& label, const juce::String& hint, std::function<void()> callback)
 {
     auto& button = holders[(size_t) pane]->action;
@@ -293,6 +282,40 @@ juce::Point<int> PaneArea::groupMinimum (const std::vector<Pane>& panes, bool ho
     return total;
 }
 
+std::pair<std::vector<Pane>, std::vector<Pane>> PaneArea::visibleGroups() const
+{
+    std::pair<std::vector<Pane>, std::vector<Pane>> groups;
+    for (auto p : PaneLayout::kMainGroup)
+        if (layout.isVisible (p)) groups.first.push_back (p);
+    for (auto p : PaneLayout::kToolGroup)
+        if (layout.isVisible (p)) groups.second.push_back (p);
+    return groups;
+}
+
+juce::Point<int> PaneArea::minimumSize() const
+{
+    if (layout.focused != Pane::Count)
+        return splitMinimums[(size_t) layout.focused].translated (0, -kPaneHeader);
+    const auto [mainPanes, toolPanes] = visibleGroups();
+    const bool stack = layout.arrangement == PaneArrangement::Stack, row = layout.arrangement == PaneArrangement::Row;
+    if (toolPanes.empty())
+        return groupMinimum (mainPanes, ! stack);
+    if (mainPanes.empty())
+        return groupMinimum (toolPanes, row);
+    const auto along = [] (juce::Point<int> a, juce::Point<int> b) { return juce::Point<int> (a.x + kDividerSize + b.x, juce::jmax (a.y, b.y)); };
+    const auto above = [] (juce::Point<int> a, juce::Point<int> b) { return juce::Point<int> (juce::jmax (a.x, b.x), a.y + kDividerSize + b.y); };
+    if (stack)
+        return above (groupMinimum (mainPanes, false), groupMinimum (toolPanes, false));
+    if (row)
+        return along (groupMinimum (mainPanes, true), groupMinimum (toolPanes, true));
+    const auto beside = along (groupMinimum (mainPanes, true), groupMinimum (toolPanes, false));
+    if (mainPanes.size() < 2)
+        return beside;
+    // columns: the tools move below when they do not fit beside (resized()), and either must be high enough
+    const auto below = above (groupMinimum (mainPanes, true), groupMinimum (toolPanes, true));
+    return { juce::jmin (beside.x, below.x), juce::jmax (beside.y, below.y) };
+}
+
 // one run of panes along x or y, a divider between each neighbouring pair
 void PaneArea::layoutGroup (juce::Rectangle<int> area, const std::vector<Pane>& panes, bool horizontal, int& dividerIndex)
 {
@@ -337,11 +360,7 @@ void PaneArea::resized()
         return;
     }
 
-    std::vector<Pane> mainPanes, toolPanes;
-    for (auto p : PaneLayout::kMainGroup)
-        if (layout.isVisible (p)) mainPanes.push_back (p);
-    for (auto p : PaneLayout::kToolGroup)
-        if (layout.isVisible (p)) toolPanes.push_back (p);
+    const auto [mainPanes, toolPanes] = visibleGroups();
 
     // Keep adjacent main panes usable when adding tools. On narrow
     // windows the tools share a row below them. An explicit Row or Stack wins.

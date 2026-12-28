@@ -33,8 +33,8 @@ public:
     void setProfile (int profile);
     /** Show just notes and wheels, while the keys play a Multitrack lane. */
     void setSongNotes (bool);
-    /** The smallest height at which every label reads, `width` being the pane's smallest. */
-    int minimumHeight (int width) const;
+    /** Width over height of the drawing. */
+    float aspect() const;
     int getProfile() const noexcept { return profile; }
     /** Lay the controls out for the keyboard's current layout now (snapshots; the timer does it live). */
     void relayout() { layout(); timerCallback(); }
@@ -72,8 +72,8 @@ private:
 };
 
 /** The Keys view (a pane beside the Looper / Pedalboard; F8 or Views > Keys): the keyboard
-    diagram, the instrument picker of the keys' track (categories, sounds, prev / next, knobs,
-    New instrument track) and the pads / mapping tools. */
+    diagram between the two halves of the instrument picker of the keys' track (its sounds on the
+    left, its slot and knobs on the right) and the pads / mapping tools. */
 class KeysOverlay : public juce::Component, private juce::Timer
 {
 public:
@@ -82,11 +82,14 @@ public:
     void resized() override;
     void visibilityChanged() override;
     bool keyPressed (const juce::KeyPress&) override;
-    /** The smallest size the view is laid out at: the pane scrolls below it, the view never collapses.
-        The height depends on the picker's rows of sounds. */
-    static constexpr int kMinimumWidth = 680;
-    juce::Point<int> minimumSize() const;
-    std::function<void()> onMinimumChanged;
+    /** The smallest pane: the panels and a readable keyboard side by side, whichever keyboard, sound or
+        step is shown. Dividers and the window stop there (PaneArea, MainComponent::minimumWindowSize);
+        the view never scrolls. On a screen without that room the keyboard shrinks, then the right panel goes. */
+    static constexpr int kMarginX = 12, kMarginY = 8, kHeader = 44, kStatusRow = 24, kKeyboardMinimum = 560;
+    static constexpr int kMinimumWidth = 2 * kMarginX + 2 * (InstrumentSlotView::kMinimumSide + InstrumentSlotView::kKeyboardGap) + kKeyboardMinimum;
+    static constexpr int kMinimumHeight = 2 * kMarginY + kHeader + 4 + InstrumentSlotView::kMinimumPanelHeight + 4 + kStatusRow;
+    /** What does not fit as laid out now (snapshot checks). */
+    juce::String layoutProblem();
     /** Pull everything from the engine now (snapshots). */
     void refreshNow();
 
@@ -105,8 +108,6 @@ public:
     void startMapLearn();
 
 private:
-    juce::Point<int> shownMinimum;
-    bool tellingMinimum = false;
     void timerCallback() override;
     int padsTrack() const;
     juce::Label learnPrompt;
@@ -131,5 +132,6 @@ private:
                      addPads { "New pads track" }, defaults { "Default mapping" };
     MenuButton tools { "Pads & mapping", MenuButton::Glyph::Chevron };
     void showToolsMenu();
+    float shownAspect = 0.0f;   // the drawing's shape as laid out (it depends on the keyboard)
 };
 } // namespace lm

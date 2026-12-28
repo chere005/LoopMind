@@ -275,10 +275,7 @@ void KeysDiagram::setSongNotes (bool toSong)
 /** Width over height of the drawing. */
 static float diagramAspect (KeyboardStyle style) noexcept { return style == KeyboardStyle::MiniLab ? 2.2f : 2.5f; }
 
-int KeysDiagram::minimumHeight (int width) const
-{
-    return 8 + (int) std::ceil ((float) (width - 8) / diagramAspect (engine.keyboardHub().layoutOf (profile).style));
-}
+float KeysDiagram::aspect() const { return diagramAspect (engine.keyboardHub().layoutOf (profile).style); }
 
 void KeysDiagram::layout()
 {
@@ -1025,7 +1022,7 @@ void KeysDiagram::showPadsMenu()
 KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
     : engine (e), project (p), diagram (e, p), picker (e, p, InstrumentSlotView::Style::Keys)
 {
-    for (auto* c : std::initializer_list<juce::Component*> { &heading, &status, &diagram, &tools, &deviceBox, &layoutBox, &picker })
+    for (auto* c : std::initializer_list<juce::Component*> { &heading, &status, &picker, &diagram, &tools, &deviceBox, &layoutBox })
         addAndMakeVisible (c);
     tools.setTooltip ("Pad sounds, learn the pads, a pads track, this keyboard's default mapping");
     tools.onClick = [this] { showToolsMenu(); };
@@ -1034,7 +1031,6 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
     songDestination.setMinimumHorizontalScale (Type::minimumScale);
     addChildComponent (songDestination);
     picker.onEdited = [this] { if (onEdited) onEdited(); };
-    picker.onHeightChanged = [this] { resized(); };
     close.setTooltip ("Hide the Keys view (F8 or the Keys pane button shows it again)");
     heading.setFont (uiFont (Type::headline, true));
     heading.setText ("Keys", juce::dontSendNotification);
@@ -1212,28 +1208,11 @@ void KeysOverlay::stepBank (int step)
 
 void KeysOverlay::paint (juce::Graphics& g) { g.fillAll (Palette::background); }
 
-juce::Point<int> KeysOverlay::minimumSize() const
-{
-    // as resized() lays it out
-    const auto width = juce::jmax (kMinimumWidth, getWidth());
-    if (songDestination.isVisible())
-        return { kMinimumWidth, 280 };   // heading, destination, sounds and the keys
-    return { kMinimumWidth, 20 + 44 + 4 + picker.preferredHeight (width - 32) + 4 + (learnShown ? 32 : 0) + 22 + 2
-                                + diagram.minimumHeight (kMinimumWidth - 32) };
-}
-
 void KeysOverlay::resized()
 {
-    if (const auto minimum = minimumSize(); minimum != shownMinimum && ! tellingMinimum)
-    {
-        // the pane may give this view another size at once: that lays it out
-        const juce::ScopedValueSetter<bool> telling (tellingMinimum, true);
-        shownMinimum = minimum;
-        if (onMinimumChanged) onMinimumChanged();
-    }
     const bool toSong = songDestination.isVisible();
-    auto r = getLocalBounds().reduced (16, 10);
-    auto header = r.removeFromTop (44);
+    auto r = getLocalBounds().reduced (kMarginX, kMarginY);
+    auto header = r.removeFromTop (kHeader);
     tools.setVisible (! toSong);
     if (tools.isVisible())
         tools.setBounds (header.removeFromRight (juce::jlimit (150, 190, header.getWidth() / 4)).reduced (2, 6));
@@ -1245,13 +1224,6 @@ void KeysOverlay::resized()
     r.removeFromTop (4);
     picker.setVisible (! toSong);
     diagram.setSongNotes (toSong);
-    if (toSong)
-        songDestination.setBounds (r.removeFromTop (30));
-    else
-    {
-        picker.setBounds (r.removeFromTop (picker.preferredHeight (r.getWidth())));
-        r.removeFromTop (4);
-    }
     if (learnShown)
     {
         // the learn step: what to do now, then Back / Skip / Save map / Cancel
@@ -1260,13 +1232,50 @@ void KeysOverlay::resized()
             b->setBounds (row.removeFromRight (b == &learnSave ? 92 : 70).reduced (2, 3));
         learnPrompt.setBounds (row);
     }
-    auto statusRow = r.removeFromTop (toSong ? juce::jlimit (38, 128, r.getHeight() / 3) : 22);
     learnKeyboard.setVisible (offerLearn && ! learnShown && ! toSong);
+    if (toSong)
+    {
+        // Multitrack: the lanes and sounds the keyboard plays, then the notes alone
+        songDestination.setBounds (r.removeFromTop (30));
+        status.setBounds (r.removeFromTop (juce::jlimit (38, 128, r.getHeight() / 3)));
+        r.removeFromTop (2);
+        diagram.setBounds (r);
+        return;
+    }
+
+    auto statusRow = r.removeFromBottom (kStatusRow);
     if (learnKeyboard.isVisible())
         learnKeyboard.setBounds (statusRow.removeFromRight (150).reduced (2, 0));
     status.setBounds (statusRow);
-    r.removeFromTop (2);
-    diagram.setBounds (r);
+    r.removeFromBottom (4);
+
+    // The keyboard takes what its shape can use; the panels beside it share the rest. In a tall pane the
+    // row stays about as high as the keyboard, in the middle.
+    constexpr int kWidestSide = 260, kPanelHeight = 400, kSmallestKeyboard = 300, kBorder = 8;
+    constexpr int kSide = InstrumentSlotView::kMinimumSide, kGap = InstrumentSlotView::kKeyboardGap;
+    const auto shape = shownAspect = diagram.aspect();
+    const auto widest = juce::jmax (0, r.getWidth() - 2 * (kSide + kGap));
+    const auto tallest = juce::jmax (kPanelHeight, (int) std::ceil ((float) (widest - kBorder) / shape) + kBorder);
+    r = r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), tallest));
+    const auto wanted = (int) std::ceil ((float) (r.getHeight() - kBorder) * shape) + kBorder;
+    const auto side = juce::jlimit (kSide, kWidestSide, (r.getWidth() - wanted) / 2 - kGap);
+    picker.setSides (side, widest >= kSmallestKeyboard ? side : 0);
+    picker.setBounds (r);
+    diagram.setBounds (picker.keyboardArea() + r.getPosition());
+}
+
+juce::String KeysOverlay::layoutProblem()
+{
+    if (! picker.isVisible())
+        return {};
+    juce::StringArray problems;
+    if (getWidth() < kMinimumWidth || getHeight() < kMinimumHeight)
+        problems.add ("the view is " + getBounds().toString() + ", below its minimum " + juce::String (kMinimumWidth) + " x " + juce::String (kMinimumHeight));
+    if (diagram.getWidth() < kKeyboardMinimum || diagram.getBounds().getIntersection (getLocalBounds()) != diagram.getBounds())
+        problems.add ("the keyboard is at " + diagram.getBounds().toString());
+    if (const auto text = picker.layoutProblem(); text.isNotEmpty())
+        problems.add (text);
+    return problems.joinIntoString ("; ");
 }
 
 void KeysOverlay::visibilityChanged()
@@ -1362,6 +1371,8 @@ void KeysOverlay::timerCallback()
     const auto p = diagram.getProfile();
     if (layoutBox.getSelectedId() != hub.getLayout (p) + 1)
         layoutBox.setSelectedId (hub.getLayout (p) + 1, juce::dontSendNotification);
+    if (picker.isVisible() && ! juce::approximatelyEqual (shownAspect, diagram.aspect()))
+        resized();   // another keyboard's shape
 
     // Use the same punch / arm / selection mask as the audio thread. With no
     // instrument in it the keyboard stays routed to the Looper.

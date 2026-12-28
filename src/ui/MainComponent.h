@@ -54,6 +54,12 @@ public:
 
     void saveSettings();
 
+    /** The smallest window whose panes all keep their minimum size. Loops and Multitrack scroll their own
+        content, so alone they need no more than kSmallestWindow. The window follows it (Main.cpp). */
+    static constexpr int kSmallestWidth = 1000, kSmallestHeight = 640;
+    juce::Point<int> minimumWindowSize() const;
+    std::function<void()> onMinimumSizeChanged;
+
     /** Developer aid: render a dialog panel ("midi" or "settings") or a view off-screen. */
     juce::Image snapshotPanel (const juce::String& which);
     /** What the last snapshotPanel found wrong with its own layout (empty: nothing); --snapshot
@@ -119,6 +125,7 @@ private:
         switch punches its own track. A second press ends the whole take. */
     void songRecordToggle (int track = -1);
     juce::String checkSongClick();   // snapshots: presses the switch in the Multitrack's click row; what went wrong
+    juce::String checkKeysMinimum();   // snapshots: Keys in the smallest window of every arrangement; what does not fit
     juce::String checkSongReturn();   // snapshots: presses Stop and go to the beginning; what went wrong
     void handleSongPad (const Engine::SongPadEvent&);
     /** The panes (LOOPER / SONG / KEYS / PEDALBOARD / EDIT, any combination): the pane buttons, F6 / F10 / F8 / F7 / F11. */
@@ -132,6 +139,7 @@ private:
     void layoutLooperPane();
     /** The footer board: shown or hidden (FooterBoard, the LoopMind menu's Board submenu). */
     int rackHeight() const;
+    static constexpr int kSmallestFooter = 210;
     int footerHeight() const;
     void layoutToast();
     void installInstrumentHooks();

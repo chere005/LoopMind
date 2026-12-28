@@ -559,11 +559,13 @@ instrument track** to keep the current track as it is.
 
 When no Multitrack instrument receives the keyboard, **Keys** shows the Loops instrument
 picker. It edits the selected instrument track or the track the keyboard plays.
-It groups sounds under **Pianos**,
-**Organs**, **Synths**, **Moog-style**, **Pads / Drums** and **Plugins**.
-**New instrument track** adds a track with the
-last sound chosen. **Pads & mapping** holds the pads and mapping tools. A small Keys pane
-scrolls; it always shows the picker and the whole keyboard, with its faders, knobs and pads.
+The sounds are to the left of the keyboard. The menu above them picks **Pianos**,
+**Organs**, **Synths**, **Moog-style**, **Pads / Drums** or **Plugins**, or **None** to record the
+audio input again. To the right are the previous and next sound, **On / Off**, **Edit** and the
+sound's knobs. The **+** button with the piano keys adds an instrument track with the
+last sound chosen. **Pads & mapping** holds the pads and mapping tools. The pane stops
+shrinking where all of this still fits, so it never scrolls. If the window is too small for the
+panes you show, it grows.
 To step sounds from the keyboard, click a button or
 encoder in the Keys view and choose **Action > Next instrument preset** (or Previous); the
 same actions are in the MIDI learn panel for the FBV.

@@ -5,6 +5,8 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <array>
 #include <functional>
+#include <utility>
+#include <vector>
 
 namespace lm
 {
@@ -31,8 +33,8 @@ public:
         scrolls below that); {} = it always fills its pane (it scrolls by itself). `splitMinimum`:
         what a divider leaves it. */
     void setContent (Pane, juce::Component& content, juce::Point<int> scrollMinimum, juce::Point<int> splitMinimum);
-    /** The content's smallest size changed (what it shows needs more or less room). */
-    void setScrollMinimum (Pane, juce::Point<int>);
+    /** The smallest area in which every shown pane keeps its splitMinimum (headers and dividers included). */
+    juce::Point<int> minimumSize() const;
     void setLayout (const PaneLayout&);
     const PaneLayout& getLayout() const noexcept { return layout; }
 
@@ -67,6 +69,8 @@ private:
         bool horizontal = true;        // the split runs along x
     };
     void dragDivider (int which, juce::Point<int> inArea, bool reset);
+    /** The visible panes of the main and the tool group, in screen order. */
+    std::pair<std::vector<Pane>, std::vector<Pane>> visibleGroups() const;
     juce::Point<int> groupMinimum (const std::vector<Pane>&, bool horizontal) const;
     void layoutGroup (juce::Rectangle<int> area, const std::vector<Pane>&, bool horizontal, int& dividerIndex);
 

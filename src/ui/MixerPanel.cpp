@@ -2334,7 +2334,7 @@ void MixerPanel::layoutFx()
         streamStrip->setBounds (next (std::max (340, area.getHeight())));
     if (instrumentSlot->isVisible())
     {
-        instrumentSlot->setBounds (next (instrumentSlot->preferredHeight (width)));
+        instrumentSlot->setBounds (next (instrumentSlot->preferredHeight()));
         y += fxRowGap;
     }
     if (boardInputPick.isVisible())

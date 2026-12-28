@@ -95,11 +95,35 @@ public:
             : DocumentWindow (name, lm::Palette::background, DocumentWindow::allButtons)
         {
             setUsingNativeTitleBar (true);
-            setContentOwned (new lm::MainComponent(), true);
+            auto* main = new lm::MainComponent();
+            setContentOwned (main, true);
             setResizable (true, true);
-            setResizeLimits (1000, 640, 10000, 10000);
+            setResizeLimits (lm::MainComponent::kSmallestWidth, lm::MainComponent::kSmallestHeight, 10000, 10000);
             centreWithSize (getWidth(), getHeight());
             setVisible (true);
+            main->onMinimumSizeChanged = [this] { followMinimumSize(); };
+            followMinimumSize();
+        }
+
+        /** Other panes are up: the window goes no smaller than they need (as far as the screen allows),
+            and grows to it when it is smaller now. */
+        void followMinimumSize()
+        {
+            const auto* main = dynamic_cast<lm::MainComponent*> (getContentComponent());
+            const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getBounds());
+            if (main == nullptr || display == nullptr || getConstrainer() == nullptr)
+                return;
+            auto screen = display->userBounds;
+            if (const auto* peer = getPeer())
+                if (const auto frame = peer->getFrameSizeIfPresent())
+                    screen = frame->subtractedFrom (screen);
+            const auto wanted = main->minimumWindowSize();
+            const auto width = juce::jmax (lm::MainComponent::kSmallestWidth, juce::jmin (wanted.x, screen.getWidth()));
+            const auto height = juce::jmax (lm::MainComponent::kSmallestHeight, juce::jmin (wanted.y, screen.getHeight()));
+            getConstrainer()->setMinimumSize (width, height);
+            if (isFullScreen() || isMinimised() || (getWidth() >= width && getHeight() >= height))
+                return;
+            setBounds (getBounds().withSize (juce::jmax (width, getWidth()), juce::jmax (height, getHeight())).constrainedWithin (screen));
         }
 
         void closeButtonPressed() override
