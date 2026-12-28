@@ -2058,6 +2058,10 @@ juce::String MainComponent::checkKeysMinimum()
     focus.setFocus (Pane::Keys);
     check (focus, "Focus");
     check (with ({ Pane::Keys }, PaneArrangement::Columns), "Keys alone");
+    keys.startMapLearn();
+    check (with ({ Pane::Keys }, PaneArrangement::Columns), "Learn this keyboard");
+    engine.keyboardHub().cancelMapLearn();
+    keys.refreshNow();
 
     // a wide window: the columns stay side by side, and the divider still stops
     setPanes (with ({ Pane::Looper, Pane::Song, Pane::Pedalboard, Pane::Keys }, PaneArrangement::Columns));
@@ -2289,7 +2293,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         if (engine.transport().numTracks.load() != 3)
             errors.add ("Looper controls did not resume after returning from Pedals");
         snapshotIssue = errors.joinIntoString ("; ");
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     if (which == "add-track-routes")
     {
@@ -2303,7 +2307,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         setPanes (layout);
         timerCallback();
         resized();
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     if (which.startsWith ("tracks-demo"))
     {
@@ -2345,7 +2349,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         layoutGrid();
         if (which.contains ("-bottom"))
             gridViewport.setViewPosition (0, grid.getHeight());
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     if (which.startsWith ("multitrack-demo"))
     {
@@ -2395,7 +2399,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             snapshotIssue = checkSongClick();
         if (which.contains ("-stems"))
             snapshotIssue = checkSongStems();
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     if (which == "first-loop")
     {
@@ -2411,7 +2415,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         boardController.loadStartupSound (true, 0);
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     if (which == "pedalboard" || which == "pedalboard-looper" || which == "pedalboard-tall" || which == "pedalboard-split")
     {
@@ -2445,8 +2449,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             return pedalboard.createComponentSnapshot (pedals.expanded (2), true, 2.0f);
         }
         if (which == "pedalboard-tall")
-            return pedalboard.createComponentSnapshot (pedalboard.getLocalBounds());
-        return createComponentSnapshot (getLocalBounds());
+            return pedalboard.createComponentSnapshot (pedalboard.getLocalBounds(), true, snapshotScale);
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     if (which == "split-demo")
     {
@@ -2505,7 +2509,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
         resized();
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     if (which == "song-mode" || which == "loop-mode" || which == "song-mode-both")
     {
@@ -2554,7 +2558,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
         resized();
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     if (which == "loop-stack" || which == "loop-stack-two")
     {
@@ -2618,7 +2622,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         const auto visible = gridViewport.getViewArea();
         if (open.isEmpty() || ! visible.contains (open))
             snapshotIssue = "loop stack drawer " + open.toString() + " is outside the visible grid " + visible.toString();
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     if (which == "song-capture")
     {
@@ -2674,7 +2678,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         setAppMode (true, false);
         timerCallback();
         resized();
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     const bool layoutDemo = which.startsWith ("layout-");
     if (layoutDemo || which.startsWith ("panes") || which == "song-demo" || which == "stem-demo" || which == "stem-edit")
@@ -2945,7 +2949,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         resized();
         if (keysMinimum)
             snapshotIssue = checkKeysMinimum();
-        else if (keysDemo)
+        else if (keysDemo && snapshotIssue.isEmpty())   // (the learn panel has its own)
             snapshotIssue = keys.layoutProblem();
         if (layoutDemo && layout.isVisible (Pane::Pedalboard))
         {
@@ -3082,7 +3086,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             else
                 snapshotIssue = "No reachable knob in the Perform rack";
         }
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
     if (which == "midi-edit" || which == "midi-edit-song" || which == "midi-edit-plugin")
     {
@@ -3143,14 +3147,14 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         if (editor.clip().notes.size() != count || editor.clip().find (chosen.front())->pitch != pitch)
             snapshotIssue = which + ": undo did not bring the notes back";
         editor.select (chosen);
-        return editor.createComponentSnapshot (editor.getLocalBounds());
+        return editor.createComponentSnapshot (editor.getLocalBounds(), true, snapshotScale);
     }
     if (which == "board" || which == "tuner")
     {
         auto& overlay = which == "board" ? static_cast<juce::Component&> (board)
                                          : static_cast<juce::Component&> (tuner);
         overlay.setVisible (true);
-        return createComponentSnapshot (getLocalBounds());
+        return createComponentSnapshot (getLocalBounds(), true, snapshotScale);
     }
 
     std::unique_ptr<juce::Component> panel;
@@ -3382,7 +3386,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         panel = std::make_unique<SettingsPanel> (deviceManager, engine, midiRouter);
     if (panel->getWidth() == 0)
         panel->setSize (which == "midi" ? 1180 : 860, which == "midi" ? 760 : 820);
-    return panel->createComponentSnapshot (panel->getLocalBounds());
+    return panel->createComponentSnapshot (panel->getLocalBounds(), true, snapshotScale);
 }
 
 int MainComponent::fillSnapshotSong()

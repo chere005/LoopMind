@@ -81,6 +81,7 @@ InstrumentSlotView::InstrumentSlotView (Engine& e, ProjectInfo& p, Style s) : en
     sound.setVisible (style == Style::Mixer);   // (the Keys look has a button per sound)
     if (style == Style::Keys)
     {
+        heading.setInterceptsMouseClicks (true, false);   // its tooltip: a long name whole
         owner.setFont (uiFont (Type::caption));
         owner.setColour (juce::Label::textColourId, Palette::textDim);
         owner.setInterceptsMouseClicks (false, false);
@@ -486,7 +487,7 @@ void InstrumentSlotView::resized()
 
 void InstrumentSlotView::layoutKeys()
 {
-    constexpr int kSmallestRow = 26, kTallestRow = 36, kKnobColumns = 2, kKnobRows = 3, kTallestKnob = 92;
+    constexpr int kSmallestRow = 26, kTallestRow = 36, kTallestKnob = 92, kSmallestCell = 52, kAboveKnobs = 22 + 4 + 28 + 6, kOwner = 16;
     auto r = getLocalBounds();
     const auto left = r.removeFromLeft (leftSide), right = r.removeFromRight (rightSide);
     middle = r.withTrimmedLeft (leftSide > 0 ? kKeyboardGap : 0).withTrimmedRight (rightSide > 0 ? kKeyboardGap : 0);
@@ -518,8 +519,13 @@ void InstrumentSlotView::layoutKeys()
         more.setBounds (list.removeFromTop (rowHeight).reduced (0, 1));
 
     // right: whose sound it is, the slot's buttons, the knobs in pairs with + instrument track after the last
+    // (on a screen too low for that: in threes, without the track's name)
     auto slot = right.reduced (10, 8);
-    owner.setBounds (slot.removeFromTop (16));
+    const bool low = slot.getHeight() - kOwner - kAboveKnobs < 3 * kSmallestCell;
+    const int columns = low ? 3 : 2, knobRows = low ? 2 : 3;
+    owner.setVisible (! low);
+    if (! low)
+        owner.setBounds (slot.removeFromTop (kOwner));
     heading.setBounds (slot.removeFromTop (22));
     slot.removeFromTop (4);
     auto buttons = slot.removeFromTop (28);
@@ -529,10 +535,10 @@ void InstrumentSlotView::layoutKeys()
     power.setBounds (buttons.removeFromLeft (buttons.getWidth() * 45 / 100).reduced (1, 1));
     edit.setBounds (buttons.reduced (1, 1));
     slot.removeFromTop (6);
-    const auto cellWidth = slot.getWidth() / kKnobColumns, cellHeight = juce::jmin (kTallestKnob, slot.getHeight() / kKnobRows);
+    const auto cellWidth = slot.getWidth() / columns, cellHeight = juce::jmin (kTallestKnob, slot.getHeight() / knobRows);
     const auto cell = [&] (int i)
     {
-        return juce::Rectangle<int> (slot.getX() + (i % kKnobColumns) * cellWidth, slot.getY() + (i / kKnobColumns) * cellHeight, cellWidth, cellHeight);
+        return juce::Rectangle<int> (slot.getX() + (i % columns) * cellWidth, slot.getY() + (i / columns) * cellHeight, cellWidth, cellHeight);
     };
     for (int i = 0; i < kInstrumentMacros; ++i)
         layoutKnob (i, cell (i));
@@ -561,6 +567,8 @@ juce::String InstrumentSlotView::layoutProblem()
     refresh();
     check (categoryMenu, "category", { 120, 28 });
     check (heading, "sound name", { 120, 20 });
+    if (! owner.isVisible())
+        problems.add ("the track's name has no room");
     for (auto* b : { &prev, &next, &power, &edit })
         check (*b, b->getButtonText(), { 24, 24 });
     check (newTrack, "+ instrument track", { 48, 24 });

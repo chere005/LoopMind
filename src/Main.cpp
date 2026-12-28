@@ -4,6 +4,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <cstdio>
+#include <utility>
 
 class LoopMindApplication : public juce::JUCEApplication
 {
@@ -47,12 +48,12 @@ public:
             else if (const auto size = args.indexOf ("--size"); size >= 0 && size + 1 < args.size())
                 preview.setSize (juce::jlimit (1000, 8192, args[size + 1].upToFirstOccurrenceOf ("x", false, true).getIntValue()),
                                  juce::jlimit (640, 8192, args[size + 1].fromFirstOccurrenceOf ("x", false, true).getIntValue()));
-            const auto panel = args.indexOf ("--panel");
-            auto image = panel >= 0 && panel + 1 < args.size()
-                             ? preview.snapshotPanel (args[panel + 1])
-                             : preview.createComponentSnapshot (preview.getLocalBounds());
             if (const auto scale = args.indexOf ("--scale"); scale >= 0 && scale + 1 < args.size())
-                image = preview.createComponentSnapshot (preview.getLocalBounds(), true, juce::jlimit (1.0f, 4.0f, args[scale + 1].getFloatValue()));
+                preview.snapshotScale = juce::jlimit (1.0f, 4.0f, args[scale + 1].getFloatValue());
+            const auto panel = args.indexOf ("--panel");
+            const auto image = panel >= 0 && panel + 1 < args.size()
+                                   ? preview.snapshotPanel (args[panel + 1])
+                                   : preview.createComponentSnapshot (preview.getLocalBounds(), true, preview.snapshotScale);
             const juce::File target (args[index + 1].unquoted());
             juce::MemoryOutputStream png;
             if (! juce::PNGImageFormat().writeImageToStream (image, png)
@@ -112,24 +113,51 @@ public:
         }
 
         /** Other panes are up: the window goes no smaller than they need (as far as the screen allows),
-            and grows to it when it is smaller now. */
+            and grows to it when it is smaller now. Maximised, full screen or minimised it grows afterwards. */
         void followMinimumSize()
         {
-            const auto* main = dynamic_cast<lm::MainComponent*> (getContentComponent());
-            const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getBounds());
-            if (main == nullptr || display == nullptr || getConstrainer() == nullptr)
+            juce::Point<int> smallest;
+            juce::Rectangle<int> screen;
+            if (! updateMinimumSize (smallest, screen))
                 return;
-            auto screen = display->userBounds.toNearestInt();
-            if (const auto* peer = getPeer())
-                if (const auto frame = peer->getFrameSizeIfPresent())
-                    screen = frame->subtractedFrom (screen);
-            const auto wanted = main->minimumWindowSize();
-            const auto width = juce::jmax (lm::MainComponent::kSmallestWidth, juce::jmin (wanted.x, screen.getWidth()));
-            const auto height = juce::jmax (lm::MainComponent::kSmallestHeight, juce::jmin (wanted.y, screen.getHeight()));
-            getConstrainer()->setMinimumSize (width, height);
-            if (isFullScreen() || isMinimised() || (getWidth() >= width && getHeight() >= height))
+            const bool returned = std::exchange (growLater, isFullScreen() || isMinimised());
+            if (growLater)
                 return;
-            setBounds (getBounds().withSize (juce::jmax (width, getWidth()), juce::jmax (height, getHeight())).constrainedWithin (screen));
+            // each axis on its own: one that is large enough stays as it is. (Back from full screen the system
+            // may already have widened the window in place, past the edge of the screen.)
+            const auto grow = [returned] (int& position, int& length, int least, juce::Range<int> room)
+            {
+                if (length > least || (length == least && ! returned))
+                    return;
+                length = least;
+                position = juce::jlimit (room.getStart(), juce::jmax (room.getStart(), room.getEnd() - least), position);
+            };
+            auto x = getX(), y = getY(), width = getWidth(), height = getHeight();
+            grow (x, width, smallest.x, screen.getHorizontalRange());
+            grow (y, height, smallest.y, screen.getVerticalRange());
+            setBounds (x, y, width, height);
+        }
+
+        void resized() override
+        {
+            juce::DocumentWindow::resized();
+            growWhenBack();
+        }
+        void moved() override
+        {
+            juce::DocumentWindow::moved();
+            screenChanged();
+            growWhenBack();
+        }
+        void parentSizeChanged() override
+        {
+            juce::DocumentWindow::parentSizeChanged();
+            screenChanged();
+        }
+        void minimisationStateChanged (bool minimised) override
+        {
+            juce::DocumentWindow::minimisationStateChanged (minimised);
+            growWhenBack();
         }
 
         void closeButtonPressed() override
@@ -138,6 +166,46 @@ public:
         }
 
     private:
+        /** Limit resizing to what the panes need, or to this screen when it is smaller. */
+        bool updateMinimumSize (juce::Point<int>& smallest, juce::Rectangle<int>& screen)
+        {
+            const auto* main = dynamic_cast<lm::MainComponent*> (getContentComponent());
+            const auto* display = juce::Desktop::getInstance().getDisplays().getDisplayForRect (getBounds());
+            if (main == nullptr || display == nullptr || getConstrainer() == nullptr)
+                return false;
+            juce::BorderSize<int> frame;   // the system's title bar and edges: outside getBounds(), inside the limits
+            if (const auto* peer = getPeer())
+                if (const auto border = peer->getFrameSizeIfPresent())
+                    frame = *border;
+            screen = frame.subtractedFrom (display->userBounds.toNearestInt());
+            const auto wanted = main->minimumWindowSize();
+            smallest = { juce::jmax (lm::MainComponent::kSmallestWidth, juce::jmin (wanted.x, screen.getWidth())),
+                         juce::jmax (lm::MainComponent::kSmallestHeight, juce::jmin (wanted.y, screen.getHeight())) };
+            getConstrainer()->setMinimumSize (smallest.x + frame.getLeftAndRight(), smallest.y + frame.getTopAndBottom());
+            return true;
+        }
+
+        /** Perhaps another screen: only the limit follows, the size stays the user's. */
+        void screenChanged()
+        {
+            juce::Point<int> smallest;
+            juce::Rectangle<int> screen;
+            updateMinimumSize (smallest, screen);
+        }
+
+        void growWhenBack()
+        {
+            if (! growLater || isFullScreen() || isMinimised())
+                return;
+            // once the system has finished restoring the window
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainWindow> (this)]
+            {
+                if (safe != nullptr && safe->growLater)
+                    safe->followMinimumSize();
+            });
+        }
+
+        bool growLater = false;
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainWindow)
     };
 

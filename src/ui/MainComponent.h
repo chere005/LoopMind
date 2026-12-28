@@ -62,6 +62,7 @@ public:
 
     /** Developer aid: render a dialog panel ("midi" or "settings") or a view off-screen. */
     juce::Image snapshotPanel (const juce::String& which);
+    float snapshotScale = 1.0f;   // --scale: image pixels per logical pixel
     /** What the last snapshotPanel found wrong with its own layout (empty: nothing); --snapshot
         then exits with 1, so a ctest run catches it. */
     const juce::String& snapshotProblem() const noexcept { return snapshotIssue; }

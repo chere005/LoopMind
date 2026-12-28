@@ -1213,7 +1213,18 @@ void KeysOverlay::resized()
     const bool toSong = songDestination.isVisible();
     auto r = getLocalBounds().reduced (kMarginX, kMarginY);
     auto header = r.removeFromTop (kHeader);
-    tools.setVisible (! toSong);
+    tools.setVisible (! toSong && ! learnShown);
+    for (auto* c : std::initializer_list<juce::Component*> { &heading, &layoutBox })
+        c->setVisible (! learnShown);
+    deviceBox.setVisible (! shownDevices.empty() && ! learnShown);
+    if (learnShown)
+    {
+        // the learn step has the header: what to do now, then Back / Skip / Save map / Cancel
+        auto row = header.reduced (0, 7);
+        for (auto* b : { &learnCancel, &learnSave, &learnSkip, &learnBack })
+            b->setBounds (row.removeFromRight (b == &learnSave ? 92 : 70).reduced (2, 0));
+        learnPrompt.setBounds (row);
+    }
     if (tools.isVisible())
         tools.setBounds (header.removeFromRight (juce::jlimit (150, 190, header.getWidth() / 4)).reduced (2, 6));
     layoutBox.setBounds (header.removeFromRight (juce::jlimit (120, 170, header.getWidth() / 5)).reduced (2, 9));
@@ -1224,14 +1235,6 @@ void KeysOverlay::resized()
     r.removeFromTop (4);
     picker.setVisible (! toSong);
     diagram.setSongNotes (toSong);
-    if (learnShown)
-    {
-        // the learn step: what to do now, then Back / Skip / Save map / Cancel
-        auto row = r.removeFromTop (32);
-        for (auto* b : { &learnCancel, &learnSave, &learnSkip, &learnBack })
-            b->setBounds (row.removeFromRight (b == &learnSave ? 92 : 70).reduced (2, 3));
-        learnPrompt.setBounds (row);
-    }
     learnKeyboard.setVisible (offerLearn && ! learnShown && ! toSong);
     if (toSong)
     {
@@ -1251,7 +1254,7 @@ void KeysOverlay::resized()
 
     // The keyboard takes what its shape can use; the panels beside it share the rest. In a tall pane the
     // row stays about as high as the keyboard, in the middle.
-    constexpr int kWidestSide = 260, kPanelHeight = 400, kSmallestKeyboard = 300, kBorder = 8;
+    constexpr int kWidestSide = 260, kPanelHeight = 400, kBorder = 8;
     constexpr int kSide = InstrumentSlotView::kMinimumSide, kGap = InstrumentSlotView::kKeyboardGap;
     const auto shape = shownAspect = diagram.aspect();
     const auto widest = juce::jmax (0, r.getWidth() - 2 * (kSide + kGap));
@@ -1259,7 +1262,7 @@ void KeysOverlay::resized()
     r = r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), tallest));
     const auto wanted = (int) std::ceil ((float) (r.getHeight() - kBorder) * shape) + kBorder;
     const auto side = juce::jlimit (kSide, kWidestSide, (r.getWidth() - wanted) / 2 - kGap);
-    picker.setSides (side, widest >= kSmallestKeyboard ? side : 0);
+    picker.setSides (side, side);
     picker.setBounds (r);
     diagram.setBounds (picker.keyboardArea() + r.getPosition());
 }
@@ -1329,11 +1332,8 @@ void KeysOverlay::timerCallback()
         for (int i = 0; i < names.size(); ++i)
             deviceBox.addItem (names[i], i + 1);
     }
-    if (deviceBox.isVisible() == devices.empty())
-    {
-        deviceBox.setVisible (! devices.empty());
+    if (deviceBox.isVisible() != (! devices.empty() && ! learnShown))
         resized();
-    }
     // the keyboard just played comes forward (and is remembered); a new view starts on the one
     // played last time when it is connected
     for (size_t i = 0; i < devices.size(); ++i)
