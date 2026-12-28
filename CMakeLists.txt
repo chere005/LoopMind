@@ -618,6 +618,16 @@ if(LOOPMIND_BUILD_TESTS)
             set_tests_properties(WindowsCompactDrawer-${panel} PROPERTIES TIMEOUT 30)
         endforeach()
     endif()
+    if(TARGET LoopMind)
+        # The first launch of a new build pays one-time costs (the system's check of the app, Rosetta's translation) that
+        # a loaded machine stretches past a snapshot's timeout. So one launch comes first, and every snapshot needs it.
+        get_property(app_tests DIRECTORY PROPERTY TESTS)
+        list(REMOVE_ITEM app_tests ${LOOPMIND_TEST_NAMES} ${LOOPMIND_TIMING_TESTS} Palette)
+        add_test(NAME AppFirstLaunch COMMAND LoopMind --snapshot
+            "${CMAKE_CURRENT_BINARY_DIR}/first-launch.png" --panel mixer)
+        set_tests_properties(AppFirstLaunch PROPERTIES FIXTURES_SETUP AppLaunched TIMEOUT 600)
+        set_tests_properties(${app_tests} PROPERTIES FIXTURES_REQUIRED AppLaunched)
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

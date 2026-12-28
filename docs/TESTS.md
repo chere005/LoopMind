@@ -11,6 +11,9 @@ The cases that judge processor time (`LOOPMIND_TIMING_TESTS` in `CMakeLists.txt`
 reports them as `Skipped`, with the measured load in `Testing/Temporary/LastTest.log` (`build.sh` prints it).
 A limit is never loosened for a busy machine.
 
+Every `LoopMind --snapshot` test first needs `AppFirstLaunch`, one launch with a long timeout: the first start of a
+new build is slow (the system checks it, Rosetta translates it), and that is not what a snapshot's timeout is for.
+
 | Test | What it proves |
 |---|---|
 | RecordLengthFreeMode | first loop of a scene = press-to-press samples and sets its tempo; later takes start at once, phase-locked to the scene loop, and are k × L long (k = recorded span in loops, rounded half up): a close before that end keeps recording to it, a close past it ends at once and folds the overshoot into the clip start (fills a late take's silent start, crossfades instead of stacking); exact 1.5 L rounds up; overdub/undo on a folded clip; block sizes 32–1000 |
