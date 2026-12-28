@@ -8324,9 +8324,9 @@ void Engine::setSongClickOn (bool on) noexcept
 
 void Engine::setSongClickEnabled (bool on) noexcept
 {
-    setSongClickOn (on);
     if (! on)
-        click.songOff.store (true);
+        click.songOff.store (true);   // first: a pedal that turns the click on meanwhile clears it last
+    setSongClickOn (on);
 }
 
 void Engine::setClickOnForTarget (bool on) noexcept

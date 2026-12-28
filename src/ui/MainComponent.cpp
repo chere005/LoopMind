@@ -1372,7 +1372,8 @@ juce::String MainComponent::checkSongClick()
         for (int i = 0; i < 4; ++i)
             engine.process (nullptr, 0, nullptr, 0, 128);
         timerCallback();
-        songView.refreshNow();
+        for (int i = 0; i < 3; ++i)
+            songView.refreshNow();   // the headers and the click's row follow every third tick
     };
     auto& row = songView.songClickRow();
     auto& button = row.onOffSwitch();
