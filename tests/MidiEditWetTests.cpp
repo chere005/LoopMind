@@ -976,7 +976,7 @@ private:
             expectEquals ((juce::int64) v.session->clip.length, (juce::int64) k.r.length (0, 0));
             expectWithinAbsoluteError ((double) k.r.length (0, 0), 44100.0, 100.0);
             expectEquals (v.session->target().rate, 44100.0);
-            expectWithinAbsoluteError (v.session->target().grid.beat, beat * 44100.0 / 48000.0, 1.0e-6);
+            expectWithinAbsoluteError (v.session->target().grid.beat, beat * 44100.0 / 48000.0, 0.1);   // (the loop has whole samples)
             expectEquals (v.session->target().grid.division, 3, "the player's choice");
             v.move (2400);
             expect (v.playing(), v.session->status());
