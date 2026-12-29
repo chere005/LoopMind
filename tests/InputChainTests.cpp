@@ -1467,6 +1467,7 @@ public:
             juce::String error;
             {
                 Stage s (2);
+                s.rig.engine->installsDryClips = true;   // the replay rack, as before project format 4
                 s.makeInstrument (0);
                 s.makeInstrument (1);   // a second keys track, to copy a loop onto
                 std::vector<float> keys (4800, 0.25f);

@@ -622,6 +622,7 @@ public:
         beginTest ("a loop's Duplicate into a scene where its track is audio is printed, as a drag-copy is");
         {
             Stage s;
+            s.e().installsDryClips = true;   // the replay rack, as before project format 4
             s.choose (0, "grand");
             auto fx = trackChain();
             for (auto& slot : fx)
@@ -867,6 +868,7 @@ public:
         beginTest ("loops copied to the Multitrack sound as in their own scene, and keep their name, colour and kind");
         {
             Stage s;
+            s.e().installsDryClips = true;   // the replay rack, as before project format 4
             s.project.trackNames[0] = "Guitar";
             s.put (0, 0, 0.1f, 4800, true);         // audio in scene 1
             s.activate (1);

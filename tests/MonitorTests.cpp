@@ -545,6 +545,7 @@ public:
         {
             SceneRig s;
             auto& e = *s.r.engine;
+            e.installsDryClips = true;   // the replay rack, as before project format 4
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = 6.0f;
             // track 1 is an instrument track (silent here): its loops play through its replay rack, +6 dB
@@ -569,6 +570,7 @@ public:
 
             // and as a duplicate: the same mix in the new scene, the original still plays through its rack
             SceneRig d;
+            d.r.engine->installsDryClips = true;
             d.r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
             d.info.trackFx[0] = { gain };
             ProjectIO::installTrackChains (*d.r.engine, d.info);

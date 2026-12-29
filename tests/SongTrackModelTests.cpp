@@ -350,6 +350,7 @@ public:
         {
             Rig r;
             ProjectInfo info;
+            r.engine->installsDryClips = true;   // the replay rack, as before project format 4
             // track 1: an audio track. Its loop carries its sound (it was recorded through the
             // input chain); whatever the input chain plays now is not put on top
             putClip (r, 0, 0, 4000, 0.25f);

@@ -1039,6 +1039,7 @@ public:
                 liveFx.store (live);
                 const auto left = r.copyClip (track, 0, 0), right = r.copyClip (track, 0, 1);
                 const float* both[] { left.data(), right.data() };
+                r.engine->installsDryClips = true;   // the replay rack, as before project format 4
                 if (! r.engine->installClip (track, 0, both, 2, (int64_t) left.size()))
                     return false;
                 r.run (256);

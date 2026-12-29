@@ -320,8 +320,9 @@ public:
             expect (r.state (0, 0) == ClipState::Stopped && r.copyClip (0, 0) == before);
             expectEquals (r.engine->trackParams (0).volume.load(), 1.0f);
             ClipSnapshot restored;
-            expect (r.engine->readClip (1, 0, restored) && r.engine->replaysTrackFx (1, 0, *restored.audio),
-                    "The dry loop must use the restored instrument's effects");
+            expect (r.engine->readClip (1, 0, restored) && restored.audio->printedFx && ! r.engine->replaysTrackFx (1, 0, *restored.audio)
+                        && r.engine->getTrackInstrument (1) != nullptr && r.copyClip (1, 0) == before,
+                    "The loop is as it was: finished audio, not played through the restored instrument's effects");
         }
 
         beginTest ("project names count up by local date and skip existing files and folders");
@@ -621,7 +622,7 @@ public:
                 expectWithinAbsoluteError (motion.points[0].state.slots[0].values[0], 0.7f, 0.0001f);
                 expectEquals ((juce::int64) motion.points[1].sample, (juce::int64) 3125);
                 expectEquals (motion.points[1].state.count, 0);
-                expect (! savedLoop.audio->printedFx);   // an instrument's loop: dry, through its replay rack
+                expect (savedLoop.audio->printedFx);   // an instrument's loop is finished audio too
             }
             expect (dynamic_cast<MixerFxStack*> (r.engine->getBusChain (2)) != nullptr);
             expect (dynamic_cast<MixerFxStack*> (r.engine->getOutputChain (1)) != nullptr);

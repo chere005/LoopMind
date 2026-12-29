@@ -53,10 +53,10 @@ struct HostedKeys final : Instrument
     int latency;
 };
 
-/** Plugins that only delay the sound. */
+/** Plugins that only delay the sound and change its level. */
 struct DelayInserts final : FxInserts
 {
-    explicit DelayInserts (int samples) : delay (samples) { prepare (kRate, 512); }
+    explicit DelayInserts (int samples, float levelGain = 1.0f) : delay (samples), gain (levelGain) { prepare (kRate, 512); }
     void prepare (double, int) override { lines.assign (2, std::vector<float> ((size_t) delay, 0.0f)); at = 0; }
     int latencySamples() const noexcept override { return delay; }
     void processPoint (int point, float* const* channels, int numChannels, int n) noexcept override
@@ -65,17 +65,21 @@ struct DelayInserts final : FxInserts
             return;
         for (int i = 0; i < n; ++i, at = (at + 1) % (size_t) delay)
             for (int c = 0; c < std::min (2, numChannels); ++c)
+            {
                 std::swap (lines[(size_t) c][at], channels[c][i]);
+                channels[c][i] *= gain;
+            }
     }
     int delay;
+    float gain;
     std::vector<std::vector<float>> lines;
     size_t at = 0;
 };
 
 constexpr int kKeysLatency = 64, kInsertLatency = 100;
 
-/** The plugin hosting of this test: the instrument "Latent" and the insert "Delay" are on this computer
-    unless switched off; no other plugin is. */
+/** The plugin hosting of this test: the instrument "Latent" (unless switched off) and the inserts "Delay" and
+    "Half" are on this computer; no other plugin is. */
 struct Plugins
 {
     Plugins() : tracks (InstrumentTracks::pluginHooks()), inserts (ProjectIO::pluginHooks())
@@ -89,6 +93,8 @@ struct Plugins
             for (int i = 0; i < list.size(); ++i)
                 if (const auto name = list[i].getProperty ("name", "").toString(); name == "Delay")
                     found = std::make_shared<DelayInserts> (kInsertLatency);
+                else if (name == "Half")
+                    found = std::make_shared<DelayInserts> (kInsertLatency, 0.5f);
                 else
                     missing.add (name);
             return found;
@@ -169,12 +175,14 @@ int64_t onset (const std::vector<float>& x)
     return std::distance (x.begin(), std::find_if (x.begin(), x.end(), [] (float v) { return std::abs (v) > 0.1f; }));
 }
 
-FxStackConfig gainOf (float db)
+/** The track chain with its EQ on. */
+FxStackConfig eqOf (float lowDb)
 {
-    auto gain = defaultFxSlot (FxType::Gain);
-    gain.bypassed = false;
-    gain.values[0] = db;
-    return { gain };
+    auto chain = trackChain();
+    const auto eq = std::find_if (chain.begin(), chain.end(), [] (const FxSlotConfig& slot) { return slot.type == FxType::Eq; });
+    eq->bypassed = false;
+    eq->values[EqParam::Low] = lowDb;
+    return chain;
 }
 
 double rmsOf (const std::vector<float>& x)
@@ -279,6 +287,7 @@ std::shared_ptr<MidiClip> takeOn (const juce::String& plugin, int64_t length, in
     MidiControl pedal;
     pedal.at = length - 10;
     pedal.data = { 0xb0, 64, 0 };
+    pedal.size = 3;
     c->controls.push_back (pedal);
     c->sort();
     return c;
@@ -317,7 +326,8 @@ public:
 private:
     /** tests/data/v6.4-project: written by LoopMind 6.4.0's own ProjectIO::save (v6.4.0 built with a
         one-off test that plays and saves this session), and in "heard" one pass of every loop as that
-        engine then played the opened project (its live replay rack, 64-sample blocks).
+        engine then played the opened project once its replay had settled (rendered with a pre-roll of 12
+        s, as the conversion has: a chorus is then at the same place of its sweep).
         Track 1, an electric piano: scenes 1 and 2 share Crunch, scene 3 has Lead and recorded effect
         changes. Track 2, an organ: scene 1 with Replay FX off, scene 2 with a Playback FX stack, scene
         3 with Ambient, two layers and Live FX off, scene 4 a loop stack. Track 3: an audio loop. */
@@ -447,7 +457,7 @@ private:
         latentProject (folder, takeOn ("Latent", 9600));
         makeVersion3 (folder, [] (const juce::var& root)
         {
-            trackIn (root, 0).setProperty ("fx", ProjectIO::fxStackToJson (gainOf (-6.0f)));
+            trackIn (root, 0).setProperty ("fx", ProjectIO::fxStackToJson (eqOf (-6.0f)));
             trackIn (root, 0).setProperty ("plugins", juce::Array<juce::var> { Plugins::named ("Delay") });
         });
         Audio expected;
@@ -478,7 +488,7 @@ private:
         // Its cell has other settings by now; read from a format 4 and from a format 3 file.
         const auto root = projectIn (copy);
         trackIn (root, 0).setProperty ("replayFx", false);
-        trackIn (root, 0).setProperty ("playbackFx", ProjectIO::fxStackToJson (gainOf (3.0f)));
+        trackIn (root, 0).setProperty ("playbackFx", ProjectIO::fxStackToJson (eqOf (3.0f)));
         trackIn (root, 0).removeProperty ("plugins");
         for (const int version : { 3, 4 })
         {
@@ -667,7 +677,7 @@ private:
         {
             const auto folder = tempFolder ("nobackup");
             latentProject (folder, nullptr);
-            makeVersion3 (folder, [] (const juce::var& root) { trackIn (root, 0).setProperty ("fx", ProjectIO::fxStackToJson (gainOf (-6.0f))); });
+            makeVersion3 (folder, [] (const juce::var& root) { trackIn (root, 0).setProperty ("fx", ProjectIO::fxStackToJson (eqOf (-6.0f))); });
             Session s;
             expect (s.open (folder), s.error);
             // what a cut-off save left under the staging name cannot be removed
@@ -694,7 +704,7 @@ private:
             makeVersion3 (folder, [&] (const juce::var& root)
             {
                 root.getDynamicObject()->setProperty ("version", 2);
-                trackIn (root, 0).setProperty ("fx", ProjectIO::fxStackToJson (gainOf (-6.0f)));
+                trackIn (root, 0).setProperty ("fx", ProjectIO::fxStackToJson (eqOf (-6.0f)));
                 const auto entry = clipEntry (root, 0, 0);
                 const auto name = entry["file"].toString();
                 expect (folder.getChildFile (name).moveFileTo (folder.getChildFile ("audio").getChildFile (name)));
@@ -732,7 +742,7 @@ private:
         }
         makeVersion3 (folder, [] (const juce::var& root)
         {
-            trackIn (root, 0).setProperty ("fx", ProjectIO::fxStackToJson (gainOf (-6.0f)));
+            trackIn (root, 0).setProperty ("plugins", juce::Array<juce::var> { Plugins::named ("Half") });
             trackIn (root, 0).setProperty ("liveFx", false);
         });
         expect (clipEntry (projectIn (folder), 0, 0).hasProperty ("stack"));
@@ -757,7 +767,7 @@ private:
         expect (was.size() == 2 && now.size() == 2);
         if (was.size() == 2 && now.size() == 2)
             for (const size_t i : { (size_t) 1200, (size_t) 3200 })
-                expectWithinAbsoluteError (now[0][i], was[0][i] * std::pow (10.0f, -6.0f / 20.0f), 1.0e-3f, "every layer is in it, through the chain");
+                expectWithinAbsoluteError (now[0][i], was[0][i - (size_t) kInsertLatency] * 0.5f, 1.0e-5f, "every layer is in it, through the plugin");
         expect (filesIn (folder) == original);
         folder.deleteRecursively();
     }

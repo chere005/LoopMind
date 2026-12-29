@@ -522,6 +522,7 @@ public:
         {
             StackRig s;
             auto& e = s.e();
+            e.installsDryClips = true;   // the replay rack, as before project format 4
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = 6.0f;
             // instrument tracks (silent here): a loop that is not final plays through the rack of
@@ -560,6 +561,7 @@ public:
         {
             StackRig s;
             auto& e = s.e();
+            e.installsDryClips = true;   // the replay rack, as before project format 4
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = 6.0f;
             e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
@@ -588,6 +590,7 @@ public:
         {
             StackRig s;
             auto& e = s.e();
+            e.installsDryClips = true;   // the replay rack, as before project format 4
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = 6.0f;
             e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
@@ -723,6 +726,7 @@ public:
         {
             StackRig s;
             auto& e = s.e();
+            e.installsDryClips = true;   // the replay rack, as before project format 4
             e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
             ProjectIO::installTrackChains (e, s.info);
             s.r.block (64);

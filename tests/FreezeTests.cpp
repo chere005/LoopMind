@@ -39,6 +39,7 @@ struct LoopRig
         loop = tonerig::diGuitar (48000.0, -8.0f);
         loop.resize (60000);
         const float* p[1] = { loop.data() };
+        r.engine->installsDryClips = true;   // the replay rack, as before project format 4
         r.engine->installClip (0, 0, p, 1, (int64_t) loop.size());
         r.run (64);
         r.post (Command::Type::Launch, 0, 0);
