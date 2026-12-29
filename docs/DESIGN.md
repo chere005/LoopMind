@@ -643,11 +643,13 @@ and its performance pan, and the monitor, a take, an overdub and a tail all take
 Nothing changed afterwards is heard in the loop.
 - The FX run with MON off too, so a take does not depend on it. In Multitrack they rest unless
   the track captures or waits to (`liveWanted`). FX nobody listens to any more run on with silence
-  until they have rung out (`drainTrackFx`), so no old echo sounds in the next thing played.
+  until they have rung out (`drainTrackFx`), so no old echo sounds in the next thing played. A
+  device restart does not end that: a hosted plugin keeps its history over one at the same rate.
 - A chain or plugin set replaced under a sounding instrument fades to the dry sound (5 ms), is
   swapped, and fades in again (`takeTrackFx`); so does Live FX when it is switched.
 - **Performance pan** (`TrackParams::playPan`): left `min(1, 1 - p)`, right `min(1, 1 + p)`, exact
-  at the centre. The mixer's pan moves the track's loops and is never recorded.
+  at the centre. The mixer's pan moves the track's loops and is never recorded. An instrument
+  that replaces another (a scene launched) starts at its own pan; the one fading out keeps its own.
 - The tail (the ring-out recorded over the loop start) ends after 0.1 s of silence, 2.5 s with a
   delay, a reverb or a plugin on, and at once (80 ms fade) when the pan, a knob or an effect is
   turned: that is not the sound the take was played with.

@@ -1726,10 +1726,13 @@ private:
     void drainTrackFx (int numSamples) noexcept;
     std::array<bool, kMaxTracks> fxDraining {};    // one of the track's sets may still ring
     std::array<Smoothed, kMaxTracks> playPanL {}, playPanR {};   // TrackParams::playPan
+    std::array<bool, kMaxTracks> panReseeds {};    // another instrument is in: it starts at its own pan
+    struct FadePan { float left = 1.0f, right = 1.0f; bool apart = false; };
+    std::array<FadePan, kMaxTracks> fadePans {};   // the place the one it replaced fades out at
     // the input trim the instrument was heard at, for its fade-out once the track reads its input
     std::array<float, kMaxTracks> fadeTrim = [] { std::array<float, kMaxTracks> a {}; a.fill (1.0f); return a; }();
     struct InputBridge { float last0 = 0.0f, last1 = 0.0f, d0 = 0.0f, d1 = 0.0f; int left = 0; bool armed = false; };
-    std::array<InputBridge, kMaxTracks> inputBridges {};   // a device restart under a capture: the input's jump, let go over 5 ms
+    std::array<InputBridge, kMaxTracks> inputBridges {};   // a device restart under a capture, an instrument at another pan: the input's jump, let go over 5 ms
     std::array<bool, kMaxTracks> loopFading {};             // keeps the frozen replay out of a fade
     // The input chain never changes on a jump. What the board renders with (its socket, its
     // chain, its plugins) is replaced under a short dip: the output fades out with the old

@@ -292,7 +292,9 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
             published.store (nullptr);
         fxHolds[(size_t) t] = 0;
         fxLeaves[(size_t) t] = false;
-        fxDraining[(size_t) t] = false;   // (every chain and plugin starts again: nothing rings)
+        fxDraining[(size_t) t] = true;   // (what may still ring in the plugins: below)
+        panReseeds[(size_t) t] = false;
+        fadePans[(size_t) t].apart = false;
         playPanL[(size_t) t].current = playPanGain (tracks[(size_t) t].playPan.load(), -1.0f);
         playPanR[(size_t) t].current = playPanGain (tracks[(size_t) t].playPan.load(), 1.0f);
         playbackPublished[(size_t) t].store (nullptr);
@@ -390,6 +392,9 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
     if (inputInserts.owned != nullptr)
         inputInserts.owned->prepare (sampleRate, kChunk);
     prepareChains (trackChains);
+    for (auto& chain : trackChains)
+        if (chain.owned != nullptr)
+            chain.owned->drain = {};   // (started again: nothing rings)
     prepareChains (songMonitorChains);
     prepareChains (songPlaybackChains);
     prepareChains (replayChains);
@@ -405,8 +410,14 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
                 bool done = chain == nullptr;
                 for (int before = 0; before < s && ! done; ++before)
                     done = (cell (t, before).*part).owned.get() == chain;
-                if (! done)
-                    chain->prepare (sampleRate, kChunk);
+                if (done)
+                    continue;
+                chain->prepare (sampleRate, kChunk);
+                // A hosted plugin whose rate has not changed is not started again: it still holds
+                // the reverb it held when the device stopped, and so does a set that got the same
+                // plugins meanwhile. Unheard, it rings out (drainTrackFx).
+                if (part == &SceneCell::inserts && chain->drain.left <= 0)
+                    chain->drain = { boardDrainSamples, 1, -1 };
             }
     prepareChains (busInserts);
     prepareChains (outputInserts);
@@ -2488,6 +2499,8 @@ void Engine::takeInstrument (int track, Instrument* now, bool wasRunning) noexce
     // (serviceRetired) while fadingPublished names it. After a device stop it may be gone.
     const auto t = (size_t) track;
     instrumentSlots[t].active = now;
+    if (now != seenInstrument[t])
+        panReseeds[t] = wasRunning && now != nullptr && seenInstrument[t] != nullptr;
     if (! wasRunning)
     {
         fadingInstrument[t].fill (nullptr);
@@ -6816,14 +6829,35 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         auto& panR = playPanR[index];
         const auto place = tp.playPan.load (std::memory_order_relaxed);
         const auto panTargetL = playPanGain (place, -1.0f), panTargetR = playPanGain (place, 1.0f);
+        auto& fadePan = fadePans[index];
         if (instrument != nullptr)
         {
-            if (fresh && fadeL == nullptr)
+            // One instrument replaced by another (a scene launched) starts at its own pan. The one
+            // that fades out stays where it was: both came through the same FX, so its dry fade-out
+            // is moved back there, and what the FX made of it is let go as after a device restart
+            // (the bridge below).
+            const bool moves = panL.current != panTargetL || panR.current != panTargetR;
+            if (panReseeds[index] && ! fresh && fadeL != nullptr && moves)
+            {
+                fadePan = { panL.current, panR.current, true };
+                inputBridges[index].armed = true;
+                inputBridges[index].left = declickSamples;
+            }
+            if ((fresh && fadeL == nullptr) || (panReseeds[index] && ! fresh))
             {
                 panL.current = panTargetL;
                 panR.current = panTargetR;
             }
-            if (panL.current != 1.0f || panR.current != 1.0f || panTargetL != 1.0f || panTargetR != 1.0f)
+            panReseeds[index] = false;
+            fadePan.apart = fadePan.apart && fadeL != nullptr;
+            if (fadePan.apart)
+                for (int i = 0; i < n; ++i)
+                {
+                    const auto l = panL.next (panTargetL, smoothCoeff), rt = panR.next (panTargetR, smoothCoeff);
+                    x0[i] = x0[i] * l + fadeL[i] * fadeTrim[index] * (fadePan.left - l);
+                    x1[i] = x1[i] * rt + fadeR[i] * fadeTrim[index] * (fadePan.right - rt);
+                }
+            else if (panL.current != 1.0f || panR.current != 1.0f || panTargetL != 1.0f || panTargetR != 1.0f)
                 for (int i = 0; i < n; ++i)
                 {
                     x0[i] *= panL.next (panTargetL, smoothCoeff);
@@ -6856,9 +6890,10 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             }
     }
 
-    // The device stopped and started again while this track recorded (prepare): what arrives now
-    // does not continue what arrived last. The difference is let go over 5 ms, so whatever is
-    // being recorded (a take, its end, an overdub, a tail) runs over the gap without a jump.
+    // The device stopped and started again while this track recorded (prepare), or its instrument
+    // was replaced by one at another pan: what arrives now does not continue what arrived last. The
+    // difference is let go over 5 ms, so whatever is being recorded (a take, its end, an overdub, a
+    // tail) runs over the gap without a jump.
     if (auto& bridge = inputBridges[index]; bridge.left > 0)
     {
         if (bridge.armed)
