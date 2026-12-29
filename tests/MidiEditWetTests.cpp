@@ -696,6 +696,33 @@ private:
             expectEquals (k.gaps(), (int) MidiGap::kOtherAudio);
         }
 
+        beginTest ("a loop with overdubs from an older project may hold other audio; one saved now says what it holds");
+        for (const int version : { 0, 3 })
+        {
+            Keys k (createInstrument (InstrumentPresets::indexOf ("ep-tine")));
+            k.take();
+            k.overdub (67);
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                    .getChildFile ("LoopMindMidiEditWet-" + juce::Uuid().toString());
+            juce::String error;
+            expect (ProjectIO::save (k.e(), k.info, folder, error), error);
+            if (version > 0)
+            {
+                const auto file = folder.getChildFile (ProjectIO::kProjectFileName);
+                const auto root = juce::JSON::parse (file.loadFileAsString());
+                root.getDynamicObject()->setProperty ("version", version);
+                for (auto& entry : *root.getProperty ("clips", {}).getArray())
+                    entry.getDynamicObject()->removeProperty ("printedFx");
+                file.replaceWithText (juce::JSON::toString (root));
+            }
+            Keys o;
+            expect (ProjectIO::load (o.e(), o.info, folder, error), error);
+            o.settle();
+            o.settle();
+            expectEquals (o.gaps(), version > 0 ? (int) MidiGap::kMaybeOther : 0);
+            folder.deleteRecursively();
+        }
+
         beginTest ("what the player is asked");
         {
             expect (midiGapQuestion (MidiGap::kOtherAudio).startsWith ("This loop also holds audio its notes do not describe."));
