@@ -6614,7 +6614,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             {
                 bool rings = false;
                 for (const auto* fx : { trackChains[index].active, trackInserts[index].active })
-                    rings = rings || (fx != nullptr && fx->drain.left > 0 && fx->drain.quiet == 0);
+                    rings = rings || (fxDraining[index] && fx != nullptr && fx->drain.left > 0 && fx->drain.quiet == 0);
                 liveFxMix[index].current = fresh && ! rings && tp.liveFx.load (std::memory_order_relaxed) && liveWanted (t) ? 1.0f : 0.0f;
             }
         }
