@@ -650,6 +650,23 @@ private:
             expect (ProjectMigration::missingMessage (s.info).isEmpty());
             fresh.deleteRecursively();
         }
+        {
+            // still to convert in a project of this version: converted here without the plugin, it is saved as a copy
+            const auto later = tempFolder ("later");
+            {
+                ProjectMigration::renderFault() = [] (const ProjectMigration::Bake& bake) { return bake.scene == 1; };
+                Session s;
+                s.open (folder);
+                ProjectMigration::renderFault() = nullptr;
+                expect (ProjectMigration::missingMessage (s.info).contains ("without Ghost: Track 1, scene 1. The"), "only what was converted");
+                expect (s.save (later), s.error);
+            }
+            Session s;
+            expect (s.open (later), s.error);
+            expect (s.has (0, 1) && ProjectMigration::missingMessage (s.info).contains ("without Ghost: Track 1, scene 2. The"));
+            expect (s.info.saveAsCopy, "the project that can still convert it fully is not saved over");
+            later.deleteRecursively();
+        }
         makeVersion3 (folder, [&] (const juce::var& root)
         {
             ghost (root);

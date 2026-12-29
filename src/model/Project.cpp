@@ -1898,6 +1898,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 // The recording it was made from: no backup is taken of a project of this version.
                 info.keptFiles.addIfNotAlreadyThere (clip.entry.getProperty ("file", "").toString());
                 LoopStacks::referencedFiles (clip.entry.getProperty ("stack", {}), info.keptFiles);
+                // Converted without a piece, this project is the only one that can still convert it fully.
+                info.saveAsCopy = info.saveAsCopy || ! bake.missing.isEmpty();
             }
         }
         if (done > 0)

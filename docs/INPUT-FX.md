@@ -210,7 +210,8 @@ its cell played through in its own scene (`sameAs` resolved):
   would have played it here, and a message names it and the loops (`ProjectInfo::convertedWithout`).
   The original project is the way back.
 - **A loop that cannot be read or rendered** stays in the project with `convert`; its recording is kept
-  on disk after it is rendered from a version 4 project, which has no backup.
+  on disk after it is rendered from a version 4 project, which has no backup; rendered there without a
+  missing piece, that project is saved as a copy too.
 - **Nothing on disk changes at open.** The app saves an older project as a copy in a new folder
   (`ProjectInfo::saveAsCopy`). A save into the same folder first copies the whole project into
   `backup-before-6.6/` (version 1: `backup-before-5.0/`); a failed backup fails the save.
