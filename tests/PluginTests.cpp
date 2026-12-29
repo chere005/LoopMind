@@ -10,6 +10,7 @@
 #include "model/BoardController.h"
 #include "model/FxPresets.h"
 #include "model/InstrumentTracks.h"
+#include "model/ProjectMigration.h"
 #include "model/SceneState.h"
 
 #include <cmath>
@@ -1262,6 +1263,16 @@ public:
                 expect (r.engine->getTrackInserts (t) == nullptr && r.engine->getReplayInserts (t) == nullptr);
             }
             expectEquals (r.callbackAllocations, 0LL);
+
+            // the plugin that is not here was switched off: the loop has the sound it had, nothing to report
+            expect (ProjectMigration::openMessage (info).contains ("converted without Ghost: Track 2, scene 1."));
+            tracks->getReference (1).getProperty ("plugins", {})[0].getDynamicObject()->setProperty ("bypassed", true);
+            expect (file.replaceWithText (juce::JSON::toString (root)));
+            expect (ProjectIO::load (*r.engine, info, folder, error), error);
+            r.run (256);
+            expect (r.state (1, 0) != ClipState::Empty);
+            expect (info.convertedWithout.empty() && ProjectMigration::openMessage (info).isEmpty(), ProjectMigration::openMessage (info));
+            expect (! info.fxNotes.joinIntoString ("\n").contains ("Ghost"), info.fxNotes.joinIntoString ("\n"));
             folder.deleteRecursively();
         }
     }

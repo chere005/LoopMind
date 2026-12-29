@@ -373,7 +373,8 @@ public:
             // and the user is told, once
             const auto notes = info.fxNotes.joinIntoString ("\n");
             expect (info.fxNotes.size() >= 1 && info.fxNotes[0].contains ("3 loops were rendered"), notes);
-            expect (info.fxNotes[0].contains (ProjectIO::kBackupFolderName), notes);
+            expect (info.fxNotes[0].endsWith ("The original project is unchanged."), notes);   // (the app saves it as a copy)
+            expect (info.saveAsCopy && ProjectMigration::openMessage (info).isEmpty());
             expect (notes.contains ("Track 2 had effects of its own"), notes);
             expect (! notes.contains ("could not"), notes);
 
@@ -581,8 +582,7 @@ public:
             expectWithinAbsoluteError (audio[0][12000], 0.5f * std::pow (10.0f, -12.0f / 20.0f), 1.0e-3f);
             expectWithinAbsoluteError (audio[1][12000], 0.5f * std::pow (10.0f, -12.0f / 20.0f), 1.0e-3f);
             expectWithinAbsoluteError (audio[0][40000], 0.5f, 1.0e-3f);
-            expectEquals (notes.size(), 1);
-            expect (notes[0].contains ("Track 5, scene 3") && notes[0].contains ("opened again"), notes[0]);
+            expect (notes.isEmpty(), notes.joinIntoString ("\n"));   // (what becomes of the second one, its caller says)
 
             // a track with plugins and no plugin host here: rendered without them, and said
             Audio plain { std::vector<float> (4800, 0.25f) };
@@ -812,8 +812,9 @@ public:
             expect (info.unloadedClips.size() == 1 && info.unloadedClips[0].getProperty ("convert", {}).isObject(),
                     "it is kept with what its conversion needs");
             const auto notes = info.fxNotes.joinIntoString ("\n");
-            expect (notes.contains ("Track 1, scene 1") && notes.contains ("could not be read") && notes.contains ("opened again"), notes);
             expect (! notes.contains ("rendered through the effects of"), notes);
+            const auto shown = ProjectMigration::openMessage (info);
+            expect (shown.contains ("could not be converted and are not in the grid: Track 1, scene 1.") && shown.contains ("opened again"), shown);
 
             // the file is back; the project is saved (version 2 now)
             expect (away.moveFileTo (wav));
@@ -930,8 +931,8 @@ public:
                 expectEquals (info.unloadedClips.size(), 1);
                 expect (info.unloadedClips.size() == 1 && info.unloadedClips[0].getProperty ("convert", {}).isObject(),
                         "it is kept with what its conversion needs");
-                const auto notes = info.fxNotes.joinIntoString ("\n");
-                expect (notes.contains ("Track 1, scene 1") && notes.contains ("could not be rendered") && notes.contains ("opened again"), notes);
+                const auto shown = ProjectMigration::openMessage (info);
+                expect (shown.contains ("could not be converted and are not in the grid: Track 1, scene 1.") && shown.contains ("opened again"), shown);
 
                 expect (ProjectIO::save (*r.engine, info, faults, why), why);
                 const auto saved = juce::JSON::parse (file.loadFileAsString());

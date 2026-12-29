@@ -198,11 +198,6 @@ void render (std::vector<Bake>& bakes, juce::StringArray& notes)
         for (auto& bake : bakes)
             if (fault (bake))
                 bake.done = false;
-
-    for (const auto& bake : bakes)
-        if (! bake.done)
-            notes.add ("Track " + juce::String (bake.track + 1) + ", scene " + juce::String (bake.scene + 1)
-                       + ": the loop could not be rendered through its effects (it stays in the project and is rendered when the project is opened again)");
 }
 
 bool playedOn (const MidiClip& clip, const juce::String& plugin)
@@ -231,6 +226,15 @@ void alignNotes (MidiClip& clip, const Instrument* now, bool older, const Track*
     clip.shift (later);
 }
 
+/** "Track 1, scene 2; Track 3, scene 1" */
+static juce::String placesOf (const std::vector<std::pair<int, int>>& loops)
+{
+    juce::StringArray places;
+    for (const auto& [track, scene] : loops)
+        places.add ("Track " + juce::String (track + 1) + ", scene " + juce::String (scene + 1));
+    return places.joinIntoString ("; ");
+}
+
 juce::String missingMessage (const ProjectInfo& info)
 {
     const auto& all = info.convertedWithout;
@@ -238,15 +242,24 @@ juce::String missingMessage (const ProjectInfo& info)
         return {};
     juce::String text;
     for (const auto& entry : all)
-    {
-        juce::StringArray loops;
-        for (const auto& [track, scene] : entry.loops)
-            loops.add ("Track " + juce::String (track + 1) + ", scene " + juce::String (scene + 1));
         text << (text.isEmpty() ? "" : "\n\n") << "These loops were converted without " << entry.piece << ": "
-             << loops.joinIntoString ("; ") << ".";
-    }
+             << placesOf (entry.loops) << ".";
     return text + (all.size() == 1 ? " " : "\n\n") + "The original project is unchanged. Open it on a computer that has "
            + (all.size() == 1 ? all.front().piece : juce::String ("them")) + " to convert them fully.";
+}
+
+juce::String openMessage (const ProjectInfo& info)
+{
+    juce::StringArray parts;
+    if (! info.unconverted.empty())
+        parts.add ("These loops could not be converted and are not in the grid: " + placesOf (info.unconverted)
+                   + ". They stay in the project and are converted when it is opened again.");
+    if (! info.flattenedStacks.empty())
+        parts.add ("These loop stacks are one loop each now: " + placesOf (info.flattenedStacks)
+                   + ". Their separate layers stay in the original project.");
+    if (const auto missing = missingMessage (info); missing.isNotEmpty())
+        parts.add (missing);
+    return parts.joinIntoString ("\n\n");
 }
 } // namespace ProjectMigration
 } // namespace lm

@@ -73,8 +73,8 @@ namespace ProjectMigration
     /** Calling (message) thread; returns when every loop is rendered. Loops without plugins
         render on worker threads, loops with plugins one after another on the calling thread
         through plugin instances of their own (ProjectIO::pluginHooks().offline). `notes` gets
-        what the user should know: a plugin that is not installed, a loop that could not be rendered
-        (`done` unset: ProjectIO::load keeps it in the project to render it at the next open). */
+        what the loops were rendered without. A loop that could not be rendered has `done` unset:
+        ProjectIO::load keeps it in the project to render it at the next open, and says so. */
     void render (std::vector<Bake>&, juce::StringArray& notes);
     /** Tests only: a loop this returns true for is not rendered, as when memory runs out. */
     std::function<bool (const Bake&)>& renderFault();
@@ -91,6 +91,10 @@ namespace ProjectMigration
     /** What the player is told after an open that converted loops without a plugin, an amp model or a
         cabinet IR (ProjectInfo::convertedWithout). Empty when nothing was missing. */
     juce::String missingMessage (const ProjectInfo&);
+    /** Everything about a conversion that must not pass unseen, for a window: loops that are not in the
+        grid, loop stacks whose layers are only in the original project, and missingMessage. Empty when
+        there is none of it. */
+    juce::String openMessage (const ProjectInfo&);
 
     /** The version 1 track whose sound the input chain starts from: track 1 when it records an
         audio input (the live track of a project just opened in LoopMind 4), else the lowest

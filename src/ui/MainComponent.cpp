@@ -4086,9 +4086,9 @@ void MainComponent::loadProjectFile (const juce::File& f)
     if (project.inputNote.isNotEmpty())
         message << " - " << project.inputNote;
     showError (message);
-    if (const auto missing = ProjectMigration::missingMessage (project); missing.isNotEmpty())
+    if (const auto changed = ProjectMigration::openMessage (project); changed.isNotEmpty())   // (the line above goes after seconds)
         juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon)
-                                          .withTitle ("Effects are missing").withMessage (missing)
+                                          .withTitle ("Not everything was converted").withMessage (changed)
                                           .withButton ("OK").withAssociatedComponent (this), nullptr);
 }
 

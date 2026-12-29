@@ -316,6 +316,7 @@ public:
     void runTest() override
     {
         savedBy64();
+        tempos();
         convertFirst();
         noteShift();
         missingPieces();
@@ -358,7 +359,7 @@ private:
         expect (session.open (folder), session.error);
         expectEquals ((int) session.info.unloadedClips.size(), 0);
         expect (session.info.saveAsCopy, "the app saves it as a copy");
-        expect (session.info.convertedWithout.empty() && ProjectMigration::missingMessage (session.info).isEmpty());
+        expect (session.info.convertedWithout.empty() && ProjectMigration::openMessage (session.info).isEmpty());
         const auto told = session.info.fxNotes.joinIntoString ("\n");
         expect (told.contains ("4 loops were rendered") && told.contains ("The original project is unchanged"), told);
         expect (told.contains ("Track 2, scene 3: Live FX is off, so new takes are recorded without its effects"), told);
@@ -449,6 +450,103 @@ private:
         expect (s.save (folder), s.error);
     }
 
+    void tempos()
+    {
+        beginTest ("a loop is rendered at the tempo its own scene played at, whatever scene the project was saved in");
+        Plugins plugins;
+        const auto folder = tempFolder ("tempo");
+        const std::array<int64_t, 3> lengths { 96000, 96000, 128000 };
+        {
+            Session s;
+            s.e().setTrackInstrument (0, std::make_unique<HostedKeys> ("Latent", kKeysLatency, true));
+            s.settle();
+            for (int scene = 0; scene < 3; ++scene)
+                s.put (0, scene, std::vector<float> ((size_t) lengths[(size_t) scene], 0.5f));
+            s.put (1, 1, std::vector<float> (144000, 0.1f));   // longer than the loop that gives the scene its length
+            expect (s.save (folder), s.error);
+        }
+        auto chain = trackChain();
+        const auto tremolo = std::find_if (chain.begin(), chain.end(), [] (const FxSlotConfig& slot) { return slot.type == FxType::Tremolo; });
+        tremolo->bypassed = false;
+        tremolo->values[TremoloParam::Depth] = 1.0f;
+        tremolo->values[TremoloParam::Sync] = 1.0f;
+        const auto at = [&] (int64_t length, double bpm)
+        {
+            const std::vector<float> dry ((size_t) length, 0.5f);
+            Engine::PrintSource source;
+            source.left = dry.data();
+            source.length = length;
+            source.rate = kRate;
+            source.bpm = bpm;
+            source.stack = chain;
+            Audio out (2);
+            expect (Engine::renderPrint (source, out[0], out[1]));
+            return out;
+        };
+        const auto apart = [] (const Audio& a, const Audio& b)
+        {
+            double worst = a.size() == b.size() && a[0].size() == b[0].size() ? 0.0 : 1.0e9;
+            for (size_t i = 0; worst < 1.0e9 && i < a[0].size(); ++i)
+                worst = std::max (worst, (double) std::abs (a[0][i] - b[0][i]));
+            return worst;
+        };
+        expectGreaterThan (apart (at (96000, 120.0), at (96000, 90.0)), 0.1, "the tempo is heard");
+
+        struct Case
+        {
+            const char* label;
+            const char* mode;
+            int numerator;
+            double projectBpm;
+            std::vector<std::pair<int64_t, double>> sceneLoops;   // length, "bpm"; empty: none saved
+            std::array<double, 3> played;
+        };
+        // (scene 2 is a copy of scene 1 that was never launched, scene 3 the one in view at the save)
+        const std::vector<Case> cases {
+            { "a scene with no tempo of its own yet", "free", 4, 90.0, { { 96000, 120.0 }, { 96000, 0.0 }, { 128000, 90.0 } }, { 120.0, 120.0, 90.0 } },
+            { "scenes whose tempo is from before 3/4 was chosen", "free", 3, 67.5, { { 96000, 120.0 }, { 96000, 0.0 }, { 128000, 67.5 } }, { 90.0, 90.0, 67.5 } },
+            { "no scene lengths saved", "free", 4, 90.0, {}, { 120.0, 120.0, 90.0 } },
+            { "Tempo mode", "tempo", 4, 100.0, { { 0, 0.0 }, { 0, 0.0 }, { 0, 0.0 } }, { 100.0, 100.0, 100.0 } } };
+        for (const auto& c : cases)
+        {
+            makeVersion3 (folder, [&] (const juce::var& root)
+            {
+                auto& project = *root.getDynamicObject();
+                project.setProperty ("mode", c.mode);
+                project.setProperty ("numerator", c.numerator);
+                project.setProperty ("bpm", c.projectBpm);
+                juce::Array<juce::var> list;
+                for (const auto& [length, bpm] : c.sceneLoops)
+                {
+                    auto* loop = new juce::DynamicObject();
+                    loop->setProperty ("length", (juce::int64) length);
+                    loop->setProperty ("bpm", bpm);
+                    loop->setProperty ("master", length > 0 ? 0 : -1);
+                    list.add (juce::var (loop));
+                }
+                project.removeProperty ("sceneLoops");
+                if (! list.isEmpty())
+                    project.setProperty ("sceneLoops", list);
+                trackIn (root, 0).setProperty ("fx", ProjectIO::fxStackToJson (chain));
+            });
+            Session s;
+            expect (s.open (folder), s.error);
+            for (int scene = 0; scene < 3; ++scene)
+            {
+                const auto label = juce::String (c.label) + ", scene " + juce::String (scene + 1);
+                const auto bpm = c.played[(size_t) scene];
+                expect (s.printed (0, scene), label);
+                expectLessThan (apart (s.clip (0, scene), at (lengths[(size_t) scene], bpm)), 1.0e-5, label);
+                s.r.post (Command::Type::StopAll);
+                s.r.run (4096);
+                s.r.post (Command::Type::Launch, 0, scene);
+                s.r.run (4096);
+                expectWithinAbsoluteError (s.e().transport().bpm.load(), bpm, 1.0e-6, label + ": the engine plays the scene at that tempo");
+            }
+        }
+        folder.deleteRecursively();
+    }
+
     void convertFirst()
     {
         beginTest ("a loop still to convert goes first: rendered with its own chain, whatever its cell is by now");
@@ -477,6 +575,9 @@ private:
             ProjectMigration::renderFault() = nullptr;
             expect (! s.has (0, 0) && s.info.unloadedClips.size() == 1, "not installed dry");
             expect (s.info.convertedWithout.empty());
+            expectEquals (ProjectMigration::openMessage (s.info),
+                          juce::String ("These loops could not be converted and are not in the grid: Track 1, scene 1. "
+                                        "They stay in the project and are converted when it is opened again."));
             expect (s.save (copy), s.error);
             expect (filesIn (folder) == original);
             const auto entry = clipEntry (projectIn (copy), 0, 0);
@@ -683,6 +784,11 @@ private:
             expect (text.contains ("converted without Ghost: Track 1, scene 1; Track 1, scene 2."), text);
             expect (text.contains ("converted without the amp model (NAM file): Track 2, scene 1."), text);
             expect (text.endsWith ("The original project is unchanged. Open it on a computer that has them to convert them fully."), text);
+            // one window for all that must not pass unseen
+            s.info.unconverted.emplace_back (3, 1);
+            s.info.flattenedStacks.emplace_back (2, 0);
+            const auto shown = ProjectMigration::openMessage (s.info);
+            expect (shown.contains ("not in the grid: Track 4, scene 2.") && shown.contains ("one loop each now: Track 3, scene 1.") && shown.endsWith (text), shown);
         }
         folder.deleteRecursively();
     }
@@ -778,7 +884,8 @@ private:
         expect (s.open (folder), s.error);
         expect (s.has (0, 0) && s.info.loopStacks[0][0] == nullptr, "one plain loop");
         const auto told = s.info.fxNotes.joinIntoString ("\n");
-        expect (told.contains ("Track 1, scene 1: the loop stack is one loop now, its layers stay in the original project"), told);
+        expectEquals (ProjectMigration::openMessage (s.info),
+                      juce::String ("These loop stacks are one loop each now: Track 1, scene 1. Their separate layers stay in the original project."));
         expect (told.contains ("Track 1, scene 1: Live FX is off, so new takes are recorded without its effects"), told);
         const auto was = dry.clip (0, 0), now = s.clip (0, 0);
         expect (was.size() == 2 && now.size() == 2);

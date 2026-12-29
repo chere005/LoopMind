@@ -174,13 +174,16 @@ struct ProjectInfo
 
     /** Set by load: what loops of an older project were converted without (a plugin, an amp model or a
         cabinet IR that is not on this computer), and which ones (track, scene). The player is told
-        in a message of its own (ProjectMigration::missingMessage). */
+        this and the two lists below in a window (ProjectMigration::openMessage). */
     struct ConvertedWithout
     {
         juce::String piece;
         std::vector<std::pair<int, int>> loops;
     };
     std::vector<ConvertedWithout> convertedWithout;
+    /** Set by load (track, scene): loop stacks that were rendered into one plain loop, and loops that
+        had to be converted and are not in the grid (their entries are in unloadedClips). */
+    std::vector<std::pair<int, int>> flattenedStacks, unconverted;
 
     /** Set by load: the board input is missing or disabled on this device (ProjectIO::boardInputNote), for the open message. */
     juce::String inputNote;

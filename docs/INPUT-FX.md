@@ -196,18 +196,22 @@ its cell played through in its own scene (`sameAs` resolved):
    rendered with the chain, plugins and tempo saved in it, whatever its cell is by now.
 2. Already printed, on an audio track, Replay FX off, a Playback FX stack on (it played instead of
    the replay rack), or a chain that is off with no recorded changes and no plugins: final as it is.
-3. Everything else is rendered once, as above, at the tempo its scene played at.
+3. Everything else is rendered once, as above, at the tempo its scene played at: in Free mode the one
+   its own length and saved tempo give (`TempoGrid::freeTempo`, as the engine finds it at a launch;
+   a scene never launched has no tempo saved), in Tempo mode the project's.
 
 - **Notes.** A converted loop keeps its MIDI. Before version 4 a take's notes were saved ahead of its
   sound by the latency of its plugin instrument, and of the effects and plugins it was played
   through. `ProjectMigration::alignNotes` moves them later by the latency of what the loop was
   rendered through, and by the instrument's when the take was played on the plugin the cell has. If
   that plugin is missing, the take's MIDI is saved with `"early": true` and moved by the open that finds it.
-- **A loop stack** that has to be rendered becomes one loop; the open message says that its layers
-  stay in the original project.
+- **A window** (`ProjectMigration::openMessage`) names what must not pass unseen: loops that could not
+  be converted, loop stacks that lost their layers, missing pieces. The rest is in the open message.
+- **A loop stack** that has to be rendered becomes one loop; its layers stay in the original project.
 - **Live FX off, Replay FX on**: the message says that new takes there are recorded without effects.
 - **A missing plugin, NAM model or cabinet IR**: the loop is rendered without it, as the older version
-  would have played it here, and a message names it and the loops (`ProjectInfo::convertedWithout`).
+  would have played it here, and the window names it and the loops (`ProjectInfo::convertedWithout`).
+  A plugin, amp or cabinet that was switched off is not missed.
   The original project is the way back.
 - **A loop that cannot be read or rendered** stays in the project with `convert`; its recording is kept
   on disk after it is rendered from a version 4 project, which has no backup; rendered there without a

@@ -1713,8 +1713,29 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
     std::vector<size_t> bakeClip;   // bakes[i] renders pending[bakeClip[i]]
     const auto projectBpm = (double) root.getProperty ("bpm", 120.0);
     const bool freeMode = root.getProperty ("mode", "free").toString() != "tempo";
-    // the tempo a scene's loops played at
-    const auto tempoOf = [&] (int s) { return freeMode && sceneTempo[(size_t) s] > 0.0 ? sceneTempo[(size_t) s] : projectBpm; };
+    // The tempo a scene's loops played at, as Engine::activateScene finds it. The project's tempo is
+    // only that of the scene in view at the save: a scene filled by a copy or a drop and never
+    // launched has none of its own saved ("bpm" 0) and played at the one its length gives.
+    std::array<int64_t, kMaxScenes> playedLength = savedSceneLength;
+    if (savedSceneLoops == nullptr)
+        if (const auto* clips = root.getProperty ("clips", {}).getArray())
+            for (const auto& c : *clips)
+            {
+                const auto t = (int) c.getProperty ("track", -1), s = (int) c.getProperty ("scene", -1);
+                const auto length = (int64_t) (juce::int64) c.getProperty ("length", (juce::int64) 0);
+                if (t < 0 || t >= nt || s < 0 || s >= ns || length <= 0)
+                    continue;
+                auto& shortest = playedLength[(size_t) s];
+                shortest = shortest == 0 ? length : std::min (shortest, length);
+            }
+    const auto numerator = std::clamp ((int) root.getProperty ("numerator", 4), 1, 32);
+    const auto denominator = std::clamp ((int) root.getProperty ("denominator", 4), 1, 32);
+    const auto tempoOf = [&] (int s)
+    {
+        const auto length = playedLength[(size_t) s];
+        return freeMode && length > 0 ? TempoGrid::freeTempo (savedRate > 0.0 ? savedRate : rate, length, sceneTempo[(size_t) s], numerator, denominator)
+                                      : projectBpm;
+    };
 
     if (const auto* clips = root.getProperty ("clips", {}).getArray())
     {
@@ -1801,9 +1822,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 error += err + "\n";
                 info.unloadedClips.add (kept);   // kept in the project, file never deleted
                 if (convertIt)
-                    info.fxNotes.add ("Track " + juce::String (t + 1) + ", scene " + juce::String (s + 1)
-                                      + ": the loop could not be read, so it was not rendered through its effects"
-                                        " (it stays in the project and is rendered when the project is opened again)");
+                    info.unconverted.emplace_back (t, s);
                 continue;
             }
 
@@ -1889,7 +1908,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 entry->loops.emplace_back (bake.track, bake.scene);
             }
             if (clip.entry.hasProperty ("stack"))
-                info.fxNotes.add (where + ": the loop stack is one loop now, its layers stay in the original project");
+                info.flattenedStacks.emplace_back (bake.track, bake.scene);
             if (const auto& old = played[(size_t) bake.track][(size_t) bake.scene];
                 old != nullptr && old->instrument && old->replayFx && ! old->liveFx)
                 info.fxNotes.add (where + ": Live FX is off, so new takes are recorded without its effects");
@@ -1906,9 +1925,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             info.fxNotes.insert (0, juce::String (done) + (done == 1 ? " loop was" : " loops were")
                                     + " rendered through the effects of " + (done == 1 ? "its track" : "their tracks")
                                     + ": every loop is finished audio now."
-                                    + (version1 ? " Saving keeps the LoopMind 4 project in " + juce::String (kBackupFolderName)
-                                                      + " inside the project folder."
-                                                : older ? juce::String (" The original project is unchanged.") : juce::String()));
+                                    + (older ? " The original project is unchanged." : ""));
     }
 
     // (3)
@@ -1917,6 +1934,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         if (clip.unrendered)
         {
             info.unloadedClips.add (clip.entry);   // with its "convert": rendered when the project is opened again
+            info.unconverted.emplace_back (clip.track, clip.scene);
             continue;
         }
         const auto& data = clip.data;
@@ -1930,6 +1948,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         {
             error += "Engine command queue is full (or not enough memory): " + clip.fileName + "\n";
             info.unloadedClips.add (clip.entry);   // kept in the project, file never deleted
+            if (clip.entry.hasProperty ("convert"))
+                info.unconverted.emplace_back (clip.track, clip.scene);
         }
         else if (clip.stack != nullptr)
         {
