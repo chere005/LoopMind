@@ -884,7 +884,7 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("a latent plugin on an instrument track's loop playback: the dry take is compensated, the loop stays sample-aligned");
+        beginTest ("a latent plugin on an instrument track: the take through it is compensated and plays back sample-aligned");
         {
             constexpr int kLatency = 100;
             constexpr int kLoop = 4800;
@@ -927,21 +927,22 @@ public:
             r.runTo (kLoop * 3);
             r.onBlock = nullptr;
 
-            // the take is written kLatency samples early: sample w holds what sounded kLatency after
-            // loop position w. It fades in over 5 ms, and what the instrument still sounds after it
-            // (the signal never ends, no note is struck) is recorded on into its start: the tail
+            // the plugin's output is kLatency late and the take is written that much earlier: each
+            // sample sits where it was played. It fades in over 5 ms, and what the instrument still
+            // sounds after it (the signal never ends, no note is struck) is recorded on into its
+            // start: the tail
             const auto anchor = r.anchor (0, 0);
-            const auto expected = r.instrumentTake (kLoop, [&] (int64_t i) { return played (anchor + kLatency + i); });
+            const auto expected = r.instrumentTake (kLoop, [&] (int64_t i) { return played (anchor + i); });
             int bad = 0;
             for (int64_t w = 0; w < kLoop; ++w)
                 if (! Rig::same (r.sample (0, 0, w), expected[(size_t) w]))
                     ++bad;
             expectEquals (bad, 0);
-            expectEquals (r.sample (0, 0, kLoop - 1), played (anchor + kLatency + kLoop - 1));   // (the tail ends a sample short)
-            // ... so through the plugin each sample comes back exactly where it was played
+            expectEquals (r.sample (0, 0, kLoop - 1), played (anchor + kLoop - 1));   // (the tail ends a sample short)
+            // ... and plays back there: nothing runs on playback, so nothing shifts it again
             bad = 0;
-            for (int64_t k = 2 * kLatency + 64; k < kLoop - 64; ++k)
-                if (std::abs (heard[(size_t) (2 * kLoop + k)] - expected[(size_t) (k - kLatency)]) > 0.01f)
+            for (int64_t k = 0; k < kLoop; ++k)
+                if (std::abs (heard[(size_t) (2 * kLoop + k)] - expected[(size_t) k]) > 0.01f)
                     ++bad;
             expectEquals (bad, 0);
             expectEquals (r.callbackAllocations, 0LL);

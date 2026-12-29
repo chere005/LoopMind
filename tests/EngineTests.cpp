@@ -1258,8 +1258,10 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("an instrument track keeps its own FX: a dry take, replayed through its chain, bypassed apart from Live FX");
+        for (const bool live : { false, true })
         {
+            beginTest (juce::String ("an instrument track records its own FX, apart from the input chain, and plays as recorded; Live FX ")
+                       + (live ? "on" : "off: a dry take"));
             Rig r (48000.0, 5.0, 0, 1);
             r.source = [] (int64_t, int) { return 0.0f; };
             r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
@@ -1272,8 +1274,8 @@ public:
             cut.values[0] = -12.0f;
             r.engine->setInputChain (std::make_unique<MixerFxStack> (FxStackConfig { cut }));
             auto& track = r.engine->trackParams (0);
-            track.liveFx.store (false);
-            r.run (256);
+            track.liveFx.store (live);
+            r.run (4800);
             expect (! r.engine->recordsBoardInput (0));
             r.cycle (0, 0);
             r.run (1);
@@ -1282,22 +1284,33 @@ public:
             r.run (4800 + 256);
             const auto clip = r.copyClip (0, 0);
             expectEquals ((int) clip.size(), 4800);
-            // dry: the signal as it is. The take fades in over 5 ms (kLoopDeclickSeconds). No note is
+            // The signal as it is heard. The take fades in over 5 ms (kLoopDeclickSeconds). No note is
             // struck after it, so what the instrument still sounds is recorded on into the loop start
             // (its tail: a loop less one sample here), ending on its release (kTailReleaseSeconds)
-            const auto held = [] (int64_t) { return 0.25f; };
-            expect (Rig::same (clip, r.instrumentTake (4800, held)));
-            expect (Rig::same (clip[0], 0.25f / 241.0f + 0.25f), "the start: " + juce::String (clip[0]));
-            expectEquals (clip[500], 0.5f);    // the take and its tail
-            expect (clip[2000] > 0.25f && clip[2000] < 0.5f, "the tail's release");
-            expectEquals (clip[4799], 0.25f);  // the take alone: the tail ends a sample short of the loop
+            const auto level = live ? 0.25f * std::pow (10.0f, 0.3f) : 0.25f;
+            const auto wanted = r.instrumentTake (4800, [level] (int64_t) { return level; });
+            if (live)
+            {
+                float worst = 0.0f;
+                for (size_t i = 0; i < clip.size(); ++i)
+                    worst = std::max (worst, std::abs (clip[i] - wanted[i]));
+                expectLessThan (worst, 1.0e-4f);
+            }
+            else
+            {
+                expect (Rig::same (clip, wanted));
+                expect (Rig::same (clip[0], 0.25f / 241.0f + 0.25f), "the start: " + juce::String (clip[0]));
+                expectEquals (clip[500], 0.5f);    // the take and its tail
+                expect (clip[2000] > 0.25f && clip[2000] < 0.5f, "the tail's release");
+                expectEquals (clip[4799], 0.25f);  // the take alone: the tail ends a sample short of the loop
+            }
             ClipSnapshot snapshot;
             expect (r.engine->readClip (0, 0, snapshot));
-            expect (! snapshot.audio->printedFx);
+            expect (snapshot.audio->printedFx);
             const auto playedLast = [&] { return clip[(size_t) ((r.pos() - 1 - r.anchor (0, 0)) % 4800)]; };
             track.monitor.store (false);
             r.block (2048);
-            expectWithinAbsoluteError (r.out[0][2047], playedLast() * std::pow (10.0f, 0.3f), 0.001f);
+            expectWithinAbsoluteError (r.out[0][2047], playedLast(), 0.001f);
             track.replayFx.store (false);
             r.block (2048);
             expectWithinAbsoluteError (r.out[0][2047], playedLast(), 0.001f);
@@ -1365,7 +1378,7 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("an instrument track's new take saves FX moves but never prints them into its audio");
+        beginTest ("an effect switched while an instrument's take records is in its audio, where it was heard");
         {
             Rig r (48000.0, 5.0, 0, 1);
             r.source = [] (int64_t, int) { return 0.0f; };
@@ -1375,59 +1388,42 @@ public:
             gain.values[0] = 6.0f;
             auto stack = std::make_unique<MixerFxStack> (FxStackConfig { gain });
             auto* controls = stack.get();
-            r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.25f));
+            auto owned = std::make_unique<SignalInstrument> (0.25f);
+            auto* instrument = owned.get();
+            r.engine->setTrackInstrument (0, std::move (owned));
             r.engine->setTrackChain (0, std::move (stack));
             auto& track = r.engine->trackParams (0);
             track.captureFxChanges.store (true);
             track.monitor.store (false);
-            r.run (256);
+            r.run (4800);
             r.cycle (0, 0);
             r.run (1);
             r.runTo (2400);
             expect (controls->toggleEffect (FxType::Gain));
             r.runTo (4800);
             r.cycle (0, 0);
-            r.block (1024);
+            for (int i = 0; i < 8; ++i)
+            {
+                instrument->strike();   // (notes follow: no tail over its start)
+                r.block (64);
+            }
+            r.block (512);
             expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
             ClipSnapshot recorded;
-            const auto read = r.engine->readClip (0, 0, recorded);
-            expect (read);
-            if (read)
-            {
-                expectEquals (recorded.audio->fxAutomation.count, 2);
-                // an instrument has no input path: the move is placed by the output latency only
-                expectEquals ((juce::int64) recorded.audio->fxAutomation.points[1].sample, (juce::int64) (2400 - 49));
-            }
-            // (the first pass: the tail is recorded behind the playhead, the loop plays the take alone)
-            expectWithinAbsoluteError (r.out[0][1023], 0.25f * std::pow (10.0f, 0.3f), 0.001f);
-            r.engine->setTrackChain (0, nullptr);
-            r.block (2048);
-            expectWithinAbsoluteError (r.out[0][2047], 0.25f, 0.001f);
-            r.runTo (9600);
-            r.block (1024);
-            // dry: the signal as it is, every sample. The take fades in over 5 ms; what the instrument
-            // still sounds is recorded on into the loop start (the tail, a loop less one sample here,
-            // placed by the output latency like the take) and ends on its release (kTailReleaseSeconds)
+            expect (r.engine->readClip (0, 0, recorded) && recorded.audio->printedFx);
+            expectEquals (recorded.audio->fxAutomation.count, 0, "no moves to play back");
+            const auto wet = 0.25f * std::pow (10.0f, 0.3f);
             const auto clip = r.copyClip (0, 0);
-            const auto expected = r.instrumentTake (4800, [] (int64_t) { return 0.25f; });
-            expectEquals ((int) clip.size(), 4800);
-            int bad = 0;
-            for (size_t w = 0; w < expected.size(); ++w)
-                if (! Rig::same (clip[w], expected[w]))
-                    ++bad;
-            expectEquals (bad, 0);
-            for (const size_t w : { (size_t) 0, (size_t) 100, (size_t) 239 })
-                expect (Rig::same (clip[w], 0.25f * (float) (w + 1) / 241.0f + 0.25f), "fade-in and tail, sample " + juce::String ((int) w));
-            expectEquals (clip[240], 0.5f);
-            expectEquals (clip[958], 0.5f);    // the last sample before the tail's release (4799 - 3840 - 1)
-            {
-                const auto x = 1920.0f / 3840.0f;   // half way through the release: the tail at half its level
-                expect (Rig::same (clip[4798 - 1920], 0.25f + 0.25f - 0.25f * (1.0f - x * x * (3.0f - 2.0f * x))));
-                expectWithinAbsoluteError (clip[4798 - 1920], 0.375f, 1.0e-6f);
-            }
-            expectEquals (clip[4798], 0.25f);  // the tail's last sample: released to nothing
-            expectEquals (clip[4799], 0.25f);  // the take alone
-            expectWithinAbsoluteError (r.out[0][1023], expected[1023] * std::pow (10.0f, 0.3f), 0.001f);
+            // an instrument has no input path: the take is placed by the output latency only
+            for (const int w : { 600, 1200, 2400 - 49 - 1 })
+                expectWithinAbsoluteError (clip[(size_t) w], wet, 1.0e-3f, "on, at " + juce::String (w));
+            expectLessThan (clip[2400 - 49 + 16], wet - 1.0e-4f, "it goes off where it was switched");
+            for (const int w : { 3600, 4799 })
+                expectWithinAbsoluteError (clip[(size_t) w], 0.25f, 1.0e-3f, "off, at " + juce::String (w));
+            r.engine->setTrackChain (0, nullptr);
+            r.runTo (9600 + 1200);
+            r.block (1);
+            expectWithinAbsoluteError (r.out[0][0], clip[1200], 0.001f, "and plays so");
             expectEquals (r.callbackAllocations, 0LL);
         }
 

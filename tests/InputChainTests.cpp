@@ -436,7 +436,7 @@ public:
             expect (engine.readClip (1, 0, clip) && clip.audio != nullptr);
             if (clip.audio != nullptr)
             {
-                expect (! clip.audio->printedFx, "an instrument take: its FX replay on it");
+                expect (clip.audio->printedFx, "an instrument take: final, as it was heard");
                 expectEquals (clip.channels, 2);
             }
             // the guitar (the rig's input) never reached it: silence up to the note, then the piano

@@ -285,7 +285,7 @@ public:
                 s.key (0);
                 s.rig.run (4800);
                 ClipSnapshot snap;
-                expect (s.e().readClip (0, 0, snap) && ! snap.audio->printedFx, "the take is the instrument's");
+                expect (s.e().readClip (0, 0, snap) && snap.audio->printedFx && snap.audio->midiTag != 0, "the take is the instrument's");
                 expectEquals (s.rig.callbackAllocations, 0LL);
             }
             {

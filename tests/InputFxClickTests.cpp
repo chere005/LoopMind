@@ -1021,13 +1021,21 @@ public:
                 const uint8_t on[3] { 0x90, 50, 100 };
                 r.engine->pushKeyboardMidi (7, on, 3);
             }
-            /** A take of the held note on `track`, playing through the replay rack. */
+            /** A loop of the held note on `track`, playing through the replay rack: one an older version
+                recorded without its FX (a take has them in it now, so it is put back as such a loop). */
             bool loop (int track, int64_t length)
             {
                 r.cycle (track, 0);
                 r.run (1);
                 r.run (length - 1);
                 r.cycle (track, 0);
+                r.run (9600);
+                const auto left = r.copyClip (track, 0, 0), right = r.copyClip (track, 0, 1);
+                const float* both[] { left.data(), right.data() };
+                if (! r.engine->installClip (track, 0, both, 2, (int64_t) left.size()))
+                    return false;
+                r.run (256);
+                r.post (Command::Type::Launch, track, 0);
                 r.run (9600);
                 ClipSnapshot snapshot;
                 return r.state (track, 0) == ClipState::Playing && r.engine->readClip (track, 0, snapshot)
