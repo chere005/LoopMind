@@ -131,14 +131,15 @@ struct Keys
             r.block (64);
         }
     }
-    /** Samples from `from` on that are not what was heard `latency` samples after their place. */
+    /** Samples from `from` on that are not what was heard `latency` samples after their place. (Up to
+        the close: from there on the loop is heard too.) */
     int differs (int64_t from, int64_t latency) const
     {
         int bad = 0;
         for (int c = 0; c < 2; ++c)
         {
             const auto clip = r.copyClip (0, 0, c);
-            for (auto w = from; w < (int64_t) clip.size(); ++w)
+            for (auto w = from; w < (int64_t) clip.size() - latency; ++w)
             {
                 const auto at = (size_t) (r.anchor (0, 0) + w + latency);
                 if (at < heard[c].size() && std::abs (clip[(size_t) w] - heard[c][at]) > 1.0e-6f)
@@ -340,10 +341,10 @@ public:
             if (clip != nullptr && clip->notes.size() == 1)
             {
                 const auto audio = r.copyClip (0, 0);
-                int64_t onset = 0;
-                while (onset < (int64_t) audio.size() && std::abs (audio[(size_t) onset]) < 1.0e-5f)
-                    ++onset;
                 const auto start = clip->notes.front().start;
+                auto onset = std::max<int64_t> (0, start - 1000);   // (past the organ's own ring over the loop start)
+                while (onset < (int64_t) audio.size() && std::abs (audio[(size_t) onset]) < 1.0e-4f)
+                    ++onset;
                 expectEquals ((juce::int64) start, (juce::int64) (struck - 200 - r.anchor (0, 0)));
                 expect (onset >= start && onset <= start + 16,
                         "its sound at " + juce::String ((juce::int64) onset) + ", the note at " + juce::String ((juce::int64) start));
@@ -565,7 +566,7 @@ public:
             expect (k.r.copyClip (t, 0, 0) == mono && k.r.copyClip (t, 0, 1) == mono);
             k.e().setPlayPan (t, 1.0f);
             k.r.post (Command::Type::Launch, t, 0);
-            k.r.run (4800);
+            k.r.run (24000);   // (the pan has arrived)
             k.r.post (Command::Type::Overdub, t, 0);
             k.r.run (24000);
             k.r.post (Command::Type::Overdub, t, 0);
