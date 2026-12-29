@@ -636,10 +636,13 @@ juce::String MainComponent::latencyShort() const
 
 void MainComponent::convertClipsAfterRateChange()
 {
+    const bool unsaved = engine.clipRateChange.pending() && updateSession().unsaved;
     juce::String err;
     const auto from = ProjectIO::convertClips (engine, project, err);
     if (! from)
         return;
+    if (unsaved)
+        edited();   // (the history starts again from the converted loops, which are no more saved than they were)
     song.rescale (engine.getSampleRate() / *from);
     deviceStatus.clipRate (err.isEmpty() ? "Sample rate changed: clips converted from " + juce::String (*from / 1000.0, 1) + " to "
                                                + juce::String (engine.getSampleRate() / 1000.0, 1) + " kHz"
