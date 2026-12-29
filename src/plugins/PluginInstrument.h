@@ -34,6 +34,9 @@ public:
     PluginInstrument (std::shared_ptr<HostedPlugin> plugin, PluginIdentity identity, juce::MemoryBlock missingState = {});
 
     void prepare (double sampleRate, int maxBlock) override;
+    /** The plugin's restart; nothing is held or waiting, and its first parameters are at the macros. */
+    void restart (double sampleRate, int maxBlock, bool offline) override;
+    bool failed() const noexcept override { return plugin != nullptr && plugin->control().faulted.load (std::memory_order_relaxed); }
     void process (float* const* channels, int numChannels, int numSamples) noexcept override;
     int latencySamples() const noexcept override;
     void setHostTempo (double bpm) noexcept override;
@@ -46,7 +49,7 @@ public:
     int activeVoices() const noexcept override { return heldCount.load (std::memory_order_relaxed); }
     void panic() noexcept override;
 
-    bool isMissing() const noexcept { return plugin == nullptr || plugin->instance() == nullptr; }
+    bool isMissing() const noexcept override { return plugin == nullptr || plugin->instance() == nullptr; }
     const PluginIdentity& identity() const noexcept { return id; }
     const std::shared_ptr<HostedPlugin>& hosted() const noexcept { return plugin; }
     /** The state saved for a missing plugin (kept so saving the project does not lose it). */

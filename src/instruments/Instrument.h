@@ -76,6 +76,8 @@ public:
     /** A hosted plugin instrument (src/plugins/PluginInstrument): it takes the raw MIDI, has
         its own name and maps the five macros onto its first parameters. */
     virtual bool isPlugin() const noexcept { return false; }
+    /** A plugin that is not on this computer: a silent placeholder. */
+    virtual bool isMissing() const noexcept { return false; }
     /** What the UI calls it: the preset name, or the plugin's ("Missing: ..." when absent). */
     virtual const char* displayName() const noexcept { return preset().name; }
     virtual const char* macroName (int index) const noexcept

@@ -554,7 +554,7 @@ std::shared_ptr<FxInserts> PluginRack::offlineSet (const juce::var& v, double ra
     if (entries.empty())
         return {};
     auto set = std::make_shared<PluginInsertSet> (std::move (entries));
-    set->prepare (rate, kBlockSize);
+    set->restart (rate, kBlockSize, true);
     return set;
 }
 

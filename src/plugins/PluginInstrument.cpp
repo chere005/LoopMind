@@ -81,6 +81,26 @@ void PluginInstrument::prepare (double sampleRate, int maxBlock)
         plugin->prepare (sampleRate, maxBlock);
 }
 
+void PluginInstrument::restart (double sampleRate, int maxBlock, bool offline)
+{
+    pending.clear();
+    held.reset();
+    heldCount.store (0, std::memory_order_relaxed);
+    if (plugin == nullptr)
+        return;
+    plugin->restart (sampleRate, maxBlock, offline);
+    if (auto* instance = plugin->instance())
+    {
+        const auto& params = instance->getParameters();
+        for (int i = 0; i < kInstrumentMacros && i < params.size(); ++i)
+        {
+            if (std::abs (params[i]->getValue() - getMacro (i)) > 1.0e-6f)
+                params[i]->setValueNotifyingHost (getMacro (i));
+            sentMacros[(size_t) i] = getMacro (i);
+        }
+    }
+}
+
 int PluginInstrument::latencySamples() const noexcept
 {
     return plugin != nullptr ? plugin->latencySamples() : 0;

@@ -21,6 +21,22 @@ void PluginInsertSet::prepare (double sampleRate, int maxBlock)
     }
 }
 
+void PluginInsertSet::restart (double sampleRate, int maxBlock, bool offline)
+{
+    latency = 0;
+    for (auto& entry : entries)
+    {
+        entry.plugin->restart (sampleRate, maxBlock, offline);
+        latency += entry.plugin->latencySamples();
+    }
+}
+
+bool PluginInsertSet::failed() const noexcept
+{
+    return std::any_of (entries.begin(), entries.end(), [] (const Entry& entry)
+                        { return entry.plugin->control().faulted.load (std::memory_order_relaxed); });
+}
+
 void PluginInsertSet::processPoint (int point, float* const* channels, int numChannels, int numSamples) noexcept
 {
     for (auto& entry : entries)

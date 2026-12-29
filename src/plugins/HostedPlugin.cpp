@@ -43,7 +43,40 @@ void HostedPlugin::prepare (double sampleRate, int maxBlock)
         return;
     if (isPrepared() && sampleRate == preparedRate && maxBlock == preparedBlock)
         return;   // the same instance in the next insert set: already running at this rate
+    start (sampleRate, maxBlock);
+}
 
+void HostedPlugin::restart (double sampleRate, int maxBlock, bool offline)
+{
+    if (sampleRate <= 0.0 || maxBlock <= 0)
+        return;
+    nonRealtime = offline;
+    if (plugin != nullptr)
+    {
+        if (isPrepared())
+            plugin->releaseResources();
+        preparedRate = 0.0;
+        // What it played may have moved its own settings (a mod wheel on a knob, a program change).
+        juce::MemoryBlock state;
+        plugin->getStateInformation (state);
+        if (! hasFirstState)
+        {
+            firstState = std::move (state);
+            hasFirstState = true;
+        }
+        else if (state != firstState)
+            plugin->setStateInformation (firstState.getData(), (int) firstState.getSize());
+    }
+    shared->faulted.store (false, std::memory_order_relaxed);
+    start (sampleRate, maxBlock);
+    if (plugin != nullptr)
+        plugin->reset();
+    emptyMidi.clear();
+    lastPlace = -1;
+}
+
+void HostedPlugin::start (double sampleRate, int maxBlock)
+{
     latency = 0;
     pluginChannels = pluginIns = pluginOuts = 0;
     error.clear();
@@ -62,7 +95,7 @@ void HostedPlugin::prepare (double sampleRate, int maxBlock)
             plugin->enableAllBuses();
 
         plugin->setPlayHead (&playHead);
-        plugin->setNonRealtime (false);
+        plugin->setNonRealtime (nonRealtime);
         plugin->setRateAndBufferSizeDetails (sampleRate, maxBlock);
         plugin->prepareToPlay (sampleRate, maxBlock);
 

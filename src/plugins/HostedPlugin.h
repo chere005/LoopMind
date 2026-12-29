@@ -48,6 +48,10 @@ public:
     ~HostedPlugin();
 
     void prepare (double sampleRate, int maxBlock);
+    /** Message thread, never while process() can run: starts it again from silence and from the state it
+        had at the first restart, so that one instance renders the same notes the same way each time.
+        `offline`: it need not keep up with real time (setNonRealtime). */
+    void restart (double sampleRate, int maxBlock, bool offline);
     bool isPrepared() const noexcept { return preparedRate > 0.0; }
 
     /** Audio thread. Processes `channels` in place. `midi` (instrument) is consumed. */
@@ -68,6 +72,7 @@ public:
     const juce::String& problem() const noexcept { return error; }
 
 private:
+    void start (double sampleRate, int maxBlock);
     struct PlayHead final : juce::AudioPlayHead
     {
         explicit PlayHead (const std::atomic<double>& t) : bpm (t) {}
@@ -84,6 +89,9 @@ private:
 
     double preparedRate = 0.0;
     int preparedBlock = 0;
+    bool nonRealtime = false;
+    juce::MemoryBlock firstState;   // restart: the state every render starts from
+    bool hasFirstState = false;
     int latency = 0;
     int pluginChannels = 0;     // max (plugin ins, plugin outs)
     int pluginIns = 0, pluginOuts = 0;

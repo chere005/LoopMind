@@ -24,6 +24,8 @@ public:
     explicit PluginInsertSet (std::vector<Entry> entries);
 
     void prepare (double sampleRate, int maxBlock) override;
+    void restart (double sampleRate, int maxBlock, bool offline) override;
+    bool failed() const noexcept override;
     void processPoint (int point, float* const* channels, int numChannels, int numSamples) noexcept override;
     int latencySamples() const noexcept override { return latency; }
     void setHostTempo (double bpm) noexcept override;
