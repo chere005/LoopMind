@@ -728,7 +728,8 @@ public:
                 e.setPlayPan (0, -1.0f);
                 std::vector<float> silence (48000, 0.0f);
                 const float* ptrs[] { silence.data() };
-                e.installClip (1, 1, ptrs, 1, 48000, 0.0, 1, nullptr, true);
+                if (! take)   // (a take is the scene's first loop: it starts at the press)
+                    e.installClip (1, 1, ptrs, 1, 48000, 0.0, 1, nullptr, true);
                 k.r.run (4800);
                 k.r.post (Command::Type::TransportPlay);
                 k.r.run (9600);
@@ -740,6 +741,7 @@ public:
                     k.begin (1);
                     k.r.run (19200);
                     k.close (1);
+                    expect (k.r.state (0, 1) == ClipState::Playing && k.r.length (0, 1) > 19000);
                     expectLessThan (peak (k.r.copyClip (0, 1, 0), 0, 19200), 1.0e-3f, "the take has nothing on the left");
                     expectGreaterThan (peak (k.r.copyClip (0, 1, 1), 0, 480), 0.15f, "and its start on the right");
                 }
