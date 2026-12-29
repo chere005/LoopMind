@@ -184,6 +184,12 @@ InstrumentSlotView::InstrumentSlotView (Engine& e, ProjectInfo& p, Style s) : en
         name.setInterceptsMouseClicks (false, false);
         addChildComponent (name);
     }
+    pan.onChange = [this] (float value)
+    {
+        engine.setPlayPan (track, value);
+        if (onEdited) onEdited();
+    };
+    addChildComponent (pan);
 
     for (auto* c : getChildren())
         c->setWantsKeyboardFocus (false);
@@ -363,6 +369,9 @@ void InstrumentSlotView::refresh()
     next.setEnabled (stepping);
     edit.setButtonText (instrument != nullptr && instrument->isPlugin() ? "Editor" : "Edit");
 
+    pan.setVisible (instrument != nullptr);
+    if (instrument != nullptr)
+        pan.show (engine.trackParams (track).playPan.load());
     if (preset != shownPreset || name != shownName)
     {
         if (shownPreset != -2)
@@ -452,7 +461,7 @@ int InstrumentSlotView::knobsHeight() const
 
 int InstrumentSlotView::preferredHeight() const
 {
-    return 12 + 26 + 4 + 28 + (hasInstrument() ? 6 + knobsHeight() : 0) + 8;
+    return 12 + 26 + 4 + 28 + (hasInstrument() ? panHeight() + 6 + knobsHeight() : 0) + 8;
 }
 
 void InstrumentSlotView::setSides (int left, int right)
@@ -511,6 +520,7 @@ void InstrumentSlotView::resized()
     sound.setBounds (row.reduced (0, 1));
     if (hasInstrument())
     {
+        pan.setBounds (r.removeFromTop (panHeight()));
         r.removeFromTop (6);
         auto area = r.removeFromTop (knobsHeight());
         const auto w = area.getWidth() / kInstrumentMacros;
@@ -668,14 +678,14 @@ void InstrumentSlotView::layoutSounds (juce::Rectangle<int> area)
 
 void InstrumentSlotView::layoutKeys()
 {
-    constexpr int kTallestKnob = 92, kSmallestCell = 52, kAboveKnobs = 22 + 4 + 28 + 6, kOwner = 16;
+    constexpr int kTallestKnob = 92, kSmallestCell = 52, kAboveKnobs = 22 + 4 + 28 + PlayPanSlider::kHeight + 6, kOwner = 16;
     auto r = getLocalBounds();
     const auto left = r.removeFromLeft (leftSide), right = r.removeFromRight (rightSide);
     middle = r.withTrimmedLeft (leftSide > 0 ? kKeyboardGap : 0).withTrimmedRight (rightSide > 0 ? kKeyboardGap : 0);
 
     layoutSounds (left.reduced (6, 6));
 
-    // right: whose sound it is, the slot's buttons, the knobs in pairs with + instrument track after the last
+    // right: whose sound it is, the slot's buttons, its pan, the knobs in pairs with + instrument track after the last
     // (on a screen too low for that: in threes, without the track's name)
     auto slot = right.reduced (10, 8);
     const bool low = slot.getHeight() - kOwner - kAboveKnobs < 3 * kSmallestCell;
@@ -691,6 +701,7 @@ void InstrumentSlotView::layoutKeys()
     next.setBounds (buttons.removeFromLeft (step).reduced (1, 1));
     power.setBounds (buttons.removeFromLeft (buttons.getWidth() * 45 / 100).reduced (1, 1));
     edit.setBounds (buttons.reduced (1, 1));
+    pan.setBounds (slot.removeFromTop (PlayPanSlider::kHeight));
     slot.removeFromTop (6);
     const auto cellWidth = slot.getWidth() / columns, cellHeight = juce::jmin (kTallestKnob, slot.getHeight() / knobRows);
     const auto cell = [&] (int i)
@@ -779,6 +790,7 @@ juce::String InstrumentSlotView::layoutProblem()
         problems.add ("the track's name has no room");
     for (auto* b : { &prev, &next, &power, &edit })
         check (*b, b->getButtonText(), { 24, 24 });
+    check (pan, "pan", { 120, PlayPanSlider::kHeight });
     check (newTrack, "+ instrument track", { 48, 24 });
     for (const auto& k : knobs)
         check (k, "knob", { 36, 36 });

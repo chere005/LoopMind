@@ -115,6 +115,13 @@ InstrumentPanel::InstrumentPanel (Engine& e, ProjectInfo& info, int t) : engine 
         addAndMakeVisible (name);
     }
 
+    pan.onChange = [this] (float value)
+    {
+        engine.setPlayPan (track, value);
+        if (onEdited) onEdited();
+    };
+    addAndMakeVisible (pan);
+
     hint.setFont (uiFont (Type::caption));
     hint.setColour (juce::Label::textColourId, Palette::textQuiet);
     hint.setText ("Knobs K1-K5 of the keyboard follow these. Sustain pedal, pitch bend and mod wheel work.",
@@ -122,7 +129,7 @@ InstrumentPanel::InstrumentPanel (Engine& e, ProjectInfo& info, int t) : engine 
     addAndMakeVisible (hint);
 
     refresh();
-    setSize (470, 250);
+    setSize (470, 274);
     startTimerHz (10);
 }
 
@@ -192,6 +199,7 @@ void InstrumentPanel::refresh()
     for (int i = 0; i < kInstrumentMacros; ++i)
         if (! knobs[(size_t) i].isMouseButtonDown())
             knobs[(size_t) i].setValue (inst->getMacro (i), juce::dontSendNotification);
+    pan.show (engine.trackParams (track).playPan.load());
 
     // keyboards: All + each connected one (+ the saved one if it is unplugged)
     juce::StringArray names;
@@ -237,6 +245,7 @@ void InstrumentPanel::resized()
     hint.setBounds (r.removeFromBottom (20));
     if (editPlugin.isVisible())
         editPlugin.setBounds (r.removeFromTop (26).removeFromLeft (130).reduced (0, 1));
+    pan.setBounds (r.removeFromTop (PlayPanSlider::kHeight));
     auto names = r.removeFromBottom (20);
     const auto w = r.getWidth() / kInstrumentMacros;
     for (int i = 0; i < kInstrumentMacros; ++i)

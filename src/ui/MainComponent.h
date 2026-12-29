@@ -183,9 +183,9 @@ private:
     bool quitAfterStems = false;                // the player has answered for this version of the project
     uint64_t quitVersion = 0, quitFingerprint = 0;
     std::function<void (bool written)> afterStems;   // an update waiting to restart the app
-    uint64_t laneFingerprint() const;           // the Multitrack lanes' faders, which nothing reports
-    uint64_t lanesSeen = 0;
-    double lanesMoved = 0.0;
+    uint64_t faderFingerprint() const;          // the tracks' and lanes' faders and pans, which nothing reports
+    uint64_t fadersSeen = 0;
+    double fadersMoved = 0.0;
     ProjectDraft draft;
     std::unique_ptr<ProjectWriter> writer;
     std::function<void (ProjectWriter&)> afterWrite;

@@ -189,7 +189,7 @@ juce::String describeKeyControl (const Engine& engine, const ProjectInfo& projec
         case KeyTarget::MasterVolume:        return "Master";
         case KeyTarget::InputMonitor:        return "Input monitor";
         case KeyTarget::SelectedTrackVolume: return "Selected vol";
-        case KeyTarget::SelectedTrackPan:    return "Selected pan";
+        case KeyTarget::SelectedTrackPan:    return "Pan";
         case KeyTarget::PadBankNext:         return hub.layoutOf (profile).controls[(size_t) control].kind == KeyControlKind::Encoder
                                                      ? "Pad sounds" : "Pad sounds +";
         case KeyTarget::PadBankPrev:         return "Pad sounds -";
@@ -933,7 +933,7 @@ void KeysDiagram::showControlMenu (int control)
     menu.addItem (11, "Master volume", true, current.target == KeyTarget::MasterVolume);
     menu.addItem (12, "Input monitor level", true, current.target == KeyTarget::InputMonitor);
     menu.addItem (13, "Selected track volume", true, current.target == KeyTarget::SelectedTrackVolume);
-    menu.addItem (14, "Selected track pan", true, current.target == KeyTarget::SelectedTrackPan);
+    menu.addItem (14, "Pan", true, current.target == KeyTarget::SelectedTrackPan);
     const bool encoder = lc.kind == KeyControlKind::Encoder;
     menu.addItem (15, encoder ? "Pad sounds (turn)" : "Next pad sounds", true, current.target == KeyTarget::PadBankNext);
     menu.addItem (16, "Previous pad sounds", true, current.target == KeyTarget::PadBankPrev);

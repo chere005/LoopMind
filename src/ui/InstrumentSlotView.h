@@ -4,6 +4,7 @@
 #include "../model/InstrumentTracks.h"
 #include "../model/Project.h"
 #include "AddButtons.h"
+#include "PlayPanSlider.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
@@ -13,7 +14,7 @@
 namespace lm
 {
 /** A track's instrument slot, chosen like an effect: None (the audio input), a built-in
-    preset or a plugin instrument, its On switch, prev / next preset, its five macro knobs and
+    preset or a plugin instrument, its On switch, prev / next preset, its pan, its five macro knobs and
     Edit (the plugin's editor, or the instrument panel's keyboard choice).
 
     Two looks over the same slot:
@@ -37,7 +38,7 @@ public:
     int preferredHeight() const;
 
     /** Keys: the narrowest panel, and the lowest at which every built-in sound and the knobs show. */
-    static constexpr int kMinimumSide = 172, kMinimumPanelHeight = 263, kKeyboardGap = 8;
+    static constexpr int kMinimumSide = 172, kMinimumPanelHeight = 272, kKeyboardGap = 8;
     /** Keys: the panels' widths; the keyboard goes between them (0 leaves a panel out). */
     void setSides (int left, int right);
     juce::Rectangle<int> keyboardArea() const noexcept { return middle; }
@@ -74,6 +75,7 @@ private:
     void layoutKnob (int index, juce::Rectangle<int> cell);
     void pick (int choice);
     int knobsHeight() const;
+    int panHeight() const { return hasInstrument() ? PlayPanSlider::kHeight : 0; }
     bool hasInstrument() const;
 
     Engine& engine;
@@ -107,6 +109,7 @@ private:
     juce::TextButton none { "None" };
     std::array<juce::Slider, kInstrumentMacros> knobs;
     std::array<juce::Label, kInstrumentMacros> knobNames;
+    PlayPanSlider pan;
     int leftSide = kMinimumSide, rightSide = kMinimumSide;
     juce::Rectangle<int> middle;
 };

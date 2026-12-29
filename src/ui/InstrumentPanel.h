@@ -2,6 +2,7 @@
 
 #include "../engine/Engine.h"
 #include "../model/Project.h"
+#include "PlayPanSlider.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
@@ -35,7 +36,7 @@ namespace InstrumentUi
     void addPresetItems (juce::ComboBox&, int firstId);
 }
 
-/** The small panel of an instrument track: preset, five macro knobs and the keyboard that
+/** The small panel of an instrument track: preset, pan, five macro knobs and the keyboard that
     plays it. Writes straight to the instrument (atomics) and the project. */
 class InstrumentPanel : public juce::Component, private juce::Timer
 {
@@ -64,6 +65,7 @@ private:
     juce::String shownName;
     std::array<juce::Slider, kInstrumentMacros> knobs;
     std::array<juce::Label, kInstrumentMacros> knobNames;
+    PlayPanSlider pan;
     juce::Label hint;
 };
 } // namespace lm
