@@ -861,10 +861,7 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
                 return false;
             }
             occupied[(size_t) t][(size_t) s] = true;
-            const auto* stack = LoopStacks::findAny (info, t, s);
-            const auto tag = snap.audio->stackTag;
-            const bool boundStack = stack && tag != 0 && snap.layerCount <= 1 && snap.length == stack->length
-                                 && (stack->tag == tag || stack->pendingTag == tag);
+            const auto stack = LoopStacks::heldBy (info, t, s, snap);
             if (memory)
             {
                 ProjectState::Loop loop { t, s, snap.layerCount, snap.exactLength, snap.gen, version, {}, {}, {} };
@@ -883,11 +880,7 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
                         samples->emplace_back (snap.audio->channel (ch), snap.audio->channel (ch) + snap.length);
                     loop.audio = samples;
                 }
-                if (boundStack)
-                {
-                    loop.stack = stack->clone();
-                    if (tag == stack->pendingTag) loop.stack->mixedRevision = stack->pendingRevision;
-                }
+                loop.stack = stack;
                 loop.midi = MidiTakes::loopClip (engine, info, t, s);
                 if (status.gen.load() != snap.gen || status.contentVersion.load() != version || status.capturing.load()
                     || status.getState() == ClipState::Overdubbing)
@@ -945,7 +938,7 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
             c->setProperty ("layers", snap.layerCount);
             if (snap.exactLength != (double) snap.length)
                 c->setProperty ("exactLength", snap.exactLength);
-            if (boundStack)
+            if (stack != nullptr)
             {
                 // the members, so the stack can be opened again (an older LoopMind ignores this and plays the mix)
                 // (ones that could not be read go back as they were, with their files)
@@ -2139,7 +2132,7 @@ bool load (Engine& engine, ProjectInfo& info, const juce::File& folder, juce::St
     return restoreProject (engine, info, folder, error, newTrackInput, usable, nullptr);
 }
 
-bool resampleSession (Engine& engine, double oldRate, juce::String& error)
+bool resampleSession (Engine& engine, ProjectInfo& info, double oldRate, juce::String& error)
 {
     const auto newRate = engine.getSampleRate();
     if (oldRate <= 0 || newRate <= 0 || std::abs (oldRate - newRate) < 0.5)
@@ -2167,6 +2160,9 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
     }
 
     bool ok = true;
+    struct Converted { int track, scene; std::shared_ptr<LoopStack> stack; };
+    std::vector<Converted> stacks;   // put in place at the end: a copy of a clip may still need another cell's
+    LoopStacks::ConvertedMembers members;
     for (int t = 0; t < nt; ++t)
     {
         for (int s = 0; s < ns; ++s)
@@ -2179,8 +2175,8 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
 
             double exact = 0.0;
             const bool sceneLoop = oldScene[(size_t) s] > 0;
-            const auto len = rescaledLength (snap.length, snap.exactLength, sceneLoop ? oldScene[(size_t) s] : oldMaster,
-                                             sceneLoop ? newScene[(size_t) s] : newMaster, ratio, exact);
+            const auto was = sceneLoop ? oldScene[(size_t) s] : oldMaster, now = sceneLoop ? newScene[(size_t) s] : newMaster;
+            const auto len = rescaledLength (snap.length, snap.exactLength, was, now, ratio, exact);
             try
             {
                 std::vector<std::vector<float>> data ((size_t) snap.channels, std::vector<float> ((size_t) len));
@@ -2189,12 +2185,23 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
                     Resampler::process (snap.audio->channel (c), snap.length, data[(size_t) c].data(), len, step, true);
 
                 const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
-                if (! engine.installClip (t, s, ptrs, snap.channels, len, exact, snap.layerCount, 0, nullptr,
+                auto stack = LoopStacks::heldBy (info, t, s, snap);
+                if (stack != nullptr)
+                {
+                    stack = LoopStacks::rescaled (*stack, len, exact, was, now, ratio, members);
+                    stack->pendingTag = LoopStacks::newTag();
+                    stack->pendingRevision = stack->mixedRevision;
+                    stack->pendingBlock = ts.blocksProcessed.load();
+                }
+                if (! engine.installClip (t, s, ptrs, snap.channels, len, exact, snap.layerCount,
+                                          stack != nullptr ? stack->pendingTag : 0u, nullptr,
                                           snap.audio->midiTag))   // the same take: its MIDI follows (MidiTakes::service)
                 {
                     error += "Could not convert track " + juce::String (t + 1) + " scene " + juce::String (s + 1) + "\n";
                     ok = false;
                 }
+                else if (stack != nullptr)
+                    stacks.push_back ({ t, s, std::move (stack) });
             }
             catch (const std::bad_alloc&)
             {
@@ -2203,6 +2210,9 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
             }
         }
     }
+
+    for (auto& c : stacks)
+        info.loopStacks[(size_t) c.track][(size_t) c.scene] = std::move (c.stack);
 
     postSimple (engine, Command::Type::SetTempo, 0, ts.bpm.load());   // relock free-mode tempo to the new master
     return ok;
@@ -2234,7 +2244,7 @@ std::optional<double> convertClips (Engine& engine, ProjectInfo& info, juce::Str
                                                  ts.running.load() || ts.stopping.load() || ! engine.installsApplied());
     if (! from)
         return {};
-    resampleSession (engine, *from, error);
+    resampleSession (engine, info, *from, error);
     engine.clipRateChange.clear();
     // until the converted clips are in, the slots still hold the old ones
     info.loadPending = true;

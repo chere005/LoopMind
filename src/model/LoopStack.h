@@ -4,6 +4,7 @@
 #include "SceneMerge.h"
 #include "MidiClip.h"
 
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -71,6 +72,18 @@ namespace LoopStacks
     /** The same, also when its layers could not be read (LoopStack::unread): for what saves, copies
         or moves a loop with all it holds. */
     LoopStack* findAny (const ProjectInfo&, int track, int scene);
+
+    /** Any clip of the grid that is a stack's untouched mix: a copy of that stack (LoopStack::clone, with
+        the settings this mix was made from), also when service has not bound the mix, or given a copy
+        of the clip its own stack, yet. Null: a plain loop. */
+    std::shared_ptr<LoopStack> heldBy (const ProjectInfo&, int track, int scene, const ClipSnapshot&);
+
+    /** The stack at another sample rate, for its mix of `length` samples there (`exactLength`: its period):
+        each member goes the way of a loop (ProjectIO::rescaledLength), an unread one keeps its description.
+        `done`: the members converted so far, by their old audio (copies of a stack share it). */
+    using ConvertedMembers = std::map<std::pair<const void*, int64_t>, std::shared_ptr<const std::vector<std::vector<float>>>>;
+    std::shared_ptr<LoopStack> rescaled (const LoopStack&, int64_t length, double exactLength, int64_t oldMaster,
+                                         int64_t newMaster, double ratio, ConvertedMembers& done);
 
     // ---- a scene dropped on a loop cell
     struct SceneDrop

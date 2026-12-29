@@ -746,7 +746,8 @@ public:
             r.engine->process (nullptr, 0, nullptr, 0, 0, nullptr);
             r.run (2048);
             juce::String error;
-            expect (ProjectIO::resampleSession (*r.engine, 44100.0, error), error);
+            ProjectInfo info;
+            expect (ProjectIO::resampleSession (*r.engine, info, 44100.0, error), error);
             r.run (2048);
             expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 48000);
             const auto clip = r.copyClip (0, 0);

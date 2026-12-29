@@ -30,7 +30,7 @@ void putMono (Rig& r, int track, int scene, int64_t length, F f)
 /** A quiet rig: no live input, no limiter, the click off, launches at once. */
 struct StackRig
 {
-    StackRig() : r (48000.0, 20.0, 0, 4, false, 0.0f, 0.0f)
+    explicit StackRig (double rate = 48000.0) : r (rate, 20.0, 0, 4, false, 0.0f, 0.0f)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         for (int t = 0; t < kMaxTracks; ++t)
@@ -47,6 +47,23 @@ struct StackRig
     {
         r.run (samples);
         LoopStacks::service (e(), info, &flattened, &keptMoves);
+    }
+
+    /** The audio device restarts at another rate and the app's timer converts the session. */
+    bool device (double rate, juce::String& error)
+    {
+        const auto from = e().getSampleRate();
+        e().audioStopped();
+        e().prepare (rate, 4096, r.numIn, r.numOut);
+        ProjectIO::deviceRateChanged (e(), from);
+        bool converted = false;
+        for (int i = 0; i < 8; ++i)
+        {
+            r.block (512);
+            converted = ProjectIO::convertClips (e(), info, error).has_value() || converted;
+            LoopStacks::service (e(), info, &flattened, &keptMoves);
+        }
+        return converted && error.isEmpty();
     }
 
     void launch (int scene)
@@ -563,6 +580,123 @@ public:
             }
             folder.deleteRecursively();
             other.deleteRecursively();
+        }
+
+        const auto wave = [] (int64_t i, int64_t period, float level)
+        { return level * (float) std::sin (juce::MathConstants<double>::twoPi * 10.0 * (double) i / (double) period); };
+
+        beginTest ("another device rate: a stack stays one, sounds the same, still edits, and is saved and opened as a stack");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 4800, [&] (int64_t i) { return wave (i, 4800, 0.2f); });
+            putMono (s.r, 1, 0, 2400, [&] (int64_t i) { return wave (i, 2400, 0.1f); });
+            putMono (s.r, 2, 0, 4800, [] (int64_t) { return 0.05f; });
+            s.e().trackParams (1).pan.store (-0.25f);
+            s.e().trackParams (1).volume.store (0.7f);
+            s.e().trackParams (2).mute.store (true);
+            juce::String error;
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 3, 0, error), error);
+            s.settle();
+            // the same mix as a plain loop, and a copy the model has not seen yet
+            const auto mixL = s.clip (3, 0, 0), mixR = s.clip (3, 0, 1);
+            const float* mix[] { mixL.data(), mixR.data() };
+            expect (s.e().installClip (0, 1, mix, 2, 4800));
+            expect (LoopStacks::dropLoop (s.e(), s.info, 3, 0, 2, 1, true, error), error);
+            s.r.run (960);
+            expect (LoopStacks::findAny (s.info, 2, 1) == nullptr);
+
+            expect (s.device (44100.0, error), error);
+            expect (s.flattened.empty());
+            const auto plainL = s.clip (0, 1, 0), plainR = s.clip (0, 1, 1);
+            expectEquals ((int) plainL.size(), 4410);
+            const auto check = [&] (StackRig& o, int t, int sc)
+            {
+                const auto where = "track " + juce::String (t + 1) + ", scene " + juce::String (sc + 1);
+                expect (o.clip (t, sc, 0) == plainL && o.clip (t, sc, 1) == plainR, where + ": it plays as a plain loop would");
+                const auto* st = o.stack (t, sc);
+                expect (st != nullptr && st->tag != 0 && st->members.size() == 3, where + ": a stack");
+                if (st == nullptr || st->members.size() != 3)
+                    return;
+                expect (! st->needsRemix(), where);
+                expectEquals ((juce::int64) st->length, (juce::int64) 4410);
+                expectEquals ((juce::int64) st->members[0].length, (juce::int64) 4410);
+                expectEquals ((juce::int64) st->members[1].length, (juce::int64) 2205);
+                expect (st->members[2].muted && st->members[1].pan == -0.25f && std::abs (st->members[1].volume - 0.7f) < 1.0e-6f);
+                std::vector<float> l, r;
+                LoopStacks::renderMix (*st, l, r);
+                float off = l.size() == plainL.size() ? 0.0f : 100.0f;
+                for (size_t i = 0; i < std::min (l.size(), plainL.size()); ++i)
+                    off = std::max ({ off, std::abs (l[i] - plainL[i]), std::abs (r[i] - plainR[i]) });
+                expectLessThan (off, 1.0e-3f, where + ": its layers make its mix");
+            };
+            check (s, 3, 0);
+            check (s, 2, 1);
+
+            const auto folder = tempProject ("rate");
+            expect (ProjectIO::save (s.e(), s.info, folder, error), error);
+            StackRig o (44100.0);
+            expect (ProjectIO::load (o.e(), o.info, folder, error), error);
+            o.settle();
+            check (o, 3, 0);
+            check (o, 2, 1);
+            folder.deleteRecursively();
+
+            // a level moved just before the next change of rate is mixed after it
+            expect (LoopStacks::setMember (s.info, 3, 0, 2, 1.0f, 0.0f, false));
+            expect (s.device (48000.0, error), error);
+            expect (s.stack (3, 0) != nullptr && s.stack (3, 0)->needsRemix());
+            expect (LoopStacks::remixNow (s.e(), s.info, 3, 0));
+            s.settle();
+            const auto now = s.clip (3, 0, 0);
+            expectEquals ((int) now.size(), 4800);
+            if (now.size() == 4800)
+                expectWithinAbsoluteError (now[1000] - mixL[1000], 0.05f, 1.0e-3f);
+        }
+
+        beginTest ("another device rate while a stack's layer file cannot be read: its layers are still there after a save");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 4800, [&] (int64_t i) { return wave (i, 4800, 0.2f); });
+            putMono (s.r, 1, 0, 2400, [&] (int64_t i) { return wave (i, 2400, 0.1f); });
+            juce::String error;
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, 0, error), error);
+            s.settle();
+            const auto folder = tempProject ("unreadrate");
+            expect (ProjectIO::save (s.e(), s.info, folder, error), error);
+            const auto member = folder.getChildFile (juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString())
+                                                         ["clips"][0]["stack"]["members"][1]["file"].toString());
+            juce::MemoryBlock content;
+            expect (member.loadFileAsData (content) && content.getSize() > 0 && member.replaceWithText (""));
+            {
+                StackRig o;
+                expect (! ProjectIO::load (o.e(), o.info, folder, error));
+                o.settle();
+                error.clear();
+                expect (o.device (44100.0, error), error);
+                const auto* st = LoopStacks::findAny (o.info, 0, 0);
+                expect (st != nullptr && ! st->unread.isVoid() && st->tag != 0 && st->length == 4410 && o.flattened.empty());
+                expect (ProjectIO::save (o.e(), o.info, folder, error), error);
+                expect (ProjectIO::save (o.e(), o.info, folder, error), error);
+            }
+            expect (member.existsAsFile() && member.replaceWithData (content.getData(), content.getSize()));
+            for (const auto rate : { 44100.0, 48000.0 })
+            {
+                StackRig p (rate);
+                error.clear();
+                expect (ProjectIO::load (p.e(), p.info, folder, error), error);
+                p.settle();
+                const auto* a = s.stack (0, 0);
+                const auto* b = p.stack (0, 0);
+                expect (b != nullptr && b->members.size() == 2, "all layers at " + juce::String (rate));
+                if (b == nullptr || b->members.size() != 2)
+                    continue;
+                expectEquals ((juce::int64) b->length, (juce::int64) std::llround (rate / 10.0));
+                expectEquals ((juce::int64) b->members[1].length, (juce::int64) std::llround (rate / 20.0));
+                if (rate == 48000.0)
+                    for (size_t i = 0; i < 2; ++i)
+                        expect ((*b->members[i].audio)[0] == (*a->members[i].audio)[0], "as they were recorded");
+            }
+            folder.deleteRecursively();
         }
 
         beginTest ("a project without stacks loads unchanged; one an older LoopMind reads (no \"stack\") plays the mix");

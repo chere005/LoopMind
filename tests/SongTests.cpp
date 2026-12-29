@@ -854,7 +854,7 @@ public:
                     r.block (16);
                     r.block (16);
                     juce::String error;
-                    expect (ProjectIO::resampleSession (*r.engine, 48000.0, error), error);
+                    expect (ProjectIO::resampleSession (*r.engine, info, 48000.0, error), error);
                     song.rescale (2.0);
                     r.block (16);
                     r.block (16);

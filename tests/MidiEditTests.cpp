@@ -168,7 +168,7 @@ struct KeysRig
         r.post (Command::Type::StopAll);
         e().process (nullptr, 0, nullptr, 0, 0, nullptr);
         run (2048);
-        const auto ok = ProjectIO::resampleSession (e(), from, error);
+        const auto ok = ProjectIO::resampleSession (e(), info, from, error);
         settle (2048);
         settle();
         return ok;

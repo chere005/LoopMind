@@ -306,8 +306,9 @@ namespace ProjectIO
 
     /** After the device sample rate changed from oldRate to the engine's current rate:
         resample every clip (message thread) and reinstall it, rescaling the master loop
-        and keeping whole-multiple clip lengths. The transport must be stopped. */
-    bool resampleSession (Engine& engine, double oldRate, juce::String& error);
+        and keeping whole-multiple clip lengths. A loop stack goes with its mix (LoopStacks::rescaled).
+        The transport must be stopped. */
+    bool resampleSession (Engine& engine, ProjectInfo& info, double oldRate, juce::String& error);
     /** Call when the device starts, after Engine::prepare, with the rate it had before: stops the
         transport and marks the session's clips for conversion when the rate differs. */
     void deviceRateChanged (Engine& engine, double oldRate);

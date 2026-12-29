@@ -2,6 +2,7 @@
 #include "SceneState.h"
 #include "MidiTakes.h"
 
+#include "../engine/Resampler.h"
 #include "../engine/VolumeLaw.h"
 
 #include <algorithm>
@@ -131,6 +132,65 @@ LoopStack* findAny (const ProjectInfo& info, int track, int scene)
     if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
         return nullptr;
     return info.loopStacks[(size_t) track][(size_t) scene].get();
+}
+
+std::shared_ptr<LoopStack> heldBy (const ProjectInfo& info, int track, int scene, const ClipSnapshot& snap)
+{
+    const auto tag = snap.audio != nullptr ? snap.audio->stackTag : 0u;
+    if (tag == 0 || snap.layerCount > 1)
+        return nullptr;
+    const auto held = [&] (const LoopStack* st) -> std::shared_ptr<LoopStack>
+    {
+        if (st == nullptr || st->length != snap.length || (st->tag != tag && st->pendingTag != tag))
+            return nullptr;
+        auto copy = st->clone();
+        if (tag == st->pendingTag)
+            copy->mixedRevision = st->pendingRevision;
+        return copy;
+    };
+    if (auto own = held (findAny (info, track, scene)))
+        return own;
+    for (const auto& row : info.loopStacks)
+        for (const auto& st : row)
+            if (auto other = held (st.get()))
+                return other;
+    return nullptr;
+}
+
+std::shared_ptr<LoopStack> rescaled (const LoopStack& stack, int64_t length, double exactLength, int64_t oldMaster,
+                                     int64_t newMaster, double ratio, ConvertedMembers& done)
+{
+    auto st = stack.clone();
+    st->length = length;
+    st->exactLength = exactLength;
+    for (auto& m : st->members)
+    {
+        if (m.audio == nullptr || m.audio->empty() || m.length <= 0)
+            continue;
+        double exact = 0.0;
+        const auto len = ProjectIO::rescaledLength (m.length, m.exactLength, oldMaster, newMaster, ratio, exact);
+        auto& converted = done[{ m.audio.get(), len }];
+        if (converted == nullptr)
+        {
+            const auto& from = *m.audio;
+            auto to = std::make_shared<std::vector<std::vector<float>>>();
+            for (size_t c = 0; c < from.size(); ++c)
+            {
+                if (c > 0 && from[c] == from[0])
+                {
+                    to->push_back ((*to)[0]);
+                    continue;
+                }
+                to->emplace_back ((size_t) len);
+                Resampler::process (from[c].data(), m.length, to->back().data(), len, (double) m.length / (double) len, true);
+            }
+            converted = std::move (to);
+        }
+        m.audio = converted;
+        m.length = len;
+        m.exactLength = exact;
+    }
+    return st;
 }
 
 //==============================================================================
@@ -447,8 +507,7 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
     c.exactLength = snap.exactLength;
     c.layers = std::max (1, snap.layerCount);
     c.name = info.clipNames[(size_t) track][(size_t) scene];
-    if (const auto* st = findAny (info, track, scene); st != nullptr && st->tag == snap.audio->stackTag && st->tag != 0)
-        c.stack = st->clone();
+    c.stack = heldBy (info, track, scene, snap);
     c.midi = MidiTakes::loopClip (engine, info, track, scene);
     out = std::move (c);
     return true;
