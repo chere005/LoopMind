@@ -589,6 +589,14 @@ Keep `ConcertGrand.zip` with the app when copying a Windows build. If the bank
 is missing, Concert Grand uses the modelled piano. Developers can rebuild the
 bank from the source FLACs with [pack-grand.py](../tools/piano/pack-grand.py).
 
+**Edit the notes of a take.** Right-click a loop played on an instrument and choose **Edit MIDI...**
+to move, add, delete, lengthen and quantize its notes. A loop is always audio: what you played, with
+the effects, the pan and every knob you turned. An edit records the loop again from its notes, with the
+sound as it is set now, so moves you made while playing are not in it. LoopMind asks first when the loop
+holds something its notes do not describe, such as a guitar overdub. **Undo** in the editor puts the
+recording back exactly as it was. The notes are read-only while the track has no instrument, its
+instrument is off, or a plugin it needs is missing.
+
 **Quantize** sets loop boundaries. Individual notes keep their timing within
 each audio buffer, including the spacing in a rolled chord. Recording compensates
 for the MIDI collection buffer and audio output latency.
