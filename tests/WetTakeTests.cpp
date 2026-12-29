@@ -728,10 +728,9 @@ public:
                 e.setPlayPan (0, -1.0f);
                 std::vector<float> silence (48000, 0.0f);
                 const float* ptrs[] { silence.data() };
-                e.installClip (1, 0, ptrs, 1, 48000, 0.0, 1, nullptr, true);
                 e.installClip (1, 1, ptrs, 1, 48000, 0.0, 1, nullptr, true);
                 k.r.run (4800);
-                k.r.post (Command::Type::LaunchScene, 0, 0);
+                k.r.post (Command::Type::TransportPlay);
                 k.r.run (9600);
                 const auto from = k.heard[0].size();
                 expectGreaterThan (peak (k.heard[0], from - 960, from), 0.19f);
@@ -747,6 +746,8 @@ public:
                 else
                 {
                     k.r.post (Command::Type::LaunchScene, 0, 1);
+                    k.r.block (1);
+                    expectEquals (e.transport().activeScene.load(), 1);
                     k.r.run (9600);
                     const auto fade = (size_t) std::lround (Engine::kInstrumentFadeSeconds * kRate);
                     expectLessThan (peak (k.heard[0], from + fade + 1, k.heard[0].size()), 1.0e-5f, "nothing more on the left");
@@ -764,21 +765,21 @@ public:
             }
         }
 
-        beginTest ("a mono take that all but fills its buffer gets its second channel too");
+        beginTest ("a short mono loop that was halved gets its second channel too");
         {
-            Rig r (kRate, 2.0, 0, 2);
-            r.source = [] (int64_t clock, int) { return tone (clock); };
-            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
-            r.engine->trackParams (0).inputChannel.store (1);   // (beside the board's: one channel)
-            r.engine->trackParams (0).stereoInput.store (false);
+            Rig r (kRate, 20.0, 0, 2);
+            r.source = [] (int64_t, int) { return 0.0f; };
+            std::vector<float> data (9600);
+            for (size_t i = 0; i < data.size(); ++i)
+                data[i] = tone ((int64_t) i);
+            const float* ptrs[] { data.data() };
+            r.engine->installClip (0, 0, ptrs, 1, 9600, 0.0, 1, nullptr, true);
             r.run (256);
-            r.cycleNow (0, 0);
-            r.run (90000);
-            r.cycleNow (0, 0);
-            r.run (9600);
+            r.post (Command::Type::Halve, 0, 0);
+            r.run (4800);
             expectEquals (r.slot (0, 0).channels.load(), 1);
-            const auto spare = r.slot (0, 0).audio.load()->capacity - r.length (0, 0);
-            expect (spare > 0 && spare <= r.length (0, 0) / 8 + 4800, "a buffer that is not worth compacting");
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
+            expectGreaterThan ((juce::int64) r.slot (0, 0).audio.load()->capacity, (juce::int64) 4800, "a buffer too small to be worth compacting");
             const auto mono = r.copyClip (0, 0);
             r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
             r.run (4800);
