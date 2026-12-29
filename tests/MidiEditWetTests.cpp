@@ -1057,6 +1057,7 @@ private:
             k.r.cycle (1, 0);
             expect (v.playing(), v.session->status());
             expect (k.r.state (1, 0) == ClipState::Playing && k.audio() != recording && ! v.session->editPending());
+            error.clear();   // (it holds why the captures while the other loop recorded were refused)
             expect (project.push (k.e(), k.info, error), error);
             expect (project.step (false, k.e(), k.info, error), error);
             k.settle();
