@@ -14,6 +14,7 @@ std::function<void (const juce::String&)> showMessage;
 std::function<juce::StringArray()> pluginInstruments;
 std::function<bool (Engine&, ProjectInfo&, int, int)> choosePlugin;
 std::function<void (int)> openPluginEditor;
+std::function<int (int)> playingPlugin;
 
 static juce::StringArray pluginNames()
 {

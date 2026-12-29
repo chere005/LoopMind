@@ -21,11 +21,13 @@ namespace InstrumentUi
 
     /** Plugin instruments (src/plugins): menu items `firstId + kPluginItemOffset + i` after the
         presets. `pluginInstruments` lists the scanned instrument plugins in that order;
-        `choosePlugin` makes the track play plugin i; `openPluginEditor` shows its editor. */
+        `choosePlugin` makes the track play plugin i; `openPluginEditor` shows its editor;
+        `playingPlugin` is the one the track plays in the list last made (-1: none, or not in it). */
     constexpr int kPluginItemOffset = 500;
     extern std::function<juce::StringArray()> pluginInstruments;
     extern std::function<bool (Engine&, ProjectInfo&, int track, int plugin)> choosePlugin;
     extern std::function<void (int track)> openPluginEditor;
+    extern std::function<int (int track)> playingPlugin;
 
     /** Adds every preset, grouped by category, as items `firstId + preset`, then the plugin
         instruments. */

@@ -36,7 +36,7 @@ public:
     /** Height the Mixer look needs. */
     int preferredHeight() const;
 
-    /** Keys: the narrowest panel, and the lowest at which the built-in sounds and the knobs all show. */
+    /** Keys: the narrowest panel, and the lowest at which a group's sounds and the knobs all show. */
     static constexpr int kMinimumSide = 172, kMinimumPanelHeight = 263, kKeyboardGap = 8;
     /** Keys: the panels' widths; the keyboard goes between them (0 leaves a panel out). */
     void setSides (int left, int right);
@@ -73,7 +73,6 @@ private:
     int placeSounds (InstrumentTracks::PickerCategory, juce::Rectangle<int>& area, int rowHeight, int maxRows);
     void layoutKnob (int index, juce::Rectangle<int> cell);
     void pick (int choice);
-    void showCategory (InstrumentTracks::PickerCategory);
     int knobsHeight() const;
     bool hasInstrument() const;
 

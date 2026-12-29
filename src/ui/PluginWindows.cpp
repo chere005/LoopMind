@@ -796,6 +796,17 @@ PluginHost::PluginHost (Engine& e, ProjectInfo& p, PluginLibrary& l, BoardContro
         return true;
     };
     InstrumentUi::openPluginEditor = [this] (int track) { openInstrumentEditor (track); };
+    InstrumentUi::playingPlugin = [this] (int track)
+    {
+        if (const auto* playing = dynamic_cast<const PluginInstrument*> (engine.getTrackInstrument (track)))
+            for (int i = 0; i < instrumentChoices.size(); ++i)
+            {
+                const auto listed = PluginIdentity::from (instrumentChoices.getReference (i));
+                if (listed.format == playing->identity().format && listed.uid == playing->identity().uid)
+                    return i;
+            }
+        return -1;
+    };
 
     board.onPluginSwitched = [this] (const Engine::UiRequest& request)
     {
@@ -825,6 +836,7 @@ PluginHost::~PluginHost()
     InstrumentUi::pluginInstruments = nullptr;
     InstrumentUi::choosePlugin = nullptr;
     InstrumentUi::openPluginEditor = nullptr;
+    InstrumentUi::playingPlugin = nullptr;
     editors.clear();
     if (managerWindow != nullptr)
         delete managerWindow.getComponent();
