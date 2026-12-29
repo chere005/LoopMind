@@ -83,8 +83,8 @@ In Free mode every scene keeps its own loop length L. The top bar shows it when 
    as the open took. An interface that opens but delivers no audio is not back yet and is
    retried the same way. With separate input and output devices, the message names the one
    that is gone. If a fallback runs at another sample rate, the clips are converted to it at
-   once, and converted back when the interface returns. That loses the clips' undo layer, the
-   Multitrack's undo history and the separate parts of loop stacks (the stack still plays);
+   once, and converted back when the interface returns. That loses the clips' undo layer and
+   the undo history;
    a loop copied before it has to be copied again. If that device opens but delivers no audio,
    the clips stay at their old rate until audio runs: save and import work, recording waits;
    the project on disk is unchanged until you save. With two interfaces of the same model,
@@ -596,6 +596,12 @@ sound as it is set now, so moves you made while playing are not in it. LoopMind 
 holds something its notes do not describe, such as a guitar overdub. **Undo** in the editor puts the
 recording back exactly as it was. The notes are read-only while the track has no instrument, its
 instrument is off, or a plugin it needs is missing.
+
+The first edit of a loop waits while another loop records, because the project's **Undo** cannot keep
+the recording until that is over. The editor says so, and the edit goes in by itself afterwards. Choosing
+**Edit MIDI...** on another loop keeps a waiting edit; only **Close**, pressed again after the editor says
+so, leaves it out. A save waits until an edit is in its loop. When it cannot get there, for example because the
+audio device is not running, LoopMind asks: **Save without it**, or **Cancel** and nothing is saved.
 
 **Quantize** sets loop boundaries. Individual notes keep their timing within
 each audio buffer, including the spacing in a rolled chord. Recording compensates
