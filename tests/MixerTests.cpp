@@ -65,7 +65,7 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        beginTest ("An instrument track records before its effects and its replay effects reach the output meter");
+        beginTest ("An instrument track records through its effects, and its loop reaches the output meter as recorded");
         {
             Rig r (48000, 0.1);
             silenceMonitors (r);
@@ -83,12 +83,12 @@ public:
             instrument->signal = [] (int64_t) { return 0.0f; };   // the sound ends with the take: nothing rings on into the loop
             r.cycleNow (0, 0);
             expect (r.state (0, 0) == ClipState::Playing);
-            // dry, after the 5 ms an instrument take fades in over (Engine::kLoopDeclickSeconds)
-            expectEquals (r.sample (0, 0, 10), 0.5f * r.fadeIn (10));
-            expectEquals (r.sample (0, 0, r.declick()), 0.5f);
-            expectEquals (r.sample (0, 0, 959), 0.5f);
+            // through its -6 dB, after the 5 ms an instrument take fades in over (Engine::kLoopDeclickSeconds)
+            expectWithinAbsoluteError (r.sample (0, 0, 10), 0.25f * r.fadeIn (10), 1.0e-6f);
+            expectWithinAbsoluteError (r.sample (0, 0, r.declick()), 0.25f, 1.0e-6f);
+            expectWithinAbsoluteError (r.sample (0, 0, 959), 0.25f, 1.0e-6f);
             r.run (16000);
-            expectEquals (r.sample (0, 0, 10), 0.5f * r.fadeIn (10));   // (a silent tail added nothing)
+            expectWithinAbsoluteError (r.sample (0, 0, 10), 0.25f * r.fadeIn (10), 1.0e-6f);   // (a silent tail added nothing)
             expectWithinAbsoluteError (track.outputMeter.peakRight.load(), 0.25f, 2.0e-4f);
             expectEquals (r.callbackAllocations, 0LL);
         }

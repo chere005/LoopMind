@@ -1029,7 +1029,9 @@ public:
                 r.run (1);
                 r.run (length - 1);
                 r.cycle (track, 0);
-                r.run (9600);
+                r.run (4800);
+                r.post (Command::Type::StopTrack, track, 0);   // (the held note rings on into the loop until it stops)
+                r.run (4800);
                 const auto left = r.copyClip (track, 0, 0), right = r.copyClip (track, 0, 1);
                 const float* both[] { left.data(), right.data() };
                 if (! r.engine->installClip (track, 0, both, 2, (int64_t) left.size()))
