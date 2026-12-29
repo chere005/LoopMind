@@ -66,7 +66,7 @@ while playing. Clip editing and arrangement come later.
   - A launch that closes a take leaves the last of it still to arrive (the record latency). Where both
     scenes play the same instrument, the track sounds as the scene it leaves until that is recorded,
     then takes the new scene's settings (`soundScene`, `soundWaits`, `settleSceneSounds`).
-  - A track has one live chain and one replay rack. The FX values are applied to them in place.
+  - A track has one live chain. The FX values are applied to it in place.
     Scenes of a track with the same built-in sound share one instrument, so it rings over the change;
     scenes set alike share their plugin instances until one of them is edited.
   - The message thread reads and writes any scene through `sceneValues`, `getSceneInstrument` and the
@@ -74,8 +74,8 @@ while playing. Clip editing and arrangement come later.
     `playbackFx` and `trackMidiInputs` follow it (`SceneStates::follow`, each UI tick).
   - An added scene starts with each track's state as it is, an added track is the same in every
     scene, Duplicate scene copies the column, Duplicate track the row, a merge into a new scene the
-    column. Loops copied, merged, exported or moved to the Multitrack are printed with the state of
-    their own scene. A Multitrack item keeps the name, colour and kind its loop had then: its title is
+    column. Loops merged, exported or moved to the Multitrack sound as in their own scene (its levels
+    and its Playback FX). A Multitrack item keeps the name, colour and kind its loop had then: its title is
     the loop's own name, else its instrument or track and its scene (`SongModel::sourceTitle`).
   - The project saves `"sceneStates"` per track when its scenes differ: null (audio), `{"sameAs": n}` or
     the keys an instrument track has. The track's own keys hold the active scene's, which is what an
@@ -422,7 +422,7 @@ expression pedal in the board's jack).
     targets (`aimPedal`), 24–27 the preset page slots, 28–31 scenes 1–4, −1 nothing. A chain
     code flips that slot's bypass in the live chain (`toggleBankEffect`); the Wah means
     the wah latch (on without the toe switch, the pedal moves it). A plugin code flips
-    the insert through `FxInserts::toggleSlot` (live and replay instances share it); with
+    the insert through `FxInserts::toggleSlot`; with
     no plugin there the message thread says so. Assignments are edited in the
     PEDALBOARD view and saved as `"boardStomps": { "layout": "logic-scenes", "looper": { "stomp":
     "scene1", ... }, "pedalboard": { "a": "autoFunk", "bankUp": "pedalGain", ... } }` (ids,
@@ -498,7 +498,7 @@ expression pedal in the board's jack).
     drops the binding with it (`trackRemoved`); it does not return to the old track. Until the copy is in (`keysWait`) the
     track reads silence, never its board input; a take started at the press keeps its start
     and becomes the instrument's take when the instrument arrives (`adoptKeysInstrument`:
-    instrument latency, stereo, not printed, FX capture, its MIDI from there on). Notes played before it arrives (a
+    instrument latency, stereo, its FX, its MIDI from there on). Notes played before it arrives (a
     UI tick, ~30 ms) still sound on the keys' track and are not in the take. When the keys play no
     instrument, the new track gets the default sound (`UiRequest::keys`). It never takes the board
     input's MON: the audio track that has it keeps it. The FBV, the FCB and **Add audio track**
@@ -626,8 +626,8 @@ board input → board trim → VOL pedal → chain and plugins → the tracks.
 `renderBoardInput` runs it once per chunk, before the tracks. Every audio track whose input
 is exactly the board input takes that output as its input: it monitors it and records it, so
 **loops record wet** and nothing done to the chain later changes a recorded loop. An audio
-track on another input records and monitors that input dry. Audio tracks have no chain, no
-replay rack and no plugins of their own; their clips are `printedFx`.
+track on another input records and monitors that input dry. Audio tracks have no chain and
+no plugins of their own.
 
 Everything the FBV and the on-screen board do (presets, effect and plugin switches, TAP
 delay, the pedal's VOL / WAH / WHAMMY / GAIN / DLY TIME, the tuner) acts on the input chain
@@ -655,44 +655,24 @@ Nothing changed afterwards is heard in the loop.
   turned: that is not the sound the take was played with.
 - A loop where an instrument plays has two channels; a mono one gets them (`serviceMonoClips`),
   so an overdub keeps its stereo.
-- Loops of older versions were dry; a project that has them renders them when it is opened (format 4),
-  and every clip installed in the engine is final. Replay FX, Replay captured moves and the frozen
-  replay below have no loop left to play.
+- Loops of older versions were dry; a project that has them renders them when it is opened (format 4).
+
+**A finished loop is played as it is**, on every track. Only its track's **Playback FX** act on it
+(`setPlaybackFx`, per scene: a `MixerFxStack` on the track's loop bus, faded in and out when it
+changes, `takePlaybackFx`). They are not in the loop's audio: a merge, a loop stack and the Multitrack print them
+(`renderOverridePrint`, or `beginOverridePrint` / `finishOverridePrint` to render on a worker,
+src/engine/EnginePrint.cpp), and a loop moved or copied to another cell plays through that cell's. The same file has `renderPrint`, the offline render that converts the
+dry loops of older projects: 12 s of passes first, so that tails wrap the seam, then one pass kept.
 
 **Multitrack lanes are unchanged**: per-track chain and plugins (docs/SONG-TRACKS.md).
 
 **Scenes have no chains of their own** any more (4.x `sceneFx`). A project that had them has
 those loops printed on migration.
 
-**Frozen replay** (src/engine/EngineFreeze.cpp, `EngineConfig::freezeReplay`), instrument
-tracks' dry loops only. A replay rack
-
-costs as much as the live chain (NAM included), so a settled loop plays a wet render of
-itself instead. Once a playing loop's key has been still for 300 ms, the message thread copies
-the dry loop and hands it to a low-priority worker. The key is the clip buffer, its edit
-generation, length, scene, layer gain, tempo, and the rack state or captured FX motion. The
-worker renders it through its own `MixerFxPlayback` with the same host tempo. It renders 10 s
-of loop passes first, so delay and reverb tails wrap the seam as they do live, then keeps the
-next pass. The audio thread picks up the render by pointer exchange and crossfades from the
-live rack over 50 ms. From then on it only reads the render at the loop's play index.
-
-Any key change sends the loop back to the live rack (restarted, 200 ms crossfade) until it
-settles again: a knob or the wah, an overdub, an undo, a region edit, or a tempo change. Old
-renders go back to the message thread to be freed. Stopping or clearing the loop releases its
-render. A track holds at most three renders: in use, ready, and in progress.
-
-LFO effects repeat the one pass of modulation that was rendered. A frozen loop matches the
-live rack to about -50 dB.
-
-**Tracks with replay plugin inserts are never frozen.** A plugin's parameters and state are
-not part of the key. Rendering through the replay instance off the audio thread is not safe
-while the audio thread uses it, and a third offline instance per plugin would double the
-plugin memory and could not follow its editor. These loops always replay live.
-
 ### Pedalboard effects
 
 All zero latency, stereo-safe, allocation-free, saved with projects and presets,
-edited in the mixer and captured by FX automation like the others.
+edited in the mixer like the others.
 
 - **Phaser** (after amp/cab): 4 or 6 first-order all-passes whose corner sweeps
   200 Hz–2 kHz (depth), with feedback and a stereo LFO offset; the 50 % slot mix makes
@@ -720,8 +700,8 @@ edited in the mixer and captured by FX automation like the others.
   halve/double length, rename, export WAV, Copy loop / Paste loop.
 - Drag a clip to another cell = move; Alt/Option-drag = copy. A move never loses a loop:
   the source is cleared (and loses its name) only once the copy is in and only if it did not
-  change meanwhile; otherwise, and for a loop stack that would land on an audio track as one
-  printed loop, the move becomes a copy and the status line says so. Drop WAV/AIFF files
+  change meanwhile; otherwise, and for a loop stack whose mix is still being set up, the
+  move becomes a copy and the status line says so. Drop WAV/AIFF files
   from the OS onto a cell to import. Drag a scene header onto a cell = a loop stack
   (below).
 - Transport bar: stop and go to the beginning (Multitrack only), play/stop, tempo, time sig, metronome, count-in, quantize,
@@ -804,9 +784,9 @@ edited in the mixer and captured by FX automation like the others.
 - **What a conversion costs.** A brief dropout to a fallback at another rate converts there and back. Beyond two
   resamplings (a lower rate also drops what lies above its half; Multitrack takes are
   interpolated linearly) that loses: the undo / redo layer of every Looper clip, the members of a
-  loop stack (it stays as one printed loop), the Multitrack's undo history, and the take that was
-  recording is cut at the stop. Layer counts, exact loop periods, recorded effect changes and
-  the printed flag are kept. Files on disk change only on Save. Dropouts to a fallback at the
+  loop stack (it stays as one loop), the Multitrack's undo history, and the take that was
+  recording is cut at the stop. Layer counts and exact loop periods
+  are kept. Files on disk change only on Save. Dropouts to a fallback at the
   clips' rate, or with no fallback (ASIO), convert nothing.
 - **Status** (`audio::DeviceStatus`): "Audio interface lost: … (playing through … meanwhile)",
   "Audio interface back: …", naming the device its type no longer lists when input and output
@@ -827,11 +807,11 @@ edited in the mixer and captured by FX automation like the others.
 
 ## Merging a scene (SceneMerge)
 
-`src/model/SceneMerge.{h,cpp}`: the scene menu's "Merge scene to one loop" and "Duplicate scene as one loop". Three steps so the slow one runs on a worker: `prepare` (message thread: reads and copies each audible loop, its replay stack for that scene as an `Engine::ReplayPrint`, the gains), `render` (any thread: `Engine::finishReplayPrint` per loop, then the sum), `commit` (message thread: re-checks each loop's `gen`, installs, clears, names, mute / solo). Nothing runs on the audio thread but the engine's own queued `Install` / `Clear` / `Launch` / `SetSceneLoop`.
+`src/model/SceneMerge.{h,cpp}`: the scene menu's "Merge scene to one loop" and "Duplicate scene as one loop". Three steps so the slow one runs on a worker: `prepare` (message thread: reads and copies each audible loop, its Playback FX in that scene as an `Engine::OverridePrint`, the gains), `render` (any thread: `Engine::finishOverridePrint` per loop, then the sum), `commit` (message thread: re-checks each loop's `gen`, installs, clears, names, mute / solo). Nothing runs on the audio thread but the engine's own queued `Install` / `Clear` / `Launch` / `SetSceneLoop`.
 
 - Length = the scene's longest loop (its exact period is kept); a shorter loop is added again every `exactLength` samples. Free mode: the new scene is given the original's L and BPM back with `SetSceneLoop` (install alone would set L to the merged clip's length).
 - Level and pan: each loop is scaled by its track's level and balance relative to the target track's (the first track with a loop), because the clip plays on that track and its fader and pan apply again. A target whose fader or pan is below 0.05 (about -26 dB on a side) cannot be divided out: in place it goes back to 0 dB, centre; a duplicate lets the level through as it is. A muted target (or one a solo silences) is unmuted in that scene (and soloed when a solo is active) in place, so the merged loop is heard; the duplicate scene copies the original's mutes with the target track unmuted.
-- Replay effects: every loop is printed through its own replay stack (what the SONG view prints for a dragged-in loop) and the result is installed with `printedFx`, the flag an older printed take carries, so the target track's replay rack is skipped for it. The alternative, printing the target dry and leaving its rack on, would run that rack over a mix of the other tracks. Overdubs on the merged clip are heard without replay effects, as on any printed take.
+- Effects: a loop has its effects in its audio. One whose track has Playback FX in that scene is printed through them (as the SONG view prints a dragged-in loop), except on the target track, whose Playback FX stay on its output and act on the merged loop.
 - Not undoable: LoopMind has no scene-level undo (Clear scene and clip moves are not undoable either) and a clip's undo buffer holds overdub layers only; the in-place merge asks first and the duplicate keeps the original.
 
 ## Loop stacks
@@ -841,17 +821,17 @@ Sean, 2026-12-12: "add copy loop and dragging a scene to a single loop track sim
 A loop stack is a scene folded into one loop cell, the LOOPER's form of the SONG view's scene stack (SONG-TRACKS.md).
 
 - **Making one.** Drag a scene header (not an empty scene) and drop it on a cell. Leaving the grid still drags it into SONG. Dropped on a cell in the scene's own column, the scene collapses in place after a confirmation: its loops become the stack's members and leave their tracks. Dropped elsewhere, the stack is a copy and the scene stays as it is: an empty cell takes it, an occupied one asks "Replace clip?" (the grid's rule for every drop), a recording one refuses. `LoopStacks::prepareDrop` / `renderDrop` (import thread) / `commitDrop`, like SceneMerge.
-- **Members and levels.** `SceneMerge::prepare` with `Options { targetTrack = the drop's track, keepSilent }`: every loop of the scene, printed through its track's replay effects for that scene (`SceneMerge::printSource`, layers averaged), with its track's fader and pan. A loop that was muted or silenced by a solo comes in muted. The mix is SceneMerge's (the same `addRepeating`, the same gains against the target's fader and pan when the stack is made: `refLeft` / `refRight`), so a stack and "Duplicate scene as one loop" of the same scene are equal sample for sample (test `LoopStackDrop`). The length is the longest member; shorter ones repeat on their own period. In place, the target's fader / mute follow SceneMerge's in-place rules and the stack keeps playing if the scene was.
-- **The cell.** The clip is the mix, installed with `printedFx` (the target's replay rack does not run again) and `ClipBuffer::stackTag`. To the engine it is one loop: launch, stop, mute, the press cycle, FBV and keys, scene follow, Merge scene, Duplicate scene as one loop, drag into SONG (it arrives as one item, its mix), the target track's fader, pan, output and live effects. The cell shows a stack mark (three tiles, the member count, a triangle) and each member's waveform as a strip in its source track's colour.
+- **Members and levels.** `SceneMerge::prepare` with `Options { targetTrack = the drop's track, keepSilent }`: every loop of the scene, printed through its track's Playback FX in that scene if it has some (`SceneMerge::printSource`, layers averaged), with its track's fader and pan. A loop that was muted or silenced by a solo comes in muted. The mix is SceneMerge's (the same `addRepeating`, the same gains against the target's fader and pan when the stack is made: `refLeft` / `refRight`), so a stack and "Duplicate scene as one loop" of the same scene are equal sample for sample (test `LoopStackDrop`). The length is the longest member; shorter ones repeat on their own period. In place, the target's fader / mute follow SceneMerge's in-place rules and the stack keeps playing if the scene was.
+- **The cell.** The clip is the mix, installed with `ClipBuffer::stackTag`. To the engine it is one loop: launch, stop, mute, the press cycle, FBV and keys, scene follow, Merge scene, Duplicate scene as one loop, drag into SONG (it arrives as one item, its mix), the target track's fader, pan, output and live effects. The cell shows a stack mark (three tiles, the member count, a triangle) and each member's waveform as a strip in its source track's colour.
 - **Expanding.** Click the mark (or the menu's Expand stack) to open a drawer under the cell, one row per member: source track name and colour, volume (the track fader law), pan and M, the SONG stack's member controls. The row grows by the drawer; the view state is not saved.
 - **A member edit.** `LoopStacks::setMember` bumps the stack's revision. The grid renders the new mix on its import thread (`renderMix`, the members' audio is shared and never changes) and `Engine::fadeSwapClip` installs it: a `FadeSwap` command swaps the clip's buffers in place (state, anchor and phase unchanged) and crossfades from the old buffer over 10 ms with the loop-region fade (`startRegionFade`, `retireAfterRegionFade`). Nothing is mixed live on the audio thread and it allocates nothing. One render per stack at a time; a refused swap (the clip changed meanwhile) renders again.
 - **Following the clip.** `LoopStacks::service` (each UI tick) binds a posted mix once the slot shows its tag, gives a copy of a stack's clip (Alt-drag, move, Duplicate, Duplicate scene, compaction) its own copy of the stack, and drops the stack of a cleared or replaced cell. An edit of the audio (overdub, Fix loop region, Halve / Double length, an undo) or a device rate change makes it a plain loop, with a status message.
 - **Not undoable**, like the grid's other clip edits (SceneMerge); nothing is lost by a collapse, the members live in the stack.
-- **Project file.** A stack's clip entry carries `"stack": { refLeft, refRight, sourceScene, members: [{ name, sourceTrack, file, length, exactLength?, volume, pan, mute }] }`, the members as their own WAVs next to the clip's. The format version stays 1: the key is additive. A LoopMind older than 3.7.0 ignores it and plays the clip's WAV, the mix, as a plain printed loop; if it saves the project, the stack's members are dropped and their WAVs are left in the audio folder.
+- **Project file.** A stack's clip entry carries `"stack": { refLeft, refRight, sourceScene, members: [{ name, sourceTrack, file, length, exactLength?, volume, pan, mute }] }`, the members as their own WAVs next to the clip's. The format version stays 1: the key is additive. A LoopMind older than 3.7.0 ignores it and plays the clip's WAV, the mix, as a plain loop; if it saves the project, the stack's members are dropped and their WAVs are left in the audio folder.
 
 ## Copy loop
 
-The cell menu's **Copy loop** keeps an independent copy of the loop (its audio, length and exact period, layer count, recorded effect changes, printed flag, name; a stack with its members); **Paste loop** installs it on any cell, which then plays it through its own track. Cmd/Ctrl+C and Cmd/Ctrl+V do the same on the selected cell in Loops. An occupied cell asks "Replace clip?", a recording one refuses. Option-drag already copies a loop (a plain drag moves it). Not undoable, like the other clip edits.
+The cell menu's **Copy loop** keeps an independent copy of the loop (its audio, length and exact period, layer count, name; a stack with its members); **Paste loop** installs it on any cell, which then plays it at its own track's level. Cmd/Ctrl+C and Cmd/Ctrl+V do the same on the selected cell in Loops. An occupied cell asks "Replace clip?", a recording one refuses. Option-drag already copies a loop (a plain drag moves it). Not undoable, like the other clip edits.
 
 ## Monitoring (one track per input)
 
@@ -927,11 +907,11 @@ An instrument take keeps what was played, so its notes can be edited after the t
 
 User VST3 (Windows, macOS) and AU (macOS) effects and instruments, hosted in src/plugins
 (details: docs/FX_DESIGN.md "Third-party plugin hosting"). The engine only knows
-`FxInserts` (src/engine/FxInserts.h): the input chain has one insert set and an instrument
-track a live and a replay set, run at three
+`FxInserts` (src/engine/FxInserts.h): the input chain and an instrument track
+have one insert set each, run at three
 points of the fixed chain (pre-amp, post-cab, end); buses and outputs run theirs after
-their stack. Sets are swapped like chains, the input set's latency (and an instrument track's
-live set's) joins the record
+their stack. Sets are swapped like chains, the input set's latency (and an instrument track's)
+joins the record
 compensation, and a plugin instrument is just another `Instrument` in the track's
 instrument slot, played through `KeyboardHub` like the built-in ones. Scanning runs in a
 child process (`--plugin-scan`); crashes and hangs are blacklisted.
@@ -943,11 +923,11 @@ Settings (audio device, MIDI mappings, calibration) in the user app-data folder.
 
 Format 2 (5.0, `"format": "LoopMind2"`): the input chain is the root key `inputFx`
 (`fx`, `plugins`, `input`, `trim`); only instrument tracks save `fx` / `plugins`; clips of
-audio tracks are `printedFx`. LoopMind 4.x refuses such a file ("Not a LoopMind project")
+audio tracks were marked `printedFx` until format 4. LoopMind 4.x refuses such a file ("Not a LoopMind project")
 instead of loading it without its effects, and 5.0 refuses a format newer than its own.
 A format 1 project is migrated on load (`ProjectMigration`): each dry loop is rendered once
 through the chain it played through (scene chain, plugins and captured moves included; the
-4.x frozen-replay render) and replaced in memory; the input chain starts from track 1's
+render 4.x froze a replayed loop with) and replaced in memory; the input chain starts from track 1's
 sound. Nothing on disk changes until the first save, which first copies the old
 `project.loopmind` and the audio it names into `backup-before-5.0/`.
 Format 4 (6.6): an instrument's loops are final too. The dry ones of formats 1 to 3 are rendered

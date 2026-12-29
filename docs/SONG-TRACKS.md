@@ -36,11 +36,11 @@ some kind of toggle between being in loop mode and song mode".
      monitors a given input, including either channel of a stereo pair. An instrument
      can monitor alongside it. Turning MON off leaves recording enabled.
 3. **Items.** `SongItem::track` indexes the timeline tracks. A loop, scene or scene stack
-   copied from Loops arrives **printed** at its loop level with its source track's
-   replay effects (`Engine::renderReplayPrint`). If the source track has plugin inserts,
-   LoopMind copies the audio dry and shows a message. The destination track's effects
+   copied from Loops arrives as it sounds there, at its loop level: its audio has its
+   effects, and the Playback FX of its source track are **printed** into it when that track
+   has some (`Engine::renderOverridePrint`). The destination track's effects
    apply on top, with every slot off by default. The `printed` flag records that the take
-   carries effects and has no effect on rendering.
+   carries Playback FX or is a stack member, and has no effect on rendering.
 4. **Record a pass.** Set the playhead, then press the **R key** or click the transport's
    **Record Multitrack** button. With several lanes armed, the button shows their count,
    for example **Record 3 tracks**. The transport starts if stopped. Each active lane

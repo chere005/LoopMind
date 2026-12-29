@@ -52,9 +52,8 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
 - **Input trim** of the board input is one value (`Engine::setBoardTrim`), before the chain: it
   sets how hard the guitar hits the amp. The mixer's trim knob of every track on the board
   input shows and edits it. Tracks on other inputs keep their own trim.
-- **Audio tracks have no FX.** No live chain, no replay rack, no plugin inserts, no scene
-  chains, no captured FX moves. A take from an audio input is marked printed
-  (`ClipBuffer::printedFx`, formerly `legacyPrintedFx`) and plays back as recorded. A take from
+- **Audio tracks have no FX.** No live chain, no plugin inserts, no scene chains. A take
+  from an audio input plays back as recorded. A take from
   the board input is stereo when the board has a chain or plugins (a mono guitar leaves a
   stereo chorus or reverb in stereo); with neither it has the input's own channels.
 - **Instrument tracks** (a track can be one in one scene and an audio track in another,
@@ -62,10 +61,13 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   runs through the track's own chain (EQ, delay, reverb...), its plugins and its performance pan
   (`TrackParams::playPan`). That is what the monitor plays and what a take, an overdub and a
   ring-out over the loop start record, with MON on or off, so an instrument's take is final like
-  an audio one (`printedFx`). With **Live FX** off both are dry. Every clip that is installed
-  (an open, an import, a paste, undo) is final as well, on every track (`Engine::installClip`):
-  the loops an older version recorded dry were rendered when the project was opened ("Format 4"
-  below), so the replay rack has nothing left to play. The FX belong to the instrument slot:
+  an audio one. With **Live FX** off both are dry. A loop is therefore finished audio on every
+  track, wherever it comes from (a take, an open, an import, a paste, undo): it plays as it is, and
+  moving or copying it never changes it. The loops an older version recorded dry are rendered when
+  the project is opened ("Format 4" below). The one thing that acts on a finished loop is its
+  track's **Playback FX**, a stack the player sets (`Engine::setPlaybackFx`): it is not written into the
+  loop, only into what is made of it (a merge, a loop stack, a Multitrack item:
+  `Engine::renderOverridePrint`). The FX belong to the instrument slot:
   emptying the slot ("None") clears them. When the instrument is taken out, its chain and plugins
   run on only while they fade out (5 ms), so an audio track is never coloured by a leftover
   chain.
@@ -80,8 +82,8 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   again (DESIGN.md, "MON follows the kind"); and a project that starts here (new, reset) has its first track heard
   (`BoardController::loadStartupSound`).
 - **Multitrack** is unchanged: every lane has its chain, monitor and playback instances. A
-  loop moved to the Multitrack carries its audio as it is (wet for an audio loop); an
-  instrument loop is printed through its instrument FX as before.
+  loop moved to the Multitrack carries its audio as it is, printed through its Playback FX when it
+  has some.
 
 ## What was removed
 
@@ -91,6 +93,11 @@ sound clean-up; `ProjectInfo::audioFxBeforeInstrument`, `wantsAudioSound`, `scen
 `Engine::setSceneTrackChain` and the scene chain slots; the MON hand-over stored with a
 stashed sound (the MON itself is kept, see above); the mixer's Shared / This Scene / Relink
 scope and the scene picker.
+
+In 6.6, with every loop finished audio: the replay rack that played an instrument's dry loops through
+its FX, its frozen renders, `ClipBuffer::printedFx`, the recorded effect changes, the second instance
+of an instrument track's plugins, and the switches Replay FX, Capture FX changes and Replay captured
+moves. Their keys in older projects are read for the conversion only.
 
 ## Per-scene sound
 
@@ -107,8 +114,8 @@ keep: scenes hold loops only.
 
 Recording writes input arriving at transport position `p` to clip index
 `p - recLatency - anchor`. Before 5.0, `recLatency` was device input + output + calibration,
-plus the latency of the track's replay plugins, because the dry take had to come out of them
-on the grid. Now the delay is in the signal being recorded, and the same sum compensates it:
+plus the latency of the plugins the track replayed its loops through, because the dry take had to
+come out of them on the grid. Now the delay is in the signal being recorded, and the same sum compensates it:
 
 ```
  recLatency (track on the board input) = device in + out + calibrationMs
@@ -148,8 +155,8 @@ it refuses the project ("Not a LoopMind project") before it resets anything, ins
 loading it and dropping the input chain. From 5.0 on a newer format is refused with "saved by
 a newer LoopMind".
 
-New keys: `inputFx { fx, plugins, input { channel, stereo }, trim }`, clip `printedFx`, an
-instrument track's `audioMonitor`.
+New keys: `inputFx { fx, plugins, input { channel, stereo }, trim }`, clip `printedFx` (until
+format 4), an instrument track's `audioMonitor`.
 Gone: track `sceneFx`, `audioFxBeforeInstrument`, and `fx` / `plugins` / `liveFx` /
 `replayFx` / `captureFxChanges` / `replayFxChanges` of audio tracks.
 
@@ -164,10 +171,10 @@ Opening a version 1 project (`ProjectMigration`):
 2. **Every loop on an audio track** that was not already printed is rendered once, offline,
    through the chain it played through: the scene's own chain where the scene had one, else
    the track's; its recorded FX moves when the track replayed them; its layer gain; its
-   plugins (fresh instances from the saved state, never the engine's). It is the frozen-replay
-   render (`Engine::renderPrint`, the DSP of `MixerFxPlayback`): 12 s of loop passes so tails
-   wrap the seam, then one pass kept. The result replaces the clip in memory, stereo, marked
-   printed. A track with Replay FX off was heard dry and is only marked printed.
+   plugins (fresh instances from the saved state, never the engine's). It is the render
+   4.x froze a replayed loop with (`Engine::renderPrint`, the DSP of `MixerFxPlayback`): 12 s of loop passes so tails
+   wrap the seam, then one pass kept. The result replaces the clip in memory, stereo. A track
+   with Replay FX off was heard dry: its loops are final as they are.
 3. **Instrument tracks** keep their chain and plugins; their loops are rendered like the others,
    a scene that had its own chain through that one.
 4. NAM models and cabinet IRs are loaded by the render rack itself (`MixerFxPlayback::prepare`:
@@ -187,7 +194,9 @@ Opening a version 1 project (`ProjectMigration`):
 
 `"version": 4` (LoopMind 6.6): every loop is finished audio, an instrument's too. Version 3 (6.0
 to 6.5) and version 2 (5.x) saved the loops of instrument tracks dry; an older LoopMind would
-record dry layers into a version 4 project and drop its performance pan, so it refuses it.
+record dry layers into a version 4 project and drop its performance pan, so it refuses it. A clip no
+longer saves `printedFx` or `fxChanges`, a track no longer `replayFx`, `captureFxChanges` or
+`replayFxChanges`.
 
 Opening a version 1, 2 or 3 project gives each loop one fate (`ProjectMigration::fateOf`), with what
 its cell played through in its own scene (`sameAs` resolved):
