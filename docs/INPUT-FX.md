@@ -10,7 +10,7 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
  board input (In 1) -> trim -> VOL pedal -> INPUT CHAIN (16 slots + user plugins) -+-> monitor (the track holding MON)
                                                                                    +-> record / overdub (every track on that input)
  other input (In 2) -> track trim ------------------------------------------------+-> monitor, record (dry)
- instrument --------> track trim -> record (dry) ; monitor and loops -> the instrument's own FX (live / replay racks)
+ instrument --------> track trim -> its own FX, plugins and pan -----------------+-> monitor, record / overdub
 ```
 
 - **The input chain** (`Engine::setInputChain` / `setInputInserts`, `ProjectInfo::inputFx`,
@@ -58,11 +58,14 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   the board input is stereo when the board has a chain or plugins (a mono guitar leaves a
   stereo chorus or reverb in stereo); with neither it has the input's own channels.
 - **Instrument tracks** (a track can be one in one scene and an audio track in another,
-  docs/DESIGN.md "Model"; what follows is per scene): the instrument renders into the track, the take is the
-  instrument's dry output, and the track's own chain (EQ, delay, reverb...) and plugins run on
-  the monitor and, through the replay rack (frozen when settled), on its loops. Captured FX
-  moves stay there too. The FX belong to the instrument slot: emptying the slot ("None")
-  clears them; its loops then play as recorded, and are final from then on: once the rack has
+  docs/DESIGN.md "Model"; what follows is per scene): the instrument renders into the track and
+  runs through the track's own chain (EQ, delay, reverb...), its plugins and its performance pan
+  (`TrackParams::playPan`). That is what the monitor plays and what a take, an overdub and a
+  ring-out over the loop start record, with MON on or off, so an instrument's take is final like
+  an audio one (`printedFx`). With **Live FX** off both are dry. Loops recorded by an older
+  version are dry (`printedFx` false) and still play through the replay rack (frozen when
+  settled), with their captured FX moves. The FX belong to the instrument slot: emptying the slot ("None")
+  clears them; a dry loop then plays as recorded, and is final from then on: once the rack has
   faded out they are marked printed (`Command::MarkPrinted`), as a saved and reopened project
   loads an audio track's loops. An instrument picked again later plays them as recorded, never
   through its own FX, in the session as after a reopen. The replay rack only runs on a track with an
@@ -116,7 +119,7 @@ on the grid. Now the delay is in the signal being recorded, and the same sum com
                                         + input plugin latency
  recLatency (track on another input)   = device in + out + calibrationMs
  recLatency (instrument track)         = keyboard buffer + device out + instrument latency
-                                        + its replay plugins' latency (unchanged)
+                                        + its live chain and plugin latency (Live FX on)
 ```
 
 So a note played on the beat lands on the beat in the clip whatever the chain's latency, and

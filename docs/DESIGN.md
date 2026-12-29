@@ -56,13 +56,16 @@ while playing. Clip editing and arrangement come later.
   mutes in every scene what `"mute"` muted, as before.
 - **Track state is per scene** (`Engine::SceneCell`, `src/model/SceneState`). A track can play an
   instrument in one scene and record its input in another. Per scene: the kind (an instrument in the
-  slot, or none), the instrument with its macros, pads bank, On switch and MIDI input, its FX with
-  their switches, its plugins, and the loops' own playback stack.
+  slot, or none), the instrument with its macros, pads bank, performance pan, On switch and MIDI
+  input, its FX with their switches, its plugins, and the loops' own playback stack.
   - `TrackParams`, the live chain and the instrument slot hold the active scene's, as `mute` does.
     `activateScene` stores what the outgoing scene has and loads the incoming one's on the launch
     sample (`storeSceneState`, `loadSceneState`): atomics and pointers only, no allocation. The
     instrument that leaves fades out over 10 ms (`kInstrumentFadeSeconds`, `takeInstrument`); its
     FX fade over 5 ms (`kLoopDeclickSeconds`).
+  - A launch that closes a take leaves the last of it still to arrive (the record latency). Where both
+    scenes play the same instrument, the track sounds as the scene it leaves until that is recorded,
+    then takes the new scene's settings (`soundScene`, `soundWaits`, `settleSceneSounds`).
   - A track has one live chain and one replay rack. The FX values are applied to them in place.
     Scenes of a track with the same built-in sound share one instrument, so it rings over the change;
     scenes set alike share their plugin instances until one of them is edited.
@@ -634,12 +637,24 @@ Record compensation of a board track adds the chain's and its plugins' latency
 (`recordLatencyFor`, `boardLatencySamples`), so a wet take lands on the loop grid where the
 dry one did. A board take is stereo (a mono guitar keeps a stereo chorus or reverb).
 
-**An instrument track keeps FX of its own** (`setTrackChain`, `setTrackInserts`): its
-recorder writes the instrument before effects, live monitoring and loop playback use separate
-processors, and Live FX / Replay FX / Capture FX changes / Replay captured moves work as
-before, for that track only. On a new take, Capture FX changes saves timing and effect
-settings alongside the loop WAV; the loop replays that motion through its own processor.
-Changing the audio sample rate rescales effect event positions along with the recording.
+**An instrument track keeps FX of its own** (`setTrackChain`, `setTrackInserts`), and records
+what is heard through them: `renderTrack` runs the instrument through its live chain, its plugins
+and its performance pan, and the monitor, a take, an overdub and a tail all take that signal.
+Nothing changed afterwards is heard in the loop.
+- The FX run with MON off too, so a take does not depend on it. In Multitrack they rest unless
+  the track captures or waits to (`liveWanted`). FX nobody listens to any more run on with silence
+  until they have rung out (`drainTrackFx`), so no old echo sounds in the next thing played.
+- A chain or plugin set replaced under a sounding instrument fades to the dry sound (5 ms), is
+  swapped, and fades in again (`takeTrackFx`); so does Live FX when it is switched.
+- **Performance pan** (`TrackParams::playPan`): left `min(1, 1 - p)`, right `min(1, 1 + p)`, exact
+  at the centre. The mixer's pan moves the track's loops and is never recorded.
+- The tail (the ring-out recorded over the loop start) ends after 0.1 s of silence, 2.5 s with a
+  delay, a reverb or a plugin on, and at once (80 ms fade) when the pan, a knob or an effect is
+  turned: that is not the sound the take was played with.
+- A loop where an instrument plays has two channels; a mono one gets them (`serviceMonoClips`),
+  so an overdub keeps its stereo.
+- Loops of older versions are dry with `printedFx` false: Replay FX, Replay captured moves and the
+  frozen replay below apply to those only.
 
 **Multitrack lanes are unchanged**: per-track chain and plugins (docs/SONG-TRACKS.md).
 
@@ -647,7 +662,7 @@ Changing the audio sample rate rescales effect event positions along with the re
 those loops printed on migration.
 
 **Frozen replay** (src/engine/EngineFreeze.cpp, `EngineConfig::freezeReplay`), instrument
-tracks only. A replay rack
+tracks' dry loops only. A replay rack
 
 costs as much as the live chain (NAM included), so a settled loop plays a wet render of
 itself instead. Once a playing loop's key has been still for 300 ms, the message thread copies
@@ -894,7 +909,7 @@ Sean, 2026-12-18: "building the ability to modify midi after the fact both for l
 
 A take played on a built-in instrument keeps what was played, so its notes can be edited after the take, on a Loops cell or a Multitrack item. The audio stays the take: an edit renders the notes again with the same sound and swaps the render in.
 
-- **Capture.** `KeyboardHost::delivered` reports every message `KeyboardHub` hands a Loops instrument; `Engine::captureLoopMidi` keeps those that land in the track's take or overdub window, at the clip index their sound is written to (`pos - recordLatency - anchor`, the same index as the audio), with the layer that records them and the note-offs owed to keys struck inside it. Controllers away from rest when a take or layer starts (a sustain pedal already down, bend, mod wheel: `MidiControllerState`) go in at its first sample; a pedal released after the window keeps its distance from the window's end, so what it held rings past the loop end as it did. Multitrack instruments report from `songPerformance` (`captureSongMidi`, on the take's own axis, the track's latency head skipped). Events go through a lock-free FIFO (`popMidiCapture`, `midiCaptureDrops`); nothing allocates on the audio thread.
+- **Capture.** `KeyboardHost::delivered` reports every message `KeyboardHub` hands a Loops instrument; `Engine::captureLoopMidi` keeps those that land in the track's take or overdub window, at the clip index their sound is written to (`recordLatency` less the time a note takes to sound, `soundLatencyFor`: the instrument's, its FX's and its plugins' latency), with the layer that records them and the note-offs owed to keys struck inside it. Controllers away from rest when a take or layer starts (a sustain pedal already down, bend, mod wheel: `MidiControllerState`) go in at its first sample; a pedal released after the window keeps its distance from the window's end, so what it held rings past the loop end as it did. Multitrack instruments report from `songPerformance` (`captureSongMidi`, on the take's own axis, the track's latency head skipped). Events go through a lock-free FIFO (`popMidiCapture`, `midiCaptureDrops`); nothing allocates on the audio thread.
 - **Model.** `MidiClip` (src/model/MidiClip.h): notes (start, length, pitch, velocity, channel, layer), other messages (sustain, bend, wheel), the length, the preset id, its macros and the input trim the take was played at. A loop's notes start inside `[0, length)`, and a note held past the end rings on over the start, as the loop sounds. `MidiTakes` binds a cell's MIDI to its clip with `ClipBuffer::midiTag`, the loop stack pattern: copies (Alt-drag, move, Duplicate, Paste) take a copy, Double length doubles the notes, Halve keeps the first half, a rate change scales them (a length change that comes with a new clip rate, even exactly 2x, is a conversion), an undone overdub hides its layer and a new overdub replaces it; any other change of the audio (Fix loop region, an import, Merge) drops the MIDI. A Multitrack item keeps it in `SongItem::midi`; a bounce, a stem split or Reverse leaves it audio only.
 - **Editor.** Cell menu or item menu ▸ **Edit MIDI...** (`MidiEditor`, a non-modal window). Click selects (Shift adds, drag a box), drag moves on the grid (Alt: free), drag a right edge for length, double-click adds or removes, Delete removes, arrows move a step / transpose (Shift: an octave), the lane below sets velocities, **Quantize** (Q) moves starts (and with **Lengths too**, lengths) onto 1/4 to 1/32 or triplets. Loops snap to the scene's beat from the loop start; items to the timeline's beats. Undo / Redo (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z) step through the visit.
 - **Playing an edit.** 120 ms after an edit, a worker renders the notes offline with a fresh instance of the take's preset (`MidiRender`, the stored macros and trim). A loop's render goes in with `Engine::fadeSwapClip` (state and phase kept, 10 ms crossfade, a new tag); an item's with `SongModel::replaceMidi`, one Multitrack undo step. Project undo restores a loop's notes with its audio (`ProjectState::Loop::midi`). Takes played on a plugin keep their MIDI and show it read-only: a plugin cannot be rendered off the audio thread here. So does a loop while one of its overdubs was played on another sound (preset, macros or trim) than its take; undoing that overdub makes it editable again. A restored, opened or pasted loop's MIDI waits for its clip to reach the slot (UI ticks may come first), as an edit's render does.
@@ -908,7 +923,7 @@ User VST3 (Windows, macOS) and AU (macOS) effects and instruments, hosted in src
 track a live and a replay set, run at three
 points of the fixed chain (pre-amp, post-cab, end); buses and outputs run theirs after
 their stack. Sets are swapped like chains, the input set's latency (and an instrument track's
-replay set's) joins the record
+live set's) joins the record
 compensation, and a plugin instrument is just another `Instrument` in the track's
 instrument slot, played through `KeyboardHub` like the built-in ones. Scanning runs in a
 child process (`--plugin-scan`); crashes and hangs are blacklisted.

@@ -510,12 +510,12 @@ Double-click it for 0 dB, or raise it up to +12 dB. The project stores the maste
 **Loop playback FX.** Click **FX** on a track in Loops to open its effects stack. Pick an effect and switch it on or choose a preset. The first edit creates a playback override for all loops on that track. Its **FX** button lights up. The editor follows track selection and the project remembers each track's settings. **Reset FX** restores normal playback.
 
 - An audio loop keeps any effects recorded into it. Playback FX process that recording without rewriting it.
-- An instrument loop normally uses its instrument's replay settings. A playback override replaces those settings, including captured moves, until you reset it.
+- An instrument loop holds its instrument's effects, plugins and pan as you heard them. Changing them later affects the next take. Loops recorded by an older version have their effects applied as they play; a playback override replaces those, including captured moves, until you reset it.
 - Live monitoring, the pedalboard and new recordings stay unchanged. Open the full **Mixer** to change live instrument effects. In **Multitrack**, **FX** opens the timeline track's own chain.
 
 Projects from LoopMind 4 are converted when they open: each loop is rendered once through the effects it played through, so it sounds the same. The first save keeps the LoopMind 4 project, with its dry recordings, in `backup-before-5.0` inside the project folder. LoopMind 4 does not open a project saved by LoopMind 5.
 
-On an instrument track, enable **Capture FX changes** before a new take to save moves such as bypass switches with that loop. The raw audio is saved separately. **Replay captured moves** switches between those moves and the track's current chain. The board's pedal (wah position) sweeps the Wah of the Input FX, and the sweep is in what you record.
+On an instrument track, what you turn or switch while you record is in the take. **Replay FX** and **Replay captured moves** apply to loops an older version recorded without their effects. The board's pedal (wah position) sweeps the Wah of the Input FX, and the sweep is in what you record.
 
 In the full **Mixer**, click a channel name or its FX button to edit its effects. An audio channel on the pedalboard input opens **Input FX**. The **Instrument** tab holds sound selection, monitoring, capture options and **Duplicate track**.
 
@@ -550,7 +550,9 @@ The **Keys** pane shows the receiving tracks in Multitrack by number, name and s
 Change a Multitrack sound in the track header.
 
 **Loops** also supports plugin instruments. The **Instrument** slot in the Mixer
-has **On / Off**, previous and next sound, five knobs and **Edit**. For a built-in
+has **On / Off**, previous and next sound, **Pan**, five knobs and **Edit**. **Pan** places the
+instrument itself and is recorded with the take; the track's own pan in the Mixer moves its
+loops. Double-click it for the centre. For a built-in
 sound, Edit opens the instrument panel, where **All keyboards** follows the selected
 instrument track and a named keyboard always plays that track. For a plugin it opens
 the plugin editor. **None** restores the audio input and, if you switched this session,
@@ -563,7 +565,7 @@ The sounds are to the left of the keyboard, a small button each under **Pianos**
 **Synths**, **Moog-style** and **Pads / Drums**. Hold the mouse over one for its full name. **None**
 records the audio input again. Your plugin instruments follow the built-in sounds; when they do not fit
 there, **Plugins** beside **None** opens and closes their list. On a screen too low for all
-of them the groups are buttons, and the sounds of the one you click show below. To the right are the previous and next sound, **On / Off**, **Edit** and the
+of them the groups are buttons, and the sounds of the one you click show below. To the right are the previous and next sound, **On / Off**, **Edit**, **Pan** and the
 sound's knobs. The **+** button with the piano keys adds an instrument track with the
 last sound chosen. **Pads & mapping** holds the pads and mapping tools. The pane stops
 shrinking where all of this still fits, so it never scrolls. If the window is too small for the
@@ -633,7 +635,8 @@ puts them back. Deleting a track frees its number and leaves the others where th
 
 **Keys** (under Panes or F8) shows the connected keyboard drawn as it looks, with what
 every fader, knob, encoder, button and pad does and their live values. Click any control to
-assign it or **Learn** it. Layouts: **Oxygen 49** (MKV in Preset mode: faders 1-8 track
+assign it or **Learn** it. A **Pan** knob pans the instrument the keys play, and the take has
+it; with no instrument it pans the selected track. Layouts: **Oxygen 49** (MKV in Preset mode: faders 1-8 track
 volumes, fader 9 master, knobs 1-5 the instrument's knobs, press B1–B8 to cycle tracks 1–8,
 hold for 600 ms to undo the last layer or clear the only layer (1.5 s by default after a press that started a recording, set in Settings), button 9 play / stop all,
 transport Stop / Play / Record, Loop = next pad sounds;
@@ -643,7 +646,7 @@ turned on in the Keys view's pads menu, which makes notes 36-51 play the pads), 
 Shift + main encoder the pad sounds, click records / plays the slot, pads A and B),
 **KeyStep 37** (Arturia KeyStep 37 mk2; its 4 knobs in 4 banks, stepped by the MIDI CC button, which
 LoopMind cannot see, so the Keys view shows a bank chart: A = track 1-4 volume, B = instrument
-knobs 1-4, C = knob 5, selected-track pan, selected-track volume, master volume, D = track 5-8
+knobs 1-4, C = knob 5, pan, selected-track volume, master volume, D = track 5-8
 volume; the touch strips play the instrument; from the manual, not measured on a unit),
 **KeyStep** (the original 32-key Arturia KeyStep: no assignable knobs, pitch / mod strips always
 play the instrument; Record / Play / Stop send MMC by default and run Cycle / Play-Stop all /
