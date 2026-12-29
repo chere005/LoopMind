@@ -2906,6 +2906,7 @@ void Engine::beginTakeMidi (int t, int s, Slot& c) noexcept
     c.midiStateSent = false;
     c.midiLastDub = false;
     c.midiLatency = c.recLatency - c.recSound;
+    c.midiGaps = 0;
     if (c.undo != nullptr)
         c.undo->midiTag = c.audio->midiTag;
     if (c.audio->midiTag == 0)
@@ -3280,6 +3281,10 @@ void Engine::startOverdub (Slot& c) noexcept
         e.layer = c.layerCount + 1;
         pushMidiCapture (e);
         c.midiStateSent = false;   // the layer starts with the controllers as they are then
+        c.midiGaps = 0;
+        for (auto& note : lastNotes[(size_t) t])
+            if (note.tag == e.tag && note.layer >= e.layer)
+                note = {};   // (it may still ring)
     }
     c.dubFadeFrom = c.dubStart;
     c.dubFadeOut = 0;
@@ -3670,6 +3675,9 @@ bool Engine::restoreTentativeDub (int t, int s) noexcept
     c.undoLayerCount = before.undoLayerCount;
     c.canUndo = before.canUndo;
     c.canRedo = before.canRedo;
+    // (the notes of a layer that can still be redone went when this overdub began: startOverdub)
+    if (c.canRedo && c.audio->midiTag != 0)
+        pushMidiGap (t, s, c.audio->midiTag, c.layerCount + 1, MidiGap::kOtherAudio);
     ++c.gen;
     ++c.contentVersion;
     return true;
@@ -3865,16 +3873,21 @@ void Engine::armTail (Slot& c, int t, int64_t from, int64_t tailLatency, bool la
     c.tailMax = std::min (c.length - 1, tailMaxSamples);
     // A delay is silent between two repeats and a plugin may be: they get the longer wait. Without
     // them a take is whole a moment after its last note.
-    const auto* stack = dynamic_cast<const MixerFxStack*> (trackChains[(size_t) t].active);
-    const bool rings = tracks[(size_t) t].liveFx.load (std::memory_order_relaxed)
-                       && (activeInserts (trackInserts[(size_t) t]) != nullptr || (stack != nullptr && stack->mayRing()));
-    c.tailQuietMax = rings ? boardQuietSamples : tailQuietSamples;
+    c.tailQuietMax = quietWait (t);
     tailSounds[(size_t) t] = tailSoundNow (t);
     c.tailInstrument = instrument;
     auto& ring = tailRings[(size_t) t];
     ring.owner = &c;
     ring.audio = c.audio;
     ring.head = ring.count = 0;
+}
+
+int64_t Engine::quietWait (int t) const noexcept
+{
+    const auto* stack = dynamic_cast<const MixerFxStack*> (trackChains[(size_t) t].active);
+    const bool rings = tracks[(size_t) t].liveFx.load (std::memory_order_relaxed)
+                       && (activeInserts (trackInserts[(size_t) t]) != nullptr || (stack != nullptr && stack->mayRing()));
+    return rings ? boardQuietSamples : tailQuietSamples;
 }
 
 Engine::TailSound Engine::tailSoundNow (int t) const noexcept
@@ -4202,8 +4215,11 @@ void Engine::fadeSwap (const Command& cmd) noexcept
     auto& c = slot (cmd.track, cmd.scene);
     const bool capturing = this->capturing (c);
     const bool same = cmd.flag;   // the same audio on two channels (serviceMonoClips): not a new version of the loop
+    // (an edit of its MIDI replaces every layer of the loop: MidiTakes keeps what was there, and
+    // asks first when the notes do not hold all of it)
+    const bool edit = cmd.a != nullptr && cmd.a->midiTag != 0;
     const bool ok = c.audio == cmd.expected && c.gen == cmd.gen && c.length == cmd.i64
-                     && (same ? ! c.canUndo && ! c.canRedo && c.regionFadeLeft == 0 : c.layerWritten == 0)
+                     && (same ? ! c.canUndo && ! c.canRedo && c.regionFadeLeft == 0 : c.layerWritten == 0 || edit)
                      && (c.state == ClipState::Playing || c.state == ClipState::Stopped)
                      && ! capturing && c.undoPending == 0 && ! c.wrapPending && garbage.getFreeSpace() >= 4
                      && cmd.a != nullptr && cmd.b != nullptr && cmd.a->capacity >= cmd.i64 && cmd.b->capacity >= cmd.i64
@@ -6908,6 +6924,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     inputBridges[index].last0 = x0[n - 1];
     inputBridges[index].last1 = x1[n - 1];
 
+    findMidiGaps (t, x0, x1, n, instrument != nullptr);
+
     // 2. The looper captures that input and collects playback.
     float* b0 = scratchBus[0].data();
     float* b1 = scratchBus[1].data();
@@ -8104,8 +8122,17 @@ void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
     if (kind == MidiKind::None || t < 0 || t >= kMaxTracks)
         return;
     auto& controllers = loopControllers[(size_t) t];
+    auto& notes = lastNotes[(size_t) t];
+    const auto struck = [&notes] (uint32_t tag, int layer)
+    {
+        if (notes[0].tag == 0 || notes[0].tag != tag || notes[0].layer != layer)
+            notes[1] = notes[0];
+        notes[0] = { tag, layer };
+    };
     if (! running)
     {
+        if (kind == MidiKind::On)
+            struck (0, 0);
         if (kind == MidiKind::Control)
             controllers.update (data, size);
         return;
@@ -8120,6 +8147,7 @@ void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
     for (int i = 0; i < e.size; ++i)
         e.data[(size_t) i] = data[i];
     e.track = (int16_t) t;
+    NoteHome home;
     for (int s = 0; s < kMaxScenes; ++s)
     {
         auto& c = slot (t, s);
@@ -8158,7 +8186,10 @@ void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
             }
             keep = kind != MidiKind::Off || (held & bit) != 0;
             if (kind == MidiKind::On)
+            {
                 held |= bit;
+                home = { c.audio->midiTag, e.layer };
+            }
             if (pedal)
                 c.midiSustain = ! pedalUp;
         }
@@ -8180,8 +8211,74 @@ void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
         e.at = pos - c.midiLatency - c.anchor;
         pushMidiCapture (e);
     }
+    if (kind == MidiKind::On)
+        struck (home.tag, home.layer);
     if (kind == MidiKind::Control)
         controllers.update (data, size);
+}
+
+void Engine::pushMidiGap (int t, int s, uint32_t tag, int layer, uint8_t gaps) noexcept
+{
+    MidiCaptureEvent e;
+    e.kind = MidiCaptureEvent::Kind::Gap;
+    e.track = (int16_t) t;
+    e.scene = (int16_t) s;
+    e.tag = tag;
+    e.layer = layer;
+    e.gaps = gaps;
+    pushMidiCapture (e);
+}
+
+void Engine::findMidiGaps (int t, const float* x0, const float* x1, int n, bool instrument) noexcept
+{
+    const auto index = (size_t) t;
+    auto& quiet = soundQuiet[index];
+    // the samples of silence before sample `at` of this chunk
+    const auto quietBefore = [&] (int at)
+    {
+        for (int i = at - 1; i >= 0; --i)
+            if (std::max (std::abs (x0[i]), std::abs (x1[i])) >= kTailSilence)
+                return (int64_t) (at - 1 - i);
+        return quiet + at;
+    };
+    if (running)
+        for (int s = 0; s < kMaxScenes; ++s)
+        {
+            auto& c = slot (t, s);
+            if (c.audio == nullptr || c.audio->midiTag == 0 || c.state == ClipState::Empty || c.state == ClipState::ArmedRecord)
+                continue;
+            const bool dub = c.length > 0 && c.dubEnd > pos && c.dubStart < pos + n;
+            if (! dub && ! (c.recEnd > pos && c.recStart < pos + n))
+                continue;
+            const auto layer = ! dub ? 1 : c.layerWritten > 0 ? c.layerCount : c.layerCount + 1;
+            uint8_t gaps = 0;
+            // an overdub of the track's input, or the instrument taken out while it recorded
+            if (! instrument)
+                gaps |= MidiGap::kOtherAudio;
+            // What rings as the recording begins is in it. It is in the notes only if the last note
+            // struck before is a note of this loop (the take's last chord under an overdub).
+            if (const auto start = dub ? c.dubStart : c.recStart; start >= pos)
+            {
+                const auto& notes = lastNotes[index];
+                const bool ownFirst = notes[0].tag == c.audio->midiTag && notes[0].layer == layer;
+                const auto& last = notes[ownFirst ? 1 : 0];
+                if ((last.tag != c.audio->midiTag || last.layer >= layer) && quietBefore ((int) (start - pos)) < quietWait (t))
+                    gaps |= MidiGap::kOtherAudio;
+            }
+            if (dub)
+                for (int i = 0; i < n; ++i)
+                    if (pos + i >= c.dubStart && pos + i < c.dubEnd && scratchFeedback[(size_t) i] < 0.999f)
+                    {
+                        gaps |= MidiGap::kFadedLayers;
+                        break;
+                    }
+            if (gaps = (uint8_t) (gaps & ~c.midiGaps); gaps != 0)
+            {
+                c.midiGaps |= gaps;
+                pushMidiGap (t, s, c.audio->midiTag, layer, gaps);
+            }
+        }
+    quiet = std::min (quietBefore (n), int64_t (1) << 40);
 }
 
 void Engine::captureSongMidi (int st, const uint8_t* data, int size) noexcept

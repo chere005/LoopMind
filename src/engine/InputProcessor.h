@@ -30,6 +30,12 @@ struct InputProcessor
     virtual ~InputProcessor() = default;
     virtual void prepare (double sampleRate, int maxBlock) = 0;
     virtual void process (float* const* channels, int numChannels, int numSamples) noexcept = 0;
+    /** Message thread, never while process() can run: from silence again, with the settings it has, so
+        that the same input gives the same output (an offline render through a plugin instance that
+        rendered before). `offline`: it need not keep up with real time. */
+    virtual void restart (double sampleRate, int maxBlock, bool /*offline*/) { prepare (sampleRate, maxBlock); }
+    /** What it produced was not audio (a plugin that blew up): silenced or passed through since. */
+    virtual bool failed() const noexcept { return false; }
     virtual int latencySamples() const noexcept = 0;
     /** The delay the signal has through it right now (audio thread): latencySamples() unless
         part of that latency is switched out of the path (MixerFxStack: an Amp that is off).

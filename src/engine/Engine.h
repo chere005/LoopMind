@@ -22,6 +22,7 @@
 #include "../instruments/Instrument.h"
 #include "../instruments/KeyboardHub.h"
 #include "../midi/MidiControllerState.h"
+#include "../midi/MidiGaps.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 
@@ -784,10 +785,11 @@ public:
         held when the window closes still sends its note-off. An overdub that starts a new layer sends
         LayerBegin first. A Multitrack take on a song track with an instrument sends SongMessage, `at`
         = the take sample its sound lands on, `serial` = SongRecording::serial. Message thread:
-        MidiTakes::drain. A full queue drops events and counts them (midiCaptureDrops). */
+        MidiTakes::drain. A full queue drops events and counts them (midiCaptureDrops). Gap: the take or
+        layer `layer` holds more than its notes say (`gaps`, MidiGap). */
     struct MidiCaptureEvent
     {
-        enum class Kind : uint8_t { TakeBegin, LoopMessage, LayerBegin, SongMessage };
+        enum class Kind : uint8_t { TakeBegin, LoopMessage, LayerBegin, SongMessage, Gap };
         Kind kind = Kind::LoopMessage;
         uint8_t size = 0;
         std::array<uint8_t, 3> data {};
@@ -796,6 +798,7 @@ public:
         uint32_t tag = 0;       // loops
         uint32_t serial = 0;    // songs
         int64_t at = 0;
+        uint8_t gaps = 0;       // Gap: MidiGap bits
         int64_t end = -1;       // loops: a message owed after its take or overdub stopped recording
                                 // (a late pedal-up): where that recording ended, on the same axis
     };
@@ -1262,6 +1265,7 @@ private:
         bool midiStateSent = false;   // the controllers' state at the window's start went out
         bool midiLastDub = false;     // the last window was an overdub (else the take)
         int64_t midiLatency = 0;
+        uint8_t midiGaps = 0;         // MidiGap bits sent for what records now (findMidiGaps)
 
         bool fractional() const noexcept { return exactLen != (double) length || phase != (double) anchor; }
     };
@@ -2221,6 +2225,17 @@ private:
     uint32_t songRecSerial = 0;           // audio thread: the take being recorded
     void pushMidiCapture (const MidiCaptureEvent&) noexcept;
     void captureLoopMidi (int track, const uint8_t* data, int size) noexcept;
+    /** Tells the model what a take or an overdub of `track` records in this chunk that its notes do not
+        hold. `x0` / `x1`: what is recorded; `instrument`: the track plays one now. */
+    void findMidiGaps (int track, const float* x0, const float* x1, int n, bool instrument) noexcept;
+    void pushMidiGap (int track, int scene, uint32_t tag, int layer, uint8_t gaps) noexcept;
+    /** The take or layer a note-on was kept in (tag 0: in none). */
+    struct NoteHome { uint32_t tag = 0; int layer = 0; };
+    // the track's last note-on, and the last one before those of the same take or layer
+    std::array<std::array<NoteHome, 2>, kMaxTracks> lastNotes {};
+    // samples since the track's instrument was last above silence
+    std::array<int64_t, kMaxTracks> soundQuiet = [] { std::array<int64_t, kMaxTracks> a {}; a.fill (int64_t (1) << 40); return a; }();
+    int64_t quietWait (int track) const noexcept;
     void captureSongMidi (int st, const uint8_t* data, int size) noexcept;
     // the controllers each instrument was last sent (a take records those held at its start)
     std::array<MidiControllerState, kMaxTracks> loopControllers;
