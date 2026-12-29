@@ -12,7 +12,9 @@
 #include "model/LoopStack.h"
 #include "model/MidiTakes.h"
 #include "model/Project.h"
+#include "model/ProjectDraft.h"
 #include "model/ProjectMigration.h"
+#include "model/ProjectState.h"
 #include "model/SceneState.h"
 
 #include <juce_core/juce_core.h>
@@ -196,7 +198,7 @@ double rmsOf (const std::vector<float>& x)
 /** An engine with a project, ticked like the app. */
 struct Session
 {
-    explicit Session (int tracks = 2) : r (kRate, 5.0, 0, tracks)
+    explicit Session (int tracks = 2, double rate = kRate) : r (rate, 5.0, 0, tracks)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         r.block (64);
@@ -313,6 +315,7 @@ public:
         savedBy64();
         tempos();
         convertFirst();
+        waitingLoops();
         noteShift();
         missingPieces();
         backups();
@@ -609,6 +612,268 @@ private:
         }
         folder.deleteRecursively();
         copy.deleteRecursively();
+    }
+
+    /** The project file's entries of loops that have no cell. */
+    static juce::var waitingIn (const juce::File& folder) { return projectIn (folder).getProperty ("waitingClips", {}); }
+
+    void waitingLoops()
+    {
+        Plugins plugins;
+        const auto old = tempFolder ("waiting");
+        latentProject (old, takeOn ("Latent", 9600));
+        makeVersion3 (old, [] (const juce::var& root)
+        {
+            trackIn (root, 0).setProperty ("fx", ProjectIO::fxStackToJson (eqOf (-6.0f)));
+            clipEntry (root, 0, 0).getDynamicObject()->setProperty ("name", "Verse");
+        });
+        Audio expected;
+        {
+            Session s;
+            expect (s.open (old), s.error);
+            expected = s.clip (0, 0);
+            expect (expected.size() == 2);
+        }
+        const auto fresh = burst (9600, 5000, 5400, 0.3f);
+        const auto place = [] (const char* name) { return tempFolder (name).getChildFile ("project"); };
+        // opened while its loop cannot be rendered, and saved with a new loop in that cell
+        const auto failedOpen = [&] (Session& s, const juce::File& from)
+        {
+            ProjectMigration::renderFault() = [] (const ProjectMigration::Bake&) { return true; };
+            s.open (from);
+            ProjectMigration::renderFault() = nullptr;
+        };
+        const auto saveWithNewLoop = [&] (const juce::File& to)
+        {
+            Session s;
+            failedOpen (s, old);
+            expect (! s.has (0, 0) && s.info.unloadedClips.size() == 1);
+            s.put (0, 0, fresh);
+            expect (s.save (to), s.error);
+        };
+
+        beginTest ("a loop that could not be converted and whose cell has a new loop at the save: converted at the next open, in a free cell of its track");
+        {
+            const auto now = place ("cell");
+            saveWithNewLoop (now);
+            const auto waiting = waitingIn (now);
+            expect (waiting.size() == 1 && waiting[0]["convert"].isObject() && waiting[0]["midi"].isObject(), "the whole entry is in the project file");
+            const auto wav = waiting[0]["file"].toString();
+            expect (wav.isNotEmpty() && now.getChildFile (wav).existsAsFile());
+            Session s;
+            expect (s.open (now), s.error);
+            expect (s.clip (0, 0).size() == 1 || s.clip (0, 0).size() == 2, "the new loop is there");
+            expectEquals (onset (s.clip (0, 0)[0]), (int64_t) 5000, "in the cell it was recorded in");
+            expect (s.clip (0, 1) == expected, "the old one in the next scene, with its own chain");
+            expectEquals (s.info.clipNames[0][1], juce::String ("Verse"));
+            expectEquals (s.e().transport().sceneLength[1].load(), (int64_t) 9600, "a scene that was empty takes its length");
+            const auto notes = s.notes (0, 1);
+            expect (notes != nullptr && startOf (*notes, 60) == onset (expected[0]), "and its notes on their sound");
+            expectEquals (ProjectMigration::openMessage (s.info),
+                          juce::String ("These loops could not be loaded before, and their cell is taken or gone. They are in a free cell now: "
+                                        "Track 1, scene 1 (now in scene 2)."));
+            // saved again: two ordinary loops, nothing waits
+            expect (s.save (now), s.error);
+            expect (waitingIn (now).isVoid() && projectIn (now)["clips"].size() == 2 && ! clipEntry (projectIn (now), 0, 1).hasProperty ("convert"));
+            expect (now.getChildFile (wav).existsAsFile(), "the recording it was made from is not deleted");
+            Session again;
+            expect (again.open (now), again.error);
+            expect (again.clip (0, 1) == expected && again.has (0, 0) && ! again.has (0, 2));
+            expect (ProjectMigration::openMessage (again.info).isEmpty());
+            now.getParentDirectory().deleteRecursively();
+        }
+
+        beginTest ("its cell is free again at the next save: it comes back there");
+        {
+            const auto now = place ("freed");
+            saveWithNewLoop (now);
+            Session s;
+            failedOpen (s, now);
+            expect (s.info.unloadedClips.size() == 1 && ! s.has (0, 1), "not converted this time either");
+            expect (ProjectMigration::openMessage (s.info).contains ("not in the grid: Track 1, scene 1."));
+            s.r.post (Command::Type::Clear, 0, 0);
+            s.settle();
+            expect (! s.has (0, 0));
+            expect (s.save (now), s.error);
+            Session again;
+            expect (again.open (now), again.error);
+            expect (again.clip (0, 0) == expected && ! again.has (0, 1));
+            expect (ProjectMigration::openMessage (again.info).isEmpty());
+            now.getParentDirectory().deleteRecursively();
+        }
+
+        beginTest ("no free cell: it waits through saves, Save As, undo and the recovery copy, is named at every open, and comes back when there is one");
+        {
+            const auto first = place ("full");
+            {
+                Session s;
+                failedOpen (s, old);
+                s.put (0, 0, fresh);
+                s.e().setTrackSlots ({ 2, 0 }, 1);   // its track has one cell now
+                s.settle();
+                expect (s.save (first), s.error);
+            }
+            auto folder = first;
+            juce::String wav;
+            const juce::String told = "These loops have no free cell on their track and are not in the grid: Track 1, scene 1. They stay in the project. "
+                                      "Clear a cell on that track, or add the track if it is gone, then save the project and open it again.";
+            const auto check = [&] (const juce::File& in, const juce::String& label)
+            {
+                const auto waiting = waitingIn (in);
+                expect (waiting.size() == 1 && waiting[0]["convert"].isObject() && waiting[0]["name"].toString() == "Verse", label);
+                if (waiting.size() == 1)
+                    wav = waiting[0]["file"].toString();
+                expect (wav.isNotEmpty() && in.getChildFile (wav).existsAsFile(), label + ": its recording is there");
+            };
+            check (folder, "saved");
+            for (int pass = 0; pass < 3; ++pass)
+            {
+                const auto label = "pass " + juce::String (pass + 1);
+                Session s;
+                expect (s.open (folder), s.error);
+                expect (s.has (0, 0) && s.info.unloadedClips.size() == 1, label);
+                expectEquals (ProjectMigration::openMessage (s.info), told, label);
+                // an edit, its undo and redo
+                ProjectHistory history;
+                expect (history.push (s.e(), s.info, s.error), s.error);
+                s.put (1, 0, fresh);
+                expect (history.push (s.e(), s.info, s.error), s.error);
+                for (const bool redo : { false, true, false })
+                {
+                    expect (history.step (redo, s.e(), s.info, s.error), s.error);
+                    s.settle();
+                    expect (s.has (1, 0) == redo && s.info.unloadedClips.size() == 1, label + ": undo and redo keep it");
+                }
+                expect (s.save (folder), s.error);
+                check (folder, label + ": saved in place");
+                // the recovery copy a crash leaves
+                ProjectDraft draft;
+                expect (draft.capture (s.e(), s.info, folder.getSiblingFile ("drafts"), s.error), s.error);
+                check (draft.folder(), label + ": recovery copy");
+                expect (draft.capture (s.e(), s.info, folder.getSiblingFile ("drafts"), s.error), s.error);
+                check (draft.folder(), label + ": recovery copy written again");
+                // Save As, from the recovered copy: the next pass goes on from there
+                Session recovered;
+                expect (recovered.open (draft.folder()), recovered.error);
+                expectEquals (ProjectMigration::openMessage (recovered.info), told, label);
+                const auto next = first.getSiblingFile ("copy" + juce::String (pass));
+                expect (recovered.save (next), recovered.error);
+                check (next, label + ": Save As");
+                folder = next;
+            }
+            {
+                Session s;
+                expect (s.open (folder), s.error);
+                s.e().setTrackSlots ({ 2, 0 }, 3);
+                s.settle();
+                expect (s.save (folder), s.error);
+                check (folder, "its own cell is still taken");
+            }
+            Session s;
+            expect (s.open (folder), s.error);
+            expect (s.has (0, 0) && s.clip (0, 1) == expected && s.info.unloadedClips.isEmpty(), "converted as on the first day");
+            first.getParentDirectory().deleteRecursively();
+        }
+
+        beginTest ("its scene or its track is gone: a free cell of its track, or it waits until the track is there again");
+        {
+            const auto now = place ("gone");
+            const auto moved = place ("moved");
+            const auto root = projectIn (old);
+            clipEntry (root, 0, 0).getDynamicObject()->setProperty ("scene", 2);
+            const auto third = place ("third");
+            expect (old.copyDirectoryTo (third));
+            projectFile (third).replaceWithText (juce::JSON::toString (root));
+            {
+                Session s;
+                failedOpen (s, third);
+                s.e().setTrackSlots ({ 2, 0 }, 2);
+                s.settle();
+                expect (s.save (now), s.error);
+                expect (waitingIn (now).size() == 1);
+                // and without its track
+                s.e().setTrackSlots ({ 2, 1 }, 2);
+                s.settle();
+                expect (! s.e().trackUsed (0));
+                expect (s.save (moved), s.error);
+                expect (waitingIn (moved).size() == 1);
+            }
+            {
+                Session s;
+                expect (s.open (now), s.error);
+                expect (s.clip (0, 0) == expected && ! s.has (0, 1), "the first free cell");
+                expect (ProjectMigration::openMessage (s.info).contains ("Track 1, scene 3 (now in scene 1)."));
+            }
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                Session s;
+                expect (s.open (moved), s.error);
+                expect (! s.has (0, 0) && ! s.has (1, 0) && s.info.unloadedClips.size() == 1);
+                expect (ProjectMigration::openMessage (s.info).contains ("not in the grid: Track 1, scene 3."));
+                if (pass == 1)
+                {
+                    s.e().setTrackSlots ({ 2, 0 }, 2);
+                    s.settle();
+                }
+                expect (s.save (moved), s.error);
+                expect (waitingIn (moved).size() == 1);
+            }
+            Session s;
+            expect (s.open (moved), s.error);
+            expect (s.clip (0, 0) == expected, "the track is back, and so is the loop");
+            for (const auto& folder : { now, moved, third })
+                folder.getParentDirectory().deleteRecursively();
+        }
+
+        beginTest ("two loops kept from one cell are both kept, and a loop never takes the cell of another that waits");
+        {
+            const auto now = place ("two");
+            saveWithNewLoop (now);
+            const auto root = projectIn (now);
+            auto* waiting = root["waitingClips"].getArray();
+            auto twin = (*waiting)[0].clone(), own = (*waiting)[0].clone();
+            twin.getDynamicObject()->setProperty ("name", "Twin");
+            own.getDynamicObject()->setProperty ("name", "Own");
+            own.getDynamicObject()->setProperty ("scene", 1);
+            waiting->add (twin);
+            waiting->add (own);
+            projectFile (now).replaceWithText (juce::JSON::toString (root));
+            const auto again = place ("twoagain");
+            {
+                Session s;
+                failedOpen (s, now);
+                expectEquals (s.info.unloadedClips.size(), 3);
+                s.r.post (Command::Type::Clear, 0, 0);
+                s.settle();
+                expect (s.save (again), s.error);
+                expect (projectIn (again)["clips"].size() == 2 && waitingIn (again).size() == 1, "one entry for a cell");
+            }
+            Session s;
+            expect (s.open (again), s.error);
+            for (int scene = 0; scene < 3; ++scene)
+                expect (s.clip (0, scene) == expected, "scene " + juce::String (scene + 1));
+            expectEquals (s.info.clipNames[0][1], juce::String ("Own"));
+            expectEquals (s.info.clipNames[0][2], juce::String ("Twin"));
+            now.getParentDirectory().deleteRecursively();
+            again.getParentDirectory().deleteRecursively();
+        }
+
+        beginTest ("kept through a save at another sample rate, it keeps its length");
+        {
+            const auto now = place ("rate");
+            {
+                Session s (2, 44100.0);
+                failedOpen (s, old);
+                s.put (0, 0, burst (8820, 4000, 4400));
+                expect (s.save (now), s.error);
+            }
+            Session s;
+            expect (s.open (now), s.error);
+            expectEquals (s.r.length (0, 0), (int64_t) 9600, "the new loop, recorded at 44.1 kHz");
+            expect (s.clip (0, 1) == expected, "the old one at the rate of its own recording, sample for sample");
+            now.getParentDirectory().deleteRecursively();
+        }
+        old.deleteRecursively();
     }
 
     void noteShift()
