@@ -108,4 +108,5 @@ LOOPER and PEDALBOARD must keep all thirteen footswitch tiles at identical posit
 and sizes. Use the shared `PedalboardLayout` geometry in Perform and the board pane.
 Size keyboard hints from one switch. Give each bracket its own standard keycap.
 The MacPerformClicks and WindowsPerformClicks checks compare the tile rectangles
-across modes. Both platforms also check rack order and paging at full and compact sizes.
+across modes, and that a project is not left while a save waits for a MIDI edit.
+Both platforms also check rack order and paging at full and compact sizes.
