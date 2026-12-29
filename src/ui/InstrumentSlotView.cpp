@@ -572,6 +572,13 @@ int InstrumentSlotView::placeSounds (Category group, juce::Rectangle<int>& area,
     return placed;
 }
 
+void InstrumentSlotView::setNarrowNames (bool narrow)
+{
+    for (auto& s : sounds)
+        if (s.group != Category::Plugins)
+            s.button->setButtonText (InstrumentTracks::pickerShortName (s.choice, narrow));
+}
+
 void InstrumentSlotView::layoutSounds (juce::Rectangle<int> area)
 {
     for (auto& s : sounds)
@@ -591,11 +598,26 @@ void InstrumentSlotView::layoutSounds (juce::Rectangle<int> area)
 
     // every group under its heading, the plugins too when they fit; else a button for them beside None
     const auto width = area.getWidth(), plugins = (int) Category::Plugins;
-    int rows = 1, headings = 0;   // (1: None)
-    for (int c = 0; c < plugins; ++c, ++headings)
-        rows += rowsFor ((Category) c, width);
+    int rows = 1, headings = plugins;   // (1: None)
+    const auto countRows = [&]
+    {
+        rows = 1;
+        for (int c = 0; c < plugins; ++c)
+            rows += rowsFor ((Category) c, width);
+    };
     const auto fits = [&] (int r, int h) { return r * kLowestSoundRow + h * kLowestGroupName <= area.getHeight(); };
+    setNarrowNames (false);
+    countRows();
     allGroups = fits (rows, headings);
+    if (! allGroups)
+    {
+        // a low, narrow panel: shorter names go more to a row
+        setNarrowNames (true);
+        countRows();
+        allGroups = fits (rows, headings);
+        if (! allGroups)
+            setNarrowNames (false);
+    }
     const auto pluginRows = rowsFor (Category::Plugins, width);
     const bool pluginsToo = allGroups && pluginRows > 0 && fits (rows + pluginRows, headings + 1);
     if (pluginsToo)

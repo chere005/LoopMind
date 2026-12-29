@@ -67,6 +67,7 @@ private:
     void showMoreSounds();
     void layoutKeys();
     void layoutSounds (juce::Rectangle<int> area);
+    void setNarrowNames (bool narrow);
     /** The most columns (up to four) in which every name of the group shows whole, at least one. */
     int columnsFor (InstrumentTracks::PickerCategory, int width) const;
     int rowsFor (InstrumentTracks::PickerCategory, int width) const;
