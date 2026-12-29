@@ -5,6 +5,7 @@
 #include "TestRig.h"
 #include "instruments/Instrument.h"
 #include "model/MidiClip.h"
+#include "model/MidiEditSession.h"
 #include "model/LoopStack.h"
 #include "model/MidiTakes.h"
 #include "model/Project.h"
@@ -12,6 +13,8 @@
 #include "model/SongModel.h"
 
 #include <juce_core/juce_core.h>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 
 namespace
@@ -443,6 +446,36 @@ public:
             expect (! MidiRender::render (c, 48000.0, l, r, error));
             expect (error.contains ("Some Synth"), error);
             expect (! c.renderable());
+        }
+
+        beginTest ("a Multitrack take's render stops when it is told to; closing the editor does not wait for all of it");
+        {
+            auto c = loopOf (600 * kSecond);
+            c.cyclic = false;
+            for (int i = 0; i < 1200; ++i)
+                MidiEdit::addNote (c, i * kSecond / 2, kSecond, 40 + i % 40, 100);
+            std::vector<float> l, r;
+            juce::String error;
+            std::atomic<bool> stop { true };
+            expect (! MidiRender::render (c, 48000.0, l, r, error, 4.0, &stop) && error.contains ("stopped"), error);
+            expectEquals (rms (l, 0, kSecond), 0.0f, "nothing after the first look");
+
+            using Clock = std::chrono::steady_clock;
+            auto from = Clock::now();
+            expect (MidiRender::render (c, 48000.0, l, r, error), error);
+            const auto whole = Clock::now() - from;
+            auto target = std::make_unique<MidiEditTarget>();
+            target->load = [&c] { return std::make_shared<MidiClip> (c); };
+            auto session = std::make_unique<MidiEditSession> (std::move (target));
+            const auto before = session->clip;
+            MidiEdit::move (session->clip, MidiEdit::allIds (session->clip), 100, 0);
+            session->edited (before);
+            session->tick (1000.0, false);
+            session->tick (2000.0, false);
+            expect (session->status().startsWith ("Rendering"), session->status());
+            from = Clock::now();
+            session = nullptr;
+            expect (Clock::now() - from < whole / 4);
         }
     }
 };
@@ -929,6 +962,29 @@ public:
             expect (song.find (item.id)->take == item.take);
             expect (song.redo());
             expectEquals ((int) song.find (item.id)->midi->notes.front().pitch, 72);
+
+            // an editor open while the device changes to another rate and back
+            {
+                MidiEditSession session (MidiEditTarget::forSongItem (engine, song, item.id, error));
+                const auto at = [&] (double rate)
+                {
+                    const auto from = engine.getSampleRate();
+                    engine.audioStopped();
+                    engine.prepare (rate, 4096, r.numIn, r.numOut);
+                    song.rescale (rate / from);
+                    session.tick (rate, false);
+                };
+                const auto beat = session.target().grid.beat, origin = session.target().grid.origin;
+                session.target().grid.division = 3;
+                at (96000.0);
+                expectEquals (session.target().rate, 96000.0, "it renders at the take's rate");
+                expectWithinAbsoluteError (session.target().grid.beat, 2.0 * beat, 2.0);
+                expectWithinAbsoluteError (session.target().grid.origin, 2.0 * origin, 4.0);
+                expectEquals (session.target().grid.division, 3, "the player's choice");
+                at (48000.0);
+                expectEquals (session.target().rate, 48000.0);
+            }
+            expect (song.replaceMidi (item.id, edited, take));
 
             const auto folder = tempProject ("song");
             expect (ProjectIO::save (engine, info, folder, error), error);

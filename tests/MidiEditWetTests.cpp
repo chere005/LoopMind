@@ -200,6 +200,18 @@ struct Keys
         press();
         settle (2 * kSecond);
     }
+    /** An overdub that begins under a note struck before it: in its audio, in no note. */
+    void overdubUnder (int note)
+    {
+        key (0x90, note);
+        run (4800);
+        startOverdub();
+        run (4800);
+        key (0x80, note);
+        run (kSecond);
+        startOverdub();
+        settle (2 * kSecond);
+    }
     void startOverdub()
     {
         r.post (Command::Type::Overdub, 0, 0);
@@ -523,6 +535,13 @@ private:
             expectEquals ((int) k.clip()->notes.size(), (int) before->notes.size() + 1, "it can be overdubbed again");
             k.step (Command::Type::Undo);
             expect (k.audio() == audio);
+
+            // the edit has no layer to take back: a hold clears the loop, as it does a take's only layer
+            expect (k.apply (*k.clip(), error), error);
+            expectEquals (k.layers(), layers);
+            k.r.post (Command::Type::Action, 0, 0, (int) Action::UndoTrack1);
+            k.settle();
+            expect (k.r.state (0, 0) == ClipState::Empty);
             expectEquals (k.r.callbackAllocations, 0LL);
         }
 
@@ -831,20 +850,142 @@ private:
             expect (v.session->editable(), v.session->status());
             v.move (1200);
             expect (v.playing(), v.session->status());
-            k.key (0x90, 48);   // struck before the overdub: in its audio, in no note
-            k.run (4800);
-            k.startOverdub();
-            k.run (4800);
-            k.key (0x80, 48);
-            k.run (kSecond);
-            k.startOverdub();
-            k.settle (2 * kSecond);
+            k.overdubUnder (48);
             const auto held = k.audio();
             expect (v.until ([&] { return ! v.session->editable(); }), "asked first");
             expect (v.session->status().contains ("do not describe"), v.session->status());
             expect (k.audio() == held);
             v.session->requestClose();
             expect (v.until ([&] { return v.session->closed(); }));
+        }
+
+        beginTest ("what the player agreed to lose is the audio they were asked about: an overdub since then is asked about too");
+        for (const bool edited : { false, true })
+        {
+            Hosting hosting;
+            Keys k;
+            k.key (0x90, 48);   // rings into the take
+            k.run (4800);
+            k.press();
+            k.run (4800);
+            k.key (0x80, 48);
+            k.run (12000);
+            k.key (0x90, 60);
+            k.run (4800);
+            k.key (0x80, 60);
+            k.run (24000);
+            k.press();
+            k.settle (2 * kSecond);
+            expectEquals (k.gaps(), (int) MidiGap::kOtherAudio);
+            Visit v (k, MidiGap::kOtherAudio);
+            expect (v.session != nullptr && v.session->editable());
+            if (v.session == nullptr) return;
+            if (edited)
+            {
+                v.move (2400);
+                expect (v.playing(), v.session->status());
+                expect (v.undo() && v.until ([&] { return k.gaps() == (int) MidiGap::kOtherAudio; }));
+                expect (v.session->editable());
+            }
+            k.overdubUnder (50);
+            const auto held = k.audio();
+            expect (v.until ([&] { return ! v.session->editable(); }), "asked again");
+            expect (v.session->status().contains ("do not describe"), v.session->status());
+            expect (k.audio() == held);
+            // opened again, and answered
+            Visit again (k, MidiGap::kOtherAudio);
+            expect (again.session != nullptr && again.session->editable());
+        }
+
+        beginTest ("closing while the audio device is stopped: later edits than the one it waits for are not dropped unasked");
+        for (const int later : { 0, 1, 2 })   // none; two more moves; an undo of the first
+        {
+            Hosting hosting;
+            Keys k;
+            k.take();
+            const auto start = k.clip()->notes.front().start;
+            const auto recording = k.audio();
+            Visit v (k);
+            if (v.session == nullptr) { expect (false); return; }
+            const auto wait = [&]   // the UI runs on, the device does not
+            {
+                for (int i = 0; i < 5000 && k.info.loopMidi[0][0]->pendingTag == 0; ++i)
+                {
+                    v.session->tick (v.now += 33.0, false);
+                    MidiTakes::service (k.e(), k.info);
+                    std::this_thread::sleep_for (std::chrono::milliseconds (2));
+                }
+                expect (k.info.loopMidi[0][0]->pendingTag != 0, "it is on its way");
+                v.now += 4000.0;
+            };
+            const auto close = [&] { v.session->requestClose(); v.session->tick (v.now += 33.0, false); return v.session->closed(); };
+            v.move (2400);
+            wait();
+            if (later == 1)
+            {
+                v.move (600);
+                v.move (600);
+            }
+            else if (later == 2)
+                v.session->undo();
+            expect (close() == (later == 0), v.session->status());
+            if (later == 0)
+            {
+                k.settle();
+                k.settle();
+                expectEquals (k.clip()->notes.front().start, start + 2400, "the engine had it");
+                continue;
+            }
+            expect (v.session->status().contains ("not running"), v.session->status());
+            expect (v.playing(), v.session->status());
+            if (later == 1)
+                expectEquals (k.clip()->notes.front().start, start + 3600, "the device runs again: all of it");
+            else
+                expect (k.audio() == recording);
+
+            // left out knowingly
+            v.move (300);
+            wait();
+            v.move (300);
+            expect (! close(), "it says so first");
+            v.move (300);
+            expect (! close(), "and again for another edit");
+            expect (close());
+        }
+
+        beginTest ("the device changes its rate while the editor is open: the edit is recorded at the loop's new rate");
+        {
+            Keys k (createInstrument (InstrumentPresets::indexOf ("ep-tine")), louder());
+            k.take();
+            Visit v (k);
+            if (v.session == nullptr) { expect (false); return; }
+            const auto beat = v.session->target().grid.beat;
+            v.session->target().grid.division = 3;
+            const auto from = k.e().getSampleRate();
+            k.e().audioStopped();
+            k.e().prepare (44100.0, 4096, k.r.numIn, k.r.numOut);
+            ProjectIO::deviceRateChanged (k.e(), from);
+            juce::String error;
+            for (int i = 0; i < 10; ++i)
+            {
+                k.settle (512);
+                ProjectIO::convertClips (k.e(), k.info, error);
+                v.session->tick (v.now += 33.0, false);
+            }
+            expect (error.isEmpty(), error);
+            expectEquals ((juce::int64) v.session->clip.length, (juce::int64) k.r.length (0, 0));
+            expectWithinAbsoluteError ((double) k.r.length (0, 0), 44100.0, 100.0);
+            expectEquals (v.session->target().rate, 44100.0);
+            expectWithinAbsoluteError (v.session->target().grid.beat, beat * 44100.0 / 48000.0, 1.0e-6);
+            expectEquals (v.session->target().grid.division, 3, "the player's choice");
+            v.move (2400);
+            expect (v.playing(), v.session->status());
+            const auto sound = MidiTakes::soundNow (k.e(), k.info, 0, 0, error);
+            expect (sound != nullptr && sound->rate == 44100.0, error);
+            if (sound == nullptr) return;
+            Audio expected (2);
+            expect (MidiRender::render (*k.clip(), *sound, 44100.0, expected[0], expected[1], error), error);
+            expect (k.audio() == expected);
         }
 
         beginTest ("closing applies the last edit first");
