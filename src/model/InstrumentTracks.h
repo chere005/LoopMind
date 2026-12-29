@@ -57,6 +57,8 @@ namespace InstrumentTracks
     enum class PickerCategory : uint8_t { Pianos, Organs, Synths, MoogStyle, PadsDrums, Plugins, Count };
     constexpr int kPickerCategories = (int) PickerCategory::Count;
     const char* pickerCategoryName (PickerCategory) noexcept;
+    /** A built-in preset's name on a small button under its group's heading ("Concert" for the Concert Grand). */
+    const char* pickerShortName (int presetIndex) noexcept;
     /** The group of a built-in preset (never Plugins). */
     PickerCategory pickerCategory (int presetIndex) noexcept;
     /** Built-in presets of a group, in picker order (Plugins: empty, the app lists those). */

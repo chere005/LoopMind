@@ -559,9 +559,11 @@ instrument track** to keep the current track as it is.
 
 When no Multitrack instrument receives the keyboard, **Keys** shows the Loops instrument
 picker. It edits the selected instrument track or the track the keyboard plays.
-The sounds are to the left of the keyboard. The menu above them picks **Pianos**,
-**Organs**, **Synths**, **Moog-style**, **Pads / Drums** or **Plugins**, or **None** to record the
-audio input again. To the right are the previous and next sound, **On / Off**, **Edit** and the
+The sounds are to the left of the keyboard, a small button each under **Pianos**, **Organs**,
+**Synths**, **Moog-style** and **Pads / Drums**. Hold the mouse over one for its full name. **None**
+records the audio input again. Your plugin instruments follow the built-in sounds; when they do not fit
+there, **Plugins** beside **None** opens and closes their list. In a low pane the groups are buttons, and
+the sounds of the one you click show below them. To the right are the previous and next sound, **On / Off**, **Edit** and the
 sound's knobs. The **+** button with the piano keys adds an instrument track with the
 last sound chosen. **Pads & mapping** holds the pads and mapping tools. The pane stops
 shrinking where all of this still fits, so it never scrolls. If the window is too small for the
@@ -682,7 +684,7 @@ on macOS (no VST2, no CLAP). It never downloads anything.
   status. In the PEDALBOARD view an Input FX plugin can be put on any PEDALBOARD switch or
   LOOPER switch (Plugin 1–4).
 - **Instruments.** Plugin instruments appear after the built-in sounds in a Loops track's
-  Instrument slot (Mixer effects panel), the Keys picker's **Plugins** tab and the instrument
+  Instrument slot (Mixer effects panel), **Plugins** in the Keys picker and the instrument
   panel (**Edit** / **Plugin editor** opens their window). They play from your
   keyboards exactly like the built-in instruments; the FBV never plays notes.
 - **Timing.** A plugin's latency is compensated when you record, so loops played through it

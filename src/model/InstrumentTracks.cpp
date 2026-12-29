@@ -106,6 +106,25 @@ const char* pickerCategoryName (PickerCategory category) noexcept
     return "";
 }
 
+const char* pickerShortName (int presetIndex) noexcept
+{
+    struct Short { const char* id; const char* name; };
+    static constexpr Short kShort[] {
+        { "grand", "Concert" }, { "grand-bright", "Bright" }, { "grand-mellow", "Mellow" },
+        { "ep-tine", "Tine EP" }, { "ep-suitcase", "Suitcase" }, { "ep-reed", "Reed EP" },
+        { "organ-jazz", "Jazz" }, { "organ-rock", "Rock" }, { "organ-full", "Full" },
+        { "strings", "Strings" }, { "pluck", "Pluck" },
+        { "ladder-bass", "Bass" }, { "ladder-lead", "Mono Lead" }, { "ladder-scream", "Sync Lead" }, { "ladder-brass", "Brass" },
+        { "pads-analog", "Analog" }, { "pads-acoustic", "Acoustic" }, { "pads-electro", "Electro" },
+        { "pads-bass", "Bass" }, { "pads-stabs", "Chords" }, { "pads-drums-bass", "Kit + Bass" },
+    };
+    const auto& p = InstrumentPresets::get (presetIndex);
+    for (const auto& s : kShort)
+        if (std::strcmp (s.id, p.id) == 0)
+            return s.name;
+    return p.name;
+}
+
 PickerCategory pickerCategory (int presetIndex) noexcept
 {
     const auto& p = InstrumentPresets::get (presetIndex);

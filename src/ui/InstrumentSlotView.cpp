@@ -2,6 +2,9 @@
 #include "InstrumentPanel.h"
 #include "LoopMindLookAndFeel.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace lm
 {
 namespace
@@ -14,6 +17,20 @@ juce::String trackName (const ProjectInfo& project, int track)
 {
     const auto& name = project.trackNames[(size_t) track];
     return name.isNotEmpty() ? name : "Track " + juce::String (track + 1);
+}
+
+// the Keys look's sounds
+constexpr int kSoundRow = 20, kTallestSoundRow = 28, kGroupName = 15, kGroupGap = 3, kColumns = 4;
+
+/** What a small button's text needs, squeezed no more than any fitted text. */
+int widthFor (const juce::String& text)
+{
+    return (int) std::ceil (juce::GlyphArrangement::getStringWidth (uiFont (Type::caption, true), text) * Type::minimumScale) + 15;
+}
+
+const char* groupButtonName (Category c)
+{
+    return c == Category::MoogStyle ? "Moog" : c == Category::PadsDrums ? "Pads" : InstrumentTracks::pickerCategoryName (c);
 }
 } // namespace
 
@@ -87,13 +104,39 @@ InstrumentSlotView::InstrumentSlotView (Engine& e, ProjectInfo& p, Style s) : en
         owner.setInterceptsMouseClicks (false, false);
         addAndMakeVisible (owner);
         status.setJustificationType (juce::Justification::topLeft);
-        categoryMenu.setTitle ("Sound category");
-        categoryMenu.setTooltip ("Choose the kind of sound, or None: the track records its audio input again");
-        categoryMenu.setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.35f));
-        categoryMenu.setToggleState (true, juce::dontSendNotification);
-        categoryMenu.onClick = [this] { showCategoryMenu(); };
-        addAndMakeVisible (categoryMenu);
-        more.setTooltip ("The rest of the sounds in this category");
+        for (int c = 0; c < InstrumentTracks::kPickerCategories; ++c)
+        {
+            const auto group = (Category) c;
+            auto& name = groupNames[(size_t) c];
+            name.setText (InstrumentTracks::pickerCategoryName (group), juce::dontSendNotification);
+            name.setFont (uiFont (Type::caption));
+            name.setColour (juce::Label::textColourId, Palette::textDim);
+            name.setBorderSize ({ 0, 2, 0, 2 });
+            name.setInterceptsMouseClicks (false, false);
+            addChildComponent (name);
+            auto& button = groupButtons[(size_t) c];
+            button.setButtonText (groupButtonName (group));
+            button.setTitle (InstrumentTracks::pickerCategoryName (group));
+            button.setTooltip (group == Category::Plugins ? juce::String ("Your VST3 / AU instruments")
+                                                          : juce::String (InstrumentTracks::pickerCategoryName (group)));
+            button.setComponentID ("compact-control");
+            button.setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.35f));
+            button.onClick = [this, group]
+            {
+                // beside every other group, Plugins opens and closes its list
+                const bool closes = allGroups && categoryChosen && category == group;
+                categoryChosen = ! closes;
+                category = group;
+                resized();
+            };
+            addChildComponent (button);
+        }
+        none.setTooltip ("None: the track records its audio input again");
+        none.setComponentID ("compact-control");
+        none.onClick = [this] { pick (InstrumentTracks::kNoInstrument); };
+        addAndMakeVisible (none);
+        more.setTooltip ("The rest of these sounds");
+        more.setComponentID ("compact-control");
         more.onClick = [this] { showMoreSounds(); };
         addChildComponent (more);
         newTrack.setTooltip ("Add a track playing the last instrument chosen, and select it");
@@ -143,7 +186,10 @@ InstrumentSlotView::InstrumentSlotView (Engine& e, ProjectInfo& p, Style s) : en
         c->setWantsKeyboardFocus (false);
     rebuildMenu();
     if (style == Style::Keys)
+    {
         track = InstrumentTracks::keysTrack (engine);
+        rebuildSoundButtons();
+    }
     refresh();
 }
 
@@ -171,7 +217,7 @@ void InstrumentSlotView::pick (int choice)
 {
     if (choose (engine, project, track, choice) && onEdited)
         onEdited();
-    categoryChosen = false;
+    categoryChosen = categoryChosen && choice >= InstrumentUi::kPluginItemOffset;   // the plugin list stays open to try the next
     shownPreset = -2;
     refresh();
 }
@@ -210,49 +256,14 @@ void InstrumentSlotView::rebuildMenu()
     shownPreset = -2;
 }
 
-void InstrumentSlotView::showCategory (Category c)
-{
-    category = c;
-    categoryMenu.setButtonText (InstrumentTracks::pickerCategoryName (c));
-    rebuildSoundButtons();
-    resized();
-}
-
-void InstrumentSlotView::showCategoryMenu()
-{
-    constexpr int kFirstCategory = 1, kNone = 100;
-    juce::PopupMenu menu;
-    for (int c = 0; c < InstrumentTracks::kPickerCategories; ++c)
-        menu.addItem (kFirstCategory + c, InstrumentTracks::pickerCategoryName ((Category) c), true, c == (int) category);
-    menu.addSeparator();
-    menu.addItem (kNone, "None (audio input)", true, ! hasInstrument());
-    const juce::Component::SafePointer<InstrumentSlotView> safe (this);
-    const auto target = track;
-    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&categoryMenu).withMinimumWidth (categoryMenu.getWidth()),
-                        [safe, target] (int result)
-    {
-        if (safe == nullptr || result <= 0)
-            return;
-        if (result == kNone)
-        {
-            if (safe->track == target)   // the keys may have moved to another track meanwhile
-                safe->pick (InstrumentTracks::kNoInstrument);
-            return;
-        }
-        safe->categoryChosen = true;
-        safe->showCategory ((Category) (result - kFirstCategory));
-        safe->refresh();
-    });
-}
-
 void InstrumentSlotView::showMoreSounds()
 {
     juce::PopupMenu menu;
     std::vector<int> choices;
-    for (auto i = shownSounds; i < sounds.size(); ++i)
+    for (auto i : hiddenSounds)
     {
-        choices.push_back (soundChoices[i]);
-        menu.addItem ((int) choices.size(), sounds[i]->getButtonText(), true, sounds[i]->getToggleState());
+        choices.push_back (sounds[i].choice);
+        menu.addItem ((int) choices.size(), sounds[i].button->getTitle(), true, sounds[i].button->getToggleState());
     }
     const juce::Component::SafePointer<InstrumentSlotView> safe (this);
     const auto target = track;
@@ -266,28 +277,28 @@ void InstrumentSlotView::showMoreSounds()
 void InstrumentSlotView::rebuildSoundButtons()
 {
     sounds.clear();
-    soundChoices.clear();
-    if (category == Category::Plugins)
-        for (int i = 0; i < pluginNames.size(); ++i)
-            soundChoices.push_back (InstrumentUi::kPluginItemOffset + i);
-    else
-        soundChoices = InstrumentTracks::presetsIn (category);
-    for (auto choice : soundChoices)
+    hiddenSounds.clear();
+    const auto add = [this] (int choice, Category group, const juce::String& text, const juce::String& name)
     {
-        auto button = std::make_unique<juce::TextButton> (choice >= InstrumentUi::kPluginItemOffset
-                                                              ? pluginNames[choice - InstrumentUi::kPluginItemOffset]
-                                                              : juce::String (InstrumentPresets::get (choice).name));
+        auto button = std::make_unique<juce::TextButton> (text);
+        button->setTitle (name);
+        button->setTooltip (name);
+        button->setComponentID ("compact-control");
         button->setColour (juce::TextButton::buttonOnColourId, Palette::track (track).darker (0.25f));
         button->setWantsKeyboardFocus (false);
         button->onClick = [this, choice] { pick (choice); };
         addChildComponent (*button);   // resized() shows those with room
-        sounds.push_back (std::move (button));
-    }
-    status.setText (category == Category::Plugins && pluginNames.isEmpty()
+        sounds.push_back ({ choice, group, std::move (button) });
+    };
+    for (int c = 0; c < (int) Category::Plugins; ++c)
+        for (auto preset : InstrumentTracks::presetsIn ((Category) c))
+            add (preset, (Category) c, InstrumentTracks::pickerShortName (preset), InstrumentPresets::get (preset).name);
+    for (int i = 0; i < pluginNames.size(); ++i)
+        add (InstrumentUi::kPluginItemOffset + i, Category::Plugins, pluginNames[i], pluginNames[i]);
+    status.setText (pluginNames.isEmpty()
                         ? juce::String ("No plugin instruments yet: Plugins... (top bar) scans your VST3 / AU folders")
                         : juce::String(),
                     juce::dontSendNotification);
-    status.setVisible (status.getText().isNotEmpty());
     shownPreset = -2;
 }
 
@@ -345,17 +356,19 @@ void InstrumentSlotView::refresh()
             const auto wanted = instrument == nullptr ? category
                               : instrument->isPlugin() ? Category::Plugins
                                                        : InstrumentTracks::pickerCategory (preset);
-            if (! categoryChosen && (wanted != category || sounds.empty()))
-                showCategory (wanted);
-            for (size_t i = 0; i < sounds.size(); ++i)
+            if (! categoryChosen)
+                category = wanted;
+            const auto lit = Palette::track (track).darker (0.25f);
+            for (auto& s : sounds)
             {
-                const auto choice = soundChoices[i];
                 const bool current = instrument != nullptr
-                                     && (instrument->isPlugin() ? sounds[i]->getButtonText() == name
-                                                                : choice == preset);
-                sounds[i]->setToggleState (current, juce::dontSendNotification);
-                sounds[i]->setColour (juce::TextButton::buttonOnColourId, Palette::track (track).darker (0.25f));
+                                     && (instrument->isPlugin() ? s.group == Category::Plugins && s.button->getTitle() == name
+                                                                : s.choice == preset);
+                s.button->setToggleState (current, juce::dontSendNotification);
+                s.button->setColour (juce::TextButton::buttonOnColourId, lit);
             }
+            none.setToggleState (instrument == nullptr, juce::dontSendNotification);
+            none.setColour (juce::TextButton::buttonOnColourId, lit);
         }
         for (int i = 0; i < kInstrumentMacros; ++i)
         {
@@ -485,38 +498,157 @@ void InstrumentSlotView::resized()
     }
 }
 
+int InstrumentSlotView::columnsFor (Category group, int width) const
+{
+    int widest = 1, count = 0;
+    for (const auto& s : sounds)
+        if (s.group == group)
+        {
+            widest = juce::jmax (widest, widthFor (s.button->getButtonText()));
+            ++count;
+        }
+    return juce::jlimit (1, juce::jlimit (1, kColumns, count), width / widest);
+}
+
+int InstrumentSlotView::rowsFor (Category group, int width) const
+{
+    const auto count = (int) std::count_if (sounds.begin(), sounds.end(), [group] (const SoundButton& s) { return s.group == group; });
+    const auto columns = columnsFor (group, width);
+    return (count + columns - 1) / columns;
+}
+
+int InstrumentSlotView::placeSounds (Category group, juce::Rectangle<int>& area, int rowHeight, int maxRows)
+{
+    std::vector<juce::TextButton*> buttons;
+    for (auto& s : sounds)
+        if (s.group == group)
+            buttons.push_back (s.button.get());
+    const auto columns = columnsFor (group, area.getWidth());
+    const auto rows = juce::jmin (maxRows, rowsFor (group, area.getWidth()));
+    const auto placed = juce::jmin ((int) buttons.size(), rows * columns);
+    // as even as they go: five in three columns are 3 + 2, each row as wide as the panel
+    for (int row = 0, next = 0; row < rows; ++row)
+    {
+        auto line = area.removeFromTop (rowHeight).reduced (0, 1);
+        const auto inRow = (placed - next + rows - row - 1) / (rows - row);
+        for (int i = 0; i < inRow; ++i)
+        {
+            auto& b = *buttons[(size_t) next++];
+            b.setBounds (line.removeFromLeft (line.getWidth() / (inRow - i)).reduced (1, 0));
+            b.setVisible (true);
+        }
+    }
+    return placed;
+}
+
+void InstrumentSlotView::layoutSounds (juce::Rectangle<int> area)
+{
+    for (auto& s : sounds)
+        s.button->setVisible (false);
+    for (int c = 0; c < InstrumentTracks::kPickerCategories; ++c)
+    {
+        groupNames[(size_t) c].setVisible (false);
+        groupButtons[(size_t) c].setVisible (false);
+    }
+    status.setVisible (false);
+    more.setVisible (false);
+    hiddenSounds.clear();
+    none.setVisible (leftSide > 0);
+    allGroups = false;
+    if (leftSide <= 0)
+        return;
+
+    // every group under its heading, the plugins too when they fit; else a button for them beside None
+    const auto width = area.getWidth(), plugins = (int) Category::Plugins;
+    int rows = 1, headings = 0;   // (1: None)
+    for (int c = 0; c < plugins; ++c, ++headings)
+        rows += rowsFor ((Category) c, width);
+    const auto fits = [&] (int r, int h) { return r * kSoundRow + h * (kGroupName + kGroupGap) <= area.getHeight(); };
+    allGroups = fits (rows, headings);
+    const auto pluginRows = rowsFor (Category::Plugins, width);
+    const bool pluginsToo = allGroups && pluginRows > 0 && fits (rows + pluginRows, headings + 1);
+    if (pluginsToo)
+    {
+        rows += pluginRows;
+        ++headings;
+    }
+    const bool everything = allGroups && (pluginsToo || ! (categoryChosen && category == Category::Plugins));
+    const auto rowHeight = everything ? juce::jlimit (kSoundRow, kTallestSoundRow, (area.getHeight() - headings * (kGroupName + kGroupGap)) / rows)
+                                      : kSoundRow + 2;
+    if (everything)
+    {
+        for (int c = 0; c < headings; ++c)
+        {
+            groupNames[(size_t) c].setVisible (true);
+            groupNames[(size_t) c].setBounds (area.removeFromTop (kGroupName));
+            placeSounds ((Category) c, area, rowHeight, 1000);
+            area.removeFromTop (kGroupGap);
+        }
+        auto last = area.removeFromTop (rowHeight).reduced (0, 1);
+        if (! pluginsToo)
+        {
+            auto& button = groupButtons[(size_t) plugins];
+            button.setVisible (true);
+            button.setBounds (last.removeFromRight (width / 2).reduced (1, 0));
+            const auto* instrument = engine.getTrackInstrument (track);
+            button.setToggleState (instrument != nullptr && instrument->isPlugin(), juce::dontSendNotification);
+        }
+        none.setBounds (last.reduced (1, 0));
+        return;
+    }
+
+    // one group: the plugin list over None and its button, or (a low pane) a button per group over the chosen one
+    auto last = area.removeFromBottom (rowHeight).reduced (0, 1);
+    for (int c = allGroups ? plugins : 0; c <= plugins; ++c)
+    {
+        auto& button = groupButtons[(size_t) c];
+        button.setVisible (true);
+        button.setToggleState (c == (int) category, juce::dontSendNotification);
+    }
+    if (allGroups)
+        groupButtons[(size_t) plugins].setBounds (last.removeFromRight (width / 2).reduced (1, 0));
+    else
+    {
+        constexpr int kPerRow = InstrumentTracks::kPickerCategories / 2;
+        for (int row = 0; row < 2; ++row)
+        {
+            auto line = area.removeFromTop (rowHeight).reduced (0, 1);
+            for (int i = 0; i < kPerRow; ++i)
+                groupButtons[(size_t) (row * kPerRow + i)].setBounds (line.removeFromLeft (line.getWidth() / (kPerRow - i)).reduced (1, 0));
+        }
+        area.removeFromTop (6);
+    }
+    none.setBounds (last.reduced (1, 0));
+    area.removeFromBottom (4);
+
+    status.setVisible (category == Category::Plugins && status.getText().isNotEmpty());
+    status.setBounds (area);
+    const auto needed = rowsFor (category, width), room = juce::jmax (0, area.getHeight() / rowHeight);
+    const bool overflow = needed > room;
+    int placed = placeSounds (category, area, rowHeight, overflow ? juce::jmax (0, room - 1) : needed);
+    if (! overflow)
+        return;
+    bool currentHidden = false;
+    for (size_t i = 0; i < sounds.size(); ++i)
+        if (sounds[i].group == category && --placed < 0)
+        {
+            hiddenSounds.push_back (i);
+            currentHidden = currentHidden || sounds[i].button->getToggleState();
+        }
+    more.setVisible (true);
+    more.setColour (juce::TextButton::buttonOnColourId, Palette::track (track).darker (0.25f));
+    more.setToggleState (currentHidden, juce::dontSendNotification);
+    more.setBounds (area.removeFromTop (rowHeight).reduced (1, 1));
+}
+
 void InstrumentSlotView::layoutKeys()
 {
-    constexpr int kSmallestRow = 26, kTallestRow = 36, kTallestKnob = 92, kSmallestCell = 52, kAboveKnobs = 22 + 4 + 28 + 6, kOwner = 16;
+    constexpr int kTallestKnob = 92, kSmallestCell = 52, kAboveKnobs = 22 + 4 + 28 + 6, kOwner = 16;
     auto r = getLocalBounds();
     const auto left = r.removeFromLeft (leftSide), right = r.removeFromRight (rightSide);
     middle = r.withTrimmedLeft (leftSide > 0 ? kKeyboardGap : 0).withTrimmedRight (rightSide > 0 ? kKeyboardGap : 0);
 
-    // left: the category, then its sounds; those without room are under More...
-    auto list = left.reduced (10, 8);
-    categoryMenu.setBounds (list.removeFromTop (32));
-    list.removeFromTop (6);
-    status.setBounds (list);
-    const auto fits = (size_t) juce::jmax (0, list.getHeight() / kSmallestRow);
-    const bool overflow = sounds.size() > fits;
-    shownSounds = overflow ? (fits > 0 ? fits - 1 : 0) : sounds.size();
-    const auto rows = juce::jmax (1, (int) shownSounds + (overflow ? 1 : 0));
-    const auto rowHeight = juce::jlimit (kSmallestRow, kTallestRow, list.getHeight() / rows);
-    bool currentHidden = false;
-    for (size_t i = 0; i < sounds.size(); ++i)
-    {
-        const bool shown = i < shownSounds;
-        sounds[i]->setVisible (shown);
-        if (shown)
-            sounds[i]->setBounds (list.removeFromTop (rowHeight).reduced (0, 1));
-        else
-            currentHidden = currentHidden || sounds[i]->getToggleState();
-    }
-    more.setVisible (overflow);
-    more.setColour (juce::TextButton::buttonOnColourId, Palette::track (track).darker (0.25f));
-    more.setToggleState (currentHidden, juce::dontSendNotification);
-    if (overflow)
-        more.setBounds (list.removeFromTop (rowHeight).reduced (0, 1));
+    layoutSounds (left.reduced (6, 8));
 
     // right: whose sound it is, the slot's buttons, the knobs in pairs with + instrument track after the last
     // (on a screen too low for that: in threes, without the track's name)
@@ -548,24 +680,73 @@ void InstrumentSlotView::layoutKeys()
 juce::String InstrumentSlotView::layoutProblem()
 {
     juce::StringArray problems;
-    const auto was = category;
     const auto check = [&] (const juce::Component& c, const juce::String& name, juce::Point<int> smallest)
     {
         if (c.isVisible() && (! getLocalBounds().contains (c.getBounds()) || c.getBounds().intersects (middle)
                               || c.getWidth() < smallest.x || c.getHeight() < smallest.y))
             problems.add (name + " at " + c.getBounds().toString());
     };
-    for (int c = 0; c < (int) Category::Plugins; ++c)
+    const auto checkText = [&] (const juce::TextButton& b, const juce::String& name)
     {
-        showCategory ((Category) c);
-        if (more.isVisible())
-            problems.add (juce::String (InstrumentTracks::pickerCategoryName (category)) + ": not every sound has a button");
+        check (b, name, { 40, 18 });
+        if (b.isVisible() && b.getWidth() + 2 < widthFor (b.getButtonText()))   // (2: the gap between buttons)
+            problems.add (name + ": its text is cut");
+    };
+    const auto checkSounds = [&] (const juce::String& state)
+    {
         for (const auto& s : sounds)
-            check (*s, s->getButtonText(), { 120, 24 });
+        {
+            check (*s.button, state + s.button->getTitle(), { 40, 18 });
+            if (s.group != Category::Plugins && s.button->isVisible() && s.button->getWidth() + 2 < widthFor (s.button->getButtonText()))
+                problems.addIfNotAlreadyThere (state + s.button->getTitle() + ": its text is cut");   // (2: the gap between buttons)
+            if (s.group == category && ! s.button->isVisible() && ! more.isVisible())
+                problems.add (state + s.button->getTitle() + " has no button");
+        }
+        for (const auto& b : groupButtons)
+        {
+            check (b, state + b.getTitle(), { 40, 18 });
+            if (b.isVisible() && b.getWidth() + 2 < widthFor (b.getButtonText()))
+                problems.addIfNotAlreadyThere (state + b.getTitle() + ": its text is cut");
+        }
+        if (more.isVisible() && category != Category::Plugins)
+            problems.add (state + "sounds are under More...");
+        if (hiddenSounds.empty() == more.isVisible())
+            problems.add (state + "More... lists " + juce::String (hiddenSounds.size()) + " sounds");
+        check (more, state + "More...", { 40, 18 });
+        check (none, state + "None", { 40, 18 });
+        juce::Array<juce::Component*> list;
+        for (auto* c : getChildren())
+            if (c->isVisible() && c->getRight() <= leftSide)
+                list.add (c);
+        for (int a = 0; a < list.size(); ++a)
+            for (int b = a + 1; b < list.size(); ++b)
+                if (list[a]->getBounds().intersects (list[b]->getBounds()))
+                    problems.addIfNotAlreadyThere (state + list[a]->getBounds().toString() + " covers " + list[b]->getBounds().toString());
+    };
+    // every group in turn, without plugin instruments, with a few and with more than there is room for
+    const auto was = category;
+    const bool wasChosen = categoryChosen;
+    const auto scanned = pluginNames;
+    for (const int plugins : { 0, 3, 60 })
+    {
+        pluginNames.clear();
+        for (int i = 0; i < plugins; ++i)
+            pluginNames.add ("Plugin " + juce::String (i + 1));
+        rebuildSoundButtons();
+        for (int c = 0; c < InstrumentTracks::kPickerCategories; ++c)
+        {
+            category = (Category) c;
+            categoryChosen = true;
+            resized();
+            checkSounds (juce::String (InstrumentTracks::pickerCategoryName (category)) + ", " + juce::String (plugins) + " plugins: ");
+        }
     }
-    showCategory (was);
+    category = was;
+    categoryChosen = wasChosen;
+    pluginNames = scanned;
+    rebuildSoundButtons();
     refresh();
-    check (categoryMenu, "category", { 120, 28 });
+    resized();
     check (heading, "sound name", { 120, 20 });
     if (! owner.isVisible())
         problems.add ("the track's name has no room");

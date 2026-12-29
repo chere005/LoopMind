@@ -182,9 +182,13 @@ public:
             {
                 const auto group = (InstrumentTracks::PickerCategory) c;
                 expect (juce::String (InstrumentTracks::pickerCategoryName (group)).isNotEmpty());
+                juce::StringArray shortNames;   // the Keys view's buttons: told apart under their group's heading
                 for (auto preset : InstrumentTracks::presetsIn (group))
                 {
                     expect (InstrumentTracks::pickerCategory (preset) == group);
+                    const juce::String shortName (InstrumentTracks::pickerShortName (preset));
+                    expect (shortName.isNotEmpty() && shortName.length() <= 11 && ! shortNames.contains (shortName), shortName);
+                    shortNames.add (shortName);
                     ++listed;
                 }
             }
