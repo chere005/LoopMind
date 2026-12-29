@@ -53,7 +53,7 @@ new build is slow (the system checks it, Rosetta translates it), and that is not
 | MixerRouting | input trim, hardware and nested bus routing, sends, output faders, metering, Stream out (copy level, mute, same-pair off, click only when included) and no callback allocations |
 | MixerFxStack | zero-latency effect stacks, bypass, mix, live edits and allocation-free processing |
 | TunerPitch | bass and guitar pitch with overtones, silence and unpitched noise |
-| ProjectRoundTrip | project folder (JSON + 32-bit float WAV) and settings round trip (the record hold included: default when missing, clamped) |
+| ProjectRoundTrip | project folder (JSON + 32-bit float WAV) and settings round trip (the record hold included: default when missing, clamped); the audio exports; an export plays an instrument's loop as it is, without its track's effects and whether or not its plugins are here |
 | AudioDeviceSetup | simulated duplex interface, full input selection, small buffers and driver fallback |
 | AmpCab | every amp voicing and cabinet gives finite, bounded output; cabs and user IRs add 0 samples; IR import; allocation-free switching live, on playback and in the engine callback |
 | FxPresets | the four factory presets are full track chains; user presets save, list and round-trip; an older user preset maps onto the chain and names what was left out; recall replaces the input chain in place whatever track and scene are selected, and no track's chain; FBV recall/bank actions reach the UI |

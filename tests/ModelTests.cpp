@@ -192,6 +192,58 @@ public:
             expect (! history.step (true, *r.engine, *session, error));
         }
 
+        beginTest ("an export plays an instrument's loop as it is: its track's effects are not put on it and its plugins are not needed");
+        {
+            Rig r (48000.0, 2.0, 4);
+            auto& engine = *r.engine;
+            auto info = std::make_unique<ProjectInfo>();
+            juce::String error;
+            const auto hooks = ProjectIO::pluginHooks();
+            ProjectIO::pluginHooks() = {};
+            ProjectIO::pluginHooks().save = [] (MixerStripKind kind, int index) -> juce::var
+            {
+                if (kind != MixerStripKind::Track || index != 0)
+                    return {};
+                auto* ghost = new juce::DynamicObject();
+                ghost->setProperty ("name", "Ghost");   // not installed
+                return juce::Array<juce::var> { juce::var (ghost) };
+            };
+            expect (InstrumentTracks::chooseSlot (engine, *info, 0, InstrumentPresets::indexOf ("ep-tine")));
+            info->trackFx[0] = trackChain();
+            auto& eq = info->trackFx[0][(size_t) TrackSlot::Eq1];
+            eq.bypassed = false;
+            eq.values[EqParam::Low] = 12.0f;
+            info->applyFxStack (engine, MixerStripKind::Track, 0);
+            const std::vector<float> loop (4800, 0.2f);
+            const float* data[] { loop.data() };
+            expect (engine.installClip (0, 0, data, 1, 4800));
+            r.run (1024);
+            const auto state = ProjectState::capture (engine, *info, nullptr, error);
+            expect (state != nullptr, error);
+            const auto directory = folder.getChildFile ("instrument-export");
+            expect (directory.createDirectory().wasOk());
+            for (const bool stems : { false, true })
+            {
+                auto job = std::make_unique<ProjectExport>();
+                expect (job->prepare (*state, false, 0, stems, directory), job->error);
+                job->run();
+                expect (job->error.isEmpty() && job->result.exists(), job->error);
+                const auto file = stems ? job->result.findChildFiles (juce::File::findFiles, false, "*.wav")[0] : job->result;
+                std::vector<std::vector<float>> audio;
+                expect (ProjectIO::readAudio (file, 48000, audio, error), error);
+                for (const auto& channel : audio)
+                    for (const int at : { 1500, 4500 })
+                    {
+                        const auto level = (int) channel.size() > at ? channel[(size_t) at] : 0.0f;
+                        if (stems)
+                            expectWithinAbsoluteError (level, 0.2f, 0.001f);
+                        else
+                            expect (level > 0.001f && level < 0.21f, juce::String (level));
+                    }
+            }
+            ProjectIO::pluginHooks() = hooks;
+        }
+
         beginTest ("Deleting a Loops row frees its slot, leaves its neighbours in theirs and supports undo and redo");
         {
             Rig r (48000.0, 2.0, 8, 3);
