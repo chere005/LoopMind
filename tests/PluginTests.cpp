@@ -121,6 +121,8 @@ public:
         setLatencySamples (spec.latency);
         preparedRate = rate;
         preparedOffline = isNonRealtime();
+        preparedTempo = hostTempo();
+        firstTempo = 0.0;
         ++prepares;
     }
     void releaseResources() override {}
@@ -128,6 +130,8 @@ public:
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
         const auto n = buffer.getNumSamples();
+        if (firstTempo == 0.0)
+            firstTempo = hostTempo();
         if (spec.instrument)
         {
             for (const auto event : midi)
@@ -213,7 +217,13 @@ public:
     float level = 0.0f;
     double preparedRate = 0.0;
     int prepares = 0;
+    double hostTempo() const
+    {
+        const auto at = getPlayHead() != nullptr ? getPlayHead()->getPosition() : juce::Optional<juce::AudioPlayHead::PositionInfo>();
+        return at.hasValue() ? at->getBpm().orFallback (0.0) : 0.0;
+    }
     bool preparedOffline = false;
+    double preparedTempo = 0.0, firstTempo = 0.0;   // the host's while it was prepared, and in its first block
 };
 
 class FakeFormat final : public juce::AudioPluginFormat
@@ -1190,6 +1200,8 @@ public:
             expect (rack.addPlugin (MixerStripKind::Track, 0, fx.plugin ("Late", "latency=100"), InsertPoint::End, error), error);
             r.block (64);
             auto* live = dynamic_cast<PluginInstrument*> (r.engine->getTrackInstrument (0));
+            r.post (Command::Type::SetTempo, 0, 0, 0, 90.0);
+            r.block (64);
             live->setMacro (0, 0.75f);   // (the knob moved a moment ago: the plugin has not been told)
             ProjectInfo info;
             MidiClip clip;
@@ -1217,6 +1229,21 @@ public:
             if (sound == nullptr) return;
             expect (MidiRender::render (clip, *sound, 48000.0, second[0], second[1], error), error);
             expect (first == second, "the same sound");
+
+            const auto tempos = [&] (double bpm)
+            {
+                for (auto* plugin : { fake, fakeOf (dynamic_cast<PluginInsertSet*> (sound->inserts.get()), 0) })
+                    expect (plugin->preparedTempo == bpm && plugin->firstTempo == bpm,
+                            "prepared at " + juce::String (plugin->preparedTempo) + ", first block at " + juce::String (plugin->firstTempo));
+            };
+            tempos (90.0);
+            r.post (Command::Type::SetTempo, 0, 0, 0, 150.0);
+            r.block (64);
+            sound = MidiTakes::soundNow (*r.engine, info, 0, 0, error, sound);
+            expect (sound != nullptr && sound->plugin.get() == own, "the same instance at another tempo");
+            if (sound == nullptr) return;
+            expect (MidiRender::render (clip, *sound, 48000.0, second[0], second[1], error), error);
+            tempos (150.0);
         }
     }
 };

@@ -204,10 +204,10 @@ namespace MidiRender
     /** The take's dry stereo sound: its instrument (preset and macros) playing its notes and controls,
         times its trim. A cyclic clip is `length` samples with what rings on past the end (up to
         `tailSeconds`) added over its start, as the loop sounds once it is playing; otherwise exactly
-        `length` samples. False (with `error`) when the clip names no built-in instrument. Any thread
-        but the audio thread (it allocates). */
+        `length` samples. False (with `error`) when the clip names no built-in instrument, and when `stop`
+        was set. Any thread but the audio thread (it allocates). */
     bool render (const MidiClip&, double sampleRate, std::vector<float>& left, std::vector<float>& right,
-                 juce::String& error, double tailSeconds = 4.0);
+                 juce::String& error, double tailSeconds = 4.0, const std::atomic<bool>* stop = nullptr);
 
     /** The sound a loop is recorded with: an instrument, the trim, the effects with the plugins between
         them, and the pan (the engine's order). MidiTakes::soundNow makes one of a cell; it renders once:
@@ -222,6 +222,7 @@ namespace MidiRender
         std::shared_ptr<FxInserts> inserts;
         float left = 1.0f, right = 1.0f;          // the pan's gains
         double bpm = 120.0;
+        double rate = 48000.0;                    // the clip rate it was made for (its plugins run at it)
         juce::String pluginState, insertState;    // what `plugin` and `inserts` were made from
 
         /** `clip` names this as what it is played on, and holds nothing its notes do not say. */

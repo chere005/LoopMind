@@ -459,6 +459,7 @@ std::shared_ptr<MidiRender::Sound> soundNow (Engine& engine, const ProjectInfo& 
     const auto values = engine.sceneValues (t, s);
     const auto rate = engine.clipRate();
     auto sound = std::make_shared<MidiRender::Sound>();
+    sound->rate = rate;
     MidiClip played;
     describeInstrument (played, engine, t, s);
     sound->id = played.instrument;
@@ -491,6 +492,7 @@ std::shared_ptr<MidiRender::Sound> soundNow (Engine& engine, const ProjectInfo& 
         }
         for (int i = 0; i < kInstrumentMacros; ++i)
             sound->plugin->setMacro (i, sound->macros[(size_t) i]);
+        sound->plugin->setHostTempo (sound->bpm);   // (it may ask for it while it is prepared)
         sound->plugin->restart (rate, MidiRender::kBlock, true);
     }
     if (values.liveFx)
@@ -518,7 +520,10 @@ std::shared_ptr<MidiRender::Sound> soundNow (Engine& engine, const ProjectInfo& 
                 }
             }
             if (sound->inserts != nullptr)
+            {
+                sound->inserts->setHostTempo (sound->bpm);
                 sound->inserts->restart (rate, MidiRender::kBlock, true);
+            }
         }
     }
     return sound;

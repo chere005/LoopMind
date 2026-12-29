@@ -577,10 +577,18 @@ namespace
     }
 
     bool isSampled (int preset) { return InstrumentPresets::get (preset).engine == InstrumentEngine::Piano; }
+
+    bool stopSet (const std::atomic<bool>* stop, juce::String& error)
+    {
+        if (stop == nullptr || ! stop->load (std::memory_order_relaxed))
+            return false;
+        error = "The render was stopped.";
+        return true;
+    }
 }
 
 bool render (const MidiClip& clip, double sampleRate, std::vector<float>& left, std::vector<float>& right,
-             juce::String& error, double tailSeconds)
+             juce::String& error, double tailSeconds, const std::atomic<bool>* stop)
 {
     const auto preset = InstrumentPresets::indexOf (clip.instrument.toRawUTF8());
     if (preset < 0)
@@ -601,8 +609,12 @@ bool render (const MidiClip& clip, double sampleRate, std::vector<float>& left, 
     const auto total = clip.cyclic ? lastEnd + (int64_t) std::llround (std::max (0.0, tailSeconds) * sampleRate) : length;
     left.assign ((size_t) length, 0.0f);
     right.assign ((size_t) length, 0.0f);
+    bool stopped = false;
     play (*instrument, isSampled (preset), events, total, [&] (int64_t pos, const float* l, const float* r, int n)
     {
+        stopped = stopSet (stop, error);
+        if (stopped)
+            return false;
         for (int i = 0; i < n; ++i)
         {
             const auto t = pos + i;
@@ -615,7 +627,7 @@ bool render (const MidiClip& clip, double sampleRate, std::vector<float>& left, 
         }
         return true;
     });
-    return true;
+    return ! stopped;
 }
 
 void Sound::describe (MidiClip& clip) const
@@ -674,22 +686,21 @@ bool render (const MidiClip& clip, const Sound& sound, double sampleRate, std::v
     right.assign ((size_t) length, 0.0f);
     int64_t quiet = 0;
     bool stopped = false, sane = true;
+    // (before the first block: each follows the tempo from its first sample, on any instance)
+    for (InputProcessor* p : { static_cast<InputProcessor*> (&instrument), static_cast<InputProcessor*> (stack.get()), static_cast<InputProcessor*> (inserts) })
+        if (p != nullptr)
+            p->setHostTempo (sound.bpm);
     play (instrument, sound.plugin == nullptr && isSampled (preset), events, end + late, [&] (int64_t pos, float* l, float* r, int n)
     {
-        if (stop != nullptr && stop->load (std::memory_order_relaxed))
-        {
-            stopped = true;
+        stopped = stopSet (stop, error);
+        if (stopped)
             return false;
-        }
         for (int i = 0; i < n; ++i)
         {
             l[i] *= sound.trim;
             r[i] *= sound.trim;
         }
         float* channels[] { l, r };
-        for (InputProcessor* p : { static_cast<InputProcessor*> (&instrument), static_cast<InputProcessor*> (stack.get()), static_cast<InputProcessor*> (inserts) })
-            if (p != nullptr)
-                p->setHostTempo (sound.bpm);
         if (stack != nullptr)
             stack->processWithInserts (channels, 2, n, inserts);
         else if (inserts != nullptr)
@@ -710,10 +721,7 @@ bool render (const MidiClip& clip, const Sound& sound, double sampleRate, std::v
         return ! rings || quiet < seconds (kQuietSeconds);
     });
     if (stopped)
-    {
-        error = "The render was stopped.";
         return false;
-    }
     if (! sane || instrument.failed() || (inserts != nullptr && inserts->failed()))
     {
         error = (instrument.failed() ? sound.name : juce::String ("A plugin of this track")) + " produced invalid audio: the edit was not recorded.";
