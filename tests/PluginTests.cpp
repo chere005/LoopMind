@@ -10,6 +10,7 @@
 #include "model/BoardController.h"
 #include "model/FxPresets.h"
 #include "model/InstrumentTracks.h"
+#include "model/MidiTakes.h"
 #include "model/ProjectMigration.h"
 #include "model/SceneState.h"
 
@@ -88,7 +89,8 @@ struct FakeParam final : juce::HostedAudioProcessorParameter
 
 /** A well-behaved plugin (no allocation, no locks in processBlock) with test behaviours:
     mode gain (gain parameter only), mul / add (amount), nan (NaN from sample `amount` on),
-    slow (spins `amount` ms per block); `latency` samples of real delay; an instrument
+    slow (spins `amount` ms per block), drift (each note turns its tone up, and its level with it);
+    `latency` samples of real delay; an instrument
     outputs its last note-on velocity as DC until the note-off. */
 class FakePlugin final : public juce::AudioPluginInstance
 {
@@ -118,6 +120,7 @@ public:
         processed = 0;
         setLatencySamples (spec.latency);
         preparedRate = rate;
+        preparedOffline = isNonRealtime();
         ++prepares;
     }
     void releaseResources() override {}
@@ -134,6 +137,11 @@ public:
                 {
                     notesReceived.fetch_add (1);
                     level = message.getFloatVelocity();
+                    if (spec.mode == "drift")
+                    {
+                        tone->setValue (std::min (1.0f, tone->getValue() + 0.1f));
+                        level *= tone->getValue();
+                    }
                 }
                 else if (message.isNoteOff())
                     level = 0.0f;
@@ -205,6 +213,7 @@ public:
     float level = 0.0f;
     double preparedRate = 0.0;
     int prepares = 0;
+    bool preparedOffline = false;
 };
 
 class FakeFormat final : public juce::AudioPluginFormat
@@ -1168,6 +1177,46 @@ public:
             inst->hosted()->instance()->getParameters()[0]->setValue (0.2f);   // its own editor
             rack.poll();
             expectWithinAbsoluteError (inst->getMacro (0), 0.2f, 1.0e-6f);
+        }
+
+        beginTest ("an edit's render plays plugin instances of its own, offline and from the same state each time");
+        {
+            Fixture fx;
+            Rig r;
+            PluginRack rack (*r.engine, fx.formats, fx.catalog);
+            rack.installHooks();
+            juce::String error;
+            expect (rack.choosePluginInstrument (0, fx.plugin ("Keys", "instrument=1\nmode=drift\nlatency=0"), error), error);
+            expect (rack.addPlugin (MixerStripKind::Track, 0, fx.plugin ("Late", "latency=100"), InsertPoint::End, error), error);
+            r.block (64);
+            auto* live = dynamic_cast<PluginInstrument*> (r.engine->getTrackInstrument (0));
+            live->setMacro (0, 0.75f);   // (the knob moved a moment ago: the plugin has not been told)
+            ProjectInfo info;
+            MidiClip clip;
+            clip.length = 48000;
+            clip.cyclic = true;
+            MidiEdit::addNote (clip, 1000, 4000, 60, 127);
+            MidiEdit::addNote (clip, 20000, 4000, 62, 127);
+            std::array<std::vector<float>, 2> first, second;
+            auto sound = MidiTakes::soundNow (*r.engine, info, 0, 0, error);
+            expect (sound != nullptr, error);
+            if (sound == nullptr) return;
+            auto* own = dynamic_cast<PluginInstrument*> (sound->plugin.get());
+            expect (own != nullptr && own != live);
+            expect (MidiRender::render (clip, *sound, 48000.0, first[0], first[1], error), error);
+            auto* fake = fakeOf (own->hosted());
+            expect (fake->preparedOffline && fakeOf (dynamic_cast<PluginInsertSet*> (sound->inserts.get()), 0)->preparedOffline);
+            expect (! fakeOf (live->hosted())->preparedOffline);
+            expectWithinAbsoluteError (fake->tone->getValue(), 0.45f, 1.0e-5f);   // (it moved while it played)
+            expectWithinAbsoluteError (fakeOf (live->hosted())->tone->getValue(), 0.25f, 1.0e-6f);
+            expectWithinAbsoluteError (first[0][3000], 0.35f * 1.5f, 1.0e-4f);
+            expectWithinAbsoluteError (first[0][22000], 0.45f * 1.5f, 1.0e-4f);
+            expect (first[0][998] == 0.0f && first[0][1001] > 0.4f, "the effect's latency is taken out");
+            sound = MidiTakes::soundNow (*r.engine, info, 0, 0, error, sound);
+            expect (sound != nullptr && sound->plugin.get() == own, "the same instance");
+            if (sound == nullptr) return;
+            expect (MidiRender::render (clip, *sound, 48000.0, second[0], second[1], error), error);
+            expect (first == second, "the same sound");
         }
     }
 };

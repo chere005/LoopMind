@@ -76,6 +76,8 @@ namespace ProjectMigration
         what the loops were rendered without. A loop that could not be rendered has `done` unset:
         ProjectIO::load keeps it in the project to render it at the next open, and says so. */
     void render (std::vector<Bake>&, juce::StringArray& notes);
+    /** The amp models and cabinet IRs `stack` uses that are not on this computer (message thread). */
+    juce::StringArray missingModels (const FxStackConfig& stack, double rate);
     /** Tests only: a loop this returns true for is not rendered, as when memory runs out. */
     std::function<bool (const Bake&)>& renderFault();
 

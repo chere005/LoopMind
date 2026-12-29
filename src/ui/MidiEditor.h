@@ -1,50 +1,26 @@
 #pragma once
 
-#include "../model/MidiClip.h"
+#include "../model/MidiEditSession.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
-#include <atomic>
 #include <functional>
 #include <memory>
 #include <vector>
 
 namespace lm
 {
-class Engine;
-struct ProjectInfo;
-class SongModel;
-
-/** What a MidiEditor edits: a LOOPER cell's take or a Multitrack item's (docs/DESIGN.md "MIDI editing"). */
-struct MidiEditTarget
-{
-    juce::String title;                                    // "Keys / Scene 1"
-    MidiGrid grid;
-    double rate = 48000.0;                                 // the clip rate the take renders at
-    std::function<std::shared_ptr<MidiClip>()> load;       // the MIDI as it is now (null: gone)
-    std::function<juce::String()> blocked;                 // why an edit cannot be applied now (empty: it can)
-    std::function<uint64_t()> revision;                    // changes whenever the MIDI changes
-    std::function<bool()> applying;                        // an applied edit has not reached the take yet
-    /** Message thread: put `clip` and its render in place. */
-    std::function<bool (std::shared_ptr<const MidiClip>, std::vector<float>& left, std::vector<float>& right,
-                        juce::String& error)> apply;
-    std::function<int64_t()> playhead;                     // the clip sample playing now, or -1
-
-    /** A LOOPER cell; empty `error` and a target when it can be edited. */
-    static std::unique_ptr<MidiEditTarget> forLoop (Engine&, ProjectInfo&, int track, int scene, juce::String& error);
-    /** A Multitrack item. */
-    static std::unique_ptr<MidiEditTarget> forSongItem (Engine&, SongModel&, int itemId, juce::String& error);
-};
-
 /** "Edit MIDI": a piano roll for one instrument take. Click selects (Shift adds), drag moves (on the
     grid; Alt: free), drag a note's right edge to change its length, double-click adds a note,
-    Delete removes, the lane below sets velocities. Each finished edit is rendered on a worker with
-    the take's instrument and swapped into the loop or item; its own undo (Ctrl / Cmd+Z) steps
-    back through the visit, the project's undo restores the take as it was before it. */
+    Delete removes, the lane below sets velocities. Each finished edit is rendered on a worker and
+    swapped into the loop or item (MidiEditSession): a loop is recorded again with the sound its track
+    has now, which the line under the title says. Its own undo (Ctrl / Cmd+Z) steps back through the
+    visit, the project's undo restores the take as it was before it. */
 class MidiEditor : public juce::Component,
                    private juce::Timer
 {
 public:
-    explicit MidiEditor (std::unique_ptr<MidiEditTarget>);
+    /** `acceptedGaps`: the MidiGap bits the player has agreed to lose. */
+    explicit MidiEditor (std::unique_ptr<MidiEditTarget>, uint8_t acceptedGaps = 0);
     ~MidiEditor() override;
 
     /** Close once the last edit is in place (the window's close button, Close, Escape). */
@@ -70,7 +46,7 @@ public:
 
 private:
     void timerCallback() override;
-    void reload (const juce::String& why);
+    void reload();
     void edited (const MidiClip& before);
     void undo();
     void redo();
@@ -78,10 +54,9 @@ private:
     void quantizeSelected();
     void transposeSelected (int semitones);
     void nudgeSelected (int steps);
-    void startRender();
+    bool editable() const noexcept { return session.editable(); }
     void updateControls();
     void fitView();
-    void setStatus (const juce::String& text, juce::Colour colour);
     std::vector<uint32_t> selection() const;
     std::vector<uint32_t> targetIds() const;   // the selection, or every note when none is selected
 
@@ -98,29 +73,12 @@ private:
     int64_t snapTime (double t, bool free) const;
     int64_t stepSamples() const;
 
-    std::unique_ptr<MidiEditTarget> target;
-    MidiClip current;
-    MidiHistory history;
+    MidiEditSession session;
+    MidiEditTarget& target = session.target();
+    MidiClip& current = session.clip;      // the notes on screen
     std::vector<uint32_t> selected;
-    bool editable = true, closeRequested = false, awaitingBind = false, appliedOnce = false;
-    uint64_t baseline = 0;
-    juce::String status;
+    juce::String status;                   // as painted
     juce::Colour statusColour;
-
-    // renders: one at a time on a worker, the newest version wins
-    struct Render
-    {
-        MidiClip clip;
-        uint64_t version = 0;
-        std::vector<float> left, right;
-        juce::String error;
-        bool ok = false;
-    };
-    uint64_t version = 0, renderedVersion = 0, appliedVersion = 0;
-    double renderDue = 0.0;
-    bool rendering = false;
-    std::shared_ptr<Render> ready;
-    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
 
     // view
     double viewStart = 0.0, viewLength = 1.0;
@@ -136,7 +94,7 @@ private:
     std::vector<uint32_t> marqueeBase;
     bool dragChanged = false;
 
-    juce::Label title, subtitle, gridLabel;
+    juce::Label title, subtitle, renewal, gridLabel;
     juce::TextButton undoButton { "Undo" }, redoButton { "Redo" }, quantizeButton { "Quantize" },
                      zoomOut { "-" }, zoomIn { "+" }, fitButton { "Fit" }, deleteButton { "Delete" }, closeButton { "Close" };
     juce::ToggleButton quantizeEnds { "Lengths too" };

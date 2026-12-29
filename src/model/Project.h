@@ -78,6 +78,8 @@ struct ProjectInfo
     std::array<std::array<std::shared_ptr<LoopMidi>, kMaxScenes>, kMaxTracks> loopMidi;
     /** Multitrack MIDI captured for takes not delivered yet (MidiTakes::drain). Not saved. */
     std::vector<Engine::MidiCaptureEvent> songMidiPending;
+    /** Engine::midiCaptureDrops as MidiTakes::drain last saw it (unset: not yet). Not saved. */
+    std::optional<uint32_t> midiDropsSeen;
     std::array<juce::String, kMixerBusCount> busNames;
     /** The looper's input chain (docs/INPUT-FX.md): the full track chain (MixerFx.h trackChain),
         fixed slots in a fixed order, switched on and off. The board's presets, switches, TAP

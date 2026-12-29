@@ -3110,7 +3110,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     if (which == "midi-edit" || which == "midi-edit-song" || which == "midi-edit-plugin")
     {
         // the piano roll at the window's size: a two-bar loop (a chord held over its end, a melody of
-        // mixed velocities), an eight-bar Multitrack take, or a take played on a plugin (read-only)
+        // mixed velocities), an eight-bar Multitrack take, or a loop whose plugin is not here (read-only)
         const bool loop = which != "midi-edit-song";
         const double beat = 24000.0;
         auto clip = std::make_shared<MidiClip>();
@@ -3142,7 +3142,21 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
         target->load = [clip] { return std::make_shared<MidiClip> (*clip); };
         target->blocked = [] { return juce::String(); };
         target->revision = [] { return (uint64_t) 1; };
-        target->apply = [] (std::shared_ptr<const MidiClip>, std::vector<float>&, std::vector<float>&, juce::String&) { return true; };
+        target->apply = [] (std::shared_ptr<const MidiAudio>, juce::String&) { return true; };
+        if (loop)
+            target->sound = [clip, plugin = which == "midi-edit-plugin"] (const std::shared_ptr<MidiRender::Sound>&, juce::String& error)
+            {
+                auto sound = std::make_shared<MidiRender::Sound>();
+                sound->id = clip->instrument;
+                sound->name = clip->instrumentName;
+                sound->macros = clip->macros;
+                if (plugin)
+                {
+                    error = "This track's sound needs Analog Poly, not on this computer: the notes are read-only.";
+                    sound = nullptr;
+                }
+                return sound;
+            };
         const auto playhead = clip->length * 3 / 8;
         target->playhead = [playhead] { return playhead; };
         MidiEditor editor (std::move (target));

@@ -89,7 +89,7 @@ std::function<bool (const Bake&)>& renderFault()
 }
 
 /** The amp model and cabinet IR files `stack` plays that are not on this computer. Calling thread. */
-static juce::StringArray missingModels (const FxStackConfig& stack, double rate)
+juce::StringArray missingModels (const FxStackConfig& stack, double rate)
 {
     juce::StringArray missing;
     for (const auto& slot : stack)

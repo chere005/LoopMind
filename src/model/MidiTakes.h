@@ -29,6 +29,9 @@ struct LoopMidi
     int layers = 1;                // the slot's layer count (an undone overdub's notes are hidden)
     int otherSoundLayer = 0;       // the first overdub played on another sound than the take (0: none)
     juce::String otherSoundName;
+    // the first layer with each MidiGap bit (0: none): an undo of that overdub takes the bit with it
+    std::array<int, MidiGap::kCount> gapLayer {};
+    uint32_t changes = 0;          // overdubs begun and gaps found since the clip was bound (the editor watches it)
 };
 
 namespace MidiTakes
@@ -46,21 +49,33 @@ namespace MidiTakes
     void service (Engine&, ProjectInfo&);
 
     /** The MIDI of the loop on (track, scene) as it sounds now: notes of the layers it plays, keys
-        still down ending at the loop end. Null when it has none (an audio take, an older project).
-        While an overdub played on another sound than the take is one of them, it names no built-in
-        instrument (MidiClip::renderable is false): one preset cannot render it again. */
+        still down ending at the loop end, and what its audio holds beside them (MidiClip::gaps). Null
+        when it has none (an audio take, an older project). While an overdub played on another sound
+        than the take is one of them, it names both and no built-in instrument. */
     std::shared_ptr<MidiClip> loopClip (const Engine&, const ProjectInfo&, int track, int scene);
 
     /** Why (track, scene) cannot take an edit now, or empty: it must be a playing or stopped loop
         with MIDI, not recording, overdubbing or waiting for an earlier edit. */
     juce::String loopEditBlocked (const Engine&, const ProjectInfo&, int track, int scene);
 
-    /** Message thread: swap `left` / `right` (`edited` rendered at the engine's clip rate, as long
-        as the clip) into (track, scene); the cell takes `edited` once the engine has the audio. */
-    bool installLoop (Engine&, ProjectInfo&, int track, int scene, std::shared_ptr<const MidiClip> edited,
-                      const std::vector<float>& left, const std::vector<float>& right, juce::String& error);
+    /** Message thread: why the cell's instrument cannot record a loop again now (none, switched off,
+        something missing), or empty. Cheap: its insert plugins are only looked for by soundNow. */
+    juce::String soundProblem (const Engine&, const ProjectInfo&, int track, int scene);
+    /** Message thread: the sound (track, scene) records with as it is set now, for one MidiRender::render;
+        null with `error` when a piece of it is missing. Plugins are instances of their own; those of
+        `previous` are used again (restarted) when their settings are the same: its render must be over. */
+    std::shared_ptr<MidiRender::Sound> soundNow (Engine&, const ProjectInfo&, int track, int scene, juce::String& error,
+                                                 const std::shared_ptr<MidiRender::Sound>& previous = nullptr);
 
-    /** render + installLoop on the calling thread (tests; the editor renders on a worker). */
+    /** Message thread: the loop's audio and notes as they are, to put back exactly (null: it is changing). */
+    std::shared_ptr<const MidiAudio> loopAudio (const Engine&, const ProjectInfo&, int track, int scene);
+
+    /** Message thread: swap `audio` (at the engine's clip rate, as long as the clip) into (track, scene);
+        the cell takes its notes once the engine has it. `tag`: the clip's then, if the engine took it. */
+    bool installLoop (Engine&, ProjectInfo&, int track, int scene, const MidiAudio& audio, juce::String& error,
+                      uint32_t* tag = nullptr);
+
+    /** soundNow + render + installLoop on the calling thread (tests; the editor renders on a worker). */
     bool applyLoop (Engine&, ProjectInfo&, int track, int scene, const MidiClip& edited, juce::String& error);
 
     /** A cell's MIDI as a project saves it ("midi" beside a clip); void when none. */

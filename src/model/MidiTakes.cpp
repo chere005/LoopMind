@@ -1,4 +1,9 @@
 #include "MidiTakes.h"
+#include "InstrumentTracks.h"
+#include "ProjectMigration.h"
+#include "SceneState.h"
+#include "../engine/CabIrLibrary.h"
+#include "../engine/MixerFx.h"
 
 #include <algorithm>
 #include <cmath>
@@ -56,10 +61,50 @@ namespace
             && (a.instrument.isNotEmpty() || a.instrumentName == b.instrumentName);
     }
 
-    std::shared_ptr<LoopMidi> findTag (const ProjectInfo& info, uint32_t tag, int track, int scene)
+    /** The clip the cell waited for is in its slot (an edit's render, a restored loop): its notes are
+        the loop's, all on one layer now. */
+    void bind (LoopMidi& m, double rate)
+    {
+        if (m.pendingClip != nullptr)
+        {
+            m.clip = *m.pendingClip;
+            m.clip.flatten();
+        }
+        m.tag = m.pendingTag;
+        m.pendingTag = 0;
+        m.pendingClip = nullptr;
+        m.restoring = false;
+        m.recorder = {};
+        m.recorder.folded = true;
+        m.lengthSeen = m.clip.length;
+        m.exactSeen = m.clip.exactLength > 0.0 ? m.clip.exactLength : (double) m.clip.length;
+        m.rateSeen = rate;
+        m.otherSoundLayer = 0;
+        m.otherSoundName = {};
+        for (int i = 0; i < MidiGap::kCount; ++i)
+            m.gapLayer[(size_t) i] = (m.clip.gaps >> i) & 1;
+        m.changes = 0;
+    }
+
+    /** `gaps` are in the audio from `layer` on. */
+    void addGaps (LoopMidi& m, uint8_t gaps, int layer)
+    {
+        for (int i = 0; i < MidiGap::kCount; ++i)
+            if (auto& first = m.gapLayer[(size_t) i]; ((gaps >> i) & 1) != 0 && (first == 0 || layer < first))
+            {
+                first = std::max (1, layer);
+                ++m.changes;
+            }
+    }
+
+    std::shared_ptr<LoopMidi> findTag (const ProjectInfo& info, uint32_t tag, int track, int scene, double rate)
     {
         if (tag == 0)
             return {};
+        // played on a clip that has just arrived, before service() saw it there
+        if (track >= 0 && track < kMaxTracks && scene >= 0 && scene < kMaxScenes)
+            if (const auto& cell = info.loopMidi[(size_t) track][(size_t) scene]; cell != nullptr && cell->pendingTag == tag)
+                bind (*cell, rate);
         if (track >= 0 && track < kMaxTracks && scene >= 0 && scene < kMaxScenes)
             if (const auto& cell = info.loopMidi[(size_t) track][(size_t) scene]; cell != nullptr && cell->tag == tag)
                 return cell;
@@ -155,6 +200,15 @@ uint32_t newTag()
 
 void drain (Engine& engine, ProjectInfo& info)
 {
+    const auto rate = engine.clipRate();
+    std::vector<std::shared_ptr<LoopMidi>> touched;   // the loops these messages are for
+    const auto cellOf = [&] (const Engine::MidiCaptureEvent& event)
+    {
+        auto cell = findTag (info, event.tag, event.track, event.scene, rate);
+        if (cell != nullptr && std::find (touched.begin(), touched.end(), cell) == touched.end())
+            touched.push_back (cell);
+        return cell;
+    };
     Engine::MidiCaptureEvent e;
     while (engine.popMidiCapture (e))
     {
@@ -169,25 +223,32 @@ void drain (Engine& engine, ProjectInfo& info)
                 cell->tag = e.tag;
                 cell->clip.cyclic = true;
                 describeInstrument (cell->clip, engine, e.track, e.scene);
+                touched.push_back (cell);
                 info.loopMidi[(size_t) e.track][(size_t) e.scene] = std::move (cell);
                 break;
             }
             case Kind::LoopMessage:
-                if (auto cell = findTag (info, e.tag, e.track, e.scene))
+                if (auto cell = cellOf (e))
                     cell->recorder.message (cell->clip, e.at, e.data.data(), e.size, e.layer, e.end);
                 break;
             case Kind::LayerBegin:
-                if (auto cell = findTag (info, e.tag, e.track, e.scene))
+                if (auto cell = cellOf (e))
                 {
+                    ++cell->changes;
+                    for (auto& layer : cell->gapLayer)
+                        if (layer >= e.layer)
+                            layer = 0;
                     std::erase_if (cell->clip.notes, [&e] (const MidiNote& n) { return n.layer >= e.layer; });
                     std::erase_if (cell->clip.controls, [&e] (const MidiControl& k) { return k.layer >= e.layer; });
-                    // the loop's audio holds this layer as the track sounds now: another preset (or
-                    // macros, or trim) than the take's makes the notes unrenderable by one instrument
+                    // the loop's audio holds this layer as the track sounds now, which may be another
+                    // preset (or macros, or trim) than the take's: the editor says so
                     if (cell->otherSoundLayer >= e.layer)
                     {
                         cell->otherSoundLayer = 0;
                         cell->otherSoundName = {};
                     }
+                    if (engine.getSceneInstrument (e.track, e.scene) == nullptr)
+                        break;   // the track's input: not in the notes at all (Kind::Gap)
                     MidiClip now;
                     describeInstrument (now, engine, e.track, e.scene);
                     if (cell->otherSoundLayer == 0 && ! sameSound (cell->clip, now))
@@ -203,8 +264,23 @@ void drain (Engine& engine, ProjectInfo& info)
                                                 info.songMidiPending.begin() + (std::ptrdiff_t) (kMaxSongPending / 4));
                 info.songMidiPending.push_back (e);
                 break;
+            case Kind::Gap:
+                if (auto cell = cellOf (e))
+                    addGaps (*cell, e.gaps, e.layer);
+                break;
         }
     }
+
+    // The queue ran full: messages are gone, of a loop that had some now or that records.
+    const auto drops = engine.midiCaptureDrops();
+    if (info.midiDropsSeen.has_value() && *info.midiDropsSeen != drops)
+        for (int t = 0; t < kMaxTracks; ++t)
+            for (int s = 0; s < kMaxScenes; ++s)
+                if (const auto& cell = info.loopMidi[(size_t) t][(size_t) s]; cell != nullptr)
+                    if (const auto& st = engine.slotStatus (t, s);
+                        st.capturing.load() || std::find (touched.begin(), touched.end(), cell) != touched.end())
+                        addGaps (*cell, MidiGap::kOtherAudio, st.layerCount.load());
+    info.midiDropsSeen = drops;
 }
 
 void service (Engine& engine, ProjectInfo& info)
@@ -232,23 +308,7 @@ void service (Engine& engine, ProjectInfo& info)
             const auto tag = slotTag (engine, t, s);
             if (m.pendingTag != 0 && tag == m.pendingTag)
             {
-                // an edit's render (or a restored loop) is in: its notes are the loop's, all on one layer now
-                if (m.pendingClip != nullptr)
-                {
-                    m.clip = *m.pendingClip;
-                    m.clip.flatten();
-                }
-                m.tag = m.pendingTag;
-                m.pendingTag = 0;
-                m.pendingClip = nullptr;
-                m.restoring = false;
-                m.recorder = {};
-                m.recorder.folded = true;
-                m.lengthSeen = m.clip.length;
-                m.exactSeen = m.clip.exactLength > 0.0 ? m.clip.exactLength : (double) m.clip.length;
-                m.rateSeen = rate;
-                m.otherSoundLayer = 0;
-                m.otherSoundName = {};
+                bind (m, rate);
             }
             if (m.tag != 0 && tag == m.tag)
             {
@@ -258,6 +318,13 @@ void service (Engine& engine, ProjectInfo& info)
                     m.pendingClip = nullptr;
                 }
                 follow (m, engine.slotStatus (t, s), rate);
+                // a take from before project format 4 whose plugin was missing: it is here now
+                if (m.clip.early && m.lengthSeen > 0)
+                    if (const auto* now = engine.getSceneInstrument (t, s); now != nullptr && ! now->isMissing())
+                    {
+                        ProjectMigration::alignNotes (m.clip, now, false, nullptr, 0);
+                        m.changes += m.clip.early ? 0u : 1u;
+                    }
                 byTag[m.tag] = cell;
                 continue;
             }
@@ -303,6 +370,7 @@ void service (Engine& engine, ProjectInfo& info)
             copy->layers = it->second->layers;
             copy->otherSoundLayer = it->second->otherSoundLayer;
             copy->otherSoundName = it->second->otherSoundName;
+            copy->gapLayer = it->second->gapLayer;
             follow (*copy, engine.slotStatus (t, s), rate);
             cell = std::move (copy);
         }
@@ -328,9 +396,13 @@ std::shared_ptr<MidiClip> loopClip (const Engine& engine, const ProjectInfo& inf
         return {};
     auto c = std::make_shared<MidiClip> (cell->clip.visible (cell->layers));
     c->closeHeld (c->length);
+    c->gaps = 0;
+    for (int i = 0; i < MidiGap::kCount; ++i)
+        if (const auto first = cell->gapLayer[(size_t) i]; first > 0 && first <= cell->layers)
+            c->gaps = (uint8_t) (c->gaps | (1 << i));
     if (cell->otherSoundLayer > 0 && cell->otherSoundLayer <= cell->layers)
     {
-        // an overdub on another sound: no one preset renders the loop again
+        // an overdub on another sound: no one preset played the loop
         c->instrumentName = (c->instrumentName.isNotEmpty() ? c->instrumentName : juce::String ("a plugin"))
                           + " and " + cell->otherSoundName;
         c->instrument = {};
@@ -358,8 +430,118 @@ juce::String loopEditBlocked (const Engine& engine, const ProjectInfo& info, int
     return {};
 }
 
-bool installLoop (Engine& engine, ProjectInfo& info, int t, int s, std::shared_ptr<const MidiClip> edited,
-                  const std::vector<float>& left, const std::vector<float>& right, juce::String& error)
+juce::String soundProblem (const Engine& engine, const ProjectInfo& info, int t, int s)
+{
+    const auto* instrument = engine.getSceneInstrument (t, s);   // (null outside the grid)
+    if (instrument == nullptr)
+        return "This track plays no instrument in this scene, so the notes are read-only. Give it one to edit them.";
+    const auto values = engine.sceneValues (t, s);
+    if (! values.on)
+        return "The track's instrument is switched off, so the notes are read-only. Switch it on to edit them.";
+    juce::StringArray missing;
+    if (instrument->isMissing())
+        missing.add (juce::String::fromUTF8 (instrument->displayName()).fromFirstOccurrenceOf ("Missing: ", false, false));
+    if (values.liveFx)
+        for (const auto& what : ProjectMigration::missingModels (SceneStates::trackFx (engine, info, t, s), engine.clipRate()))
+            missing.add ("the " + what);
+    if (missing.isEmpty())
+        return {};
+    return "This track's sound needs " + missing.joinIntoString (" and ") + ", not on this computer: the notes are read-only.";
+}
+
+std::shared_ptr<MidiRender::Sound> soundNow (Engine& engine, const ProjectInfo& info, int t, int s, juce::String& error,
+                                             const std::shared_ptr<MidiRender::Sound>& previous)
+{
+    error = soundProblem (engine, info, t, s);
+    if (error.isNotEmpty())
+        return {};
+    const auto& instrument = *engine.getSceneInstrument (t, s);
+    const auto values = engine.sceneValues (t, s);
+    const auto rate = engine.clipRate();
+    auto sound = std::make_shared<MidiRender::Sound>();
+    MidiClip played;
+    describeInstrument (played, engine, t, s);
+    sound->id = played.instrument;
+    sound->name = played.instrumentName;
+    sound->macros = played.macros;
+    sound->trim = played.trim;
+    const auto pan = engine.playPan (t, s);
+    sound->left = Engine::playPanGain (pan, -1.0f);
+    sound->right = Engine::playPanGain (pan, 1.0f);
+
+    // the tempo its effects follow when the scene plays
+    const auto& ts = engine.transport();
+    sound->bpm = ts.bpm.load();
+    if (const auto length = ts.sceneLength[(size_t) s].load(); length > 0 && ts.mode.load() == (int) LoopMode::Free)
+        sound->bpm = TempoGrid::freeTempo (rate, length, ts.sceneBpm[(size_t) s].load(), ts.numerator.load(), ts.denominator.load());
+
+    if (instrument.isPlugin())
+    {
+        const auto& hooks = InstrumentTracks::pluginHooks();
+        const auto state = hooks.save ? hooks.save (instrument) : juce::var();
+        sound->pluginState = juce::JSON::toString (state, true);
+        if (previous != nullptr && previous->plugin != nullptr && previous->pluginState == sound->pluginState)
+            sound->plugin = previous->plugin;
+        else if (hooks.load && ! state.isVoid())
+            sound->plugin = hooks.load (state);
+        if (sound->plugin == nullptr || sound->plugin->isMissing())
+        {
+            error = sound->name + " could not be opened a second time to play the notes: they are read-only.";
+            return {};
+        }
+        for (int i = 0; i < kInstrumentMacros; ++i)
+            sound->plugin->setMacro (i, sound->macros[(size_t) i]);
+        sound->plugin->restart (rate, MidiRender::kBlock, true);
+    }
+    if (values.liveFx)
+    {
+        sound->fx = SceneStates::trackFx (engine, info, t, s);
+        // (the worker's chain finds its cabinets and amp models loaded)
+        CabIrLibrary::instance().prepareBuiltIns (rate);
+        CabIrLibrary::instance().prepareRate (rate);
+        if (const auto plugins = SceneStates::plugins (engine, t, s); ! plugins.isVoid())
+        {
+            sound->insertState = juce::JSON::toString (plugins, true);
+            if (previous != nullptr && previous->inserts != nullptr && previous->insertState == sound->insertState)
+                sound->inserts = previous->inserts;
+            else
+            {
+                juce::StringArray missing;
+                const auto& hooks = ProjectIO::pluginHooks();
+                if (hooks.offline)
+                    sound->inserts = hooks.offline (plugins, rate, missing);
+                if (! hooks.offline || ! missing.isEmpty())
+                {
+                    error = "This track's sound needs " + (missing.isEmpty() ? juce::String ("its plugins") : missing.joinIntoString (" and "))
+                          + ", not on this computer: the notes are read-only.";
+                    return {};
+                }
+            }
+            if (sound->inserts != nullptr)
+                sound->inserts->restart (rate, MidiRender::kBlock, true);
+        }
+    }
+    return sound;
+}
+
+std::shared_ptr<const MidiAudio> loopAudio (const Engine& engine, const ProjectInfo& info, int t, int s)
+{
+    ClipSnapshot snap;
+    const auto clip = loopClip (engine, info, t, s);
+    if (clip == nullptr || loopEditBlocked (engine, info, t, s).isNotEmpty() || ! engine.readClip (t, s, snap))
+        return {};
+    const auto& st = engine.slotStatus (t, s);
+    const auto version = st.contentVersion.load();
+    auto audio = std::make_shared<MidiAudio>();
+    audio->clip = *clip;
+    for (int c = 0; c < snap.channels; ++c)
+        audio->channels.emplace_back (snap.audio->channel (c), snap.audio->channel (c) + snap.length);
+    if (st.gen.load() != snap.gen || st.contentVersion.load() != version || st.capturing.load() || st.getState() == ClipState::Overdubbing)
+        return {};
+    return audio;
+}
+
+bool installLoop (Engine& engine, ProjectInfo& info, int t, int s, const MidiAudio& audio, juce::String& error, uint32_t* tagOut)
 {
     if (const auto why = loopEditBlocked (engine, info, t, s); why.isNotEmpty())
     {
@@ -367,15 +549,16 @@ bool installLoop (Engine& engine, ProjectInfo& info, int t, int s, std::shared_p
         return false;
     }
     ClipSnapshot snap;
-    if (edited == nullptr || ! engine.readClip (t, s, snap) || (int64_t) left.size() != snap.length
-        || (int64_t) right.size() != snap.length)
+    const auto channels = (int) audio.channels.size();
+    if (channels < 1 || channels > 2 || ! engine.readClip (t, s, snap)
+        || (int64_t) audio.channels.front().size() != snap.length || (int64_t) audio.channels.back().size() != snap.length)
     {
         error = "The loop changed while the edit was rendered.";
         return false;
     }
     const auto tag = newTag();
-    const float* ptrs[] { left.data(), right.data() };
-    if (! engine.fadeSwapClip (t, s, ptrs, 2, snap.length, 0, tag))
+    const float* ptrs[] { audio.channels.front().data(), audio.channels.back().data() };
+    if (! engine.fadeSwapClip (t, s, ptrs, channels, snap.length, 0, tag))
     {
         error = "The loop is busy. Try again.";
         return false;
@@ -383,7 +566,9 @@ bool installLoop (Engine& engine, ProjectInfo& info, int t, int s, std::shared_p
     auto& cell = *info.loopMidi[(size_t) t][(size_t) s];
     cell.pendingTag = tag;
     cell.pendingBlock = engine.transport().blocksProcessed.load();
-    cell.pendingClip = std::move (edited);
+    cell.pendingClip = std::make_shared<const MidiClip> (audio.clip);
+    if (tagOut != nullptr)
+        *tagOut = tag;
     return true;
 }
 
@@ -394,10 +579,14 @@ bool applyLoop (Engine& engine, ProjectInfo& info, int t, int s, const MidiClip&
         error = why;
         return false;
     }
-    std::vector<float> l, r;
-    if (! MidiRender::render (edited, engine.clipRate(), l, r, error))
+    const auto sound = soundNow (engine, info, t, s, error);
+    MidiAudio audio;
+    audio.clip = edited;
+    audio.channels.resize (2);
+    if (sound == nullptr || ! MidiRender::render (edited, *sound, engine.clipRate(), audio.channels[0], audio.channels[1], error))
         return false;
-    return installLoop (engine, info, t, s, std::make_shared<const MidiClip> (edited), l, r, error);
+    sound->describe (audio.clip);
+    return installLoop (engine, info, t, s, audio, error);
 }
 
 juce::var saveLoop (const Engine& engine, const ProjectInfo& info, int t, int s)

@@ -2,6 +2,7 @@
 #include "ScrollReveal.h"
 #include "LoopMindLookAndFeel.h"
 #include "VolumeSlider.h"
+#include "../model/MidiTakes.h"
 #include "../model/SceneMerge.h"
 #include "../model/SceneState.h"
 
@@ -1294,7 +1295,7 @@ void GridComponent::openRegionEditor (Cell c)
     regionWindow->toFront (true);
 }
 
-void GridComponent::openMidiEditor (Cell c)
+void GridComponent::openMidiEditor (Cell c, uint8_t acceptedGaps)
 {
     if (midiWindow != nullptr)
     {
@@ -1308,12 +1309,12 @@ void GridComponent::openMidiEditor (Cell c)
             // another loop: that one closes once its last edit plays, then this one opens
             open->requestClose();
             juce::Component::SafePointer<GridComponent> safe (this);
-            juce::Timer::callAfterDelay (250, [safe, c]
+            juce::Timer::callAfterDelay (250, [safe, c, acceptedGaps]
             {
                 if (auto* self = safe.getComponent())
                 {
                     if (self->midiWindow == nullptr)
-                        self->openMidiEditor (c);
+                        self->openMidiEditor (c, acceptedGaps);
                     else if (self->onError)
                         self->onError ("The MIDI editor is still applying the other loop's edit: choose Edit MIDI again in a moment.");
                 }
@@ -1328,7 +1329,24 @@ void GridComponent::openMidiEditor (Cell c)
         if (onError) onError (error);
         return;
     }
-    auto editor = std::make_unique<MidiEditor> (std::move (target));
+    if (const auto loop = MidiTakes::loopClip (engine, project, c.track, c.scene); loop != nullptr && (loop->gaps & ~acceptedGaps) != 0)
+    {
+        const auto gaps = loop->gaps;
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                          .withIconType (juce::MessageBoxIconType::QuestionIcon)
+                                          .withTitle ("Edit the notes of this loop?")
+                                          .withMessage (midiGapQuestion (gaps))
+                                          .withButton ("Edit the notes")
+                                          .withButton ("Cancel")
+                                          .withAssociatedComponent (this),
+                                      [safe = juce::Component::SafePointer<GridComponent> (this), c, gaps] (int result)
+        {
+            if (result == 1 && safe != nullptr)
+                safe->openMidiEditor (c, gaps);
+        });
+        return;
+    }
+    auto editor = std::make_unique<MidiEditor> (std::move (target), acceptedGaps);
     editor->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
     auto* editorPtr = editor.get();
     auto window = std::make_unique<MidiEditWindow> ("LoopMind - Edit MIDI", editor.release());

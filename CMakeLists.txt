@@ -79,6 +79,7 @@ set(LOOPMIND_CORE_SOURCES
     src/model/LoopStack.cpp
     src/model/MidiClip.cpp
     src/model/MidiTakes.cpp
+    src/model/MidiEditSession.cpp
     src/instruments/Instrument.cpp
     src/instruments/PianoInstrument.cpp
     src/instruments/ConcertGrand.cpp
@@ -357,6 +358,7 @@ if(LOOPMIND_BUILD_TESTS)
         tests/AudioLoopClickTests.cpp
         tests/InputFxClickTests.cpp
         tests/WetTakeTests.cpp
+        tests/MidiEditWetTests.cpp
         tests/PerformancePanTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests plugins/stack/src plugins/pedalboard/src)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
@@ -503,7 +505,8 @@ if(LOOPMIND_BUILD_TESTS)
         ProjectMigration
         ProjectFormat4
         WetTake
-        PerformancePan)
+        PerformancePan
+        MidiEditWet)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()

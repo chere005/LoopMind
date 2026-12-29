@@ -281,11 +281,21 @@ std::vector<uint32_t> allIds (const MidiClip& c)
 } // namespace MidiEdit
 
 //==============================================================================
+size_t MidiAudio::bytes() const noexcept
+{
+    size_t sum = 0;
+    for (const auto& channel : channels)
+        sum += channel.size() * sizeof (float);
+    return sum;
+}
+
 void MidiHistory::push (const MidiClip& before)
 {
-    undoStack.push_back (before);
+    undoStack.push_back ({ before, std::move (now.audio), now.id });
+    now = { {}, nullptr, nextId++ };
+    // (the oldest step goes; the state the visit started from stays)
     if (undoStack.size() > kMaxSteps)
-        undoStack.erase (undoStack.begin());
+        undoStack.erase (undoStack.begin() + (undoStack.front().id == start ? 1 : 0));
     redoStack.clear();
 }
 
@@ -293,8 +303,9 @@ bool MidiHistory::undo (MidiClip& clip)
 {
     if (undoStack.empty())
         return false;
-    redoStack.push_back (clip);
-    clip = std::move (undoStack.back());
+    redoStack.push_back ({ std::move (clip), std::move (now.audio), now.id });
+    clip = std::move (undoStack.back().clip);
+    now = { {}, std::move (undoStack.back().audio), undoStack.back().id };
     undoStack.pop_back();
     return true;
 }
@@ -303,10 +314,61 @@ bool MidiHistory::redo (MidiClip& clip)
 {
     if (redoStack.empty())
         return false;
-    undoStack.push_back (clip);
-    clip = std::move (redoStack.back());
+    undoStack.push_back ({ std::move (clip), std::move (now.audio), now.id });
+    clip = std::move (redoStack.back().clip);
+    now = { {}, std::move (redoStack.back().audio), redoStack.back().id };
     redoStack.pop_back();
     return true;
+}
+
+void MidiHistory::clear()
+{
+    undoStack.clear();
+    redoStack.clear();
+    now = { {}, nullptr, nextId++ };
+    start = now.id;
+}
+
+void MidiHistory::sounded (uint64_t id, std::shared_ptr<const MidiAudio> audio)
+{
+    if (now.id == id)
+        now.audio = audio;
+    for (auto* stack : { &undoStack, &redoStack })
+        for (auto& state : *stack)
+            if (state.id == id)
+                state.audio = audio;
+    for (auto over = audioBytes(); over > maxBytes; over = audioBytes())
+    {
+        State* oldest = nullptr;
+        for (auto* stack : { &undoStack, &redoStack })
+            for (auto& state : *stack)
+                if (state.audio != nullptr && state.id != start && state.id != id && (oldest == nullptr || state.id < oldest->id))
+                    oldest = &state;
+        if (oldest == nullptr)
+            break;
+        oldest->audio = nullptr;
+    }
+}
+
+bool MidiHistory::hasAudio (uint64_t id) const noexcept
+{
+    if (now.id == id)
+        return now.audio != nullptr;
+    for (const auto* stack : { &undoStack, &redoStack })
+        for (const auto& state : *stack)
+            if (state.id == id)
+                return state.audio != nullptr;
+    return false;
+}
+
+size_t MidiHistory::audioBytes() const noexcept
+{
+    size_t sum = now.audio != nullptr ? now.audio->bytes() : 0;
+    for (const auto* stack : { &undoStack, &redoStack })
+        for (const auto& state : *stack)
+            if (state.audio != nullptr)
+                sum += state.audio->bytes();
+    return sum;
 }
 
 //==============================================================================
@@ -448,6 +510,75 @@ bool MidiRecorder::holding() const noexcept
 //==============================================================================
 namespace MidiRender
 {
+namespace
+{
+    struct Event { int64_t at; int order; std::array<uint8_t, 3> data; int size; };
+
+    /** The clip's messages in the order they play; `lastEnd`: the last note-off, at least the clip's end. */
+    std::vector<Event> eventsOf (const MidiClip& clip, int64_t& lastEnd)
+    {
+        std::vector<Event> events;
+        events.reserve (clip.notes.size() * 2 + clip.controls.size());
+        lastEnd = clip.length;
+        for (const auto& n : clip.notes)
+        {
+            if (n.length <= 0)
+                continue;
+            const auto ch = (uint8_t) (n.channel & 0x0f);
+            events.push_back ({ n.start, 2, { (uint8_t) (0x90 | ch), n.pitch, n.velocity }, 3 });
+            events.push_back ({ n.end(), 0, { (uint8_t) (0x80 | ch), n.pitch, 0 }, 3 });
+            lastEnd = std::max (lastEnd, n.end());
+        }
+        for (const auto& m : clip.controls)
+            events.push_back ({ m.at, 1, m.data, m.size });
+        std::stable_sort (events.begin(), events.end(), [] (const Event& a, const Event& b)
+        {
+            return a.at != b.at ? a.at < b.at : a.order < b.order;
+        });
+        return events;
+    }
+
+    /** `instrument` plays `events` for `total` samples: `take` (position, left, right, n) gets each piece and
+        returns false to end there. `sampled`: its long tails are read by another thread (ConcertGrand). */
+    template <class Take>
+    void play (Instrument& instrument, bool sampled, const std::vector<Event>& events, int64_t total, Take&& take)
+    {
+        std::array<float, kBlock> l {}, r {};
+        size_t next = 0;
+        for (int64_t pos = 0; pos < total;)
+        {
+            bool struck = false;
+            while (next < events.size() && events[next].at <= pos)
+            {
+                const auto& e = events[next++];
+                instrument.handleMidi (e.data.data(), e.size);
+                struck = struck || ((e.data[0] & 0xf0) == 0x90 && e.data[2] > 0);
+            }
+            if (struck && sampled)
+                ConcertGrand::waitForTails();
+            auto n = std::min<int64_t> (kBlock, total - pos);
+            if (next < events.size())
+                n = std::min (n, std::max<int64_t> (1, events[next].at - pos));
+            float* channels[] { l.data(), r.data() };
+            instrument.process (channels, 2, (int) n);
+            if (! take (pos, l.data(), r.data(), (int) n))
+                return;
+            pos += n;
+        }
+    }
+
+    std::unique_ptr<Instrument> builtIn (int preset, const std::array<float, kInstrumentMacros>& macros, double sampleRate)
+    {
+        auto instrument = createInstrument (preset);
+        instrument->prepare (sampleRate, kBlock);
+        for (int i = 0; i < kInstrumentMacros; ++i)
+            instrument->setMacro (i, macros[(size_t) i]);
+        return instrument;
+    }
+
+    bool isSampled (int preset) { return InstrumentPresets::get (preset).engine == InstrumentEngine::Piano; }
+}
+
 bool render (const MidiClip& clip, double sampleRate, std::vector<float>& left, std::vector<float>& right,
              juce::String& error, double tailSeconds)
 {
@@ -463,67 +594,130 @@ bool render (const MidiClip& clip, double sampleRate, std::vector<float>& left, 
         error = "The take is empty.";
         return false;
     }
-
-    struct Event { int64_t at; int order; std::array<uint8_t, 3> data; int size; };
-    std::vector<Event> events;
-    events.reserve (clip.notes.size() * 2 + clip.controls.size());
-    int64_t lastEnd = clip.length;
-    for (const auto& n : clip.notes)
-    {
-        if (n.length <= 0)
-            continue;
-        const auto ch = (uint8_t) (n.channel & 0x0f);
-        events.push_back ({ n.start, 2, { (uint8_t) (0x90 | ch), n.pitch, n.velocity }, 3 });
-        events.push_back ({ n.end(), 0, { (uint8_t) (0x80 | ch), n.pitch, 0 }, 3 });
-        lastEnd = std::max (lastEnd, n.end());
-    }
-    for (const auto& m : clip.controls)
-        events.push_back ({ m.at, 1, m.data, m.size });
-    std::stable_sort (events.begin(), events.end(), [] (const Event& a, const Event& b)
-    {
-        return a.at != b.at ? a.at < b.at : a.order < b.order;
-    });
-
-    auto instrument = createInstrument (preset);
-    constexpr int kBlock = 512;
-    instrument->prepare (sampleRate, kBlock);
-    for (int i = 0; i < kInstrumentMacros; ++i)
-        instrument->setMacro (i, clip.macros[(size_t) i]);
-    const bool sampled = InstrumentPresets::get (preset).engine == InstrumentEngine::Piano;
-
+    int64_t lastEnd = 0;
+    const auto events = eventsOf (clip, lastEnd);
+    const auto instrument = builtIn (preset, clip.macros, sampleRate);
     const auto length = clip.length;
     const auto total = clip.cyclic ? lastEnd + (int64_t) std::llround (std::max (0.0, tailSeconds) * sampleRate) : length;
     left.assign ((size_t) length, 0.0f);
     right.assign ((size_t) length, 0.0f);
-    std::array<float, kBlock> l {}, r {};
-    size_t next = 0;
-    for (int64_t pos = 0; pos < total;)
+    play (*instrument, isSampled (preset), events, total, [&] (int64_t pos, const float* l, const float* r, int n)
     {
-        bool struck = false;
-        while (next < events.size() && events[next].at <= pos)
-        {
-            const auto& e = events[next++];
-            instrument->handleMidi (e.data.data(), e.size);
-            struck = struck || ((e.data[0] & 0xf0) == 0x90 && e.data[2] > 0);
-        }
-        if (struck && sampled)
-            ConcertGrand::waitForTails();
-        auto n = std::min<int64_t> (kBlock, total - pos);
-        if (next < events.size())
-            n = std::min (n, std::max<int64_t> (1, events[next].at - pos));
-        float* channels[] { l.data(), r.data() };
-        instrument->process (channels, 2, (int) n);
-        for (int64_t i = 0; i < n; ++i)
+        for (int i = 0; i < n; ++i)
         {
             const auto t = pos + i;
             const auto w = clip.cyclic ? t % length : t;
             if (w < length)
             {
-                left[(size_t) w] += l[(size_t) i] * clip.trim;
-                right[(size_t) w] += r[(size_t) i] * clip.trim;
+                left[(size_t) w] += l[i] * clip.trim;
+                right[(size_t) w] += r[i] * clip.trim;
             }
         }
-        pos += n;
+        return true;
+    });
+    return true;
+}
+
+void Sound::describe (MidiClip& clip) const
+{
+    clip.instrument = id;
+    clip.instrumentName = name;
+    clip.macros = macros;
+    clip.trim = trim;
+    clip.early = false;   // (the render puts each sound on its note)
+    clip.gaps = 0;
+}
+
+bool render (const MidiClip& clip, const Sound& sound, double sampleRate, std::vector<float>& left, std::vector<float>& right,
+             juce::String& error, const std::atomic<bool>* stop)
+{
+    constexpr float kSilence = 1.0e-4f;       // as the end of a take is found (Engine::kTailSilence)
+    constexpr double kQuietSeconds = 2.5;     // longer than a delay's longest repeat
+    constexpr double kFadeSeconds = 0.08;
+    if (clip.length <= 0 || ! (sampleRate > 0.0))
+    {
+        error = "The take is empty.";
+        return false;
+    }
+    const auto preset = InstrumentPresets::indexOf (sound.id.toRawUTF8());
+    if (sound.plugin == nullptr && preset < 0)
+    {
+        error = "There is no instrument to play the notes.";
+        return false;
+    }
+    int64_t lastEnd = 0;
+    const auto events = eventsOf (clip, lastEnd);
+    std::unique_ptr<Instrument> fresh;
+    if (sound.plugin == nullptr)
+        fresh = builtIn (preset, sound.macros, sampleRate);
+    auto& instrument = fresh != nullptr ? *fresh : *sound.plugin;
+    std::unique_ptr<MixerFxStack> stack;
+    if (! fxStackIsDry (sound.fx))
+    {
+        stack = std::make_unique<MixerFxStack> (sound.fx);
+        stack->prepare (sampleRate, kBlock);
+    }
+    auto* inserts = sound.inserts.get();
+    int64_t late = std::max (0, instrument.latencySamples());
+    if (stack != nullptr)
+        late += std::max (0, stack->signalLatencySamples());
+    if (inserts != nullptr)
+        late += std::max (0, inserts->latencySamples());
+
+    const auto seconds = [sampleRate] (double s) { return (int64_t) std::llround (s * sampleRate); };
+    const auto length = clip.length;
+    const bool rings = stack != nullptr || inserts != nullptr || sound.plugin != nullptr;
+    // (positions below are on the clip: what comes out before its first sample is the latency's silence)
+    const auto end = clip.cyclic ? lastEnd + seconds (rings ? 8.0 : 4.0) : length;
+    const auto fade = clip.cyclic ? seconds (kFadeSeconds) : int64_t (0);
+    left.assign ((size_t) length, 0.0f);
+    right.assign ((size_t) length, 0.0f);
+    int64_t quiet = 0;
+    bool stopped = false, sane = true;
+    play (instrument, sound.plugin == nullptr && isSampled (preset), events, end + late, [&] (int64_t pos, float* l, float* r, int n)
+    {
+        if (stop != nullptr && stop->load (std::memory_order_relaxed))
+        {
+            stopped = true;
+            return false;
+        }
+        for (int i = 0; i < n; ++i)
+        {
+            l[i] *= sound.trim;
+            r[i] *= sound.trim;
+        }
+        float* channels[] { l, r };
+        for (InputProcessor* p : { static_cast<InputProcessor*> (&instrument), static_cast<InputProcessor*> (stack.get()), static_cast<InputProcessor*> (inserts) })
+            if (p != nullptr)
+                p->setHostTempo (sound.bpm);
+        if (stack != nullptr)
+            stack->processWithInserts (channels, 2, n, inserts);
+        else if (inserts != nullptr)
+            inserts->process (channels, 2, n);
+        for (int i = 0; i < n; ++i)
+        {
+            const auto t = pos + i - late;
+            if (t < 0)
+                continue;
+            sane = sane && std::isfinite (l[i]) && std::isfinite (r[i]);
+            const auto w = clip.cyclic ? t % length : t;
+            const auto g = end - t <= fade ? (float) (end - t) / (float) (fade + 1) : 1.0f;
+            left[(size_t) w] += l[i] * sound.left * g;
+            right[(size_t) w] += r[i] * sound.right * g;
+            if (t >= lastEnd)
+                quiet = std::max (std::abs (l[i]), std::abs (r[i])) < kSilence ? quiet + 1 : 0;
+        }
+        return ! rings || quiet < seconds (kQuietSeconds);
+    });
+    if (stopped)
+    {
+        error = "The render was stopped.";
+        return false;
+    }
+    if (! sane || instrument.failed() || (inserts != nullptr && inserts->failed()))
+    {
+        error = (instrument.failed() ? sound.name : juce::String ("A plugin of this track")) + " produced invalid audio: the edit was not recorded.";
+        return false;
     }
     return true;
 }
@@ -546,6 +740,8 @@ juce::var toVar (const MidiClip& c)
     o->setProperty ("trim", (double) c.trim);
     if (c.early)
         o->setProperty ("early", true);
+    if (c.gaps != 0)
+        o->setProperty ("gaps", (int) c.gaps);
     o->setProperty ("cyclic", c.cyclic);
     o->setProperty ("length", (juce::int64) c.length);
     if (c.exactLength > 0.0 && c.exactLength != (double) c.length)
@@ -585,6 +781,7 @@ std::shared_ptr<MidiClip> fromVar (const juce::var& v)
             c->macros[(size_t) i] = std::clamp ((float) (double) (*macros)[i], 0.0f, 1.0f);
     c->trim = std::clamp ((float) (double) v.getProperty ("trim", 1.0), 0.0f, 4.0f);
     c->early = (bool) v.getProperty ("early", false);
+    c->gaps = (uint8_t) ((int) v.getProperty ("gaps", 0) & ((1 << MidiGap::kCount) - 1));
     c->cyclic = (bool) v.getProperty ("cyclic", false);
     c->length = std::max<int64_t> (0, (int64_t) (juce::int64) v.getProperty ("length", (juce::int64) 0));
     c->exactLength = (double) v.getProperty ("exactLength", 0.0);

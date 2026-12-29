@@ -1704,6 +1704,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         std::shared_ptr<LoopStack> stack;
         juce::var midi;            // its MIDI ("midi"; void: an audio take or an older project)
         double midiRatio = 1.0;    // loaded length / saved length (a rate change)
+        bool converted = false;    // it is rendered now (2)
         juce::String fileName;
         int printLatency = 0;      // how much later its audio is than the take: it was rendered (2)
         bool unrendered = false;   // it had to be rendered through its effects (2) and could not be
@@ -1794,9 +1795,13 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                         entry->setProperty ("printedFx", true);   // it was heard as recorded
                     // (saved in this version, its notes would pass for ones that lie on their sound)
                     if (const auto notes = kept.getProperty ("midi", {}); notes.isObject())
+                    {
                         if (const auto take = MidiJson::fromVar (notes);
                             take != nullptr && ProjectMigration::playedOn (*take, old->pluginInstrument))
                             notes.getDynamicObject()->setProperty ("early", true);
+                        if (layers > 1)
+                            notes.getDynamicObject()->setProperty ("gaps", (int) MidiGap::kMaybeOther);
+                    }
                 }
             }
 
@@ -1857,6 +1862,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 clip.midiRatio = savedLength > 0 ? (double) length / (double) savedLength : 1.0;
             }
 
+            clip.converted = convertIt;
             if (convertIt)
             {
                 // the chain it played through
@@ -1961,6 +1967,9 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         {
             notes->cyclic = true;
             notes->rescale (clip.midiRatio);
+            // (nothing was kept then of what an overdub held beside its notes)
+            if (clip.layers > 1 && (older || clip.converted))
+                notes->gaps |= MidiGap::kMaybeOther;
             ProjectMigration::alignNotes (*notes, engine.getSceneInstrument (clip.track, clip.scene), older,
                                           played[(size_t) clip.track][(size_t) clip.scene].get(), clip.printLatency);
             MidiTakes::restoreLoop (info, clip.track, clip.scene, notes, midiTag);

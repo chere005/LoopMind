@@ -1,10 +1,14 @@
 #pragma once
 
+#include "../engine/FxInserts.h"
+#include "../engine/MixerFx.h"
 #include "../instruments/Instrument.h"
 #include "../midi/MidiControllerState.h"
+#include "../midi/MidiGaps.h"
 
 #include <juce_core/juce_core.h>
 #include <array>
+#include <atomic>
 #include <climits>
 #include <cstdint>
 #include <memory>
@@ -37,8 +41,10 @@ struct MidiControl
     int layer = 1;
 };
 
-/** The MIDI of one instrument take: what was played, and the sound that plays it. The take's
-    audio is this rendered by `instrument` (MidiRender); an edit renders it again. */
+/** The MIDI of one instrument take: what was played, and what it was played on. The audio is the
+    recording, with the effects and the knob moves it was played with; an edit records it again from
+    these notes (MidiRender): a loop's with the sound its track has now, a Multitrack take's with this
+    instrument, macros and trim. */
 struct MidiClip
 {
     std::vector<MidiNote> notes;          // by start, then pitch
@@ -52,9 +58,11 @@ struct MidiClip
     float trim = 1.0f;                    // the track's input trim it was recorded at (linear)
     bool early = false;                   // its notes lie ahead of their sound by its plugin's latency (a take from before
                                           // project format 4 whose plugin was not there when it was opened)
+    uint8_t gaps = 0;                     // MidiGap bits: what the audio holds that the notes do not
     uint32_t nextId = 1;
 
     double period() const noexcept { return exactLength > 0.0 ? exactLength : (double) length; }
+    /** It names the built-in instrument it was played on (a Multitrack take can be edited). */
     bool renderable() const noexcept { return length > 0 && InstrumentPresets::indexOf (instrument.toRawUTF8()) >= 0; }
     MidiNote* find (uint32_t id) noexcept;
     const MidiNote* find (uint32_t id) const noexcept;
@@ -111,21 +119,56 @@ namespace MidiEdit
     std::vector<uint32_t> allIds (const MidiClip&);
 }
 
-/** Undo / redo of an editor visit: the clip before each edit. */
+/** A loop's audio with the notes that go with it (its `gaps` too). */
+struct MidiAudio
+{
+    std::vector<std::vector<float>> channels;
+    MidiClip clip;
+    size_t bytes() const noexcept;
+};
+
+/** Undo / redo of an editor visit: the clip before each edit, and the audio of every state that has
+    sounded, so that a step back puts exactly that audio back (what the notes do not hold with it).
+    The state the visit started from is never dropped. */
 class MidiHistory
 {
 public:
     static constexpr size_t kMaxSteps = 200;
+    static constexpr size_t kMaxBytes = (size_t) 512 << 20;
+    explicit MidiHistory (size_t maxAudioBytes = kMaxBytes) : maxBytes (maxAudioBytes) {}
     /** Call before an edit with the clip as it is. Clears redo. */
     void push (const MidiClip& before);
     bool undo (MidiClip& clip);
     bool redo (MidiClip& clip);
     bool canUndo() const noexcept { return ! undoStack.empty(); }
     bool canRedo() const noexcept { return ! redoStack.empty(); }
-    void clear() { undoStack.clear(); redoStack.clear(); }
+    /** The visit starts (again) from the clip as it is. */
+    void clear();
+
+    /** Names the state the clip is in now (never given to another state). */
+    uint64_t present() const noexcept { return now.id; }
+    /** The audio of the present state, once it has sounded. */
+    const std::shared_ptr<const MidiAudio>& audio() const noexcept { return now.audio; }
+    /** The state `id` plays, or played, `audio`. Past kMaxBytes the oldest steps between the start and now
+        lose theirs (they are rendered again when they are reached). */
+    void sounded (uint64_t id, std::shared_ptr<const MidiAudio> audio);
+    bool hasAudio (uint64_t id) const noexcept;
+    /** The step an undo / a redo goes to has its audio. */
+    bool undoHasAudio() const noexcept { return canUndo() && undoStack.back().audio != nullptr; }
+    bool redoHasAudio() const noexcept { return canRedo() && redoStack.back().audio != nullptr; }
+    size_t audioBytes() const noexcept;
 
 private:
-    std::vector<MidiClip> undoStack, redoStack;
+    struct State
+    {
+        MidiClip clip;                             // (not of the present state: its owner has it)
+        std::shared_ptr<const MidiAudio> audio;
+        uint64_t id = 0;
+    };
+    std::vector<State> undoStack, redoStack;
+    State now { {}, nullptr, 1 };
+    uint64_t start = 1, nextId = 2;
+    size_t maxBytes;
 };
 
 /** Builds a clip from messages in the order they were played (the engine's MIDI capture). */
@@ -165,11 +208,38 @@ namespace MidiRender
         but the audio thread (it allocates). */
     bool render (const MidiClip&, double sampleRate, std::vector<float>& left, std::vector<float>& right,
                  juce::String& error, double tailSeconds = 4.0);
+
+    /** The sound a loop is recorded with: an instrument, the trim, the effects with the plugins between
+        them, and the pan (the engine's order). MidiTakes::soundNow makes one of a cell; it renders once:
+        plugin instances it holds are restarted before each render. */
+    struct Sound
+    {
+        juce::String id, name;                    // the preset (empty: a plugin) and what the UI calls it
+        std::shared_ptr<Instrument> plugin;       // null: the preset `id`, created for the render
+        std::array<float, kInstrumentMacros> macros {};
+        float trim = 1.0f;
+        FxStackConfig fx;                         // empty: Live FX is off
+        std::shared_ptr<FxInserts> inserts;
+        float left = 1.0f, right = 1.0f;          // the pan's gains
+        double bpm = 120.0;
+        juce::String pluginState, insertState;    // what `plugin` and `inserts` were made from
+
+        /** `clip` names this as what it is played on, and holds nothing its notes do not say. */
+        void describe (MidiClip& clip) const;
+    };
+    constexpr int kBlock = 512;
+    /** The loop recorded again from its notes through `sound`: `clip.length` samples in stereo, where the
+        live sound would lie (the latency of the instrument and the effects is taken out), with what rings on
+        past the end added over the start: up to 4 s, with effects or a plugin up to 8 s, less after 2.5 s of
+        silence. False with `error` when it cannot be played or a plugin failed, and when `stop` was set.
+        Any thread but the audio thread; the caller destroys the sound on the message thread. */
+    bool render (const MidiClip&, const Sound&, double sampleRate, std::vector<float>& left, std::vector<float>& right,
+                 juce::String& error, const std::atomic<bool>* stop = nullptr);
 }
 
 namespace MidiJson
 {
-    /** {"instrument", "name", "macros", "trim", "early", "cyclic", "length", "exactLength", "notes": [[start,
+    /** {"instrument", "name", "macros", "trim", "early", "gaps", "cyclic", "length", "exactLength", "notes": [[start,
         length, pitch, velocity, channel]...], "controls": [[at, status, data1, data2]...]}. */
     juce::var toVar (const MidiClip&);
     /** Null when `v` is not such an object (an older project has no "midi": its takes are audio only). */

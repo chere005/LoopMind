@@ -591,7 +591,7 @@ public:
             expectEquals (k.r.callbackAllocations, 0LL);
         }
 
-        beginTest ("an overdub played on another sound makes the loop read-only until it is undone");
+        beginTest ("an overdub played on another sound names both; an edit plays every note on the present one");
         {
             KeysRig k;
             k.recordTake (0, 12000, 24000, 60);
@@ -607,11 +607,9 @@ public:
             expect (! clip->renderable(), "the take's preset cannot play the organ's notes");
             expect (clip->instrumentName.contains ("Organ"), clip->instrumentName);
             juce::String error;
-            expect (! MidiTakes::applyLoop (k.e(), k.info, 0, 0, *clip, error));
-            expect (error.isNotEmpty());
             auto state = ProjectState::capture (k.e(), k.info, nullptr, error);
             expect (state != nullptr && state->loops.size() == 1 && state->loops.front().midi != nullptr
-                        && ! state->loops.front().midi->renderable(), "undo keeps it read-only");
+                        && ! state->loops.front().midi->renderable(), "undo keeps both names");
 
             k.r.post (Command::Type::Undo, 0, 0);
             k.settle();
@@ -622,6 +620,14 @@ public:
             k.overdub (69, 2000);   // the organ again, replacing the undone layer
             clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
             expect (clip != nullptr && ! clip->renderable());
+            if (clip == nullptr) return;
+            expect (MidiTakes::applyLoop (k.e(), k.info, 0, 0, *clip, error), error);
+            k.settle();
+            k.settle();
+            clip = MidiTakes::loopClip (k.e(), k.info, 0, 0);
+            expect (clip != nullptr && clip->renderable() && clip->notes.size() == 3);
+            if (clip != nullptr)
+                expectEquals (clip->instrument, juce::String ("organ-jazz"));
         }
 
         beginTest ("undo and redo of an overdub shorter than the loop keep the MIDI");
@@ -681,7 +687,10 @@ public:
             expect (now->find (added) != nullptr, "the note keeps its id");
             // the loop plays exactly the edit's render: the new note, the old one gone
             std::vector<float> l, r;
-            expect (MidiRender::render (*now, k.e().clipRate(), l, r, error), error);
+            const auto sound = MidiTakes::soundNow (k.e(), k.info, 0, 0, error);
+            expect (sound != nullptr, error);
+            if (sound == nullptr) return;
+            expect (MidiRender::render (*now, *sound, k.e().clipRate(), l, r, error), error);
             expect (k.r.copyClip (0, 0, 0) == l && k.r.copyClip (0, 0, 1) == r, "the loop's audio is the render of its notes");
             expectGreaterThan (rms (l, 30000, 34800), 1.0e-3f);
             expect (MidiTakes::loopEditBlocked (k.e(), k.info, 0, 0).isEmpty());

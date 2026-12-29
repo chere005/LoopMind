@@ -1,8 +1,5 @@
 #include "MidiEditor.h"
 #include "LoopMindLookAndFeel.h"
-#include "../engine/Engine.h"
-#include "../model/MidiTakes.h"
-#include "../model/SongModel.h"
 
 #include <cmath>
 
@@ -13,7 +10,7 @@ namespace
 constexpr int kKeysWidth = 44;
 constexpr int kVelocityHeight = 76;
 constexpr float kEdgePixels = 6.0f;
-constexpr double kRenderDelayMs = 120.0;
+constexpr int kTitleHeight = 60, kToolbarHeight = 44, kRenewalHeight = 20;
 
 bool isBlack (int pitch)
 {
@@ -26,8 +23,6 @@ juce::String noteName (int pitch)
     static const char* names[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
     return juce::String (names[pitch % 12]) + juce::String (pitch / 12 - 1);
 }
-
-uint64_t mix (uint64_t h, uint64_t v) { return (h ^ v) * 0x100000001b3ull; }
 
 juce::String lengthText (int64_t samples, double rate, const MidiGrid& grid)
 {
@@ -43,128 +38,17 @@ juce::String lengthText (int64_t samples, double rate, const MidiGrid& grid)
 } // namespace
 
 //==============================================================================
-std::unique_ptr<MidiEditTarget> MidiEditTarget::forLoop (Engine& engine, ProjectInfo& info, int t, int s, juce::String& error)
+MidiEditor::MidiEditor (std::unique_ptr<MidiEditTarget> t, uint8_t acceptedGaps) : session (std::move (t), acceptedGaps)
 {
-    error = MidiTakes::loopEditBlocked (engine, info, t, s);
-    if (error.isNotEmpty() || MidiTakes::loopClip (engine, info, t, s) == nullptr)
-    {
-        if (error.isEmpty()) error = "This loop has no MIDI: only takes recorded on an instrument track keep it.";
-        return nullptr;
-    }
-    auto target = std::make_unique<MidiEditTarget>();
-    target->title = info.trackNames[(size_t) t] + " / " + info.sceneNames[(size_t) s];
-    target->rate = engine.clipRate();
-    const auto& ts = engine.transport();
-    const auto bpm = ts.sceneBpm[(size_t) s].load() > 0.0 ? ts.sceneBpm[(size_t) s].load() : ts.bpm.load();
-    const auto den = std::max (1, ts.denominator.load());
-    target->grid.beat = target->rate * 60.0 / std::max (1.0, bpm) * 4.0 / den;
-    target->grid.beatsPerBar = std::max (1, ts.numerator.load());
-    auto* e = &engine;
-    auto* p = &info;
-    target->load = [e, p, t, s] { return MidiTakes::loopClip (*e, *p, t, s); };
-    target->blocked = [e, p, t, s] { return MidiTakes::loopEditBlocked (*e, *p, t, s); };
-    target->revision = [e, p, t, s]
-    {
-        const auto& cell = p->loopMidi[(size_t) t][(size_t) s];
-        uint64_t h = 0xcbf29ce484222325ull;
-        h = mix (h, (uint64_t) reinterpret_cast<uintptr_t> (cell.get()));
-        if (cell != nullptr)
-        {
-            h = mix (h, cell->tag);
-            h = mix (h, (uint64_t) cell->lengthSeen);
-            h = mix (h, (uint64_t) cell->layers);
-        }
-        h = mix (h, (uint64_t) e->slotStatus (t, s).layerCount.load());
-        return h;
-    };
-    target->applying = [p, t, s]
-    {
-        const auto& cell = p->loopMidi[(size_t) t][(size_t) s];
-        return cell != nullptr && cell->pendingTag != 0;
-    };
-    target->apply = [e, p, t, s] (std::shared_ptr<const MidiClip> clip, std::vector<float>& l, std::vector<float>& r, juce::String& err)
-    {
-        return MidiTakes::installLoop (*e, *p, t, s, std::move (clip), l, r, err);
-    };
-    target->playhead = [e, t, s]() -> int64_t
-    {
-        const auto& st = e->slotStatus (t, s);
-        const auto& transport = e->transport();
-        const auto len = st.length.load();
-        if (st.getState() != ClipState::Playing || ! transport.running.load() || len <= 0)
-            return -1;
-        auto i = (transport.position.load() - st.anchor.load()) % len;
-        return i < 0 ? i + len : i;
-    };
-    return target;
-}
-
-std::unique_ptr<MidiEditTarget> MidiEditTarget::forSongItem (Engine& engine, SongModel& song, int id, juce::String& error)
-{
-    error = song.midiEditBlocked (id);
-    const auto* item = song.find (id);
-    if (error.isNotEmpty() || item == nullptr)
-        return nullptr;
-    auto target = std::make_unique<MidiEditTarget>();
-    const auto name = item->name.isNotEmpty() ? item->name : song.trackName (item->track);
-    target->title = name;
-    target->rate = engine.clipRate();
-    target->grid.beat = (double) std::max<int64_t> (1, song.beatSamples());
-    target->grid.beatsPerBar = (int) std::max<int64_t> (1, song.barSamples() / std::max<int64_t> (1, song.beatSamples()));
-    target->grid.origin = -(double) (item->start - item->offset);   // the timeline's beats, on the take's axis
-    auto* e = &engine;
-    auto* model = &song;
-    target->load = [model, id]() -> std::shared_ptr<MidiClip>
-    {
-        const auto* it = model->find (id);
-        if (it == nullptr || it->midi == nullptr)
-            return nullptr;
-        return std::make_shared<MidiClip> (*it->midi);
-    };
-    target->blocked = [model, id] { return model->midiEditBlocked (id); };
-    target->revision = [model, id]
-    {
-        const auto* it = model->find (id);
-        uint64_t h = 0xcbf29ce484222325ull;
-        if (it != nullptr)
-        {
-            h = mix (h, (uint64_t) reinterpret_cast<uintptr_t> (it->midi.get()));
-            h = mix (h, (uint64_t) reinterpret_cast<uintptr_t> (it->take.get()));
-            h = mix (h, it->reverse ? 1u : 0u);
-        }
-        return h;
-    };
-    target->apply = [model, id] (std::shared_ptr<const MidiClip> clip, std::vector<float>& l, std::vector<float>& r, juce::String& err)
-    {
-        auto take = std::make_shared<SongTake>();
-        take->channels.push_back (std::move (l));
-        take->channels.push_back (std::move (r));
-        if (! model->replaceMidi (id, std::move (clip), std::move (take)))
-        {
-            err = "The item changed: the edit was not applied.";
-            return false;
-        }
-        return true;
-    };
-    target->playhead = [e, model, id]() -> int64_t
-    {
-        const auto* it = model->find (id);
-        const auto pos = e->song().position();
-        if (it == nullptr || pos < it->start || pos >= it->end())
-            return -1;
-        return it->sourceIndex (pos - it->start);
-    };
-    return target;
-}
-
-//==============================================================================
-MidiEditor::MidiEditor (std::unique_ptr<MidiEditTarget> t) : target (std::move (t))
-{
-    jassert (target != nullptr);
     title.setText ("Edit MIDI", juce::dontSendNotification);
     title.setFont (uiFont (Type::title, true));
     subtitle.setFont (uiFont (Type::body));
     subtitle.setColour (juce::Label::textColourId, Palette::textDim);
+    renewal.setText ("An edit records this loop again from its notes, with the sound as it is set now. Knob, pan and effect moves made while playing are not in the notes.",
+                     juce::dontSendNotification);
+    renewal.setFont (uiFont (Type::small));
+    renewal.setColour (juce::Label::textColourId, Palette::textDim);
+    renewal.setMinimumHorizontalScale (0.8f);
     gridLabel.setText ("Grid", juce::dontSendNotification);
     gridLabel.setFont (uiFont (Type::small));
     gridLabel.setColour (juce::Label::textColourId, Palette::textDim);
@@ -176,16 +60,18 @@ MidiEditor::MidiEditor (std::unique_ptr<MidiEditTarget> t) : target (std::move (
     gridChoice.addItem ("1/32", 8);
     gridChoice.addItem ("1/8 triplet", 3);
     gridChoice.addItem ("1/16 triplet", 6);
-    if (gridChoice.indexOfItemId (target->grid.division) < 0)
-        target->grid.division = 4;
-    gridChoice.setSelectedId (target->grid.division, juce::dontSendNotification);
-    gridChoice.onChange = [this] { target->grid.division = std::max (1, gridChoice.getSelectedId()); repaint(); };
+    if (gridChoice.indexOfItemId (target.grid.division) < 0)
+        target.grid.division = 4;
+    gridChoice.setSelectedId (target.grid.division, juce::dontSendNotification);
+    gridChoice.onChange = [this] { target.grid.division = std::max (1, gridChoice.getSelectedId()); repaint(); };
     gridChoice.setTooltip ("The grid notes snap to (hold Alt while dragging to place freely)");
 
     for (auto* c : std::initializer_list<juce::Component*> { &title, &subtitle, &gridLabel, &gridChoice, &undoButton, &redoButton,
                                                               &quantizeButton, &quantizeEnds, &zoomOut, &zoomIn, &fitButton,
                                                               &deleteButton, &closeButton })
         addAndMakeVisible (c);
+    addChildComponent (renewal);
+    renewal.setVisible (target.isLoop());
     for (auto* b : { &undoButton, &redoButton, &quantizeButton, &zoomOut, &zoomIn, &fitButton, &deleteButton, &closeButton })
     {
         b->setComponentID ("compact-control");
@@ -202,7 +88,7 @@ MidiEditor::MidiEditor (std::unique_ptr<MidiEditTarget> t) : target (std::move (
     zoomIn.onClick = [this]
     {
         const auto mid = viewStart + viewLength / 2.0;
-        viewLength = std::max (target->grid.step(), viewLength / 2.0);
+        viewLength = std::max (target.grid.step(), viewLength / 2.0);
         viewStart = std::max (0.0, mid - viewLength / 2.0);
         repaint();
     };
@@ -224,48 +110,19 @@ MidiEditor::MidiEditor (std::unique_ptr<MidiEditTarget> t) : target (std::move (
     fitButton.setTooltip ("Show the whole take");
 
     setWantsKeyboardFocus (true);
-    reload ({});
+    session.onReload = [this] { reload(); };
+    session.onApplied = [this] { if (onEdited) onEdited(); };
+    reload();
     setSize (1100, 680);
     startTimerHz (30);
 }
 
-MidiEditor::~MidiEditor()
-{
-    alive->store (false);
-}
+MidiEditor::~MidiEditor() = default;
 
-void MidiEditor::reload (const juce::String& why)
+void MidiEditor::reload()
 {
-    auto loaded = target->load ? target->load() : nullptr;
-    history.clear();
     selected.clear();
-    ready.reset();
-    appliedVersion = renderedVersion = version;
-    renderDue = 0.0;
-    awaitingBind = false;
-    baseline = target->revision ? target->revision() : 0;
-    if (loaded == nullptr)
-    {
-        current = {};
-        editable = false;
-        setStatus (why.isNotEmpty() ? why : juce::String ("This take has no MIDI any more."), Palette::recording);
-    }
-    else
-    {
-        current = *loaded;
-        editable = current.renderable();
-        if (! editable)
-            setStatus ("Played on " + (current.instrumentName.isNotEmpty() ? current.instrumentName : juce::String ("a plugin"))
-                           + ": only takes on one built-in instrument can be re-rendered, so the notes are read-only.",
-                       Palette::overdubbing);
-        else
-            setStatus (why, Palette::overdubbing);
-    }
-    const auto instrument = current.instrumentName.isNotEmpty() ? current.instrumentName : current.instrument;
-    subtitle.setText (target->title + juce::String::fromUTF8 ("  \xc2\xb7  ") + instrument + juce::String::fromUTF8 ("  \xc2\xb7  ")
-                          + lengthText (current.length, target->rate, target->grid) + juce::String::fromUTF8 ("  \xc2\xb7  ")
-                          + juce::String ((int) current.notes.size()) + (current.notes.size() == 1 ? " note" : " notes"),
-                      juce::dontSendNotification);
+    drag = Drag::None;
     fitView();
     updateControls();
     repaint();
@@ -311,51 +168,49 @@ std::vector<uint32_t> MidiEditor::targetIds() const
     return ids.empty() ? MidiEdit::allIds (current) : ids;
 }
 
-void MidiEditor::setStatus (const juce::String& text, juce::Colour colour)
-{
-    if (status == text && statusColour == colour)
-        return;
-    status = text;
-    statusColour = colour;
-    repaint();
-}
-
 void MidiEditor::updateControls()
 {
-    const bool any = ! selection().empty();
-    undoButton.setEnabled (editable && history.canUndo());
-    redoButton.setEnabled (editable && history.canRedo());
-    quantizeButton.setEnabled (editable && ! current.notes.empty());
-    quantizeEnds.setEnabled (editable);
-    deleteButton.setEnabled (editable && any);
+    const bool any = ! selection().empty(), edits = editable();
+    undoButton.setEnabled (session.canUndo());
+    redoButton.setEnabled (session.canRedo());
+    quantizeButton.setEnabled (edits && ! current.notes.empty());
+    quantizeEnds.setEnabled (edits);
+    deleteButton.setEnabled (edits && any);
+    const auto instrument = current.instrumentName.isNotEmpty() ? current.instrumentName : current.instrument;
+    subtitle.setText (target.title + juce::String::fromUTF8 ("  \xc2\xb7  ") + instrument + juce::String::fromUTF8 ("  \xc2\xb7  ")
+                          + lengthText (current.length, target.rate, target.grid) + juce::String::fromUTF8 ("  \xc2\xb7  ")
+                          + juce::String ((int) current.notes.size()) + (current.notes.size() == 1 ? " note" : " notes"),
+                      juce::dontSendNotification);
+    using Tone = MidiEditSession::Tone;
+    const auto tone = session.statusTone();
+    const auto colour = tone == Tone::Error ? Palette::recording : tone == Tone::Warning ? Palette::overdubbing
+                        : tone == Tone::Good ? Palette::playing : Palette::textDim;
+    if (status != session.status() || statusColour != colour)
+    {
+        status = session.status();
+        statusColour = colour;
+        repaint();
+    }
 }
 
 //==============================================================================
 void MidiEditor::edited (const MidiClip& before)
 {
-    history.push (before);
-    ++version;
-    renderDue = juce::Time::getMillisecondCounterHiRes() + kRenderDelayMs;
+    session.edited (before);
     updateControls();
     repaint();
 }
 
 void MidiEditor::undo()
 {
-    if (! editable || ! history.undo (current))
-        return;
-    ++version;
-    renderDue = juce::Time::getMillisecondCounterHiRes() + kRenderDelayMs;
+    session.undo();
     updateControls();
     repaint();
 }
 
 void MidiEditor::redo()
 {
-    if (! editable || ! history.redo (current))
-        return;
-    ++version;
-    renderDue = juce::Time::getMillisecondCounterHiRes() + kRenderDelayMs;
+    session.redo();
     updateControls();
     repaint();
 }
@@ -363,7 +218,7 @@ void MidiEditor::redo()
 void MidiEditor::removeSelected()
 {
     const auto before = current;
-    if (editable && MidiEdit::remove (current, selection()))
+    if (editable() && MidiEdit::remove (current, selection()))
     {
         selected.clear();
         edited (before);
@@ -373,146 +228,54 @@ void MidiEditor::removeSelected()
 void MidiEditor::quantizeSelected()
 {
     const auto before = current;
-    if (editable && MidiEdit::quantize (current, targetIds(), target->grid, quantizeEnds.getToggleState()))
+    if (editable() && MidiEdit::quantize (current, targetIds(), target.grid, quantizeEnds.getToggleState()))
         edited (before);
 }
 
 void MidiEditor::transposeSelected (int semitones)
 {
     const auto before = current;
-    if (editable && MidiEdit::move (current, selection(), 0, semitones))
+    if (editable() && MidiEdit::move (current, selection(), 0, semitones))
         edited (before);
 }
 
 void MidiEditor::nudgeSelected (int steps)
 {
     const auto before = current;
-    if (editable && MidiEdit::move (current, selection(), steps * stepSamples(), 0))
+    if (editable() && MidiEdit::move (current, selection(), steps * stepSamples(), 0))
         edited (before);
 }
 
 int64_t MidiEditor::stepSamples() const
 {
-    return std::max<int64_t> (1, (int64_t) std::llround (target->grid.step()));
+    return std::max<int64_t> (1, (int64_t) std::llround (target.grid.step()));
 }
 
 int64_t MidiEditor::snapTime (double t, bool free) const
 {
-    return free ? (int64_t) std::llround (t) : target->grid.snap (t);
+    return free ? (int64_t) std::llround (t) : target.grid.snap (t);
 }
 
 //==============================================================================
-void MidiEditor::startRender()
-{
-    rendering = true;
-    auto job = std::make_shared<Render>();
-    job->clip = current;
-    job->version = version;
-    const auto rate = target->rate;
-    auto flag = alive;
-    juce::Component::SafePointer<MidiEditor> safe (this);
-    const bool started = juce::Thread::launch ([job, rate, flag, safe]
-    {
-        job->ok = MidiRender::render (job->clip, rate, job->left, job->right, job->error);
-        if (! flag->load())
-            return;
-        juce::MessageManager::callAsync ([job, safe]
-        {
-            auto* self = safe.getComponent();
-            if (self == nullptr)
-                return;
-            self->rendering = false;
-            self->renderedVersion = job->version;
-            if (! job->ok)
-                self->setStatus (job->error, Palette::recording);
-            else if (job->version == self->version)
-                self->ready = job;   // an older one is dropped: the newer version renders next
-        });
-    });
-    if (! started)
-    {
-        rendering = false;
-        setStatus ("Could not start rendering the edit.", Palette::recording);
-    }
-}
-
 void MidiEditor::timerCallback()
 {
-    const auto now = juce::Time::getMillisecondCounterHiRes();
-
-    // something else changed the take (a project undo, an overdub, a cleared loop): start again from it
-    if (! awaitingBind && target->revision && target->revision() != baseline && drag == Drag::None)
+    session.tick (juce::Time::getMillisecondCounterHiRes(), drag != Drag::None);
+    if (session.closed())
     {
-        if (closeRequested && version == appliedVersion)
-        {
-            if (onClose) onClose();
-            return;
-        }
-        reload ("The take changed outside the editor: reloaded (unapplied edits are gone).");
-        return;
-    }
-    const auto blocked = target->blocked ? target->blocked() : juce::String();
-    if (awaitingBind && ! (target->applying && target->applying()))
-    {
-        awaitingBind = false;
-        const auto now = target->revision ? target->revision() : 0;
-        if (now == baseline && version == appliedVersion)
-        {
-            // the engine refused it (the loop changed as it arrived): render and apply again
-            appliedVersion = renderedVersion = 0;
-            renderDue = 0.0;
-        }
-        baseline = now;
-    }
-
-    if (editable && ! rendering && version != appliedVersion && version != renderedVersion
-        && (now >= renderDue || closeRequested) && drag == Drag::None)
-    {
-        setStatus ("Rendering the edit" + juce::String::fromUTF8 ("\xe2\x80\xa6"), Palette::textDim);
-        startRender();
-    }
-    if (ready != nullptr && ready->version != version)
-        ready.reset();
-    if (ready != nullptr && ! awaitingBind)
-    {
-        if (blocked.isNotEmpty())
-            setStatus ("Waiting: " + blocked, Palette::overdubbing);
-        else
-        {
-            juce::String error;
-            auto job = std::move (ready);
-            auto clip = std::make_shared<const MidiClip> (job->clip);
-            if (target->apply (clip, job->left, job->right, error))
-            {
-                appliedVersion = job->version;
-                appliedOnce = true;
-                awaitingBind = true;
-                setStatus ("Playing the edit.", Palette::playing);
-                if (onEdited) onEdited();
-            }
-            else
-            {
-                setStatus (error, Palette::recording);
-                renderedVersion = 0;   // try again on the next tick
-                renderDue = now + 500.0;
-            }
-        }
-    }
-    if (closeRequested && ! awaitingBind && (version == appliedVersion || ! editable))
-    {
+        stopTimer();
         if (onClose) onClose();
         return;
     }
-
-    if (target->playhead && target->playhead() >= 0)
+    updateControls();
+    if (target.playhead && target.playhead() >= 0)
         repaint (rollArea().toNearestInt());
 }
 
 void MidiEditor::requestClose()
 {
-    closeRequested = true;
-    if (version != appliedVersion && editable)
-        setStatus ("Applying the last edit" + juce::String::fromUTF8 ("\xe2\x80\xa6"), Palette::textDim);
+    if (session.closed())
+        return;
+    session.requestClose();
     timerCallback();
 }
 
@@ -520,7 +283,7 @@ void MidiEditor::requestClose()
 juce::Rectangle<float> MidiEditor::rollArea() const
 {
     auto r = getLocalBounds().reduced (16).toFloat();
-    r.removeFromTop (60 + 44);      // header, toolbar
+    r.removeFromTop ((float) (kTitleHeight + (target.isLoop() ? kRenewalHeight : 0) + kToolbarHeight));
     r.removeFromBottom (36);        // footer
     r.removeFromBottom (kVelocityHeight + 8);
     r.removeFromLeft ((float) kKeysWidth);
@@ -604,11 +367,12 @@ const MidiNote* MidiEditor::noteAt (juce::Point<float> p, bool& onEdge) const
 void MidiEditor::resized()
 {
     auto r = getLocalBounds().reduced (16);
-    auto header = r.removeFromTop (60);
+    auto header = r.removeFromTop (kTitleHeight + (target.isLoop() ? kRenewalHeight : 0));
     title.setBounds (header.removeFromTop (30));
     subtitle.setBounds (header.removeFromTop (24));
+    renewal.setBounds (header.removeFromTop (kRenewalHeight));
 
-    auto bar = r.removeFromTop (44).withTrimmedBottom (8);
+    auto bar = r.removeFromTop (kToolbarHeight).withTrimmedBottom (8);
     const auto place = [&bar] (juce::Component& c, int w, int gap = 6)
     {
         c.setBounds (bar.removeFromLeft (w));
@@ -697,7 +461,7 @@ void MidiEditor::paint (juce::Graphics& g)
     }
 
     // beats and bars
-    const auto& grid = target->grid;
+    const auto& grid = target.grid;
     const auto step = grid.step();
     if (step > 0.0 && viewLength / step < 2000.0)
     {
@@ -751,8 +515,8 @@ void MidiEditor::paint (juce::Graphics& g)
             g.setColour (Palette::selected.withAlpha (0.6f));
             g.drawRect (marquee, 1.0f);
         }
-        if (target->playhead)
-            if (const auto at = target->playhead(); at >= 0)
+        if (target.playhead)
+            if (const auto at = target.playhead(); at >= 0)
             {
                 g.setColour (Palette::playing);
                 g.drawVerticalLine ((int) xOf ((double) at), roll.getY(), roll.getBottom());
@@ -787,7 +551,7 @@ void MidiEditor::paint (juce::Graphics& g)
         g.setColour (statusColour);
         drawFitted (g, status, footer, juce::Justification::centredLeft, 2);
     }
-    else if (editable)
+    else if (editable())
     {
         g.setColour (Palette::textQuiet);
         drawFitted (g, juce::String::fromUTF8 ("Double-click: add  \xc2\xb7  drag: move (Alt: off the grid)  \xc2\xb7  right edge: length  \xc2\xb7  "
@@ -800,7 +564,7 @@ void MidiEditor::paint (juce::Graphics& g)
 void MidiEditor::mouseMove (const juce::MouseEvent& e)
 {
     bool edge = false;
-    const auto* n = editable ? noteAt (e.position, edge) : nullptr;
+    const auto* n = editable() ? noteAt (e.position, edge) : nullptr;
     setMouseCursor (n == nullptr ? juce::MouseCursor::NormalCursor
                                  : edge ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::DraggingHandCursor);
 }
@@ -812,7 +576,7 @@ void MidiEditor::mouseDown (const juce::MouseEvent& e)
     dragChanged = false;
     dragFrom = e.position;
     dragBase = current;
-    if (! editable)
+    if (! editable())
         return;
     if (velocityArea().contains (e.position))
     {
@@ -929,7 +693,7 @@ void MidiEditor::mouseUp (const juce::MouseEvent&)
 
 void MidiEditor::mouseDoubleClick (const juce::MouseEvent& e)
 {
-    if (! editable || ! rollArea().contains (e.position))
+    if (! editable() || ! rollArea().contains (e.position))
         return;
     bool edge = false;
     if (const auto* n = noteAt (e.position, edge))
@@ -946,7 +710,7 @@ void MidiEditor::mouseDoubleClick (const juce::MouseEvent& e)
     const auto t = tOf (e.position.x);
     const auto stepLen = stepSamples();
     auto start = e.mods.isAltDown() ? (int64_t) std::llround (t)
-                                    : (int64_t) (target->grid.origin + std::floor ((t - target->grid.origin) / (double) stepLen) * (double) stepLen);
+                                    : (int64_t) (target.grid.origin + std::floor ((t - target.grid.origin) / (double) stepLen) * (double) stepLen);
     start = std::clamp<int64_t> (start, 0, std::max<int64_t> (0, current.length - 1));
     const auto before = current;
     const auto id = MidiEdit::addNote (current, start, stepLen, pitchOf (e.position.y), 100);
@@ -964,7 +728,7 @@ void MidiEditor::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhe
     {
         const auto at = tOf (e.position.x);
         const auto factor = w.deltaY > 0 ? 0.8 : 1.25;
-        viewLength = std::clamp (viewLength * factor, target->grid.step(), length);
+        viewLength = std::clamp (viewLength * factor, target.grid.step(), length);
         viewStart = std::clamp (at - (at - viewStart) * factor, 0.0, std::max (0.0, length - viewLength));
     }
     else if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY))
