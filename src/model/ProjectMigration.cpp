@@ -37,7 +37,45 @@ int inputSource (const std::vector<Track>& tracks)
 
 namespace
 {
-bool renderOne (Bake& bake, FxInserts* inserts)
+constexpr int kInsertSlots = 32;   // (more than a track can have)
+std::array<int, kInsertSlots> slotStates (const FxInserts& inserts)
+{
+    std::array<int, kInsertSlots> states {};
+    for (int i = 0; i < kInsertSlots; ++i)
+        states[(size_t) i] = inserts.slotState (i);
+    return states;
+}
+
+/** Engine::renderPrint. A plugin that breaks down on the way switched itself off (HostedPlugin), and the
+    loop would stop having it at some sample: it is rendered again without that plugin from its start, and
+    `broken` names it. False when the plugin cannot be told. */
+bool print (const Engine::PrintSource& source, std::vector<float>& left, std::vector<float>& right, juce::StringArray& broken)
+{
+    auto* inserts = source.inserts;
+    if (inserts == nullptr)
+        return Engine::renderPrint (source, left, right);
+    for (int pass = 0; pass <= kInsertSlots; ++pass)
+    {
+        const auto before = slotStates (*inserts);
+        if (! Engine::renderPrint (source, left, right))
+            return false;
+        if (! inserts->failed())
+            return true;
+        const auto after = slotStates (*inserts);
+        bool more = false;
+        for (int i = 0; i < kInsertSlots; ++i)
+            if (before[(size_t) i] == 1 && after[(size_t) i] != 1)
+            {
+                broken.addIfNotAlreadyThere (inserts->slotName (i));
+                more = true;
+            }
+        if (! more)
+            return ! broken.isEmpty();   // whole, without the ones that failed before this pass
+    }
+    return false;
+}
+
+bool renderOne (Bake& bake, FxInserts* inserts, juce::StringArray& broken)
 {
     if (bake.audio == nullptr || bake.audio->empty() || (*bake.audio)[0].empty())
         return false;
@@ -57,8 +95,12 @@ bool renderOne (Bake& bake, FxInserts* inserts)
         source.points = bake.points;
         source.inserts = inserts;
         std::vector<float> left, right;
-        if (! Engine::renderPrint (source, left, right))
+        if (! print (source, left, right, broken))
             return false;
+        for (const auto* channel : { &left, &right })
+            for (const auto v : *channel)
+                if (! std::isfinite (v))
+                    return false;   // never a loop with holes in it
         if (bake.hasNotes)
         {
             MixerFxStack chain (bake.stack);
@@ -69,7 +111,7 @@ bool renderOne (Bake& bake, FxInserts* inserts)
         // level its playback gain (1 / layers) brings back to the print
         for (auto* channel : { &left, &right })
             for (auto& v : *channel)
-                v = std::isfinite (v) ? v * layers : 0.0f;
+                v *= layers;
         audio.resize (2);
         audio[0] = std::move (left);
         audio[1] = std::move (right);
@@ -162,11 +204,14 @@ void render (std::vector<Bake>& bakes, juce::StringArray& notes)
             inserts = offline (bake.plugins, bake.rate, missing);
         else
             missing.add ("its plugins");
+        juce::StringArray broken;
+        bake.done = renderOne (bake, inserts.get(), broken);
+        for (const auto& name : broken)
+            missing.addIfNotAlreadyThere ("a working " + name);
         bake.missing.mergeArray (missing);
         for (const auto& name : missing)
             notes.addIfNotAlreadyThere ("Track " + juce::String (bake.track + 1) + ": " + name
                                         + " is not available here, so its loops were rendered without it");
-        bake.done = renderOne (bake, inserts.get());
     }
 
     // 2. the others on worker threads (the DSP is offline: any thread)
@@ -176,7 +221,10 @@ void render (std::vector<Bake>& bakes, juce::StringArray& notes)
         const auto work = [&]
         {
             for (auto i = next.fetch_add (1); i < plain.size(); i = next.fetch_add (1))
-                plain[i]->done = renderOne (*plain[i], nullptr);
+            {
+                juce::StringArray none;
+                plain[i]->done = renderOne (*plain[i], nullptr, none);
+            }
         };
         const auto workers = std::min<size_t> ({ plain.size(), (size_t) std::max (1u, std::thread::hardware_concurrency()), (size_t) 8 });
         std::vector<std::thread> threads;

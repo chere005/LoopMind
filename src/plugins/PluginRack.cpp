@@ -486,6 +486,7 @@ std::shared_ptr<FxInserts> PluginRack::offlineSet (const juce::var& v, double ra
     if (list == nullptr || rate <= 0.0)
         return {};
     std::vector<PluginInsertSet::Entry> entries;
+    std::vector<std::shared_ptr<HostedPlugin>> played;
     for (const auto& entry : *list)
     {
         if ((int) entries.size() >= kMaxSlots || ! entry.isObject())
@@ -510,12 +511,17 @@ std::shared_ptr<FxInserts> PluginRack::offlineSet (const juce::var& v, double ra
             state.fromBase64Encoding (entry.getProperty ("state", "").toString());
             applyState (hosted.get(), state);
         }
+        played.push_back (hosted);
         entries.push_back ({ std::move (hosted), pointFromId (entry.getProperty ("point", "end").toString()), (int) entries.size() });
     }
     if (entries.empty())
         return {};
     auto set = std::make_shared<PluginInsertSet> (std::move (entries));
     set->restart (rate, kBlockSize, true);
+    // One that cannot play here (its channel layout) passes audio through, as one that is missing does.
+    for (const auto& plugin : played)
+        if (plugin->problem().isNotEmpty() && ! plugin->control().bypassed.load())
+            missing.addIfNotAlreadyThere ("a working " + plugin->control().name);
     return set;
 }
 

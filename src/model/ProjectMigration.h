@@ -67,7 +67,7 @@ namespace ProjectMigration
         // set by render():
         bool done = false;
         int latency = 0;                          // how much later the print sounds than the take (its effects and plugins)
-        juce::StringArray missing;                // what it was rendered without (a plugin, an amp model, a cabinet IR)
+        juce::StringArray missing;                // what it was rendered without (a plugin that is missing or broke down, an amp model, a cabinet IR)
     };
 
     /** Calling (message) thread; returns when every loop is rendered. Loops without plugins

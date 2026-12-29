@@ -78,6 +78,36 @@ struct DelayInserts final : FxInserts
     size_t at = 0;
 };
 
+/** A plugin at half gain that breaks down while a 4800-sample loop is printed, 2000 samples into the pass
+    that is kept: from there on it passes audio through, as HostedPlugin does. */
+struct BreakingInserts final : FxInserts
+{
+    enum class Kind { Named, Nameless, NotANumber };
+    explicit BreakingInserts (Kind k) : kind (k)
+    {
+        const auto passes = (int64_t) std::ceil (Engine::PrintSource {}.preRollSeconds * kRate / 4800.0);
+        left = passes * 4800 + 2000;
+    }
+    void prepare (double, int) override {}
+    int latencySamples() const noexcept override { return 0; }
+    void processPoint (int point, float* const* channels, int numChannels, int n) noexcept override
+    {
+        if (point != (int) InsertPoint::End)
+            return;
+        for (int i = 0; i < n; ++i, left -= left > 0 ? 1 : 0)
+            for (int c = 0; c < numChannels; ++c)
+                if (left > 0)
+                    channels[c][i] *= 0.5f;
+                else if (kind == Kind::NotANumber)
+                    channels[c][i] = std::numeric_limits<float>::quiet_NaN();
+    }
+    bool failed() const noexcept override { return left <= 0 && kind != Kind::NotANumber; }
+    int slotState (int slot) const noexcept override { return kind != Kind::Named || slot != 1 ? -1 : left > 0 ? 1 : 0; }
+    juce::String slotName (int slot) const override { return slot == 1 ? "Breaks" : ""; }
+    const Kind kind;
+    int64_t left = 0;
+};
+
 constexpr int kKeysLatency = 64, kInsertLatency = 100;
 
 /** The plugin hosting of this test: the instrument "Latent" (unless switched off) and the inserts "Delay" and
@@ -97,6 +127,12 @@ struct Plugins
                     found = std::make_shared<DelayInserts> (kInsertLatency);
                 else if (name == "Half")
                     found = std::make_shared<DelayInserts> (kInsertLatency, 0.5f);
+                else if (name == "Breaks")
+                    found = std::make_shared<BreakingInserts> (BreakingInserts::Kind::Named);
+                else if (name == "Nameless")
+                    found = std::make_shared<BreakingInserts> (BreakingInserts::Kind::Nameless);
+                else if (name == "NaN")
+                    found = std::make_shared<BreakingInserts> (BreakingInserts::Kind::NotANumber);
                 else
                     missing.add (name);
             return found;
@@ -318,6 +354,7 @@ public:
         waitingLoops();
         noteShift();
         missingPieces();
+        brokenPlugins();
         backups();
         stacksAndLiveFx();
     }
@@ -1059,6 +1096,52 @@ private:
         folder.deleteRecursively();
     }
 
+    void brokenPlugins()
+    {
+        beginTest ("a plugin that breaks down while a loop is converted is left out of the whole loop and named; one that cannot be named leaves the loop to convert");
+        Plugins plugins;
+        const auto folder = tempFolder ("broken");
+        {
+            Session s;
+            s.e().setTrackInstrument (0, std::make_unique<HostedKeys> ("Latent", kKeysLatency, true));
+            s.settle();
+            s.put (0, 0, burst (4800, 1000, 4000));
+            expect (s.save (folder), s.error);
+        }
+        const auto openWith = [&] (Session& s, const char* plugin)
+        {
+            makeVersion3 (folder, [plugin] (const juce::var& root)
+            { trackIn (root, 0).setProperty ("plugins", juce::Array<juce::var> { Plugins::named (plugin) }); });
+            s.open (folder);
+        };
+        Session without, s;
+        openWith (without, "Ghost");
+        openWith (s, "Breaks");
+        expect (s.has (0, 0) && s.info.unconverted.empty());
+        const auto wanted = without.clip (0, 0), now = s.clip (0, 0);
+        expect (wanted.size() == 2 && now.size() == 2 && wanted[0].size() == now[0].size());
+        if (wanted.size() == 2 && now.size() == 2 && wanted[0].size() == now[0].size())
+        {
+            int bad = 0;
+            for (size_t c = 0; c < 2; ++c)
+                for (size_t i = 0; i < now[c].size(); ++i)
+                    bad += std::abs (now[c][i] - wanted[c][i]) > 1.0e-6f ? 1 : 0;
+            expectEquals (bad, 0, "all of it without the plugin, not from the sample it broke down at");
+        }
+        expectEquals (ProjectMigration::missingMessage (s.info),
+                      juce::String ("These loops were converted without a working Breaks: Track 1, scene 1. The original project is unchanged. "
+                                    "Open it on a computer that has a working Breaks to convert them fully."));
+        expect (s.info.saveAsCopy);
+        for (const auto* plugin : { "Nameless", "NaN" })
+        {
+            Session waits;
+            openWith (waits, plugin);
+            expect (! waits.has (0, 0) && waits.info.unloadedClips.size() == 1, plugin);
+            expect (ProjectMigration::openMessage (waits.info).contains ("could not be converted and are not in the grid: Track 1, scene 1."), plugin);
+        }
+        folder.deleteRecursively();
+    }
+
     void backups()
     {
         Plugins plugins;
@@ -1159,6 +1242,24 @@ private:
             for (const size_t i : { (size_t) 1200, (size_t) 3200 })
                 expectWithinAbsoluteError (now[0][i], was[0][i - (size_t) kInsertLatency] * 0.5f, 1.0e-5f, "every layer is in it, through the plugin");
         expect (filesIn (folder) == original);
+
+        {
+            // still to convert in a project of this version: that one keeps the layers, so it is not saved over
+            const auto later = tempFolder ("stacklater");
+            {
+                ProjectMigration::renderFault() = [] (const ProjectMigration::Bake&) { return true; };
+                Session waits;
+                waits.open (folder);
+                ProjectMigration::renderFault() = nullptr;
+                expect (! waits.has (0, 0) && waits.save (later), waits.error);
+            }
+            Session converted;
+            expect (converted.open (later), converted.error);
+            expect (converted.has (0, 0) && converted.info.convertedWithout.empty());
+            expectEquals ((int) converted.info.flattenedStacks.size(), 1);
+            expect (converted.info.saveAsCopy, "the separate layers are only in the original project");
+            later.deleteRecursively();
+        }
         folder.deleteRecursively();
     }
 };
