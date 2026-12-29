@@ -23,8 +23,10 @@ public:
     explicit MidiEditor (std::unique_ptr<MidiEditTarget>, uint8_t acceptedGaps = 0);
     ~MidiEditor() override;
 
-    /** Close once the last edit is in place (the window's close button, Close, Escape). */
+    /** The player's Close (the window's close button, Close, Escape): once the last edit is in place. */
     void requestClose();
+    /** Another take is to be opened: close once every edit is in, never without one. */
+    void requestCloseWhenIn();
     std::function<void()> onClose;          // the owner deletes the window (asynchronously)
     std::function<void()> onEdited;         // the project changed (unsaved)
     MidiEditSession& edit() noexcept { return session; }

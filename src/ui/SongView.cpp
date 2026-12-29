@@ -2329,16 +2329,17 @@ void SongView::openMidiEditor (int id)
     if (midiWindow != nullptr)
     {
         if (auto* open = midiWindow->getEditor())
-            open->requestClose();   // another item: that one closes once its last edit plays, then this one opens
+            open->requestCloseWhenIn();   // another item: that one closes once its last edit plays, then this one opens
         juce::Component::SafePointer<SongView> safe (this);
         juce::Timer::callAfterDelay (250, [safe, id]
         {
             if (auto* self = safe.getComponent())
             {
                 if (self->midiWindow == nullptr)
-                    self->openMidiEditor (id);
-                else if (self->onMessage)
-                    self->onMessage ("The MIDI editor is still applying the other item's edit: choose Edit MIDI again in a moment.");
+                    return self->openMidiEditor (id);
+                self->midiWindow->toFront (true);   // it says what it waits for, and keeps the edit
+                if (const auto* edit = self->midiEdit(); edit != nullptr && self->onMessage)
+                    self->onMessage (edit->waitingNote());
             }
         });
         return;

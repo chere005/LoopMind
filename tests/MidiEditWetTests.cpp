@@ -1065,6 +1065,111 @@ private:
             expect (k.audio() == recording, "the project's undo brings it back, sample for sample");
         }
 
+        beginTest ("Edit MIDI on another loop never leaves a waiting edit out, however often it is chosen");
+        {
+            Hosting hosting;
+            Keys k;
+            ProjectHistory project;
+            juce::String error;
+            expect (project.push (k.e(), k.info, error), error);
+            k.take();
+            const auto start = k.clip()->notes.front().start;
+            const auto recording = k.audio();
+            k.r.cycle (1, 0);
+            k.settle (4800);
+            Visit v (k);
+            if (v.session == nullptr) { expect (false); return; }
+            v.session->keepOriginal = [&] { return project.holdsLoop (k.e(), 0, 0) || project.push (k.e(), k.info, error); };
+            v.move (2400);
+            expect (v.until ([&] { return v.session->status().startsWith ("Waiting: Undo"); }), v.session->status());
+            const auto another = [&]   // the other cell's Edit MIDI, and the quarter of a second it gives this editor
+            {
+                v.session->requestCloseWhenIn();
+                for (int i = 0; i < 20; ++i)
+                {
+                    v.session->tick (v.now += 33.0, false);
+                    k.settle (256);
+                }
+                return v.session->closed();
+            };
+            for (int i = 0; i < 3; ++i)
+            {
+                expect (! another() && v.session->editPending() && v.session->editOnItsWay(), "it waits on");
+                expect (v.session->waitingNote().contains ("Waiting: Undo cannot keep this loop"), v.session->waitingNote());
+            }
+            // the player's own Close still says first what a second one would leave out
+            v.session->requestClose();
+            expect (v.until ([&] { return v.session->status().contains ("Close again to leave it out"); }), v.session->status());
+            expect (! another() && ! another() && v.session->editPending(), "told about Close, not about another loop");
+            expect (k.audio() == recording);
+            k.r.cycle (1, 0);
+            expect (v.until ([&] { return v.session->closed(); }), v.session->status());
+            expectEquals (k.clip()->notes.front().start, start + 2400, "it landed, then the editor closed");
+            expect (k.audio() != recording);
+
+            // nothing is waiting: it makes room at once. A further change of the notes takes the request back.
+            Visit idle (k), busy (k);
+            idle.session->requestCloseWhenIn();
+            idle.session->tick (idle.now += 33.0, false);
+            expect (idle.session->closed());
+            busy.move (300);
+            busy.session->requestCloseWhenIn();
+            busy.move (300);
+            expect (busy.playing() && ! busy.session->closed(), busy.session->status());
+            expectEquals (k.clip()->notes.front().start, start + 3000);
+        }
+
+        beginTest ("with the audio device stopped, or an edit refused, another loop's Edit MIDI leaves nothing out either");
+        {
+            Hosting hosting;
+            Keys k;
+            k.take();
+            const auto start = k.clip()->notes.front().start;
+            Visit v (k);
+            if (v.session == nullptr) { expect (false); return; }
+            v.move (2400);
+            for (int i = 0; i < 5000 && k.info.loopMidi[0][0]->pendingTag == 0; ++i)
+            {
+                v.session->tick (v.now += 33.0, false);
+                MidiTakes::service (k.e(), k.info);
+                std::this_thread::sleep_for (std::chrono::milliseconds (2));
+            }
+            expect (k.info.loopMidi[0][0]->pendingTag != 0, "it is on its way");
+            v.move (600);
+            v.now += 4000.0;
+            for (int i = 0; i < 3; ++i)
+            {
+                v.session->requestCloseWhenIn();
+                v.session->tick (v.now += 33.0, false);
+                expect (! v.session->closed() && v.session->editPending());
+                expect (v.session->waitingNote().contains ("not running") && ! v.session->waitingNote().contains ("Close again"),
+                        v.session->waitingNote());
+            }
+            expect (v.until ([&] { return v.session->closed(); }), v.session->status());
+            expectEquals (k.clip()->notes.front().start, start + 3000, "the device runs again: all of it, then it closes");
+
+            Refusing refusing;
+            MidiEditSession s (refusing.make());
+            const auto before = s.clip;
+            MidiEdit::move (s.clip, MidiEdit::allIds (s.clip), 480, 0);
+            s.edited (before);
+            double now = 1000.0;
+            for (int i = 0; i < 5000 && ! s.status().contains ("did not accept"); ++i)
+            {
+                s.tick (now += 33.0, false);
+                std::this_thread::sleep_for (std::chrono::milliseconds (1));
+            }
+            for (int i = 0; i < 3; ++i)
+            {
+                s.requestCloseWhenIn();
+                s.tick (now += 33.0, false);
+                expect (! s.closed() && s.waitingNote().contains ("did not accept"), s.waitingNote());
+            }
+            s.requestClose();
+            s.tick (now += 33.0, false);
+            expect (s.closed(), "the player's own Close");
+        }
+
         beginTest ("a save can tell whether the notes on screen are in the loop");
         {
             Hosting hosting;

@@ -251,13 +251,19 @@ void MidiEditSession::say (const juce::String& what, Tone how)
 }
 
 //==============================================================================
-void MidiEditSession::edited (const MidiClip& before)
+void MidiEditSession::changed()
 {
-    history.push (before);
     moved = true;
     stuck = false;
     refusals = 0;
     retryAt = 0.0;
+    closeRequested = closeRequested && closeByPlayer;   // (the player goes on in this take)
+}
+
+void MidiEditSession::edited (const MidiClip& before)
+{
+    history.push (before);
+    changed();
 }
 
 bool MidiEditSession::canUndo() const noexcept
@@ -274,20 +280,14 @@ void MidiEditSession::undo()
 {
     if (! canUndo() || ! history.undo (clip))
         return;
-    moved = true;
-    stuck = false;
-    refusals = 0;
-    retryAt = 0.0;
+    changed();
 }
 
 void MidiEditSession::redo()
 {
     if (! canRedo() || ! history.redo (clip))
         return;
-    moved = true;
-    stuck = false;
-    refusals = 0;
-    retryAt = 0.0;
+    changed();
 }
 
 //==============================================================================
@@ -308,8 +308,19 @@ void MidiEditSession::requestClose()
         finished = true;   // (told that it waits, and asked again)
         return;
     }
-    closeRequested = true;
+    closeRequested = closeByPlayer = true;
     if (canApply())
+    {
+        say ("Applying the last edit" + kEllipsis, Tone::Quiet);
+        busy = true;
+    }
+}
+
+void MidiEditSession::requestCloseWhenIn()
+{
+    closeRequested = true;
+    closeByPlayer = false;
+    if (canApply() && ! busy)   // (busy: the status says what it waits for)
     {
         say ("Applying the last edit" + kEllipsis, Tone::Quiet);
         busy = true;
@@ -339,7 +350,7 @@ void MidiEditSession::tick (double now, bool dragging)
     // something else changed the take (a project undo, an overdub, a cleared loop): start again from it
     if (! finished && ! binding && take->revision && take->revision() != baseline && ! dragging)
     {
-        if (closeRequested && ! canApply())
+        if (mayClose())
             finished = true;
         else
         {
@@ -357,7 +368,7 @@ void MidiEditSession::tick (double now, bool dragging)
         else if (busy && ! binding && history.present() == applied)
             sayIdle();   // an undo came back to what plays before the edit was in
     }
-    if (closeRequested && ! binding && ! canApply())
+    if (! binding && mayClose())
         finished = true;
 }
 
@@ -392,8 +403,11 @@ void MidiEditSession::settle (double now)
         if (closeRequested && now - bindingSince > 3000.0)
         {
             const auto id = history.present();
-            finished = id == pendingId || id == heldBack;
-            if (! finished)
+            finished = closeByPlayer && (id == pendingId || id == heldBack);
+            if (! closeByPlayer)
+                say ("The audio device is not running, so the latest changes are not in the loop. They go in when it runs again.",
+                     Tone::Warning);
+            else if (! finished)
             {
                 heldBack = id;
                 closeRequested = false;
@@ -514,7 +528,7 @@ void MidiEditSession::install (std::shared_ptr<const MidiAudio> audio, uint64_t 
         // Undo in this window has the recording, the project's undo would not once it is closed
         retryAt = now + 200.0;
         waitsForUndo = true;
-        if (closeRequested)
+        if (closeRequested && closeByPlayer)
         {
             heldBack = id;
             closeRequested = false;

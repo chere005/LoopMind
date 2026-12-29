@@ -279,6 +279,14 @@ void MidiEditor::requestClose()
     timerCallback();
 }
 
+void MidiEditor::requestCloseWhenIn()
+{
+    if (session.closed())
+        return;
+    session.requestCloseWhenIn();
+    timerCallback();
+}
+
 //==============================================================================
 juce::Rectangle<float> MidiEditor::rollArea() const
 {

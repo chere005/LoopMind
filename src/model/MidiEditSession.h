@@ -74,10 +74,15 @@ public:
 
     /** `now`: milliseconds. `dragging`: the notes are in the middle of a change. */
     void tick (double now, bool dragging);
-    /** Closes once the last edit is in the take, or can not get there. While the audio device is stopped an
-        edit waits for it: the window stays open and says so when there are later ones; asked again, it closes
-        without them. */
+    /** The player's own Close, and nothing else: closes once the last edit is in the take, or can not get
+        there. An edit that waits (a stopped device, keepOriginal) keeps the window open, which says so;
+        asked again, it closes without it. */
     void requestClose();
+    /** Another take is to be opened: closes once every edit is in this one. It never leaves one out,
+        however often it is asked; a further change of the notes takes the request back. */
+    void requestCloseWhenIn();
+    /** For the player who asked for another take: whose edit is not in yet, and why. */
+    juce::String waitingNote() const { return take->title + ": the last edit is not in yet. " + text; }
     bool closed() const noexcept { return finished; }
     bool closing() const noexcept { return closeRequested; }
 
@@ -123,6 +128,9 @@ private:
     void inPlace();
     void refused (const juce::String& why, double now);
     bool canApply() const;
+    bool notIn() const noexcept { return loaded && (binding || history.present() != applied); }
+    bool mayClose() const { return closeRequested && ! canApply() && (closeByPlayer || ! notIn()); }
+    void changed();
     void say (const juce::String&, Tone);
     void sayIdle();
 
@@ -135,7 +143,7 @@ private:
     juce::String present;                // the take was played on another instrument than an edit is
     juce::String text;
     Tone tone = Tone::Quiet;
-    bool loaded = false, closeRequested = false, finished = false, moved = false;
+    bool loaded = false, closeRequested = false, closeByPlayer = false, finished = false, moved = false;
     bool binding = false, stuck = false, busy = false;
     uint64_t baseline = 0;               // the take's revision the notes were read at
     uint64_t first = 0, applied = 0;     // the history states the visit started from and the take plays

@@ -1312,16 +1312,17 @@ void GridComponent::openMidiEditor (Cell c, uint8_t acceptedGaps, uint64_t asked
         if (auto* open = midiWindow->getEditor())
         {
             // another loop: that one closes once its last edit plays, then this one opens
-            open->requestClose();
+            open->requestCloseWhenIn();
             juce::Component::SafePointer<GridComponent> safe (this);
             juce::Timer::callAfterDelay (250, [safe, c, acceptedGaps, askedAt]
             {
                 if (auto* self = safe.getComponent())
                 {
                     if (self->midiWindow == nullptr)
-                        self->openMidiEditor (c, acceptedGaps, askedAt);
-                    else if (self->onError)
-                        self->onError ("The MIDI editor is still applying the other loop's edit: choose Edit MIDI again in a moment.");
+                        return self->openMidiEditor (c, acceptedGaps, askedAt);
+                    self->midiWindow->toFront (true);   // it says what it waits for, and keeps the edit
+                    if (const auto* edit = self->midiEdit(); edit != nullptr && self->onError)
+                        self->onError (edit->waitingNote());
                 }
             });
             return;
