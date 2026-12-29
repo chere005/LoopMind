@@ -145,6 +145,7 @@ std::unique_ptr<SceneDrop> prepareDrop (Engine& engine, const ProjectInfo& info,
     SceneMerge::Options options;
     options.targetTrack = track;
     options.keepSilent = true;
+    options.destScene = scene;
     auto prepared = SceneMerge::prepare (engine, info, sourceScene, false, error, options);
     if (prepared == nullptr)
         return nullptr;

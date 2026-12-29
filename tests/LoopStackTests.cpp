@@ -190,6 +190,41 @@ public:
             expectWithinAbsoluteError (s.clip (3, 2, 0)[100], 0.3f, 1.0e-5f);
         }
 
+        beginTest ("the drop track's own Playback FX are in the stack where the other scene does not have them, and never twice");
+        {
+            const auto gainOf = [] (float db)
+            {
+                auto slot = defaultFxSlot (FxType::Gain);
+                slot.values[0] = db;
+                return FxStackConfig { slot };
+            };
+            const auto g = std::pow (10.0f, 0.3f);   // +6 dB
+            const auto drop = [&] (const FxStackConfig& there, int scene, float stored, float heardThere, const juce::String& what)
+            {
+                StackRig s;
+                s.info.setPlaybackFx (s.e(), 0, gainOf (6.0f));   // track 1 in scene 1
+                if (scene != 0)
+                {
+                    s.e().setScenePlaybackFx (0, scene, there);
+                    s.info.sceneTracks[0][(size_t) scene].playbackFx = there;
+                }
+                s.r.block (64);
+                putMono (s.r, 0, 0, 4800, [] (int64_t) { return 0.1f; });
+                putMono (s.r, 1, 0, 4800, [] (int64_t) { return 0.05f; });
+                expectWithinAbsoluteError (s.heard (0).first, 0.1f * g + 0.05f, 2.0e-3f, what + ": the scene");
+                juce::String error;
+                expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, scene, error), error);
+                s.settle();
+                expectWithinAbsoluteError (s.clip (0, scene, 0)[2000], stored, 2.0e-3f, what + ": stored");
+                expectWithinAbsoluteError (s.heard (scene).first, heardThere, 3.0e-3f, what + ": heard");
+            };
+            const auto wet = 0.1f * g + 0.05f;
+            drop ({}, 1, wet, wet, "a scene without them");
+            drop (gainOf (6.0f), 1, 0.15f, 0.15f * g, "a scene with the same");
+            drop (gainOf (-6.0f), 1, wet, wet / g, "a scene with others");
+            drop ({}, 0, 0.15f, 0.15f * g, "in place");
+        }
+
         beginTest ("unequal lengths: the stack is as long as the longest member, the others repeat on their own period");
         {
             StackRig s;

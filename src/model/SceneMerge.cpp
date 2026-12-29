@@ -110,6 +110,12 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
     const auto dl = targetGain (true), dr = targetGain (false);
     out->targetLeft = dl;
     out->targetRight = dr;
+    // The target track's Playback FX are per scene. Where the result plays under the same ones they
+    // act on it there; in a scene with others (or none) its loop needs them printed like the rest.
+    const auto destScene = options.destScene >= 0 ? options.destScene : scene;
+    const bool targetKeepsFx = destScene == scene
+                                || SceneStates::playbackFx (engine, info, out->targetTrack, destScene)
+                                       == SceneStates::playbackFx (engine, info, out->targetTrack, scene);
     out->targetMuted = engine.sceneMuted (out->targetTrack, scene) || (anySolo && ! target.solo.load());
 
     for (const auto t : tracks)
@@ -157,9 +163,7 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
             for (auto& v : *channel)
                 v *= layers;   // as the loop plays: its overdub layers averaged
 
-        // The destination's own Playback FX remain on its output after a merge.
-        // Only print those of the tracks that leave that output path.
-        if (t != out->targetTrack)
+        if (t != out->targetTrack || ! targetKeepsFx)
             source.print = engine.beginOverridePrint (t, scene);
         out->sources.push_back (std::move (source));
     }

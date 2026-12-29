@@ -12,7 +12,8 @@ namespace lm
 
     The merged loop sounds as the scene did: every loop that is audible (not muted, not
     silenced by another track's solo) at its track's level and pan, through its Playback FX in
-    that scene when it has some (the print the SONG view makes for a dragged-in loop), summed. Its
+    that scene when it has some (the print the SONG view makes for a dragged-in loop), summed. The
+    target track's own Playback FX are not printed where they act on the result too. Its
     length is the scene's longest loop; shorter loops repeat inside it, on their own period.
 
     The result goes onto the FIRST track that has a loop in the scene. That track's own fader
@@ -65,6 +66,7 @@ namespace SceneMerge
     {
         int targetTrack = -1;      // the track the result plays on (-1: the scene's first track with a loop)
         bool keepSilent = false;   // keep muted / soloed-out loops as `silent` sources (a loop stack keeps them muted)
+        int destScene = -1;        // the scene the result plays in (-1: this one, or a new scene that copies its state)
     };
     std::unique_ptr<Prepared> prepare (Engine&, const ProjectInfo&, int scene, bool needTwo, juce::String& error,
                                        const Options&);
