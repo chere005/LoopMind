@@ -1,5 +1,6 @@
 #include "Transport.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace lm
@@ -68,5 +69,17 @@ int TempoGrid::autoBarsForLength (double sampleRate, int64_t lengthSamples,
         bars *= 2;
 
     return bars;
+}
+
+double TempoGrid::freeTempo (double sampleRate, int64_t lengthSamples, double wanted,
+                             int numerator, int denominator) noexcept
+{
+    auto bars = (int64_t) autoBarsForLength (sampleRate, lengthSamples, numerator, denominator);
+    if (wanted > 0.0)
+    {
+        const TempoGrid g { sampleRate, wanted, numerator, denominator, 0 };
+        bars = std::clamp<int64_t> ((int64_t) std::llround ((double) lengthSamples / g.barLength()), 1, 4096);
+    }
+    return bpmForLength (sampleRate, lengthSamples, (int) bars, numerator, denominator);
 }
 } // namespace lm

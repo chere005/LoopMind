@@ -2222,11 +2222,7 @@ void Engine::setTempo (double requested) noexcept
         // Free mode: the master loop defines the timeline. Pick the tempo closest to the
         // request that divides the master into whole bars, so the bar grid, the click and
         // every loop stay locked together.
-        auto g = grid();
-        g.bpm = requested;
-        const auto bars = std::max<int64_t> (1, (int64_t) std::llround ((double) masterLength / g.barLength()));
-        bpm = TempoGrid::bpmForLength (sampleRate, masterLength, (int) std::min<int64_t> (bars, 4096),
-                                       numerator, denominator);
+        bpm = TempoGrid::freeTempo (sampleRate, masterLength, requested, numerator, denominator);
     }
     else
     {
@@ -2608,11 +2604,7 @@ void Engine::activateScene (int s) noexcept
     if (len <= 0)
         return;
     origin = sceneOrigin[(size_t) s];
-    const auto wanted = sceneTempo[(size_t) s] > 0.0 ? sceneTempo[(size_t) s]
-                                                     : TempoGrid::bpmForLength (sampleRate, len,
-                                                           TempoGrid::autoBarsForLength (sampleRate, len, numerator, denominator),
-                                                           numerator, denominator);
-    setTempo (wanted);   // whole bars of L at the current time signature
+    setTempo (TempoGrid::freeTempo (sampleRate, len, sceneTempo[(size_t) s], numerator, denominator));   // whole bars of L at the current time signature
 }
 
 void Engine::setSceneFromClip (int s, const Slot& c) noexcept

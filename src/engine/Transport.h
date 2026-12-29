@@ -33,5 +33,10 @@ struct TempoGrid
         "auto": the smallest power of two giving a tempo >= 70 BPM. */
     static int autoBarsForLength (double sampleRate, int64_t lengthSamples,
                                   int numerator, int denominator) noexcept;
+
+    /** The tempo free mode plays a loop of this length at: the one nearest `wanted` that gives it
+        whole bars. `wanted` 0 (a scene whose tempo is not known yet): the automatic bar count. */
+    static double freeTempo (double sampleRate, int64_t lengthSamples, double wanted,
+                             int numerator, int denominator) noexcept;
 };
 } // namespace lm
