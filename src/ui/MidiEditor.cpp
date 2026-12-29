@@ -48,7 +48,7 @@ MidiEditor::MidiEditor (std::unique_ptr<MidiEditTarget> t, uint8_t acceptedGaps)
                      juce::dontSendNotification);
     renewal.setFont (uiFont (Type::small));
     renewal.setColour (juce::Label::textColourId, Palette::textDim);
-    renewal.setMinimumHorizontalScale (0.8f);
+    renewal.setMinimumHorizontalScale (Type::minimumScale);
     gridLabel.setText ("Grid", juce::dontSendNotification);
     gridLabel.setFont (uiFont (Type::small));
     gridLabel.setColour (juce::Label::textColourId, Palette::textDim);
@@ -407,6 +407,9 @@ juce::String MidiEditor::layoutProblem() const
             if (row[i]->getBounds().intersects (row[j]->getBounds()))
                 return "toolbar controls " + juce::String ((int) i) + " and " + juce::String ((int) j) + " overlap";
     }
+    if (target.isLoop() && juce::GlyphArrangement::getStringWidth (renewal.getFont(), renewal.getText()) * Type::minimumScale
+                               > (float) renewal.getWidth() - 10.0f)
+        return "the line about what an edit does is cut off";
     if (rollArea().getHeight() < 120.0f || rollArea().getWidth() < 300.0f)
         return "the piano roll is too small: " + rollArea().toString();
     if (rowHeight() < 4.0f)

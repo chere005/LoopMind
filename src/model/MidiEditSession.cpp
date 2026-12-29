@@ -58,9 +58,9 @@ std::unique_ptr<MidiEditTarget> MidiEditTarget::forLoop (Engine& engine, Project
         return cell != nullptr && cell->pendingTag != 0;
     };
     const auto tag = std::make_shared<uint32_t> (0u);   // the last apply's clip
-    target->apply = [e, p, t, s, tag] (std::shared_ptr<const MidiAudio> audio, juce::String& err)
+    target->apply = [e, p, t, s, tag] (std::shared_ptr<const MidiAudio> edited, juce::String& err)
     {
-        return MidiTakes::installLoop (*e, *p, t, s, *audio, err, tag.get());
+        return MidiTakes::installLoop (*e, *p, t, s, *edited, err, tag.get());
     };
     target->landed = [p, t, s, tag]
     {
@@ -123,11 +123,11 @@ std::unique_ptr<MidiEditTarget> MidiEditTarget::forSongItem (Engine& engine, Son
         }
         return h;
     };
-    target->apply = [model, id] (std::shared_ptr<const MidiAudio> audio, juce::String& err)
+    target->apply = [model, id] (std::shared_ptr<const MidiAudio> edited, juce::String& err)
     {
         auto take = std::make_shared<SongTake>();
-        take->channels = audio->channels;
-        if (! model->replaceMidi (id, std::make_shared<const MidiClip> (audio->clip), std::move (take)))
+        take->channels = edited->channels;
+        if (! model->replaceMidi (id, std::make_shared<const MidiClip> (edited->clip), std::move (take)))
         {
             err = "The item changed: the edit was not applied.";
             return false;
