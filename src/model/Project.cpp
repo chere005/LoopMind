@@ -861,7 +861,7 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
                 return false;
             }
             occupied[(size_t) t][(size_t) s] = true;
-            const auto* stack = LoopStacks::find (info, t, s);
+            const auto* stack = LoopStacks::findAny (info, t, s);
             const auto tag = snap.audio->stackTag;
             const bool boundStack = stack && tag != 0 && snap.layerCount <= 1 && snap.length == stack->length
                                  && (stack->tag == tag || stack->pendingTag == tag);
@@ -944,9 +944,20 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
             if (boundStack)
             {
                 // the members, so the stack can be opened again (an older LoopMind ignores this and plays the mix)
-                auto saved = LoopStacks::save (*stack, audioDir, name.upToLastOccurrenceOf (".wav", false, false),
-                                               engine.clipRate(), job);
-                c->setProperty ("stack", saved);
+                // (ones that could not be read go back as they were, with their files)
+                if (stack->unread.isVoid())
+                {
+                    c->setProperty ("stack", LoopStacks::save (*stack, audioDir, name.upToLastOccurrenceOf (".wav", false, false),
+                                                               engine.clipRate(), job));
+                }
+                else
+                {
+                    c->setProperty ("stack", stack->unread.clone());
+                    juce::StringArray files;
+                    LoopStacks::referencedFiles (stack->unread, files);
+                    for (const auto& file : files)
+                        preserved.addIfNotAlreadyThere (file);
+                }
             }
             // the take's MIDI, so it can be edited again (an older LoopMind ignores this and plays the audio)
             if (const auto midi = MidiTakes::saveLoop (engine, info, t, s); midi.isObject())
@@ -1853,13 +1864,16 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             if (c.hasProperty ("stack") && ! convertIt)
             {
                 juce::String stackError;
-                clip.stack = LoopStacks::load (c.getProperty ("stack", {}), folder, rate, clipRatio, length,
+                clip.stack = LoopStacks::load (c.getProperty ("stack", {}), folder, rate, clipRate, length,
                                                exact > 0.0 ? exact : (double) length, stackError);
                 if (clip.stack == nullptr)
                 {
-                    error += stackError + " (the loop stack loads as one loop)\n";
+                    error += stackError + " (the loop stack loads as one loop; its layers stay in the project"
+                                          " and come back when every file can be read)\n";
                     // its members' files stay on disk: a save never deletes what it could not open
                     LoopStacks::referencedFiles (c.getProperty ("stack", {}), info.keptFiles);
+                    clip.stack = LoopStacks::keepUnread (c.getProperty ("stack", {}), clipRate, length,
+                                                         exact > 0.0 ? exact : (double) length);
                 }
             }
             clip.data = std::move (data);
@@ -2706,6 +2720,11 @@ bool ProjectHistory::moveLoopTrack (int from, int to, Engine& engine, ProjectInf
         if (loop.stack == nullptr)
             continue;
         loop.stack = loop.stack->clone();   // (the state before the move keeps its own)
+        if (! loop.stack->unread.isVoid())
+        {
+            loop.stack->unread = loop.stack->unread.clone();
+            remapSources (loop.stack->unread.getProperty ("members", {}));
+        }
         for (auto& member : loop.stack->members)
             member.sourceTrack = target (member.sourceTrack);
     }

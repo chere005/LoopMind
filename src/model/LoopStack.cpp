@@ -122,6 +122,12 @@ void renderMix (const LoopStack& st, std::vector<float>& left, std::vector<float
 
 LoopStack* find (const ProjectInfo& info, int track, int scene)
 {
+    auto* stack = findAny (info, track, scene);
+    return stack != nullptr && stack->unread.isVoid() ? stack : nullptr;
+}
+
+LoopStack* findAny (const ProjectInfo& info, int track, int scene)
+{
     if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
         return nullptr;
     return info.loopStacks[(size_t) track][(size_t) scene].get();
@@ -325,7 +331,7 @@ bool installRemix (Engine& engine, ProjectInfo& info, int track, int scene, cons
 bool remixNow (Engine& engine, ProjectInfo& info, int track, int scene)
 {
     const auto stack = info.loopStacks[(size_t) track][(size_t) scene];
-    if (stack == nullptr || stack->tag == 0 || stack->pendingTag != 0)
+    if (stack == nullptr || ! stack->unread.isVoid() || stack->tag == 0 || stack->pendingTag != 0)
         return false;
     std::vector<float> l, r;
     renderMix (*stack, l, r);
@@ -441,7 +447,7 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
     c.exactLength = snap.exactLength;
     c.layers = std::max (1, snap.layerCount);
     c.name = info.clipNames[(size_t) track][(size_t) scene];
-    if (const auto* st = find (info, track, scene); st != nullptr && st->tag == snap.audio->stackTag && st->tag != 0)
+    if (const auto* st = findAny (info, track, scene); st != nullptr && st->tag == snap.audio->stackTag && st->tag != 0)
         c.stack = st->clone();
     c.midi = MidiTakes::loopClip (engine, info, track, scene);
     out = std::move (c);
@@ -471,8 +477,18 @@ bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track
         error = "That slot is recording or overdubbing - not replaced.";
         return false;
     }
-    const auto tag = c.stack != nullptr ? newTag() : 0u;
-    const auto midiTag = c.midi != nullptr && c.stack == nullptr && c.length == c.midi->length ? MidiTakes::newTag() : 0u;
+    // (layers that could not be read are only named by their files: the project that has those)
+    auto stack = c.stack;
+    if (stack != nullptr && ! stack->unread.isVoid())
+    {
+        juce::StringArray files;
+        referencedFiles (stack->unread, files);
+        for (const auto& file : files)
+            if (! info.keptFiles.contains (file))
+                stack = nullptr;
+    }
+    const auto tag = stack != nullptr ? newTag() : 0u;
+    const auto midiTag = c.midi != nullptr && stack == nullptr && c.length == c.midi->length ? MidiTakes::newTag() : 0u;
     const float* ptrs[2] = { c.audio[0].data(), c.audio[std::min<size_t> (1, c.audio.size() - 1)].data() };
     if (! engine.installClip (track, scene, ptrs, (int) c.audio.size(), c.length, c.exactLength, c.layers, tag, nullptr, midiTag))
     {
@@ -484,9 +500,9 @@ bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track
     info.loopMidi[(size_t) track][(size_t) scene] = nullptr;
     if (midiTag != 0)
         MidiTakes::restoreLoop (info, track, scene, c.midi, midiTag);
-    if (c.stack != nullptr)
+    if (stack != nullptr)
     {
-        auto st = c.stack->clone();
+        auto st = stack->clone();
         st->pendingTag = tag;
         st->pendingBlock = ts.blocksProcessed.load();
         st->pendingRevision = st->mixedRevision;
@@ -523,7 +539,7 @@ bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int ts
     }
     const ClipBuffer* posted = nullptr;
     // a stack's members are only carried by service, to a copy of the clip its stack is bound to
-    const auto* stack = find (info, ft, fs);
+    const auto* stack = findAny (info, ft, fs);
     const bool bound = stack != nullptr && stack->tag != 0 && stack->tag == snap.audio->stackTag;
     const auto cellName = [&info] (int t, int s)
     {
@@ -612,7 +628,20 @@ juce::var save (const LoopStack& st, const juce::File& audioDir, const juce::Str
     return result;
 }
 
-std::shared_ptr<LoopStack> load (const juce::var& v, const juce::File& folder, double rate, double ratio,
+std::shared_ptr<LoopStack> keepUnread (const juce::var& v, double savedRate, int64_t length, double exactLength)
+{
+    if (v.getProperty ("members", {}).size() == 0 || length <= 0)
+        return nullptr;
+    auto st = std::make_shared<LoopStack>();
+    st->unread = v.clone();
+    if (! v.hasProperty ("sampleRate"))   // its lengths are at the rate of the project it came from
+        st->unread.getDynamicObject()->setProperty ("sampleRate", savedRate);
+    st->length = length;
+    st->exactLength = exactLength > 0.0 ? exactLength : (double) length;
+    return st;
+}
+
+std::shared_ptr<LoopStack> load (const juce::var& v, const juce::File& folder, double rate, double savedRate,
                                  int64_t length, double exactLength, juce::String& error)
 {
     const auto* members = v.getProperty ("members", {}).getArray();
@@ -627,6 +656,8 @@ std::shared_ptr<LoopStack> load (const juce::var& v, const juce::File& folder, d
     st->sourceScene = (int) v.getProperty ("sourceScene", -1);
     st->length = length;
     st->exactLength = exactLength > 0.0 ? exactLength : (double) length;
+    savedRate = (double) v.getProperty ("sampleRate", savedRate);
+    const auto ratio = savedRate > 0.0 && std::abs (rate - savedRate) > 0.5 ? rate / savedRate : 1.0;
     const bool resample = std::abs (ratio - 1.0) > 1.0e-9;
     for (const auto& mv : *members)
     {

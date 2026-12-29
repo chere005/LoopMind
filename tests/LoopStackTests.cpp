@@ -502,6 +502,69 @@ public:
             folder.deleteRecursively();
         }
 
+        beginTest ("a layer file that cannot be read for once: the stack plays as one loop and its layers survive saves, a copy and Save As");
+        {
+            StackRig s;
+            putMono (s.r, 0, 0, 3000, [] (int64_t i) { return 0.2f * std::sin ((float) i * 0.02f); });
+            putMono (s.r, 1, 0, 3000, [] (int64_t i) { return 0.001f * (float) (i % 97); });
+            juce::String error;
+            expect (LoopStacks::dropScene (s.e(), s.info, 0, 0, 0, error), error);
+            s.settle();
+            expect (s.stack (0, 0) != nullptr);
+            const auto folder = tempProject ("unread"), other = tempProject ("unreadcopy");
+            expect (ProjectIO::save (s.e(), s.info, folder, error), error);
+            const auto member = folder.getChildFile (juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString())
+                                                         ["clips"][0]["stack"]["members"][1]["file"].toString());
+            juce::MemoryBlock content;
+            expect (member.loadFileAsData (content) && content.getSize() > 0 && member.replaceWithText (""));
+            {
+                StackRig o;
+                expect (! ProjectIO::load (o.e(), o.info, folder, error));
+                expect (error.contains ("its layers stay in the project"), error);
+                o.settle();
+                expect (o.stack (0, 0) == nullptr && o.clip (0, 0, 0) == s.clip (0, 0, 0), "one loop, with its sound");
+                // through the undo history, and on a second cell
+                error.clear();
+                auto state = ProjectState::capture (o.e(), o.info, nullptr, error);
+                expect (state != nullptr && state->apply (o.e(), o.info, error), error);
+                o.settle();
+                expect (LoopStacks::dropLoop (o.e(), o.info, 0, 0, 2, 1, true, error), error);
+                o.settle();
+                LoopStacks::Clipboard copied;
+                expect (LoopStacks::copyLoop (o.e(), o.info, 0, 0, copied, error) && LoopStacks::pasteLoop (o.e(), o.info, copied, 3, 0, error), error);
+                o.settle();
+                expect (ProjectIO::save (o.e(), o.info, folder, error), error);
+                expect (ProjectIO::save (o.e(), o.info, folder, error), error);
+                expect (member.existsAsFile());
+                expect (member.replaceWithData (content.getData(), content.getSize()));
+                expect (ProjectIO::save (o.e(), o.info, other, error), error);
+
+                // in a project without those files a paste is the loop alone
+                StackRig elsewhere;
+                expect (LoopStacks::pasteLoop (elsewhere.e(), elsewhere.info, copied, 1, 0, error), error);
+                elsewhere.settle();
+                expect (LoopStacks::findAny (elsewhere.info, 1, 0) == nullptr && elsewhere.clip (1, 0, 0) == s.clip (0, 0, 0));
+            }
+            for (const auto& where : { folder, other })
+            {
+                StackRig p;
+                error.clear();
+                expect (ProjectIO::load (p.e(), p.info, where, error), error);
+                p.settle();
+                for (const auto& [t, sc] : { std::make_pair (0, 0), std::make_pair (2, 1), std::make_pair (3, 0) })
+                {
+                    const auto* a = s.stack (0, 0);
+                    const auto* b = p.stack (t, sc);
+                    expect (b != nullptr && b->members.size() == 2, where.getFileName() + ", track " + juce::String (t + 1));
+                    if (b != nullptr && b->members.size() == 2)
+                        for (size_t i = 0; i < 2; ++i)
+                            expect ((*b->members[i].audio)[0] == (*a->members[i].audio)[0]);
+                }
+            }
+            folder.deleteRecursively();
+            other.deleteRecursively();
+        }
+
         beginTest ("a project without stacks loads unchanged; one an older LoopMind reads (no \"stack\") plays the mix");
         {
             StackRig s;

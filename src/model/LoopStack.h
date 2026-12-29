@@ -36,6 +36,10 @@ struct LoopStack
     int64_t length = 0;                // the mix (the clip)
     double exactLength = 0.0;
     int sourceScene = -1;
+    /** The saved "stack" value of a stack with a layer file that could not be read (void: a stack that
+        was). It plays and edits as one loop and has no `members`, follows its clip like any stack, and is
+        written back as it was: its layers are there again once every file can be read. */
+    juce::var unread;
 
     // ---- the binding to the engine (message thread; not saved)
     uint32_t tag = 0;                  // ClipBuffer::stackTag of the mix the slot holds (0: not seen yet)
@@ -64,6 +68,9 @@ namespace LoopStacks
 
     /** The live stack on (track, scene): bound to the clip the slot holds. Null otherwise. */
     LoopStack* find (const ProjectInfo&, int track, int scene);
+    /** The same, also when its layers could not be read (LoopStack::unread): for what saves, copies
+        or moves a loop with all it holds. */
+    LoopStack* findAny (const ProjectInfo&, int track, int scene);
 
     // ---- a scene dropped on a loop cell
     struct SceneDrop
@@ -140,10 +147,14 @@ namespace LoopStacks
     /** The "stack" value of a saved clip; member WAVs are written next to the clips. */
     juce::var save (const LoopStack&, const juce::File& audioDir, const juce::String& baseName, double sampleRate,
                     ProjectIO::SaveJob& job);
-    /** A saved "stack" value: the members' audio read at `rate` (resampled by `ratio` from the saved
-        rate). Null (with `error`) when any member cannot be read: the clip then loads as a plain loop. */
-    std::shared_ptr<LoopStack> load (const juce::var&, const juce::File& folder, double rate, double ratio,
+    /** A saved "stack" value: the members' audio read at `rate` (resampled from `savedRate`, or the
+        value's own "sampleRate"). Null (with `error`) when any member cannot be read: the clip then
+        loads as a plain loop, with keepUnread. */
+    std::shared_ptr<LoopStack> load (const juce::var&, const juce::File& folder, double rate, double savedRate,
                                      int64_t length, double exactLength, juce::String& error);
+    /** The stack of a clip whose saved "stack" value could not be loaded (LoopStack::unread). Null when
+        the value names no members. */
+    std::shared_ptr<LoopStack> keepUnread (const juce::var&, double savedRate, int64_t length, double exactLength);
     /** The member files a saved "stack" value names. */
     void referencedFiles (const juce::var&, juce::StringArray& files);
 }
