@@ -164,6 +164,13 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
     };
     songView.onEditSongTrackFx = [this] (int track) { openMixer (MixerStripKind::SongTrack, track, true); };
     songView.onProjectEdited = [this] { edited(); };
+    // (the project's undo keeps no state while anything records: an edit of a finished loop waits for one)
+    grid.onKeepLoop = [this] (int t, int s) { return history.holdsLoop (engine, t, s) || checkpoint (false); };
+    songView.onKeepItem = [this] (int id)
+    {
+        const auto* item = song.find (id);
+        return item == nullptr || history.holdsTake (*item) || checkpoint (false);
+    };
     song.onMessage = [this] (const juce::String& m) { showError (m); };
     panes.onPaneMouseDown = [this] (Pane pane)
     {
@@ -653,6 +660,7 @@ void MainComponent::timerCallback()
     grid.refresh();   // bind newly installed loop stacks before history and autosave
     if (! snapshotMode) serviceHistory();
     serviceAutosave();
+    serviceEditsWait();
     if (updates != nullptr)
         updates->tick();
     if (reconnect != nullptr)
@@ -3589,6 +3597,69 @@ void MainComponent::beginWrite (std::unique_ptr<ProjectWriter> task, std::functi
     afterWrite = std::move (finished);
 }
 
+bool MainComponent::midiEditPending() const
+{
+    const auto edits = midiEdits();
+    return std::any_of (edits.begin(), edits.end(), [] (const auto* edit) { return edit != nullptr && edit->editPending(); });
+}
+
+void MainComponent::whenEditsAreIn (std::function<void (bool)> next)
+{
+    if (! midiEditPending())
+        return next (true);
+    if (editsWait)
+        return next (false);
+    editsWait = std::move (next);
+    editsWaitSince = editsBlockAt = juce::Time::getMillisecondCounterHiRes();
+    editsBlock = engine.transport().blocksProcessed.load();
+}
+
+void MainComponent::serviceEditsWait()
+{
+    if (! editsWait || editsAsked || writer)
+        return;
+    const auto finish = [this] (bool go) { std::exchange (editsWait, nullptr) (go); };
+    if (! canChangeProject())
+        return finish (false);
+    if (! midiEditPending())
+        return finish (true);
+    // An edit needs a running device to reach its loop, and an editor's own timer.
+    const auto now = juce::Time::getMillisecondCounterHiRes();
+    if (const auto block = engine.transport().blocksProcessed.load(); block != editsBlock)
+    {
+        editsBlock = block;
+        editsBlockAt = now;
+    }
+    juce::StringArray stuck;
+    for (const auto* edit : midiEdits())
+        if (edit != nullptr && edit->editPending()
+            && (! edit->editOnItsWay() || now - editsBlockAt > 2000.0 || now - editsWaitSince > 30000.0))
+            stuck.add (edit->target().title + ": " + (edit->editOnItsWay() && now - editsBlockAt > 2000.0 ? juce::String ("the audio device is not running.")
+                                                                                                         : edit->status()));
+    if (stuck.isEmpty())
+    {
+        showError ("Putting the MIDI edit in the loop...");
+        return;
+    }
+    editsAsked = true;
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon)
+                                      .withTitle ("Save without the last MIDI edit?")
+                                      .withMessage ("The notes in the MIDI editor are not in the audio yet, so they will not be in the saved project.\n\n"
+                                                    + stuck.joinIntoString ("\n"))
+                                      .withButton ("Save without it").withButton ("Cancel").withAssociatedComponent (this),
+        [safe = juce::Component::SafePointer<MainComponent> (this)] (int answer)
+        {
+            if (! safe)
+                return;
+            safe->editsAsked = false;
+            if (answer == 1)
+                for (auto* edit : safe->midiEdits())
+                    if (edit != nullptr)
+                        edit->leaveOut();
+            std::exchange (safe->editsWait, nullptr) (answer == 1);
+        });
+}
+
 bool MainComponent::checkpoint (bool report)
 {
     if (project.loadPending || ! engine.installsApplied() || updateSession().recording)
@@ -3598,6 +3669,7 @@ bool MainComponent::checkpoint (bool report)
     }
     const auto fingerprint = clipFingerprint();
     if (history.current() && historyVersion == editVersion && historyFingerprint == fingerprint) return true;
+    MidiTakes::service (engine, project);   // (the notes of what was played or undone since the last tick)
     juce::String error;
     if (! history.push (engine, project, error))
     {
@@ -3889,7 +3961,7 @@ void MainComponent::requestQuit()
     const auto leave = [this] { clearDraft(); juce::JUCEApplication::quit(); };
     // The first quit waits for running stems. When they are done, or on a second quit that skips
     // them, the answer given then still holds if nothing has changed since.
-    if (quitAfterStems && quitVersion == editVersion && quitFingerprint == clipFingerprint())
+    if (quitAfterStems && quitVersion == editVersion && quitFingerprint == clipFingerprint() && ! midiEditPending())
     {
         if (writer || confirming || naming) return;   // serviceExport asks again
         quitAfterStems = false;
@@ -4110,12 +4182,12 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
         queuedAction = [this, saveAs, finished] { saveProject (saveAs, finished); };
         return;
     }
-    if (naming || writer)
+    if (naming || writer || editsWait)
     {
         finished (false);
         return;
     }
-    const auto saveTo = [this, finished] (const juce::File& folder)
+    const auto write = [this, finished] (const juce::File& folder)
     {
         if (! canChangeProject()) { finished (false); return; }
         juce::String error;
@@ -4126,6 +4198,7 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
             finished (false);
             return;
         }
+        MidiTakes::service (engine, project);   // (what was played up to now)
         // The state being written can be different from the one showing when I/O completes.
         serviceHistory();
         const auto mark = checkpoint (false) ? history.mark() : std::weak_ptr<ProjectState>();
@@ -4158,6 +4231,14 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
             showError (current ? "Saved " + folder.getFullPathName() : "Saved snapshot. New edits still need saving.");
             stemsRefused = ! startStems (stems, folder);
             finished (current);
+        });
+    };
+    const auto saveTo = [this, finished, write] (const juce::File& folder)
+    {
+        whenEditsAreIn ([finished, write, folder] (bool go)
+        {
+            if (go) write (folder);
+            else finished (false);
         });
     };
     if (! saveAs && ! project.saveAsCopy && project.folder != juce::File())
@@ -4266,7 +4347,7 @@ update::SessionState MainComponent::updateSession() const
             anyClip = anyClip || clip != ClipState::Empty;
         }
     state.exporting = exporter != nullptr;
-    state.unsaved = mixerEdited || (anyClip && project.folder == juce::File()) || clipFingerprint() != savedClipFingerprint;
+    state.unsaved = mixerEdited || midiEditPending() || (anyClip && project.folder == juce::File()) || clipFingerprint() != savedClipFingerprint;
     return state;
 }
 

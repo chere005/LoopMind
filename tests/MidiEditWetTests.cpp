@@ -548,6 +548,41 @@ private:
             expectEquals (k.r.callbackAllocations, 0LL);
         }
 
+        beginTest ("a save or a capture before the model has looked at an undo has the notes of its audio");
+        {
+            Hosting hosting;
+            Keys k;
+            k.take (60);
+            k.overdub (67);
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("LoopMindNotes", "");
+            const auto check = [&] (size_t wanted, const char* why)
+            {
+                juce::String error;
+                const auto now = k.clip();
+                expect (now != nullptr && now->notes.size() == wanted, why);
+                const auto state = ProjectState::capture (k.e(), k.info, nullptr, error);
+                expect (state != nullptr && state->loops.front().midi != nullptr && state->loops.front().midi->notes.size() == wanted, why);
+                expect (ProjectIO::save (k.e(), k.info, folder, error), error);
+                const auto json = juce::JSON::parse (folder.getChildFile (ProjectIO::kProjectFileName).loadFileAsString());
+                expectEquals ((int) json["clips"][0]["midi"]["notes"].size(), (int) wanted, why);
+            };
+            check (2, "the take and its overdub");
+            k.r.post (Command::Type::Undo, 0, 0);
+            k.run (4800);   // no UI tick
+            expectEquals (k.layers(), 1);
+            check (1, "undone");
+            k.r.post (Command::Type::Redo, 0, 0);
+            k.run (4800);
+            expectEquals (k.layers(), 2);
+            check (2, "redone");
+            const auto length = k.clip()->length;
+            expect (k.e().doubleClipLength (0, 0));
+            k.run (4800);
+            expectEquals ((int) k.clip()->notes.size(), 4, "both passes");
+            expect (k.clip()->length == 2 * length);
+            folder.deleteRecursively();
+        }
+
         beginTest ("an overdub played right after an edit landed, before the model has looked, keeps its notes");
         {
             Hosting hosting;
@@ -989,6 +1024,75 @@ private:
             Audio expected (2);
             expect (MidiRender::render (*k.clip(), *sound, 44100.0, expected[0], expected[1], error), error);
             expect (k.audio() == expected);
+        }
+
+        beginTest ("while another loop records, an edit waits until the project's undo has the recording");
+        for (const bool leave : { false, true })
+        {
+            Hosting hosting;
+            Keys k;
+            ProjectHistory project;
+            juce::String error;
+            expect (project.push (k.e(), k.info, error), error);
+            k.take();
+            const auto recording = k.audio();
+            k.r.cycle (1, 0);
+            k.settle (4800);
+            expect (k.r.state (1, 0) == ClipState::Recording);
+            Visit v (k);
+            v.session->keepOriginal = [&] { return project.holdsLoop (k.e(), 0, 0) || project.push (k.e(), k.info, error); };
+            v.move (2400);
+            expect (v.until ([&] { return v.session->status().startsWith ("Waiting: Undo"); }), v.session->status());
+            k.settle();
+            expect (k.audio() == recording && v.session->editPending() && v.session->editOnItsWay());
+            v.session->requestClose();
+            expect (v.until ([&] { return v.session->status().contains ("Close again to leave it out"); }), v.session->status());
+            expect (! v.session->closed(), "never dropped unasked");
+            if (leave)
+            {
+                v.session->requestClose();
+                expect (v.session->closed() && k.audio() == recording);
+                continue;
+            }
+            k.r.cycle (1, 0);
+            expect (v.playing(), v.session->status());
+            expect (k.r.state (1, 0) == ClipState::Playing && k.audio() != recording && ! v.session->editPending());
+            expect (project.push (k.e(), k.info, error), error);
+            expect (project.step (false, k.e(), k.info, error), error);
+            k.settle();
+            k.settle();
+            expect (k.audio() == recording, "the project's undo brings it back, sample for sample");
+        }
+
+        beginTest ("a save can tell whether the notes on screen are in the loop");
+        {
+            Hosting hosting;
+            Keys k;
+            k.take();
+            Visit v (k);
+            expect (! v.session->editPending());
+            v.move (2400);
+            expect (v.session->editPending() && v.session->editOnItsWay(), "rendering");
+            expect (v.playing() && ! v.session->editPending(), "it plays");
+
+            Refusing refusing;
+            MidiEditSession stuck (refusing.make());
+            const auto before = stuck.clip;
+            MidiEdit::move (stuck.clip, MidiEdit::allIds (stuck.clip), 480, 0);
+            stuck.edited (before);
+            double now = 0.0;
+            for (int i = 0; i < 5000 && stuck.editOnItsWay(); ++i)
+            {
+                stuck.tick (now += 33.0, false);
+                std::this_thread::sleep_for (std::chrono::milliseconds (2));
+            }
+            expect (stuck.editPending() && ! stuck.editOnItsWay(), "refused: only the player can say what becomes of it");
+            stuck.leaveOut();
+            expect (! stuck.editPending());
+            const auto again = stuck.clip;
+            MidiEdit::move (stuck.clip, MidiEdit::allIds (stuck.clip), 480, 0);
+            stuck.edited (again);
+            expect (stuck.editPending(), "what was agreed was about that edit only");
         }
 
         beginTest ("closing applies the last edit first");

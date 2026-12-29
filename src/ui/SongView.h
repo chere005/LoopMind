@@ -44,6 +44,10 @@ public:
 
     /** The track headers' hooks. A lane is a SONG track: `track` indexes SongModel's track list. */
     std::function<void()> onProjectEdited;
+    /** The project's undo holds the item's recording as it is (MidiEditSession::keepOriginal). */
+    std::function<bool (int itemId)> onKeepItem;
+    /** The open MIDI editor's visit, or null. */
+    MidiEditSession* midiEdit() const;
     std::function<void (int songTrack)> onEditSongTrackFx;
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
                           const juce::BigInteger& activeInputs);

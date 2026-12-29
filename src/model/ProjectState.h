@@ -37,6 +37,10 @@ public:
     const ProjectState* current() const { return states.empty() ? nullptr : states[cursor].get(); }
     std::weak_ptr<ProjectState> mark() const { return states.empty() ? std::weak_ptr<ProjectState>() : states[cursor]; }
     bool push (const Engine&, const ProjectInfo&, juce::String&);
+    /** The newest state has the loop on (track, scene) as it is now: an undo of what comes next brings it back. */
+    bool holdsLoop (const Engine&, int track, int scene) const;
+    /** The same for a Multitrack item's recording. */
+    bool holdsTake (const SongItem&) const;
     bool step (bool redo, Engine&, ProjectInfo&, juce::String&);
     /** Move the track in slot `from` to slot `to` as a single edit: the tracks between shift by one
         place over the same used slots. All a track owns moves: loops with their names, stacks and

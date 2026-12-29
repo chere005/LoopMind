@@ -920,16 +920,20 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
                     const auto* data = snap.audio->channel (channel);
                     (*copy)[(size_t) channel].assign (data, data + snap.length);
                 }
-                if (status.gen.load() != snap.gen || version != status.contentVersion.load() || status.getState() == ClipState::Overdubbing)
-                {
-                    error = "Loop changed while saving. Try again.";
-                    return false;
-                }
                 job.assets.emplace_back (file, [file, copy, rate = engine.clipRate()] (juce::String& problem)
                 {
                     const float* data[2] = { copy->front().data(), copy->back().data() };
                     return writeWav (file, data, (int) copy->size(), (int64_t) copy->front().size(), rate, problem);
                 });
+            }
+            // the take's MIDI, so it can be edited again (an older LoopMind ignores this and plays the audio)
+            const auto midi = MidiTakes::saveLoop (engine, info, t, s);
+            // (after the notes too: they are those of this audio, not of what an undo left meanwhile)
+            if (status.gen.load() != snap.gen || version != status.contentVersion.load() || status.capturing.load()
+                || status.getState() == ClipState::Overdubbing)
+            {
+                error = "Loop changed while saving. Try again.";
+                return false;
             }
             job.clips.push_back ({ t, s, snap.gen, version, snap.length, engine.clipRate(), name });
             auto* c = new juce::DynamicObject();
@@ -959,8 +963,7 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
                         preserved.addIfNotAlreadyThere (file);
                 }
             }
-            // the take's MIDI, so it can be edited again (an older LoopMind ignores this and plays the audio)
-            if (const auto midi = MidiTakes::saveLoop (engine, info, t, s); midi.isObject())
+            if (midi.isObject())
                 c->setProperty ("midi", midi);
             clipList.add (juce::var (c));
             referenced.add (name);
@@ -2529,6 +2532,27 @@ bool ProjectHistory::push (const Engine& engine, const ProjectInfo& info, juce::
     if (! state) return false;
     append (std::move (state));
     return true;
+}
+
+bool ProjectHistory::holdsLoop (const Engine& engine, int track, int scene) const
+{
+    const auto* state = current();
+    if (state == nullptr || track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes)
+        return false;
+    const auto& slot = engine.slotStatus (track, scene);
+    return std::any_of (state->loops.begin(), state->loops.end(), [&] (const ProjectState::Loop& loop)
+    {
+        return loop.track == track && loop.scene == scene && loop.version == slot.contentVersion.load()
+               && loop.layers == slot.layerCount.load() && loop.audio != nullptr
+               && (int64_t) loop.audio->front().size() == slot.length.load();
+    });
+}
+
+bool ProjectHistory::holdsTake (const SongItem& item) const
+{
+    const auto* state = current();
+    return state != nullptr && std::any_of (state->song.begin(), state->song.end(), [&item] (const SongItem& held)
+    { return held.id == item.id && held.take == item.take && held.midi == item.midi; });
 }
 
 void ProjectHistory::append (std::shared_ptr<ProjectState> state)

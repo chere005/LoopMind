@@ -61,6 +61,10 @@ public:
 
     std::function<void (const juce::String&)> onError;
     std::function<void()> onProjectEdited;
+    /** The project's undo holds the loop on (track, scene) as it is (MidiEditSession::keepOriginal). */
+    std::function<bool (int track, int scene)> onKeepLoop;
+    /** The open MIDI editor's visit, or null. */
+    MidiEditSession* midiEdit() const;
     /** A clip / scene drag left the grid: the drag image, then each move / the end, with screen
         coordinates (`what` = {kind, track, scene}). onLoopDragMove returns whether the point is
         over a drop target; onLoopDragEnd's `drop` is false on Escape or a release outside. */

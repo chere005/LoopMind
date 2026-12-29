@@ -1294,6 +1294,12 @@ void GridComponent::openRegionEditor (Cell c)
     regionWindow->toFront (true);
 }
 
+MidiEditSession* GridComponent::midiEdit() const
+{
+    auto* editor = midiWindow != nullptr ? midiWindow->getEditor() : nullptr;
+    return editor != nullptr ? &editor->edit() : nullptr;
+}
+
 void GridComponent::openMidiEditor (Cell c, uint8_t acceptedGaps, uint64_t askedAt)
 {
     if (midiWindow != nullptr)
@@ -1350,6 +1356,7 @@ void GridComponent::openMidiEditor (Cell c, uint8_t acceptedGaps, uint64_t asked
     }
     auto editor = std::make_unique<MidiEditor> (std::move (target), acceptedGaps);
     editor->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
+    editor->edit().keepOriginal = [this, c] { return ! onKeepLoop || onKeepLoop (c.track, c.scene); };
     auto* editorPtr = editor.get();
     auto window = std::make_unique<MidiEditWindow> ("LoopMind - Edit MIDI", editor.release());
     auto* windowPtr = window.get();

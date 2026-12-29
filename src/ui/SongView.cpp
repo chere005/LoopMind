@@ -2313,6 +2313,12 @@ void SongView::showItemMenu (int id, bool block)
     });
 }
 
+MidiEditSession* SongView::midiEdit() const
+{
+    auto* editor = midiWindow != nullptr ? midiWindow->getEditor() : nullptr;
+    return editor != nullptr ? &editor->edit() : nullptr;
+}
+
 void SongView::openMidiEditor (int id)
 {
     if (midiWindow != nullptr && midiItem == id)
@@ -2346,6 +2352,7 @@ void SongView::openMidiEditor (int id)
     }
     auto editor = std::make_unique<MidiEditor> (std::move (target));
     editor->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
+    editor->edit().keepOriginal = [this, id] { return ! onKeepItem || onKeepItem (id); };
     auto* editorPtr = editor.get();
     auto window = std::make_unique<MidiEditWindow> ("LoopMind - Edit MIDI", editor.release());
     auto* windowPtr = window.get();

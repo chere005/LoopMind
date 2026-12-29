@@ -27,6 +27,7 @@ public:
     void requestClose();
     std::function<void()> onClose;          // the owner deletes the window (asynchronously)
     std::function<void()> onEdited;         // the project changed (unsaved)
+    MidiEditSession& edit() noexcept { return session; }
 
     /** Snapshot demo: select these notes. */
     void select (const std::vector<uint32_t>& ids);

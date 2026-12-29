@@ -216,7 +216,11 @@ its cell played through in its own scene (`sameAs` resolved):
   that plugin is missing, the take's MIDI is saved with `"early": true` and moved by the open that finds it.
 - **A window** (`ProjectMigration::openMessage`) names what must not pass unseen: loops that could not
   be converted, loop stacks that lost their layers, missing pieces. The rest is in the open message.
-- **A loop stack** that has to be rendered becomes one loop; its layers stay in the original project.
+- **A loop stack** that has to be rendered becomes one loop; its layers stay in the original project,
+  which is not saved over (`ProjectInfo::saveAsCopy`).
+- **A plugin that breaks down while a loop is rendered** counts as missing for the whole loop: it is
+  rendered again without that plugin from the start, and the window names it. When it cannot be told
+  which one it was, the loop is not converted and stays in the project.
 - **Live FX off, Replay FX on**: the message says that new takes there are recorded without effects.
 - **A missing plugin, NAM model or cabinet IR**: the loop is rendered without it, as the older version
   would have played it here, and the window names it and the loops (`ProjectInfo::convertedWithout`).

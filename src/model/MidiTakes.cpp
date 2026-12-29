@@ -394,13 +394,21 @@ std::shared_ptr<MidiClip> loopClip (const Engine& engine, const ProjectInfo& inf
     }
     if (cell->tag == 0 || cell->lengthSeen <= 0 || tag != cell->tag)
         return {};
-    auto c = std::make_shared<MidiClip> (cell->clip.visible (cell->layers));
+    // An undo, a redo, Halve or Double length since the last UI tick: the notes are those of the loop
+    // as it is now. (Only read here: service() moves the cell itself.)
+    const auto& st = engine.slotStatus (t, s);
+    std::optional<LoopMidi> now;
+    if (st.length.load() != cell->lengthSeen)
+        follow (now.emplace (*cell), st, engine.clipRate());
+    const auto& notes = now ? now->clip : cell->clip;
+    const auto layers = std::max (1, st.layerCount.load());
+    auto c = std::make_shared<MidiClip> (notes.visible (layers));
     c->closeHeld (c->length);
     c->gaps = 0;
     for (int i = 0; i < MidiGap::kCount; ++i)
-        if (const auto first = cell->gapLayer[(size_t) i]; first > 0 && first <= cell->layers)
+        if (const auto first = cell->gapLayer[(size_t) i]; first > 0 && first <= layers)
             c->gaps = (uint8_t) (c->gaps | (1 << i));
-    if (cell->otherSoundLayer > 0 && cell->otherSoundLayer <= cell->layers)
+    if (cell->otherSoundLayer > 0 && cell->otherSoundLayer <= layers)
     {
         // an overdub on another sound: no one preset played the loop
         c->instrumentName = (c->instrumentName.isNotEmpty() ? c->instrumentName : juce::String ("a plugin"))

@@ -81,12 +81,22 @@ public:
     bool closed() const noexcept { return finished; }
     bool closing() const noexcept { return closeRequested; }
 
+    /** Notes on screen that the take does not play yet: a save would not have them in its audio. Not when
+        the player has agreed to go on without exactly these (leaveOut). */
+    bool editPending() const noexcept;
+    /** They can still get there without the player. */
+    bool editOnItsWay() const { return binding || moved || canApply(); }
+    void leaveOut();
+
     enum class Tone { Quiet, Good, Warning, Error };
     const juce::String& status() const noexcept { return text; }
     Tone statusTone() const noexcept { return tone; }
 
     std::function<void()> onReload;    // `clip` is another one
     std::function<void()> onApplied;   // the project changed (unsaved)
+    /** Asked before the first edit replaces the take's audio: the project's undo holds the take as it is
+        now. While it cannot (another loop records) the edit waits. */
+    std::function<bool()> keepOriginal;
 
 private:
     struct Job
@@ -131,7 +141,9 @@ private:
     uint64_t first = 0, applied = 0;     // the history states the visit started from and the take plays
     uint64_t failed = 0;                 // the state that could not be rendered (0: none)
     uint64_t pendingId = 0;
-    uint64_t heldBack = 0;               // the state the player was told waits for a stopped device
+    uint64_t heldBack = 0;               // the state the player was told waits (a stopped device, keepOriginal)
+    uint64_t left = 0;                   // the state the player goes on without (leaveOut; 0: none)
+    bool originalKept = false, waitsForUndo = false;
     std::shared_ptr<const MidiAudio> pending, ready;
     uint64_t readyId = 0;
     int refusals = 0;

@@ -192,6 +192,17 @@ private:
     void beginWrite (std::unique_ptr<ProjectWriter>, std::function<void (ProjectWriter&)>);
     double nextAutosave = 0;
     bool confirming = false, naming = false;
+    /** Notes being edited whose sound is not in their loop or Multitrack item yet are part of the project:
+        `next (true)` once they are in it, or when the player goes on without them (asked when they
+        cannot get there); `next (false)` when not. */
+    void whenEditsAreIn (std::function<void (bool)> next);
+    void serviceEditsWait();
+    std::array<MidiEditSession*, 2> midiEdits() const { return { grid.midiEdit(), songView.midiEdit() }; }
+    bool midiEditPending() const;
+    std::function<void (bool)> editsWait;
+    bool editsAsked = false;
+    double editsWaitSince = 0.0, editsBlockAt = 0.0;
+    uint32_t editsBlock = 0;
     uint64_t lastDraftFingerprint = 0, editVersion = 0, draftVersion = 0;
     void edited() { mixerEdited = true; ++editVersion; }
     void newProject();

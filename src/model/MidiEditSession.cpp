@@ -5,6 +5,7 @@
 #include "../engine/Engine.h"
 
 #include <cmath>
+#include <utility>
 
 namespace lm
 {
@@ -195,7 +196,8 @@ void MidiEditSession::reload (const juce::String& why)
     first = applied = history.present();
     failed = pendingId = readyId = heldBack = 0;
     pending = ready = nullptr;
-    binding = stuck = moved = busy = gapBlocked = false;
+    binding = stuck = moved = busy = gapBlocked = originalKept = waitsForUndo = false;
+    left = 0;
     refusals = 0;
     due = retryAt = 0.0;
     baseline = take->revision ? take->revision() : 0;
@@ -289,8 +291,23 @@ void MidiEditSession::redo()
 }
 
 //==============================================================================
+bool MidiEditSession::editPending() const noexcept
+{
+    return loaded && ! finished && (binding || history.present() != applied) && history.present() != left;
+}
+
+void MidiEditSession::leaveOut()
+{
+    left = editPending() ? history.present() : left;
+}
+
 void MidiEditSession::requestClose()
 {
+    if (waitsForUndo && heldBack == history.present())
+    {
+        finished = true;   // (told that it waits, and asked again)
+        return;
+    }
     closeRequested = true;
     if (canApply())
     {
@@ -492,6 +509,25 @@ void MidiEditSession::startRender (uint64_t id)
 
 void MidiEditSession::install (std::shared_ptr<const MidiAudio> audio, uint64_t id, double now)
 {
+    if (! originalKept && keepOriginal && ! keepOriginal())
+    {
+        // Undo in this window has the recording, the project's undo would not once it is closed
+        retryAt = now + 200.0;
+        waitsForUndo = true;
+        if (closeRequested)
+        {
+            heldBack = id;
+            closeRequested = false;
+        }
+        say (heldBack == id ? "Another loop is still recording, and Undo cannot keep this one until that is over. The edit goes in then. Close again to leave it out."
+                            : "Waiting: Undo cannot keep this loop as it was while another one is recording.",
+             Tone::Warning);
+        busy = true;
+        return;
+    }
+    originalKept = true;
+    if (std::exchange (waitsForUndo, false))
+        heldBack = 0;
     if (take->audio && ! history.hasAudio (applied))
     {
         // what the edit replaces, for its undo: without it nothing is replaced
