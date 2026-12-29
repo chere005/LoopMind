@@ -43,7 +43,7 @@ PluginRack::~PluginRack()
     for (int t = 0; t < kMaxTracks; ++t)
         if (std::any_of (tracks[(size_t) t].begin(), tracks[(size_t) t].end(), [] (const Strip& s) { return ! s.empty(); }))
         {
-            engine.setTrackInserts (t, nullptr, nullptr);
+            engine.setTrackInserts (t, nullptr);
             engine.dropKeptState (t);
         }
     for (int i = 0; i < kMixerBusCount; ++i)
@@ -431,7 +431,7 @@ PluginRack::Strip PluginRack::readStrip (MixerStripKind kind, const juce::var& v
                 state.fromBase64Encoding (entry.getProperty ("state", "").toString());
             Slot slot;
             juce::String error;
-            makeSlot (kind, id, &state, slot, error, true);
+            makeSlot (id, &state, slot, error, true);
             slot.point = hasInsertPoints (kind) ? pointFromId (entry.getProperty ("point", "end").toString())
                                                 : InsertPoint::End;
             slot.control->bypassed.store ((bool) entry.getProperty ("bypassed", false));
