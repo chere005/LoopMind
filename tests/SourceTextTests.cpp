@@ -131,10 +131,13 @@ public:
 
         beginTest ("every unit test suite is registered with ctest");
         const auto cmake = root.getChildFile ("CMakeLists.txt").loadFileAsString();
-        const auto listStart = cmake.indexOf ("set(LOOPMIND_TEST_NAMES");
-        expect (listStart >= 0);
         juce::StringArray registered;
-        registered.addTokens (cmake.substring (listStart, cmake.indexOf (listStart, ")")), false);   // splits on whitespace
+        for (const auto* list : { "set(LOOPMIND_TEST_NAMES", "set(LOOPMIND_TIMING_TESTS" })
+        {
+            const auto listStart = cmake.indexOf (list);
+            expect (listStart >= 0, list);
+            registered.addTokens (cmake.substring (listStart, cmake.indexOf (listStart, ")")), false);   // splits on whitespace
+        }
         for (const auto& entry : juce::RangedDirectoryIterator (root.getChildFile ("tests"), false, "*.cpp"))
         {
             const auto text = entry.getFile().loadFileAsString();
@@ -143,7 +146,7 @@ public:
                 const auto start = at + (int) std::strlen ("UnitTest (\"");
                 const auto name = text.substring (start, text.indexOf (start, "\""));
                 expect (registered.contains (name), name + " (" + entry.getFile().getFileName()
-                                                        + ") is not in LOOPMIND_TEST_NAMES, so ctest never runs it");
+                                                        + ") is not in LOOPMIND_TEST_NAMES or LOOPMIND_TIMING_TESTS, so ctest never runs it");
             }
         }
     }

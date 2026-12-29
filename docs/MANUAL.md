@@ -562,8 +562,8 @@ picker. It edits the selected instrument track or the track the keyboard plays.
 The sounds are to the left of the keyboard, a small button each under **Pianos**, **Organs**,
 **Synths**, **Moog-style** and **Pads / Drums**. Hold the mouse over one for its full name. **None**
 records the audio input again. Your plugin instruments follow the built-in sounds; when they do not fit
-there, **Plugins** beside **None** opens and closes their list. In a low pane the groups are buttons, and
-the sounds of the one you click show below them. To the right are the previous and next sound, **On / Off**, **Edit** and the
+there, **Plugins** beside **None** opens and closes their list. On a screen too low for all
+of them the groups are buttons, and the sounds of the one you click show below. To the right are the previous and next sound, **On / Off**, **Edit** and the
 sound's knobs. The **+** button with the piano keys adds an instrument track with the
 last sound chosen. **Pads & mapping** holds the pads and mapping tools. The pane stops
 shrinking where all of this still fits, so it never scrolls. If the window is too small for the

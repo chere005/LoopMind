@@ -20,7 +20,7 @@ namespace lm
       Mixer: the first row of the mixer's track FX panel (a menu with every sound);
       Keys:  the Keys view's picker, following the keys' track (InstrumentTracks::keysTrack), as two
              panels with the keyboard between them: on the left a small button per sound under its
-             group's heading, every group at once (a pane too low for that has a button per group over
+             group's heading, every group at once (a screen too low for that has a button per group over
              the chosen one's sounds), then None and the plugin instruments; the slot (previous / next, On, Edit), its knobs and + instrument track on the right. */
 class InstrumentSlotView : public juce::Component, private juce::Timer
 {
@@ -36,7 +36,7 @@ public:
     /** Height the Mixer look needs. */
     int preferredHeight() const;
 
-    /** Keys: the narrowest panel, and the lowest at which a group's sounds and the knobs all show. */
+    /** Keys: the narrowest panel, and the lowest at which every built-in sound and the knobs show. */
     static constexpr int kMinimumSide = 172, kMinimumPanelHeight = 263, kKeyboardGap = 8;
     /** Keys: the panels' widths; the keyboard goes between them (0 leaves a panel out). */
     void setSides (int left, int right);

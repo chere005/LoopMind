@@ -143,7 +143,7 @@ position, 70% at first. **Reset split** restores the current layout's defaults.
   tracks and sounds above the keyboard, without the panels. Use the Multitrack headers to change sounds.
   Otherwise the picker edits the selected Loops instrument or the keyboard's
   focus track. The view has one layout: the sounds on the left (every group at once, without a menu;
-  in a low pane a button per group over the chosen one's sounds), the keyboard in the middle, the slot and its knobs on the right (`KeysOverlay::kMinimumWidth`, `kMinimumHeight`). The drawing's control
+  on a screen lower than the minimum a button per group over the chosen one's sounds), the keyboard in the middle, the slot and its knobs on the right (`KeysOverlay::kMinimumWidth`, `kMinimumHeight`). The drawing's control
   groups are in the Oxygen's order: faders with their buttons, knobs over the transport, pads.
 - **Learn targets.** Actions **Next / Previous instrument preset (keys' track)** (`nextInstrument`, `prevInstrument`, appended) can be put on any keyboard control (Keys view > Action) or learned on the board. The engine hands them to the message thread (a new instrument allocates), which steps the built-in presets in picker order. Layout defaults are unchanged.
 
