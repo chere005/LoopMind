@@ -3591,10 +3591,13 @@ void Engine::undoOrClear (int t, int s) noexcept
 
     if (regionUndo (t, s, false))
         return;   // a loop-region edit is undone before anything is cleared
-    if (c.layerCount <= 1)
+    // One level of undo: a second hold clears. So does the first on layers that cannot be taken apart
+    // (an edit of the MIDI recorded the loop again, a loop with overdubs was opened).
+    const bool changing = c.undoPending != 0 || c.wrapPending || capturing (c);
+    if (c.layerCount <= 1 || (! c.canUndo && ! changing))
         clearSlot (t, s);
     else
-        undoLayer (t, s, false);   // one level of undo: a second hold finds one layer left and clears
+        undoLayer (t, s, false);
 }
 
 void Engine::playStopAll() noexcept

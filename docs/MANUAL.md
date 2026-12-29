@@ -646,7 +646,7 @@ every fader, knob, encoder, button and pad does and their live values. Click any
 assign it or **Learn** it. A **Pan** knob pans the instrument the keys play, and the take has
 it; with no instrument it pans the selected track. Layouts: **Oxygen 49** (MKV in Preset mode: faders 1-8 track
 volumes, fader 9 master, knobs 1-5 the instrument's knobs, press B1–B8 to cycle tracks 1–8,
-hold for 600 ms to undo the last layer or clear the only layer (1.5 s by default after a press that started a recording, set in Settings), button 9 play / stop all,
+hold for 600 ms to undo the last layer, or clear the loop when no layer can be undone (1.5 s by default after a press that started a recording, set in Settings), button 9 play / stop all,
 transport Stop / Play / Record, Loop = next pad sounds;
 its pads send the keys' own channel 1 notes, so they play as keys until **Pad mode** is
 turned on in the Keys view's pads menu, which makes notes 36-51 play the pads), **MiniLab 37**
@@ -744,7 +744,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 |---|---|
 | Space | Cycle the selected loop in Loops mode, or play / stop in Multitrack mode |
 | R | In Multitrack mode, start or stop recording all armed tracks, or the selected track if none are armed |
-| 1–8 | Press to record / play / mute (or overdub) on track N in the selected scene. Hold 600 ms to undo that track's last layer or clear its only layer (1.5 s by default after a press that started a recording, set in **Settings → Record hold to undo**). |
+| 1–8 | Press to record / play / mute (or overdub) on track N in the selected scene. Hold 600 ms to undo that track's last layer, or clear the loop when no layer can be undone (1.5 s by default after a press that started a recording, set in **Settings → Record hold to undo**). |
 | S | Stop the selected Loops track, or split at the playhead in the Multitrack pane |
 | Esc | Close the tuner or board if open. Otherwise stop the song in Multitrack mode or all loops in Loops mode |
 | Ctrl+C / Ctrl+V (Cmd on macOS) | Copy the selected loop / paste it on the selected cell (Loops) |
