@@ -1679,7 +1679,7 @@ void Engine::serviceCompaction()
     }
 }
 
-void Engine::serviceMonoClips()
+bool Engine::serviceMonoClips()
 {
     for (int t = 0; t < transportStatus.numTracks.load(); ++t)
         for (int s = 0; s < transportStatus.numScenes.load(); ++s)
@@ -1689,16 +1689,18 @@ void Engine::serviceMonoClips()
                 || st.capturing.load() || st.canUndo.load() || st.canRedo.load() || st.undoPending.load() || st.wrapPending.load())
                 continue;
             ClipSnapshot snap;
-            if (! readClip (t, s, snap) || snap.channels != 1 || snap.audio->capacity != snap.length
+            if (! readClip (t, s, snap) || snap.channels != 1
                 || (snap.state != ClipState::Playing && snap.state != ClipState::Stopped)
                 || widenRequested[(size_t) t][(size_t) s] == snap.gen)
-                continue;   // (still to be compacted, or asked for and refused: not until it changes again)
+                continue;   // (asked for and refused: not until it changes again)
             widenRequested[(size_t) t][(size_t) s] = snap.gen;
             const float* both[] { snap.audio->channel (0), snap.audio->channel (0) };
-            if (! postFadeSwap (t, s, snap, both, 2, snap.audio->stackTag, snap.audio->midiTag, true))
+            const bool posted = postFadeSwap (t, s, snap, both, 2, snap.audio->stackTag, snap.audio->midiTag, true);
+            if (! posted)
                 widenRequested[(size_t) t][(size_t) s] = 0;
-            return;   // one a tick
+            return posted;   // one a tick
         }
+    return false;
 }
 
 void Engine::service()
@@ -1714,8 +1716,9 @@ void Engine::service()
     else
         refillPool();
 
-    serviceCompaction();
-    serviceMonoClips();
+    // (a loop that gets its second channel gets a buffer of its exact length with it)
+    if (! serviceMonoClips())
+        serviceCompaction();
     serviceFreeze();
     serviceSongRecorder();
     serviceMonitorRule();

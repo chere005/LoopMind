@@ -1535,8 +1535,8 @@ private:
     void serviceWrap();
     void serviceCompaction();
     /** A one-channel loop where an instrument plays gets two channels (the same audio), so an overdub
-        keeps the instrument's stereo and pan. */
-    void serviceMonoClips();
+        keeps the instrument's stereo and pan. True: one was posted. */
+    bool serviceMonoClips();
     bool postFadeSwap (int track, int scene, const ClipSnapshot&, const float* const* data, int numChannels,
                        uint32_t stackTag, uint32_t midiTag, bool sameAudio);
 
