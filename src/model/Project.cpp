@@ -2191,7 +2191,6 @@ bool resampleSession (Engine& engine, ProjectInfo& info, double oldRate, juce::S
                     stack = LoopStacks::rescaled (*stack, len, exact, was, now, ratio, members);
                     stack->pendingTag = LoopStacks::newTag();
                     stack->pendingRevision = stack->mixedRevision;
-                    stack->pendingBlock = ts.blocksProcessed.load();
                 }
                 if (! engine.installClip (t, s, ptrs, snap.channels, len, exact, snap.layerCount,
                                           stack != nullptr ? stack->pendingTag : 0u, nullptr,
@@ -2211,8 +2210,14 @@ bool resampleSession (Engine& engine, ProjectInfo& info, double oldRate, juce::S
         }
     }
 
+    // the wait for the mixes counts from here, when all are posted: copying a long mix takes many blocks,
+    // and a stack whose wait is over before its mix arrives would be let go (LoopStacks::service)
+    const auto posted = ts.blocksProcessed.load();
     for (auto& c : stacks)
+    {
+        c.stack->pendingBlock = posted;
         info.loopStacks[(size_t) c.track][(size_t) c.scene] = std::move (c.stack);
+    }
 
     postSimple (engine, Command::Type::SetTempo, 0, ts.bpm.load());   // relock free-mode tempo to the new master
     return ok;
