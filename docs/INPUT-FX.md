@@ -225,6 +225,13 @@ its cell played through in its own scene (`sameAs` resolved):
 - **A loop that cannot be read or rendered** stays in the project with `convert`; its recording is kept
   on disk after it is rendered from a version 4 project, which has no backup; rendered there without a
   missing piece, that project is saved as a copy too.
+- **A loop that was not loaded is always saved again**, whatever became of its cell. With its cell free
+  it is an entry of `clips`. When another loop is there by now, or its track or scene is gone, it is in
+  the root's `waitingClips` (the same entry; a reader that does not know the list ignores it). An open
+  gives a waiting loop its own cell if that is free, else the next free cell of its track, and names it
+  in the window. Without a free cell it goes on waiting, and the window says so. Its `sampleRate` is the
+  rate its lengths are at, since the project may be saved at another one meanwhile. Only deleting its
+  track lets go of it; the question before that counts it.
 - **Nothing on disk changes at open.** The app saves an older project as a copy in a new folder
   (`ProjectInfo::saveAsCopy`). A save into the same folder first copies the whole project into
   `backup-before-6.6/` (version 1: `backup-before-5.0/`); a failed backup fails the save.

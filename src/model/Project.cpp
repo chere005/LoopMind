@@ -654,18 +654,34 @@ static juce::var mixerToVar (const Engine& engine, const ProjectInfo& info)
     return juce::var (mixer);
 }
 
+/** The project's list of loops that have no cell: one that could not be read or converted, whose cell
+    holds another loop by now or whose track or scene is gone. Entries as in "clips", with the cell they
+    had. A reader that does not know the list opens the grid without them. */
+static constexpr const char* kWaitingClips = "waitingClips";
+
+/** A loop's entry as ProjectInfo::unloadedClips keeps it. Its lengths are at the rate of the project it
+    was read from, which the next save may change. */
+static juce::var unloadedEntry (const juce::var& clip, double projectRate)
+{
+    auto entry = clip.clone();
+    if (auto* o = entry.getDynamicObject(); o != nullptr && ! o->hasProperty ("sampleRate"))
+        o->setProperty ("sampleRate", projectRate);
+    return entry;
+}
+
 static juce::StringArray referencedFiles (const juce::File& projectFile)
 {
     juce::StringArray files;
     if (! projectFile.existsAsFile())
         return files;
     const auto root = juce::JSON::parse (projectFile.loadFileAsString());
-    if (const auto* clips = root.getProperty ("clips", {}).getArray())
-        for (const auto& c : *clips)
-        {
-            files.addIfNotAlreadyThere (c.getProperty ("file", "").toString());
-            LoopStacks::referencedFiles (c.getProperty ("stack", {}), files);
-        }
+    for (const auto* key : { "clips", kWaitingClips })
+        if (const auto* clips = root.getProperty (key, {}).getArray())
+            for (const auto& c : *clips)
+            {
+                files.addIfNotAlreadyThere (c.getProperty ("file", "").toString());
+                LoopStacks::referencedFiles (c.getProperty ("stack", {}), files);
+            }
     SongIO::referencedFiles (root.getProperty ("song", {}), files);
     return files;
 }
@@ -962,7 +978,9 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
     }
 
     // 2. clips and multitrack takes that failed to load stay in the project (and their files
-    //    stay on disk; Save As copies them into the new folder)
+    //    stay on disk; Save As copies them into the new folder). A clip whose cell is taken or
+    //    gone by now waits in a list of its own: restoreProject finds it another cell.
+    juce::Array<juce::var> waiting;
     const auto keepFile = [&] (const juce::String& rel) { preserved.addIfNotAlreadyThere (rel); };
     for (const auto& rel : info.keptFiles)
         keepFile (rel);
@@ -972,18 +990,21 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
         LoopStacks::referencedFiles (u.getProperty ("stack", {}), members);
         for (const auto& member : members)
             keepFile (member);
-        const auto rel = u.getProperty ("file", "").toString();
-        if (rel.isEmpty())
-            continue;
-        keepFile (rel);
+        if (const auto rel = u.getProperty ("file", "").toString(); rel.isNotEmpty())
+        {
+            keepFile (rel);
+            referenced.add (rel);
+        }
 
         const auto t = (int) u.getProperty ("track", -1);
         const auto s = (int) u.getProperty ("scene", -1);
-        if (t >= 0 && t < nt && s >= 0 && s < ns && ! occupied[(size_t) t][(size_t) s])
+        if (engine.trackUsed (t) && t < nt && s >= 0 && s < ns && ! occupied[(size_t) t][(size_t) s])
         {
             clipList.add (u);
-            referenced.add (rel);
+            occupied[(size_t) t][(size_t) s] = true;   // (a second one kept from the same cell waits)
         }
+        else
+            waiting.add (u);
     }
     // SongIO::save writes back the multitrack takes an item still plays. The file of every one,
     // in use or not, is kept: one whose items the user deleted comes back with an undo.
@@ -995,6 +1016,8 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
     root->setProperty ("tracks", trackList);
     root->setProperty ("scenes", sceneList);
     root->setProperty ("clips", clipList);
+    if (! waiting.isEmpty())
+        root->setProperty (kWaitingClips, waiting);
     root->setProperty ("mixer", mixerToVar (engine, info));
     if (! info.songItems.empty() || ! info.songTracks.empty() || ! info.unloadedSongTakes.isEmpty())
     {
@@ -1379,8 +1402,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
     const auto nt = juce::jlimit (1, kMaxTracks, (int) root.getProperty ("numTracks", 4));
     const auto ns = juce::jlimit (1, kMaxScenes, (int) root.getProperty ("numScenes", kDefaultSceneCount));
     int firstTrack = 0;
+    TrackSlots slots { nt, 0 };
     {
-        TrackSlots slots { nt, 0 };
         if (const auto* tracks = root.getProperty ("tracks", {}).getArray())
             for (int t = 0; t < tracks->size() && t < nt; ++t)
                 if ((bool) tracks->getReference (t).getProperty ("unused", false))
@@ -1631,6 +1654,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
     {
         juce::var entry;
         int track = 0, scene = 0, layers = 1;
+        int savedScene = 0;        // the scene it had: another one when it waited for a cell
+        bool late = false;         // an earlier open kept it: its scene may have no length of its own
         std::vector<std::vector<float>> data;
         double exact = 0.0;
         std::shared_ptr<LoopStack> stack;
@@ -1670,17 +1695,56 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                                       : projectBpm;
     };
 
-    if (const auto* clips = root.getProperty ("clips", {}).getArray())
+    // Every loop gets a cell first: its own, unless another loop has that one or its track or scene is
+    // gone. Such a loop (saved in kWaitingClips) takes a free cell of its track, and without one it
+    // stays in the project and is named in the open message.
+    struct SavedClip
     {
-        pending.reserve ((size_t) clips->size());   // Bake::audio points into it
-        for (const auto& c : *clips)
+        juce::var entry;
+        int track = -1, scene = -1;   // its cell now (-1: none)
+        bool waited = false;
+    };
+    std::vector<SavedClip> savedClips;
+    {
+        std::array<std::array<bool, kMaxScenes>, kMaxTracks> taken {};
+        const auto take = [&] (SavedClip& clip, int t, int s)
         {
+            if (! slots.used (t) || s < 0 || s >= ns || taken[(size_t) t][(size_t) s])
+                return false;
+            taken[(size_t) t][(size_t) s] = true;
+            clip.track = t;
+            clip.scene = s;
+            return true;
+        };
+        for (const auto* key : { "clips", kWaitingClips })
+            if (const auto* clips = root.getProperty (key, {}).getArray())
+                for (const auto& c : *clips)
+                {
+                    SavedClip clip { c };
+                    clip.waited = ! take (clip, (int) c.getProperty ("track", -1), (int) c.getProperty ("scene", -1)) || key == kWaitingClips;
+                    savedClips.push_back (std::move (clip));
+                }
+        for (auto& clip : savedClips)   // (after every loop that has its own)
+            if (clip.track < 0)
+            {
+                const auto t = (int) clip.entry.getProperty ("track", -1), own = (int) clip.entry.getProperty ("scene", -1);
+                for (int n = 0, from = std::clamp (own + 1, 0, ns); n < ns; ++n)
+                    if (take (clip, t, (from + n) % ns))
+                        break;
+            }
+    }
+    if (! savedClips.empty())
+    {
+        pending.reserve (savedClips.size());   // Bake::audio points into it
+        for (const auto& [c, cellTrack, cellScene, waited] : savedClips)
+        {
+            // where it was saved (what it played through), and the cell it gets now
             const auto t = (int) c.getProperty ("track", -1);
             const auto s = (int) c.getProperty ("scene", -1);
-            if (t < 0 || t >= nt || s < 0 || s >= ns)
-                continue;
+            const bool known = t >= 0 && t < kMaxTracks && s >= 0 && s < kMaxScenes;
 
-            info.clipNames[(size_t) t][(size_t) s] = c.getProperty ("name", "").toString();
+            if (! waited)
+                info.clipNames[(size_t) t][(size_t) s] = c.getProperty ("name", "").toString();
             const auto rel = c.getProperty ("file", "").toString();
             const auto audioFile = projectAudioFile (folder, rel);   // {} for any path but audio/<name>.wav
             const auto savedLength = (int64_t) (juce::int64) c.getProperty ("length", (juce::int64) 0);
@@ -1693,8 +1757,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             // "convert", so it is rendered when the project (this version by then) is opened
             // again, never installed dry as a final loop. An entry with "convert" is such a loop,
             // from version 1 or later: it goes first, its cell may be something else by now.
-            const bool savedPrinted = (bool) c.getProperty ("printedFx", c.getProperty ("legacyPrintedFx", legacyPrintedTracks[(size_t) t]));
-            const auto* old = played[(size_t) t][(size_t) s].get();
+            const bool savedPrinted = (bool) c.getProperty ("printedFx", c.getProperty ("legacyPrintedFx", known && legacyPrintedTracks[(size_t) t]));
+            const auto* old = known ? played[(size_t) t][(size_t) s].get() : nullptr;
             bool convertIt = false;
             juce::var convert, kept = c;
             if (! version1 && c.getProperty ("convert", {}).isObject())
@@ -1734,13 +1798,26 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 }
             }
 
+            if (cellTrack < 0)
+            {
+                info.unloadedClips.add (unloadedEntry (kept, savedRate));
+                info.unplaced.emplace_back (t, s);
+                continue;
+            }
+
+            // (an entry an earlier open kept is still at the rate of the project it came from)
+            const auto clipRate = (double) c.getProperty ("sampleRate", savedRate);
+            const bool ownRate = clipRate > 0.0 && std::abs (clipRate - savedRate) > 0.5;
+            const auto clipRatio = ownRate ? rate / clipRate : ratio;
             ReadOptions opt;
             double exact = savedExact;
-            if (rateDiffers && savedLength > 0)
+            if ((ownRate ? std::abs (clipRate - rate) > 0.5 : rateDiffers) && savedLength > 0)
             {
-                const bool sceneLoop = s < kMaxScenes && savedSceneLength[(size_t) s] > 0;
-                opt.exactLength = rescaledLength (savedLength, savedExact, sceneLoop ? savedSceneLength[(size_t) s] : savedMaster,
-                                                  sceneLoop ? sceneLength[(size_t) s] : master, ratio, exact);
+                const bool sceneLoop = savedSceneLength[(size_t) cellScene] > 0;
+                const auto now = sceneLoop ? sceneLength[(size_t) cellScene] : master;
+                const auto was = ownRate ? (int64_t) std::llround ((double) now / clipRatio)
+                                         : sceneLoop ? savedSceneLength[(size_t) cellScene] : savedMaster;
+                opt.exactLength = rescaledLength (savedLength, savedExact, was, now, clipRatio, exact);
                 opt.cyclic = true;
             }
 
@@ -1754,7 +1831,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             if (! ok)
             {
                 error += err + "\n";
-                info.unloadedClips.add (kept);   // kept in the project, file never deleted
+                info.unloadedClips.add (unloadedEntry (kept, savedRate));   // kept in the project, file never deleted
                 if (convertIt)
                     info.unconverted.emplace_back (t, s);
                 continue;
@@ -1762,19 +1839,21 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
 
             PendingClip clip;
             clip.entry = kept;
-            clip.track = t;
-            clip.scene = s;
+            clip.track = cellTrack;
+            clip.scene = cellScene;
+            clip.savedScene = s;
+            clip.late = waited || c.hasProperty ("sampleRate");
             clip.layers = layers;
             clip.exact = exact;
             clip.fileName = audioFile.getFileName();
             const auto length = (int64_t) data[0].size();
-            if (shortestClip[(size_t) s] == 0 || length < shortestClip[(size_t) s])
-                shortestClip[(size_t) s] = length;
+            if (shortestClip[(size_t) cellScene] == 0 || length < shortestClip[(size_t) cellScene])
+                shortestClip[(size_t) cellScene] = length;
             // (a stack's members hold no effects: once its mix is rendered through them it is one loop)
             if (c.hasProperty ("stack") && ! convertIt)
             {
                 juce::String stackError;
-                clip.stack = LoopStacks::load (c.getProperty ("stack", {}), folder, rate, ratio, length,
+                clip.stack = LoopStacks::load (c.getProperty ("stack", {}), folder, rate, clipRatio, length,
                                                exact > 0.0 ? exact : (double) length, stackError);
                 if (clip.stack == nullptr)
                 {
@@ -1795,8 +1874,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             {
                 // the chain it played through
                 ProjectMigration::Bake bake;
-                bake.track = t;
-                bake.scene = s;
+                bake.track = cellTrack;
+                bake.scene = cellScene;
                 bake.layers = layers;
                 bake.stack = fxStackFromVar (convert.getProperty ("fx", {}));
                 if ((bool) convert.getProperty ("replayFxChanges", true))
@@ -1861,12 +1940,13 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
     }
 
     // (3)
+    std::array<bool, kMaxScenes> lateLength {};   // scenes that take their length from such a loop
     for (auto& clip : pending)
     {
         if (clip.unrendered)
         {
-            info.unloadedClips.add (clip.entry);   // with its "convert": rendered when the project is opened again
-            info.unconverted.emplace_back (clip.track, clip.scene);
+            info.unloadedClips.add (unloadedEntry (clip.entry, savedRate));   // with its "convert": rendered when the project is opened again
+            info.unconverted.emplace_back (clip.track, clip.savedScene);
             continue;
         }
         const auto& data = clip.data;
@@ -1879,11 +1959,22 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                                   tag, nullptr, midiTag))
         {
             error += "Engine command queue is full (or not enough memory): " + clip.fileName + "\n";
-            info.unloadedClips.add (clip.entry);   // kept in the project, file never deleted
+            info.unloadedClips.add (unloadedEntry (clip.entry, savedRate));   // kept in the project, file never deleted
             if (clip.entry.hasProperty ("convert"))
-                info.unconverted.emplace_back (clip.track, clip.scene);
+                info.unconverted.emplace_back (clip.track, clip.savedScene);
+            clip.data = {};
+            continue;
         }
-        else if (clip.stack != nullptr)
+        if (clip.late)
+        {
+            info.clipNames[(size_t) clip.track][(size_t) clip.scene] = clip.entry.getProperty ("name", "").toString();
+            if (clip.scene != clip.savedScene)
+                info.relocated.push_back ({ clip.track, clip.savedScene, clip.scene });
+            // a scene that held no loop at the save takes its length from this one, as a recording would
+            if (freeMode && savedSceneLoops != nullptr && sceneLength[(size_t) clip.scene] == 0)
+                lateLength[(size_t) clip.scene] = true;
+        }
+        if (clip.stack != nullptr)
         {
             clip.stack->pendingTag = tag;
             clip.stack->pendingBlock = engine.transport().blocksProcessed.load();
@@ -1992,6 +2083,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
 
     for (int s = 0; s < kMaxScenes; ++s)
     {
+        if (lateLength[(size_t) s])
+            continue;   // the install gave the scene its length, tempo and master
         Command loop;
         loop.type = Command::Type::SetSceneLoop;
         loop.scene = s;
@@ -2006,7 +2099,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         for (int s = 0; s < savedSceneLoops->size() && s < kMaxScenes; ++s)
         {
             const auto masterTrack = (int) savedSceneLoops->getReference (s).getProperty ("master", -2);
-            if (masterTrack < -1)
+            if (masterTrack < -1 || lateLength[(size_t) s])
                 continue;
             Command c;
             c.type = Command::Type::SetSceneMaster;

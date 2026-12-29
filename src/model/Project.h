@@ -155,8 +155,10 @@ struct ProjectInfo
     juce::Array<juce::var> unloadedSongTakes;
 
     /** Clip entries of the loaded project whose audio could not be imported (locked or
-        cloud-only file, unreadable...). Saving keeps them (and never deletes their WAVs) so
-        a failed open can never turn into lost recordings. */
+        cloud-only file, unreadable...) or converted. Every save writes them back, whatever became of
+        their cell (and never deletes their WAVs), so a failed open can never turn into lost
+        recordings; the next open finds one without its cell a free one on its track. "sampleRate":
+        the rate its lengths are at. */
     juce::Array<juce::var> unloadedClips;
 
     /** Set by load, by New project and by a sample-rate conversion (convertClips): the engine applies what load posted (the reset, the clips) at its next
@@ -176,7 +178,7 @@ struct ProjectInfo
 
     /** Set by load: what loops of an older project were converted without (a plugin, an amp model or a
         cabinet IR that is not on this computer), and which ones (track, scene). The player is told
-        this and the two lists below in a window (ProjectMigration::openMessage). */
+        this and the lists below in a window (ProjectMigration::openMessage). */
     struct ConvertedWithout
     {
         juce::String piece;
@@ -186,6 +188,15 @@ struct ProjectInfo
     /** Set by load (track, scene): loop stacks that were rendered into one plain loop, and loops that
         had to be converted and are not in the grid (their entries are in unloadedClips). */
     std::vector<std::pair<int, int>> flattenedStacks, unconverted;
+    /** Set by load: loops an earlier open could not load and whose cell is taken or gone by now. `relocated`
+        ones are in another cell of their track, `unplaced` ones (track, scene) found none free: their
+        entries are in unloadedClips. */
+    struct Relocated
+    {
+        int track, scene, now;
+    };
+    std::vector<Relocated> relocated;
+    std::vector<std::pair<int, int>> unplaced;
 
     /** Set by load: the board input is missing or disabled on this device (ProjectIO::boardInputNote), for the open message. */
     juce::String inputNote;

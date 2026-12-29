@@ -3649,11 +3649,12 @@ void MainComponent::deleteLoopTrack (int track, bool confirmed)
     if (! checkpoint (true)) return;
 
     const auto name = project.trackNames[(size_t) track];
-    int clips = 0;
+    int clips = 0, unseen = 0;
     for (int s = 0; s < ts.numScenes.load(); ++s)
         if (engine.slotStatus (track, s).getState() != ClipState::Empty) ++clips;
     for (const auto& entry : project.unloadedClips)
-        if ((int) entry.getProperty ("track", -1) == track) ++clips;
+        if ((int) entry.getProperty ("track", -1) == track) ++unseen;
+    clips += unseen;
 
     // A track with no loops only frees its slot: the transport and the pedalboard run on.
     if (clips == 0)
@@ -3668,6 +3669,7 @@ void MainComponent::deleteLoopTrack (int track, bool confirmed)
         juce::String message = "Delete " + name.quoted();
         if (clips > 0) message << " and " << clips << (clips == 1 ? " loop" : " loops");
         message << "?";
+        if (unseen > 0) message << " " << unseen << " could not be loaded and " << (unseen == 1 ? "is" : "are") << " not in the grid.";
         if (playing) message << " Playback will stop.";
         message << " Undo restores the track.";
         const juce::Component::SafePointer<MainComponent> safe (this);
@@ -4089,7 +4091,7 @@ void MainComponent::loadProjectFile (const juce::File& f)
     showError (message);
     if (const auto changed = ProjectMigration::openMessage (project); changed.isNotEmpty())   // (the line above goes after seconds)
         juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon)
-                                          .withTitle ("Not everything was converted").withMessage (changed)
+                                          .withTitle ("Check these loops").withMessage (changed)
                                           .withButton ("OK").withAssociatedComponent (this), nullptr);
 }
 

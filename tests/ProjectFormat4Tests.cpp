@@ -616,6 +616,12 @@ private:
 
     /** The project file's entries of loops that have no cell. */
     static juce::var waitingIn (const juce::File& folder) { return projectIn (folder).getProperty ("waitingClips", {}); }
+    /** The one such entry (void: none, or more than one). */
+    static juce::var waitingOne (const juce::File& folder)
+    {
+        const auto list = waitingIn (folder);
+        return list.size() == 1 ? list[0] : juce::var();
+    }
 
     void waitingLoops()
     {
@@ -656,14 +662,14 @@ private:
         {
             const auto now = place ("cell");
             saveWithNewLoop (now);
-            const auto waiting = waitingIn (now);
-            expect (waiting.size() == 1 && waiting[0]["convert"].isObject() && waiting[0]["midi"].isObject(), "the whole entry is in the project file");
-            const auto wav = waiting[0]["file"].toString();
+            const auto waiting = waitingOne (now);
+            expect (waiting["convert"].isObject() && waiting["midi"].isObject(), "the whole entry is in the project file");
+            const auto wav = waiting["file"].toString();
             expect (wav.isNotEmpty() && now.getChildFile (wav).existsAsFile());
             Session s;
             expect (s.open (now), s.error);
-            expect (s.clip (0, 0).size() == 1 || s.clip (0, 0).size() == 2, "the new loop is there");
-            expectEquals (onset (s.clip (0, 0)[0]), (int64_t) 5000, "in the cell it was recorded in");
+            const auto newLoop = s.clip (0, 0);
+            expect (! newLoop.empty() && onset (newLoop[0]) == 5000, "the new loop is in the cell it was recorded in");
             expect (s.clip (0, 1) == expected, "the old one in the next scene, with its own chain");
             expectEquals (s.info.clipNames[0][1], juce::String ("Verse"));
             expectEquals (s.e().transport().sceneLength[1].load(), (int64_t) 9600, "a scene that was empty takes its length");
@@ -719,10 +725,9 @@ private:
                                       "Clear a cell on that track, or add the track if it is gone, then save the project and open it again.";
             const auto check = [&] (const juce::File& in, const juce::String& label)
             {
-                const auto waiting = waitingIn (in);
-                expect (waiting.size() == 1 && waiting[0]["convert"].isObject() && waiting[0]["name"].toString() == "Verse", label);
-                if (waiting.size() == 1)
-                    wav = waiting[0]["file"].toString();
+                const auto waiting = waitingOne (in);
+                expect (waiting["convert"].isObject() && waiting["name"].toString() == "Verse", label);
+                wav = waiting["file"].toString();
                 expect (wav.isNotEmpty() && in.getChildFile (wav).existsAsFile(), label + ": its recording is there");
             };
             check (folder, "saved");
@@ -831,6 +836,9 @@ private:
             saveWithNewLoop (now);
             const auto root = projectIn (now);
             auto* waiting = root["waitingClips"].getArray();
+            expect (waiting != nullptr);
+            if (waiting == nullptr)
+                return;
             auto twin = (*waiting)[0].clone(), own = (*waiting)[0].clone();
             twin.getDynamicObject()->setProperty ("name", "Twin");
             own.getDynamicObject()->setProperty ("name", "Own");

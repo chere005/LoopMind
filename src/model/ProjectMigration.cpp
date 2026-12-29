@@ -254,6 +254,17 @@ juce::String openMessage (const ProjectInfo& info)
     if (! info.unconverted.empty())
         parts.add ("These loops could not be converted and are not in the grid: " + placesOf (info.unconverted)
                    + ". They stay in the project and are converted when it is opened again.");
+    if (! info.unplaced.empty())
+        parts.add ("These loops have no free cell on their track and are not in the grid: " + placesOf (info.unplaced)
+                   + ". They stay in the project. Clear a cell on that track, or add the track if it is gone, then save the project and open it again.");
+    if (! info.relocated.empty())
+    {
+        juce::StringArray moves;
+        for (const auto& loop : info.relocated)
+            moves.add (placesOf ({ { loop.track, loop.scene } }) + " (now in scene " + juce::String (loop.now + 1) + ")");
+        parts.add ("These loops could not be loaded before, and their cell is taken or gone. They are in a free cell now: "
+                   + moves.joinIntoString ("; ") + ".");
+    }
     if (! info.flattenedStacks.empty())
         parts.add ("These loop stacks are one loop each now: " + placesOf (info.flattenedStacks)
                    + ". Their separate layers stay in the original project.");

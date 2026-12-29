@@ -93,9 +93,9 @@ namespace ProjectMigration
     /** What the player is told after an open that converted loops without a plugin, an amp model or a
         cabinet IR (ProjectInfo::convertedWithout). Empty when nothing was missing. */
     juce::String missingMessage (const ProjectInfo&);
-    /** Everything about a conversion that must not pass unseen, for a window: loops that are not in the
-        grid, loop stacks whose layers are only in the original project, and missingMessage. Empty when
-        there is none of it. */
+    /** Everything about an open that must not pass unseen, for a window: loops that are not in the grid
+        or in another cell than they had, loop stacks whose layers are only in the original project, and
+        missingMessage. Empty when there is none of it. */
     juce::String openMessage (const ProjectInfo&);
 
     /** The version 1 track whose sound the input chain starts from: track 1 when it records an
