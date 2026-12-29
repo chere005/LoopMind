@@ -279,7 +279,7 @@ public:
             k.e().trackParams (0).replayFx.store (true);
             k.e().setTrackInstrument (0, createInstrument (InstrumentPresets::indexOf ("organ-jazz")));
             expectSame ("another instrument");
-            expectEquals (k.r.slot (0, 0).contentVersion.load(), version);
+            expect (k.r.slot (0, 0).contentVersion.load() == version);
             expectEquals (k.r.callbackAllocations, 0LL);
         }
 

@@ -5085,7 +5085,6 @@ void Engine::adoptKeysInstrument (int t) noexcept
     // The keys' instrument reached a track a keyboard added. A take it started meanwhile (it read
     // silence) becomes that instrument's take, as if the instrument had been there at the press:
     // the same start, the instrument's latency, stereo.
-    const auto index = (size_t) t;
     for (int s = 0; s < numScenes; ++s)
     {
         auto& c = slot (t, s);
