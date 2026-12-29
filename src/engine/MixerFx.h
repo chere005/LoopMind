@@ -162,6 +162,10 @@ public:
     int latencySamples() const noexcept override { return latency; }
     /** That delay only while the Amp is on: a slot that is off passes the signal undelayed. */
     int signalLatencySamples() const noexcept override;
+    /** The same with the settings of `state`, which this stack is about to take. */
+    int signalLatencyWith (const FxState& state) const noexcept;
+    /** Audio thread: a delay or reverb is on, or off and still ringing out. */
+    bool mayRing() const noexcept;
 
     /** Audio thread. Drop delay lines and filter history between unrelated clips. */
     void resetHistory() noexcept;

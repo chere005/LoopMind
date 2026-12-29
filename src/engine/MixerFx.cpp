@@ -1412,6 +1412,23 @@ int MixerFxStack::signalLatencySamples() const noexcept
     return (int) std::lround (total);
 }
 
+int MixerFxStack::signalLatencyWith (const FxState& state) const noexcept
+{
+    float total = 0.0f;
+    for (size_t i = 0; i < impl->slots.size(); ++i)
+        if (! ((int) i < state.count ? state.slots[i].bypassed : impl->slots[i]->isBypassed()))
+            total += impl->slots[i]->latency();
+    return (int) std::lround (total);
+}
+
+bool MixerFxStack::mayRing() const noexcept
+{
+    for (const auto& slot : impl->slots)
+        if (slot->ambience && ! slot->canSleep())
+            return true;
+    return false;
+}
+
 FxStackConfig MixerFxStack::currentConfig() const
 {
     FxStackConfig config;

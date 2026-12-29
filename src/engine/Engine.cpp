@@ -290,6 +290,11 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
         fxHeld[(size_t) t].fill (nullptr);
         for (auto& published : fxHeldPublished[(size_t) t])
             published.store (nullptr);
+        fxHolds[(size_t) t] = 0;
+        fxLeaves[(size_t) t] = false;
+        fxDraining[(size_t) t] = false;   // (every chain and plugin starts again: nothing rings)
+        playPanL[(size_t) t].current = playPanGain (tracks[(size_t) t].playPan.load(), -1.0f);
+        playPanR[(size_t) t].current = playPanGain (tracks[(size_t) t].playPan.load(), 1.0f);
         playbackPublished[(size_t) t].store (nullptr);
         playbackFx[(size_t) t].active = nullptr;
         fadeTrim[(size_t) t] = 1.0f;
@@ -795,6 +800,7 @@ SceneValues Engine::storedValues (const SceneCell& c) noexcept
     v.captureFxChanges = c.captureFxChanges.load();
     v.midiInput = c.midiInput.load();
     v.preset = c.preset.load();
+    v.pan = c.pan.load();
     for (size_t i = 0; i < v.macros.size(); ++i)
         v.macros[i] = c.macros[i].load();
     if (c.fxSet.load())
@@ -811,6 +817,7 @@ void Engine::storeValues (SceneCell& c, const SceneValues& v) noexcept
     c.captureFxChanges.store (v.captureFxChanges);
     c.midiInput.store (v.midiInput);
     c.preset.store (v.preset);
+    c.pan.store (v.pan);
     for (size_t i = 0; i < v.macros.size(); ++i)
         c.macros[i].store (v.macros[i]);
     c.fx.store (v.fx);
@@ -871,7 +878,7 @@ SceneValues Engine::sceneValues (int track, int scene) const
         return v;
     const auto& c = cell (track, scene);
     const auto* chain = dynamic_cast<const MixerFxStack*> (trackChains[(size_t) track].owned.get());
-    if (scene == stateScene())
+    if (scene == stateScene() && ! soundWaitsFor (track))
     {
         const auto& tp = tracks[(size_t) track];
         v.on = tp.instrumentOn.load();
@@ -880,6 +887,7 @@ SceneValues Engine::sceneValues (int track, int scene) const
         v.replayFxChanges = tp.replayFxChanges.load();
         v.captureFxChanges = tp.captureFxChanges.load();
         v.midiInput = trackMidiInputs[(size_t) track].load();
+        v.pan = tp.playPan.load();
         if (const auto* instrument = getSceneInstrument (track, scene))
         {
             for (int i = 0; i < kInstrumentMacros; ++i)
@@ -903,6 +911,11 @@ void Engine::setSceneValues (int track, int scene, const SceneValues& v)
     storeValues (cell (track, scene), v);
     if (scene != stateScene())
         return;
+    // (the track still sounds as the scene it leaves: loadTrackState takes these from the cell. It
+    // clears the flag before it reads the cell, so one of the two always sees the other's store)
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+    if (soundWaitsFor (track))
+        return;
     auto& tp = tracks[(size_t) track];
     tp.instrumentOn.store (v.on);
     tp.liveFx.store (v.liveFx);
@@ -910,15 +923,18 @@ void Engine::setSceneValues (int track, int scene, const SceneValues& v)
     tp.replayFxChanges.store (v.replayFxChanges);
     tp.captureFxChanges.store (v.captureFxChanges);
     trackMidiInputs[(size_t) track].store (v.midiInput);
+    tp.playPan.store (v.pan);
+    // (the chain also for an instrument still to come: it is heard and recorded through these
+    // settings from its first sample)
+    if (auto* chain = dynamic_cast<MixerFxStack*> (trackChains[(size_t) track].owned.get()); chain != nullptr && v.fx.count > 0)
+        for (int i = 0; i < std::min (v.fx.count, kMaxFxSlots); ++i)
+            chain->updateSlot (i, v.fx.slots[(size_t) i]);
     if (auto* instrument = getSceneInstrument (track, scene))
     {
         if (v.preset >= 0 && ! instrument->isPlugin() && instrument->getPresetIndex() != v.preset)
             instrument->selectVariant (v.preset);
         for (int i = 0; i < kInstrumentMacros; ++i)
             instrument->setMacro (i, v.macros[(size_t) i]);
-        if (auto* chain = dynamic_cast<MixerFxStack*> (trackChains[(size_t) track].owned.get()))
-            for (int i = 0; i < v.fx.count; ++i)
-                chain->updateSlot (i, v.fx.slots[(size_t) i]);
     }
 }
 
@@ -1064,23 +1080,38 @@ int64_t Engine::recordLatencyFor (int track) const noexcept
     if (track < 0 || track >= kMaxTracks)
         return latencySamples;
     // An instrument is rendered right here: what the player heard while playing it was only
-    // delayed by MIDI collection, output and instrument latency. No device audio input is involved.
+    // delayed by MIDI collection, the output, the instrument and its live FX. No device audio
+    // input is involved.
     int64_t lat = latencySamples;
-    if (const auto* instrument = liveInstrument (track))
-    {
-        lat = keyboardBuffer + std::max<int64_t> (0, latency.outputSamples) + std::max (0, instrument->latencySamples());
-        // Its loops play through the replay plugins: a dry take written that much earlier
-        // comes out of them exactly where it was played.
-        if (tracks[(size_t) track].replayFx.load (std::memory_order_relaxed))
-            if (const auto* replay = activeInserts (replayInserts[(size_t) track]))
-                lat += std::max (0, replay->latencySamples());
-        return lat;
-    }
+    if (liveInstrument (track) != nullptr)
+        return keyboardBuffer + std::max<int64_t> (0, latency.outputSamples) + soundLatencyFor (track);
     // A board take is the input chain's output: what was played comes out of the chain and its
     // plugins that much later, so it is written that much earlier and lands where it was played.
     if (recordsBoard (track))
         lat += boardLatencyNow();
     return lat;
+}
+
+int Engine::soundLatencyFor (int track) const noexcept
+{
+    const auto* instrument = track >= 0 && track < kMaxTracks ? liveInstrument (track) : nullptr;
+    if (instrument == nullptr)
+        return 0;
+    // (The FX that are set, not the ones a change is still fading out of: a take that starts now
+    // is heard through these. A scene that waits for the last one's take to end has its own in its cell.)
+    int samples = std::max (0, instrument->latencySamples());
+    const auto& c = cell (track, activeScene);
+    const bool waits = soundWaits[(size_t) track].load (std::memory_order_relaxed);
+    if (! (waits ? c.liveFx : tracks[(size_t) track].liveFx).load (std::memory_order_relaxed))
+        return samples;
+    const auto* chain = trackChains[(size_t) track].current.load (std::memory_order_acquire);
+    if (const auto* stack = waits && c.fxSet.load (std::memory_order_relaxed) ? dynamic_cast<const MixerFxStack*> (chain) : nullptr)
+        samples += std::max (0, stack->signalLatencyWith (c.fx.load()));
+    else if (chain != nullptr)
+        samples += std::max (0, chain->signalLatencySamples());   // an Amp that is off delays nothing
+    if (const auto* plugins = c.inserts.current.load (std::memory_order_acquire))
+        samples += std::max (0, plugins->latencySamples());
+    return samples;
 }
 
 int Engine::trackOfSlot (const Slot& c) const noexcept
@@ -1144,10 +1175,21 @@ float Engine::KeysHost::getValue (KeyTarget target, int param) const noexcept
         case KeyTarget::SelectedTrackVolume: return trackVolume (e.selTrack);
         case KeyTarget::MasterVolume:        return (float) VolumeLaw::gainToFader (e.masterVolumeTarget.load (std::memory_order_relaxed));
         case KeyTarget::InputMonitor:        return e.inputMonitorTarget.load (std::memory_order_relaxed);
-        case KeyTarget::SelectedTrackPan:    return 0.5f * (e.tracks[(size_t) e.selTrack].pan.load (std::memory_order_relaxed) + 1.0f);
+        case KeyTarget::SelectedTrackPan:    return 0.5f * (e.keysPan().load (std::memory_order_relaxed) + 1.0f);
         default:                             return 0.0f;
     }
 }
+std::atomic<float>& Engine::keysPan() noexcept
+{
+    // what the keyboard plays, as its macro knobs: the selected track's instrument, else the one
+    // the keys play while an audio track is selected. With neither, the selected track's loops.
+    if (appMode() == AppMode::Loop)
+        for (const auto t : { selTrack, keyboard.getFocusTrack() })
+            if (t >= 0 && t < numTracks && getTrackInstrument (t) != nullptr)
+                return tracks[(size_t) t].playPan;
+    return tracks[(size_t) selTrack].pan;
+}
+
 float Engine::getKeyTargetValue (KeyTarget target, int param) const noexcept
 {
     switch (target)
@@ -1183,7 +1225,13 @@ void Engine::KeysHost::setValue (KeyTarget target, int param, float v) noexcept
             break;
         case KeyTarget::MasterVolume: e.masterVolumeTarget.store (VolumeLaw::faderToGain (v), std::memory_order_relaxed); break;
         case KeyTarget::InputMonitor: e.inputMonitorTarget.store (v, std::memory_order_relaxed); break;
-        case KeyTarget::SelectedTrackPan: e.tracks[(size_t) e.selTrack].pan.store (v * 2.0f - 1.0f, std::memory_order_relaxed); break;
+        case KeyTarget::SelectedTrackPan:
+        {
+            auto& pan = e.keysPan();
+            const auto to = v * 2.0f - 1.0f;
+            pan.store (&pan == &e.tracks[(size_t) e.selTrack].pan ? to : snapPlayPan (to), std::memory_order_relaxed);
+            break;
+        }
         default: break;
     }
 }
@@ -1631,6 +1679,28 @@ void Engine::serviceCompaction()
     }
 }
 
+void Engine::serviceMonoClips()
+{
+    for (int t = 0; t < transportStatus.numTracks.load(); ++t)
+        for (int s = 0; s < transportStatus.numScenes.load(); ++s)
+        {
+            const auto& st = slotStatus (t, s);
+            if (st.channels.load() != 1 || st.length.load() <= 0 || getSceneInstrument (t, s) == nullptr
+                || st.capturing.load() || st.canUndo.load() || st.canRedo.load() || st.undoPending.load() || st.wrapPending.load())
+                continue;
+            ClipSnapshot snap;
+            if (! readClip (t, s, snap) || snap.channels != 1 || snap.audio->capacity != snap.length
+                || (snap.state != ClipState::Playing && snap.state != ClipState::Stopped)
+                || widenRequested[(size_t) t][(size_t) s] == snap.gen)
+                continue;   // (still to be compacted, or asked for and refused: not until it changes again)
+            widenRequested[(size_t) t][(size_t) s] = snap.gen;
+            const float* both[] { snap.audio->channel (0), snap.audio->channel (0) };
+            if (! postFadeSwap (t, s, snap, both, 2, snap.audio->stackTag, snap.audio->midiTag, true))
+                widenRequested[(size_t) t][(size_t) s] = 0;
+            return;   // one a tick
+        }
+}
+
 void Engine::service()
 {
     // free first: every status read below then sees only buffers that stay alive until the
@@ -1645,6 +1715,7 @@ void Engine::service()
         refillPool();
 
     serviceCompaction();
+    serviceMonoClips();
     serviceFreeze();
     serviceSongRecorder();
     serviceMonitorRule();
@@ -1692,7 +1763,8 @@ Engine::PreparedClip Engine::prepareClip (int track, int scene, const float* con
     if (track < 0 || track >= kMaxTracks || scene < 0 || scene >= kMaxScenes || length <= 0 || numChannels <= 0)
         return {};
 
-    const auto ch = std::clamp (numChannels, 1, 2);
+    // (two where an instrument plays: an overdub is recorded in its stereo, at its pan)
+    const auto ch = getSceneInstrument (track, scene) != nullptr ? 2 : std::clamp (numChannels, 1, 2);
     PreparedClip clip;
     try
     {
@@ -1778,7 +1850,13 @@ bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int n
         return false;
     if (snap.state != ClipState::Playing && snap.state != ClipState::Stopped)
         return false;
+    return postFadeSwap (track, scene, snap, data, numChannels, stackTag, midiTag, false);
+}
 
+bool Engine::postFadeSwap (int track, int scene, const ClipSnapshot& snap, const float* const* data, int numChannels,
+                           uint32_t stackTag, uint32_t midiTag, bool sameAudio)
+{
+    const auto length = snap.length;
     const auto ch = std::clamp (numChannels, 1, 2);
     ClipBuffer* a = nullptr;
     ClipBuffer* u = nullptr;
@@ -1803,6 +1881,7 @@ bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int n
 
     Command cmd;
     cmd.type = Command::Type::FadeSwap;
+    cmd.flag = sameAudio;
     cmd.track = track;
     cmd.scene = scene;
     cmd.a = a;
@@ -2279,13 +2358,16 @@ void Engine::storeSceneState (int scene) noexcept
         const auto& tp = tracks[index];
         auto& c = cell (t, scene);
         const auto* instrument = static_cast<const Instrument*> (c.instrument.current.load (std::memory_order_acquire));
+        kindMonitorOff[index][instrument != nullptr ? 1 : 0].store (! tp.monitor.load (rl), rl);
+        if (soundWaits[index].load (rl))
+            continue;   // it still sounds as the scene before: this one's settings are in the cell
         c.on.store (tp.instrumentOn.load (rl), rl);
         c.liveFx.store (tp.liveFx.load (rl), rl);
         c.replayFx.store (tp.replayFx.load (rl), rl);
         c.replayFxChanges.store (tp.replayFxChanges.load (rl), rl);
         c.captureFxChanges.store (tp.captureFxChanges.load (rl), rl);
         c.midiInput.store (trackMidiInputs[index].load (rl), rl);
-        kindMonitorOff[index][instrument != nullptr ? 1 : 0].store (! tp.monitor.load (rl), rl);
+        c.pan.store (tp.playPan.load (rl), rl);
         if (instrument == nullptr)
             continue;
         for (int i = 0; i < kInstrumentMacros; ++i)
@@ -2301,41 +2383,89 @@ void Engine::storeSceneState (int scene) noexcept
 
 void Engine::loadSceneState (int scene) noexcept
 {
-    constexpr auto rl = std::memory_order_relaxed;
     for (int t = 0; t < kMaxTracks; ++t)
     {
         const auto index = (size_t) t;
-        auto& tp = tracks[index];
-        const auto& c = cell (t, scene);
-        auto* instrument = static_cast<Instrument*> (c.instrument.current.load (std::memory_order_acquire));
         if (printWhenDry[index] >= 0)
         {
             markTrackPrinted (t, printWhenDry[index]);   // its loops stop here: nothing left to fade out
             printWhenDry[index] = -1;
         }
         keysWait[index] = false;
-        tp.instrumentOn.store (c.on.load (rl), rl);
-        tp.liveFx.store (c.liveFx.load (rl), rl);
-        tp.replayFx.store (c.replayFx.load (rl), rl);
-        tp.replayFxChanges.store (c.replayFxChanges.load (rl), rl);
-        tp.captureFxChanges.store (c.captureFxChanges.load (rl), rl);
-        trackMidiInputs[index].store (c.midiInput.load (rl), rl);
-        if (instrument != nullptr)
+        const auto* now = liveInstrument (t);
+        if (now != nullptr && soundScene[index] != scene && closesTakeOutside (t, scene)
+            && cell (t, scene).instrument.current.load (std::memory_order_acquire) == now)
         {
-            if (const auto preset = c.preset.load (rl); preset >= 0 && ! instrument->isPlugin() && instrument->getPresetIndex() != preset)
-                instrument->selectVariant (preset);
-            for (int i = 0; i < kInstrumentMacros; ++i)
-                instrument->setMacro (i, c.macros[(size_t) i].load (rl));
-            if (auto* chain = dynamic_cast<MixerFxStack*> (trackChains[index].current.load (std::memory_order_acquire));
-                chain != nullptr && c.fxSet.load (rl))
-            {
-                const auto fx = c.fx.load();
-                for (int i = 0; i < std::min (fx.count, kMaxFxSlots); ++i)
-                    chain->updateSlot (i, fx.slots[(size_t) i]);
-            }
+            // the take this launch closed still records its last samples: they are the instrument as
+            // it was played (settleSceneSounds goes on from here)
+            soundWaits[index].store (true);
+            takePlaybackFx (t, true);
+            continue;
         }
-        takeSceneProcessors (t, true);
+        loadTrackState (t, scene, true);
     }
+}
+
+bool Engine::closesTakeOutside (int t, int scene) const noexcept
+{
+    if (! running)
+        return false;
+    for (int s = 0; s < kMaxScenes; ++s)
+        if (s != scene)
+        {
+            const auto& c = slots[(size_t) t][(size_t) s];
+            if ((c.recEnd > pos && c.recEnd != kForever) || (c.dubEnd > pos && c.dubEnd != kForever))
+                return true;
+        }
+    return false;
+}
+
+void Engine::settleSceneSounds (bool blockStart, bool wasRunning) noexcept
+{
+    if (resetsPosted.load (std::memory_order_acquire) != resetsApplied.load (std::memory_order_relaxed))
+        return;   // (the message thread is writing the next project's settings)
+    for (int t = 0; t < kMaxTracks; ++t)
+        if (soundWaits[(size_t) t].load (std::memory_order_relaxed)
+            && (! closesTakeOutside (t, activeScene)
+                || (blockStart && cell (t, activeScene).instrument.current.load (std::memory_order_acquire) != liveInstrument (t))))
+            loadTrackState (t, activeScene, wasRunning);
+}
+
+void Engine::loadTrackState (int t, int scene, bool wasRunning) noexcept
+{
+    constexpr auto rl = std::memory_order_relaxed;
+    const auto index = (size_t) t;
+    auto& tp = tracks[index];
+    const auto& c = cell (t, scene);
+    soundScene[index] = scene;
+    if (soundWaits[index].load (rl))
+    {
+        soundWaits[index].store (false);
+        std::atomic_thread_fence (std::memory_order_seq_cst);   // (setSceneValues)
+    }
+    auto* instrument = static_cast<Instrument*> (c.instrument.current.load (std::memory_order_acquire));
+    tp.playPan.store (c.pan.load (rl), rl);
+    tp.instrumentOn.store (c.on.load (rl), rl);
+    tp.liveFx.store (c.liveFx.load (rl), rl);
+    tp.replayFx.store (c.replayFx.load (rl), rl);
+    tp.replayFxChanges.store (c.replayFxChanges.load (rl), rl);
+    tp.captureFxChanges.store (c.captureFxChanges.load (rl), rl);
+    trackMidiInputs[index].store (c.midiInput.load (rl), rl);
+    if (instrument != nullptr)
+    {
+        if (const auto preset = c.preset.load (rl); preset >= 0 && ! instrument->isPlugin() && instrument->getPresetIndex() != preset)
+            instrument->selectVariant (preset);
+        for (int i = 0; i < kInstrumentMacros; ++i)
+            instrument->setMacro (i, c.macros[(size_t) i].load (rl));
+        if (auto* chain = dynamic_cast<MixerFxStack*> (trackChains[index].current.load (std::memory_order_acquire));
+            chain != nullptr && c.fxSet.load (rl))
+        {
+            const auto fx = c.fx.load();
+            for (int i = 0; i < std::min (fx.count, kMaxFxSlots); ++i)
+                chain->updateSlot (i, fx.slots[(size_t) i]);
+        }
+    }
+    takeSceneProcessors (t, wasRunning);
 }
 
 void Engine::takeSceneProcessors (int t, bool wasRunning) noexcept
@@ -2438,6 +2568,12 @@ void Engine::activateScene (int s) noexcept
             activeScene = s;
             loadSceneState (s);
             applyMonitors (before, monitors);
+        }
+        else
+        {
+            soundScene.fill (s);
+            for (auto& waits : soundWaits)
+                waits.store (false);
         }
         activeScene = s;
         transportStatus.activeScene.store (s, std::memory_order_release);   // whoever reads it finds the scene's values in place
@@ -2705,7 +2841,10 @@ void Engine::applyPressKind (int t, int s) noexcept
         applyMonitors (before, monitorsIn (s, before, selTrack));   // it takes the input's MON (an undo gives it back)
         monitorSwaps.fetch_add (1, std::memory_order_acq_rel);
         keysWait[index] = false;
-        takeSceneProcessors (t, true);
+        if (soundWaits[index].load (std::memory_order_relaxed))
+            loadTrackState (t, s, true);
+        else
+            takeSceneProcessors (t, true);
         c.kindChanged = true;
     }
     else if (pressSource == PressSource::Keyboard && liveInstrument (t) == nullptr && ! keysWait[index])
@@ -2754,7 +2893,7 @@ void Engine::beginTakeMidi (int t, int s, Slot& c) noexcept
     c.midiSustain = false;
     c.midiStateSent = false;
     c.midiLastDub = false;
-    c.midiLatency = c.recLatency;
+    c.midiLatency = c.recLatency - c.recSound;
     if (c.undo != nullptr)
         c.undo->midiTag = c.audio->midiTag;
     if (c.audio->midiTag == 0)
@@ -2811,26 +2950,20 @@ void Engine::startRecord (int t, int s) noexcept
     c.recStart = pos + lat;
     c.recEnd = kForever;
     c.recLatency = lat;
-    // A take from an audio input is final: it holds the input as it was heard (the input
-    // chain's output on the board input) and plays back as recorded. An instrument's take is
-    // its dry output, and its track's own FX play on it (the replay rack, its captured moves).
+    c.recSound = instrumentTake ? soundLatencyFor (t) : 0;
+    // A take is final: it holds what was heard (the input chain's output on the board input, an
+    // instrument through its own FX and pan) and plays back as recorded.
     c.audio->fxAutomation.count = 0;
-    c.audio->printedFx = ! instrumentTake;
+    c.audio->printedFx = true;
     // An instrument take keeps its MIDI (MidiCaptureEvent): a fresh tag names it.
     c.audio->midiTag = instrumentTake ? newMidiTag() : 0;
     if (c.undo != nullptr)
     {
         c.undo->fxAutomation.count = 0;
-        c.undo->printedFx = ! instrumentTake;
+        c.undo->printedFx = true;
     }
     beginTakeMidi (t, s, c);
-    c.capturingFx = instrumentTake && tracks[(size_t) t].captureFxChanges.load (std::memory_order_relaxed);
-    c.fxPointSpacing = std::max<int64_t> (1, (int64_t) (sampleRate / 60.0));
-    if (c.capturingFx)
-    {
-        const bool liveFx = tracks[(size_t) t].liveFx.load (std::memory_order_relaxed);
-        captureTrackFx (c, 0, liveFx ? trackFxState (t) : FxState {});
-    }
+    c.capturingFx = false;   // (the moves are in the audio)
     c.dubStart = c.dubEnd = 0;
     c.layerWritten = 0;
     c.layerStartIdx = 0;
@@ -2912,7 +3045,7 @@ void Engine::requestEndRecord (int t, int s, bool stopAfter) noexcept
                 // An instrument rings on past the loop end: unless a new note was struck there,
                 // the overshoot is the start of the take's tail (decided once it has all arrived)
                 armTail (c, t, c.recEnd, c.recLatency, false);
-                c.tailNotesFrom = c.anchor + c.length + c.recLatency;
+                c.tailNotesFrom = c.anchor + c.length + c.recLatency - c.recSound;
                 c.tailMax = std::max<int64_t> (0, std::min (c.tailMax, c.length - c.wrapLen - 1));
                 c.wrapPending = true;
                 c.wrapDeferred = true;
@@ -3122,6 +3255,7 @@ void Engine::startOverdub (Slot& c) noexcept
     c.dubStart = pos + lat;
     c.dubEnd = kForever;
     c.dubLatency = lat;
+    c.dubSound = soundLatencyFor (trackOfSlot (c));
     if (c.audio != nullptr && c.audio->midiTag != 0)
     {
         // a new layer: the MIDI of a layer undone before it is gone for good
@@ -3517,6 +3651,7 @@ bool Engine::restoreTentativeDub (int t, int s) noexcept
     c.dubStart = before.dubStart;
     c.dubEnd = std::min (before.dubEnd, pos);
     c.dubLatency = before.dubLatency;
+    c.dubSound = before.dubSound;
     c.layerStartIdx = before.layerStartIdx;
     c.layerWritten = before.layerWritten;
     c.layerCount = before.layerCount;
@@ -3709,16 +3844,52 @@ void Engine::armTail (Slot& c, int t, int64_t from, int64_t tailLatency, bool la
     c.tailLatency = tailLatency;
     c.tailLayer = layer;
     c.tailDecided = false;
-    c.tailNotesFrom = from;
+    c.tailBarred = false;
+    // (a note struck its own latency before the tail begins is the first one heard in it)
+    c.tailNotesFrom = from - (layer ? c.dubSound : c.recSound);
     c.tailWritten = 0;
     c.tailQuiet = 0;
     c.tailFadeOut = 0;
     c.tailMax = std::min (c.length - 1, tailMaxSamples);
+    // A delay is silent between two repeats and a plugin may be: they get the longer wait. Without
+    // them a take is whole a moment after its last note.
+    const auto* stack = dynamic_cast<const MixerFxStack*> (trackChains[(size_t) t].active);
+    const bool rings = tracks[(size_t) t].liveFx.load (std::memory_order_relaxed)
+                       && (activeInserts (trackInserts[(size_t) t]) != nullptr || (stack != nullptr && stack->mayRing()));
+    c.tailQuietMax = rings ? boardQuietSamples : tailQuietSamples;
+    tailSounds[(size_t) t] = tailSoundNow (t);
     c.tailInstrument = instrument;
     auto& ring = tailRings[(size_t) t];
     ring.owner = &c;
     ring.audio = c.audio;
     ring.head = ring.count = 0;
+}
+
+Engine::TailSound Engine::tailSoundNow (int t) const noexcept
+{
+    constexpr auto rl = std::memory_order_relaxed;
+    TailSound now;
+    const auto& tp = tracks[(size_t) t];
+    now.on = tp.instrumentOn.load (rl);
+    now.pan = tp.playPan.load (rl);
+    now.liveFx = tp.liveFx.load (rl);
+    if (const auto* instrument = liveInstrument (t))
+    {
+        now.preset = instrument->getPresetIndex();
+        for (int i = 0; i < kInstrumentMacros; ++i)
+            now.macros[(size_t) i] = instrument->getMacro (i);
+    }
+    if (! now.liveFx)
+        return now;   // (what the FX are set to is not heard)
+    if (const auto* stack = dynamic_cast<const MixerFxStack*> (trackChains[(size_t) t].current.load (std::memory_order_acquire)))
+        now.fx = stack->snapshot();
+    if (const auto* plugins = static_cast<const FxInserts*> (cell (t, soundScene[(size_t) t]).inserts.current.load (std::memory_order_acquire)))
+    {
+        now.inserts = plugins;
+        for (size_t i = 0; i < now.plugins.size(); ++i)
+            now.plugins[i] = plugins->slotState ((int) i);
+    }
+    return now;
 }
 
 void Engine::decideTail (Slot& c, int t, int s, const Instrument* instrument) noexcept
@@ -3727,7 +3898,7 @@ void Engine::decideTail (Slot& c, int t, int s, const Instrument* instrument) no
     // tailNotesFrom is not part of the take, so its sound must not be folded into the loop.
     const bool newNote = instrument == nullptr || instrument != c.tailInstrument
                          || lastNoteOnPos[(size_t) t] >= c.tailNotesFrom;
-    const bool keep = c.tailOpen() && ! c.tailDecided && ! newNote && running && ! stopping
+    const bool keep = c.tailOpen() && ! c.tailDecided && ! newNote && ! c.tailBarred && running && ! stopping
                       && (c.state == ClipState::Playing || c.state == ClipState::Overdubbing)
                       && ! (c.state == ClipState::Overdubbing && c.dubStart <= c.tailFrom);
     if (c.wrapDeferred)
@@ -4018,12 +4189,17 @@ void Engine::fadeSwap (const Command& cmd) noexcept
 {
     auto& c = slot (cmd.track, cmd.scene);
     const bool capturing = this->capturing (c);
-    const bool ok = c.audio == cmd.expected && c.gen == cmd.gen && c.length == cmd.i64 && c.layerWritten == 0
+    const bool same = cmd.flag;   // the same audio on two channels (serviceMonoClips): not a new version of the loop
+    const bool ok = c.audio == cmd.expected && c.gen == cmd.gen && c.length == cmd.i64
+                     && (same ? ! c.canUndo && ! c.canRedo && c.regionFadeLeft == 0 : c.layerWritten == 0)
                      && (c.state == ClipState::Playing || c.state == ClipState::Stopped)
                      && ! capturing && c.undoPending == 0 && ! c.wrapPending && garbage.getFreeSpace() >= 4
                      && cmd.a != nullptr && cmd.b != nullptr && cmd.a->capacity >= cmd.i64 && cmd.b->capacity >= cmd.i64
                      && cmd.a->numChannels >= cmd.channels && cmd.b->numChannels >= cmd.channels;
-    if (! ok)
+    bool regionUndoes = false;   // (its undo puts back the clip it edited)
+    for (int i = 0; same && region.active && i < region.count; ++i)
+        regionUndoes = regionUndoes || region.entries[(size_t) i].current == c.audio;
+    if (! ok || regionUndoes)
     {
         retire (cmd.a);
         retire (cmd.b);
@@ -4042,7 +4218,8 @@ void Engine::fadeSwap (const Command& cmd) noexcept
     c.layerWritten = 0;
     c.layerStartIdx = 0;
     ++c.gen;
-    ++c.contentVersion;
+    if (! same)
+        ++c.contentVersion;
 }
 
 void Engine::resetAll() noexcept
@@ -4065,6 +4242,9 @@ void Engine::resetAll() noexcept
     sceneTempo.fill (0.0);
     sceneMaster.fill (-1);
     activeScene = 0;
+    soundScene.fill (0);
+    for (auto& waits : soundWaits)
+        waits.store (false);   // (scene 0's settings are in place: the message thread wrote them)
     for (auto& row : sceneMutes)   // a new or loaded project: its own mutes (Project.cpp posts a loaded one's)
         for (auto& m : row)
             m.store (false, std::memory_order_relaxed);
@@ -4904,7 +5084,7 @@ void Engine::adoptKeysInstrument (int t) noexcept
 {
     // The keys' instrument reached a track a keyboard added. A take it started meanwhile (it read
     // silence) becomes that instrument's take, as if the instrument had been there at the press:
-    // the same start, the instrument's latency, stereo, not printed (its FX replay on it).
+    // the same start, the instrument's latency, stereo.
     const auto index = (size_t) t;
     for (int s = 0; s < numScenes; ++s)
     {
@@ -4917,21 +5097,12 @@ void Engine::adoptKeysInstrument (int t) noexcept
         const auto pressedAt = c.recStart - c.recLatency;
         c.recStart = pressedAt + lat;
         c.recLatency = lat;
+        c.recSound = soundLatencyFor (t);
         c.fireAt = c.anchor + std::max<int64_t> (1, c.audio->capacity - lat);
         c.fromInstrument = true;
         c.channels = std::min (2, c.audio->numChannels);
-        c.audio->printedFx = false;
-        if (c.undo != nullptr)
-            c.undo->printedFx = false;
         c.audio->midiTag = newMidiTag();   // its notes are kept from here on, as any instrument take's
         beginTakeMidi (t, s, c);
-        c.capturingFx = tracks[index].captureFxChanges.load (std::memory_order_relaxed);
-        if (c.capturingFx)
-        {
-            c.audio->fxAutomation.count = 0;
-            const bool liveFx = tracks[index].liveFx.load (std::memory_order_relaxed);
-            captureTrackFx (c, 0, liveFx ? trackFxState (t) : FxState {});
-        }
     }
 }
 
@@ -5487,6 +5658,11 @@ int64_t Engine::earliestPending() const noexcept
             // a tail is decided on its first sample, when all of the take before it has arrived
             if (c.wrapDeferred || (c.tailOpen() && ! c.tailDecided))
                 best = std::min (best, c.tailFrom);
+            // the last sample of a take whose sound the next scene waits for (settleSceneSounds)
+            if (s != activeScene && soundWaits[(size_t) t].load (std::memory_order_relaxed))
+                for (const auto end : { c.recEnd, c.dubEnd })
+                    if (end > pos)
+                        best = std::min (best, end);
         }
     if (stopping)
         best = std::min (best, stopAt);
@@ -5983,7 +6159,7 @@ void Engine::prepareLoopMix (bool anySolo) noexcept
 void Engine::takeTrackFx (int track, bool wasRunning) noexcept
 {
     const auto t = (size_t) track;
-    auto& scene = cell (track, activeScene);
+    auto& scene = cell (track, soundScene[t]);
     // The FX are read first, the instrument again after them. The message thread stores the
     // instrument before its FX (InstrumentTracks::chooseSlot): FX seen changed here are seen
     // with the instrument's change, however the stores fell around this callback's reads.
@@ -6000,24 +6176,85 @@ void Engine::takeTrackFx (int track, bool wasRunning) noexcept
     bool left = liveInstrument ((int) t) == nullptr || latest != liveInstrument ((int) t);
     for (const auto* fading : fadingInstrument[t])
         left = left || fading != nullptr;
-    const bool leaving = wasRunning && left && (liveFxMix[t].current > 0.0f || replayFxMix[t].current > 0.0f);
-    const bool faded = liveFxMix[t].current == 0.0f && replayFxMix[t].current == 0.0f;
+    const bool live = liveFxMix[t].current > 0.0f, replay = replayFxMix[t].current > 0.0f;
+    const bool leaving = wasRunning && left && (live || replay);
+    // An instrument that plays on while its chain or its plugins are replaced: the same, without
+    // the replay rack.
+    const bool swapping = wasRunning && live && liveInstrument ((int) t) != nullptr;
+    const bool faded = ! live && (! fxLeaves[t] || ! replay);
+    constexpr size_t kReplay = 2;
     for (size_t k = 0; k < (size_t) kHeldFx; ++k)
     {
         auto& slot = *fxSlots[k];
         auto& held = fxHeld[t][k];
         auto* now = latestFx[k];
-        if (held != nullptr && (! wasRunning || faded))
+        const auto bit = (uint8_t) (1u << k);
+        if ((fxHolds[t] & bit) != 0 && (! wasRunning || faded))
         {
             held = nullptr;   // (after a device stop it may be gone)
+            fxHolds[t] = (uint8_t) (fxHolds[t] & ~bit);
             fxHeldPublished[t][k].store (nullptr, std::memory_order_release);
         }
-        if (held == nullptr && leaving && slot.active != nullptr && now != slot.active)
+        if ((fxHolds[t] & bit) == 0 && now != slot.active
+            && ((leaving && slot.active != nullptr) || (k != kReplay && (swapping || (leaving && live)))))
         {
             held = slot.active;
+            fxHolds[t] = (uint8_t) (fxHolds[t] | bit);
             fxHeldPublished[t][k].store (held, std::memory_order_release);
         }
-        slot.active = held != nullptr ? held : now;
+        auto* next = (fxHolds[t] & bit) != 0 ? held : now;
+        // (a set replaced by one with the same plugins in it: what still rings in them rings out in that one)
+        if (wasRunning && k != kReplay && next != slot.active && next != nullptr && slot.active != nullptr)
+            next->drain.left = std::max (next->drain.left, slot.active->drain.left);
+        slot.active = next;
+    }
+    fxLeaves[t] = fxHolds[t] != 0 && (fxLeaves[t] || leaving);
+}
+
+bool Engine::liveWanted (int t) const noexcept
+{
+    const auto index = (size_t) t;
+    if (appMode() != AppMode::Song || monitorMask[index] != 0 || monLSm[index].current > 0.0f || monRSm[index].current > 0.0f)
+        return true;
+    for (int s = 0; s < numScenes; ++s)
+    {
+        const auto& c = slots[index][(size_t) s];
+        // (anything pending counts, as in boardWanted)
+        if (c.state == ClipState::ArmedRecord || c.state == ClipState::Recording || c.state == ClipState::Overdubbing
+            || c.pending != Pending::None || capturing (c))
+            return true;
+    }
+    return false;
+}
+
+void Engine::drainTrackFx (int n) noexcept
+{
+    const auto run = [this, n] (InputProcessor* fx)
+    {
+        if (fx == nullptr || fx->drain.left <= 0)
+            return false;
+        if (fx->drain.ranAt == clock)
+            return true;   // heard in this chunk, or shared with a scene done already
+        float* silent[] { scratchLive[0].data(), scratchLive[1].data() };
+        std::fill (silent[0], silent[0] + n, 0.0f);
+        std::fill (silent[1], silent[1] + n, 0.0f);
+        fx->process (silent, 2, n);
+        auto& drain = fx->drain;
+        for (int i = 0; i < n; ++i)
+            drain.quiet = std::max (std::abs (silent[0][i]), std::abs (silent[1][i])) < kTailSilence ? drain.quiet + 1 : 0;
+        drain.left = drain.quiet >= boardQuietSamples ? 0 : drain.left - n;
+        drain.ranAt = clock;
+        return drain.left > 0;
+    };
+    for (int t = 0; t < kMaxTracks; ++t)
+    {
+        // (a set held for its fade may share its plugins with the one that waits for it)
+        if (! fxDraining[(size_t) t] || holdsFx ((size_t) t))
+            continue;
+        bool rings = run (trackChains[(size_t) t].active);
+        for (int s = 0; s <= kKeptScene; ++s)
+            rings = run (cell (t, s).inserts.current.load (std::memory_order_acquire)) || rings;
+        fxDraining[(size_t) t] = rings;
     }
 }
 
@@ -6354,6 +6591,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     // A change is taken at silence: the old input fades out, the new one fades in.
     auto& source = trackSource[index];
     auto& sourceGain = trackSourceGain[index];
+    bool fresh = false;   // an instrument has just been put in
     const TrackInput own { tp.inputChannel.load (std::memory_order_relaxed), tp.stereoInput.load (std::memory_order_relaxed) };
     const auto wanted = liveNow != nullptr ? InputSource { InputSource::Kind::Keys, -1, true }
                         : keysWait[index] ? InputSource {}   // (None: silence, and the instrument comes in at once)
@@ -6368,10 +6606,17 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         {
             source = wanted;
             sourceGain.current = first || wanted.kind == InputSource::Kind::Keys ? 1.0f : 0.0f;
+            fresh = wanted.kind == InputSource::Kind::Keys;
             // An instrument put in sounds through its FX from its first sample (it starts from
-            // silence: no dry attack). (Its predecessor's FX still fading out finish first.)
-            if ((first || wanted.kind == InputSource::Kind::Keys) && ! holdsFx (index))
-                liveFxMix[index].current = liveNow != nullptr && tp.liveFx.load (std::memory_order_relaxed) ? 1.0f : 0.0f;
+            // silence: no dry attack). (Its predecessor's FX still fading out finish first, and
+            // FX that ring right now, unheard, fade in.)
+            if ((first || fresh) && ! holdsFx (index))
+            {
+                bool rings = false;
+                for (const auto* fx : { trackChains[index].active, trackInserts[index].active })
+                    rings = rings || (fx != nullptr && fx->drain.left > 0 && fx->drain.quiet == 0);
+                liveFxMix[index].current = fresh && ! rings && tp.liveFx.load (std::memory_order_relaxed) && liveWanted (t) ? 1.0f : 0.0f;
+            }
         }
     }
     const auto sourceTarget = wanted == source ? 1.0f : 0.0f;
@@ -6500,19 +6745,112 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             x1[i] *= g;
         }
 
+    // The instrument's own FX and its performance pan are part of what it plays: from here on x0 /
+    // x1 are the instrument as it is heard, and the monitor, the take, an overdub and a tail all
+    // take that. (An audio track has none: it is heard as it is recorded.) The FX fade in and out
+    // (liveFxMix): switched, replaced, or the instrument taken out, what sounded through them goes
+    // over to the dry sound, never on a step. What goes into them fades the same way, so they start
+    // again from silence (an echo never resumes on a step). They run with MON off too: what is
+    // recorded does not depend on it. An instrument taken out goes on through them while they fade;
+    // its fade-out and what they still make of it are the signal `gone`, at the pan it was heard at.
+    auto& fxMix = liveFxMix[index];
+    const auto fxTarget = liveFx && ! holdsFx (index) && liveWanted (t) ? 1.0f : 0.0f;
+    auto* liveChain = trackChains[index].active;
+    auto* livePlugins = activeInserts (trackInserts[index]);
+    const bool runLive = (liveChain != nullptr || livePlugins != nullptr) && (fxTarget > 0.0f || fxMix.current > 0.0f);
+    const bool gone = instrument == nullptr && (fadeL != nullptr || runLive);
+    float* gone0 = scratchGone[0].data();
+    float* gone1 = scratchGone[1].data();
+    if (gone)
+    {
+        if (fadeL != nullptr)
+        {
+            std::copy_n (fadeL, n, gone0);
+            std::copy_n (fadeR, n, gone1);
+        }
+        else
+        {
+            std::fill (gone0, gone0 + n, 0.0f);
+            std::fill (gone1, gone1 + n, 0.0f);
+        }
+    }
+    if (! runLive)
+    {
+        fxMix.current = fxTarget;   // (nothing sounds through them)
+    }
+    else
+    {
+        float* live[] { scratchLive[0].data(), scratchLive[1].data() };
+        float* sound[] { gone ? gone0 : x0, gone ? gone1 : x1 };
+        std::copy_n (sound[0], n, live[0]);
+        std::copy_n (sound[1], n, live[1]);
+        const bool crossfade = fxMix.current != 1.0f || fxTarget != 1.0f;
+        auto* mixAt = scratchFxMix.data();
+        if (crossfade)
+            for (int i = 0; i < n; ++i)
+            {
+                mixAt[i] = fxMix.next (fxTarget, declickStep);
+                live[0][i] *= mixAt[i];
+                live[1][i] *= mixAt[i];
+            }
+        runFx (liveChain, livePlugins, live, 2, n);
+        for (auto* fx : { liveChain, static_cast<InputProcessor*> (livePlugins) })
+            if (fx != nullptr)
+                fx->drain = { boardDrainSamples, 0, clock };
+        fxDraining[index] = true;
+        if (crossfade)
+            for (int i = 0; i < n; ++i)
+            {
+                const auto g = mixAt[i];
+                sound[0][i] = sound[0][i] * (1.0f - g) + live[0][i] * g;
+                sound[1][i] = sound[1][i] * (1.0f - g) + live[1][i] * g;
+            }
+        else
+            for (int channel = 0; channel < 2; ++channel)
+                std::copy_n (live[channel], n, sound[channel]);
+    }
+    {
+        auto& panL = playPanL[index];
+        auto& panR = playPanR[index];
+        const auto place = tp.playPan.load (std::memory_order_relaxed);
+        const auto panTargetL = playPanGain (place, -1.0f), panTargetR = playPanGain (place, 1.0f);
+        if (instrument != nullptr)
+        {
+            if (fresh && fadeL == nullptr)
+            {
+                panL.current = panTargetL;
+                panR.current = panTargetR;
+            }
+            if (panL.current != 1.0f || panR.current != 1.0f || panTargetL != 1.0f || panTargetR != 1.0f)
+                for (int i = 0; i < n; ++i)
+                {
+                    x0[i] *= panL.next (panTargetL, smoothCoeff);
+                    x1[i] *= panR.next (panTargetR, smoothCoeff);
+                }
+        }
+        else if (gone)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                gone0[i] *= panL.current;
+                gone1[i] *= panR.current;
+            }
+        }
+    }
+
     // An instrument taken out while its track records: what is being recorded (a take, an
     // overdub, the end of either) takes the instrument's fade-out, not a cut. A take started
     // after it was taken out records the input only.
     bool fadeRecorded = false;
-    if (fadeL != nullptr && instrument == nullptr && fadeIntoCapture[index])
+    if (gone && fadeIntoCapture[index])
     {
         for (int s = 0; s < kMaxScenes && ! fadeRecorded; ++s)
             fadeRecorded = capturing (slot (t, s));
         if (fadeRecorded)
             for (int i = 0; i < n; ++i)
             {
-                x0[i] += fadeL[i];
-                x1[i] += fadeR[i];
+                x0[i] += gone0[i];
+                x1[i] += gone1[i];
             }
     }
 
@@ -6633,6 +6971,11 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     if (running)
     {
         const auto* fb = scratchFeedback.data();
+        // a knob, the pan or an effect moved after the close: not a part of what the take ends on
+        bool rings = false;
+        for (int s = 0; s < numScenes && ! rings; ++s)
+            rings = slot (t, s).tailOpen() && slot (t, s).tailEnd > pos;
+        const bool soundMoved = rings && ! (tailSoundNow (t) == tailSounds[index]);
         for (int s = 0; s < numScenes; ++s)
         {
             auto& c = slot (t, s);
@@ -6659,13 +7002,15 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             }
 
             // instrument tail: decided once every note-on before its first sample is known, then
-            // ended by a new note (it sounds from this chunk's first sample) or a stop
-            // (process() ends a chunk there: earliestPending)
+            // ended by a new note (it sounds from this chunk's first sample), a change of the sound
+            // or a stop (process() ends a chunk there: earliestPending)
+            if (soundMoved && c.tailOpen() && ! c.tailDecided)
+                c.tailBarred = true;
             if ((c.wrapDeferred || (c.tailOpen() && ! c.tailDecided)) && c.tailFrom <= pos)
                 decideTail (c, t, s, instrument);
             if (c.tailOpen() && c.tailDecided && c.tailEnd > pos
                  && (! playing || instrument == nullptr || instrument != c.tailInstrument
-                     || (c.tailFadeOut == 0 && instrument->noteOnCount() != c.tailNotes)))
+                     || (c.tailFadeOut == 0 && (soundMoved || instrument->noteOnCount() != c.tailNotes))))
                 endTail (c, std::max (pos, c.tailFrom), true);
             // (a tail fading out under an overdub that began over it runs to its end after a stop,
             // like the overdub's own fade: endTail)
@@ -6680,8 +7025,9 @@ void Engine::renderTrack (int t, int off, int n) noexcept
 
             float* a0 = c.audio->channel (0);
             float* a1 = c.channels > 1 ? c.audio->channel (1) : nullptr;
-            // a one-channel clip takes the stereo chain output as its mono sum
-            const bool foldMono = board && a1 == nullptr;
+            // a one-channel clip takes a stereo sound (the input chain's output, an instrument) as
+            // its mono sum
+            const bool foldMono = a1 == nullptr && (board || instrument != nullptr || fadeRecorded);
             const bool haveUndo = c.undo != nullptr && c.undo->capacity >= c.length && c.undo->numChannels >= c.channels;
             float* u0 = haveUndo ? c.undo->channel (0) : nullptr;
             float* u1 = (haveUndo && c.channels > 1) ? c.undo->channel (1) : nullptr;
@@ -6711,6 +7057,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             for (int i = 0; i < n; ++i)
             {
                 const auto p = pos + i;
+                const auto in0 = foldMono ? 0.5f * (x0[i] + x1[i]) : x0[i];
+                const auto in1 = x1[i];
 
                 if (playing)
                 {
@@ -6755,8 +7103,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                         auto g = 1.0f;
                         if (p - c.recStart < declickSamples)
                             g = (float) (p - c.recStart + 1) / (float) (declickSamples + 1);
-                        auto v0 = (foldMono ? 0.5f * (x0[i] + x1[i]) : x0[i]) * g;
-                        auto v1 = x1[i] * g;
+                        auto v0 = in0 * g;
+                        auto v1 = in1 * g;
                         if (const auto k = w - c.seamAt; c.seamFold > 0 && c.length > 0 && k >= 0 && k < c.seamFold)
                         {
                             // the take's end: what arrives just past the loop end fades out into
@@ -6782,7 +7130,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                             a0[w] = v0;
                             if (a1 != nullptr) a1[w] = v1;
                             if (c.wrapDeferred && c.length > 0 && w >= c.length)
-                                pushTail (t, c, w, x0[i] * g, x1[i] * g);   // the overshoot may become the tail
+                                pushTail (t, c, w, in0 * g, in1 * g);   // the overshoot may become the tail
                             wrote = true;
                         }
                     }
@@ -6815,14 +7163,14 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                             if (u1 != nullptr) u1[at] = a1[at];
                             ++c.layerWritten;
                         }
-                        a0[at] += x0[i] * g;
-                        if (a1 != nullptr) a1[at] += x1[i] * g;
-                        pushTail (t, c, at, x0[i] * g, x1[i] * g);
+                        a0[at] += in0 * g;
+                        if (a1 != nullptr) a1[at] += in1 * g;
+                        pushTail (t, c, at, in0 * g, in1 * g);
                         wrote = true;
                     }
                     const auto level = std::max (std::abs (x0[i]), std::abs (x1[i]));
                     c.tailQuiet = level < kTailSilence ? c.tailQuiet + 1 : 0;
-                    if (c.tailFadeOut == 0 && (++c.tailWritten >= c.tailMax || c.tailQuiet >= tailQuietSamples))
+                    if (c.tailFadeOut == 0 && (++c.tailWritten >= c.tailMax || c.tailQuiet >= c.tailQuietMax))
                         endTail (c, p + 1, true);
                 }
                 if (dub && p >= c.dubStart && p < c.dubEnd)
@@ -6864,8 +7212,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
                             if (u1 != nullptr) u1[w] = a1[w];
                             ++c.layerWritten;
                         }
-                        a0[w] = a0[w] * keep + (foldMono ? 0.5f * (x0[i] + x1[i]) : x0[i]) * g;
-                        if (a1 != nullptr) a1[w] = a1[w] * keep + x1[i] * g;
+                        a0[w] = a0[w] * keep + in0 * g;
+                        if (a1 != nullptr) a1[w] = a1[w] * keep + in1 * g;
                         wrote = true;
                         c.canUndo = u0 != nullptr;
                         c.canRedo = false;
@@ -6935,7 +7283,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         playback->process (channels, 2, n);
     }
 
-    //    The default path replays an instrument rack on unprinted takes only.
+    //    The default path replays an instrument rack on unprinted loops only (an older version's
+    //    dry takes).
     //    Turning it on or off crossfades between the rack and dry sound.
     //    What goes into the rack fades with it: a rack that comes back (cleared while it rested)
     //    takes the loop in on a fade, so no echo or chorus starts on a step.
@@ -6943,7 +7292,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const bool rackable = replayScene >= 0 && playing != nullptr && ! playing->printedFx
                        && ! (usePlayback && playbackMix.current == 1.0f && playbackTarget == 1.0f);
     auto& rackMix = replayFxMix[index];
-    const auto rackTarget = replayFx && ! holdsFx (index) ? 1.0f : 0.0f;
+    const auto rackTarget = replayFx && ! fxLeaves[index] ? 1.0f : 0.0f;
     if (! rackable)
         rackMix.current = rackTarget;   // (nothing plays through it: a loop that starts starts as switched)
     const bool appliesReplay = rackable && (replayFx || rackMix.current > 0.0f);
@@ -7038,67 +7387,8 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const bool instrumentMonitor = instrument != nullptr;
     const auto instTargetL = instrumentMonitor ? vol * std::min (1.0f, 1.0f - pan) : 1.0f;
     const auto instTargetR = instrumentMonitor ? vol * std::min (1.0f, 1.0f + pan) : 1.0f;
-    const float* liveL = x0;
-    const float* liveR = x1;
-    const bool audioFade = fadeL != nullptr && instrument == nullptr;
-    // The instrument's own FX on its monitor (an audio track is heard as it is recorded). They
-    // fade in and out (liveFxMix): switched, or the instrument taken out, what was heard through
-    // them goes over to the dry sound, never on a step. What goes into them fades the same way,
-    // so they rest on silence and start again from it (an echo never resumes on a step). An
-    // instrument taken out goes on through them while they fade (its fade-out, then silence);
-    // that part is added below as the difference it makes to the dry fade-out. A monitor going
-    // silent (MON off) takes them down with it, so they rest on silence there too.
-    auto& fxMix = liveFxMix[index];
-    const bool monitorOn = monTargetL > 0.0f || monTargetR > 0.0f;
-    const auto fxTarget = liveFx && monitorOn && ! holdsFx (index) ? 1.0f : 0.0f;
-    auto* liveChain = monitorSilent ? nullptr : trackChains[index].active;
-    auto* livePlugins = monitorSilent ? nullptr : activeInserts (trackInserts[index]);
-    const bool runLive = (liveChain != nullptr || livePlugins != nullptr) && (liveFx || fxMix.current > 0.0f);
-    const bool fxOut = runLive && instrument == nullptr;
-    if (! instrumentMonitor && ! audioFade && ! fxOut)
+    if (! instrumentMonitor && ! gone)
         instL.current = instR.current = 1.0f;   // (an instrument just lost fades at the level it had)
-    if (! runLive)
-        fxMix.current = fxTarget;   // (nothing heard through them)
-    else
-    {
-        float* live[] { scratchLive[0].data(), scratchLive[1].data() };
-        const float* dryL = instrument != nullptr ? x0 : fadeL;
-        const float* dryR = instrument != nullptr ? x1 : fadeR;
-        if (dryL != nullptr)
-        {
-            std::copy_n (dryL, n, live[0]);
-            std::copy_n (dryR, n, live[1]);
-        }
-        else
-        {
-            std::fill (live[0], live[0] + n, 0.0f);
-            std::fill (live[1], live[1] + n, 0.0f);
-        }
-        const bool crossfade = fxOut || fxMix.current != 1.0f || fxTarget != 1.0f;
-        auto* mixAt = scratchFxMix.data();
-        if (crossfade)
-            for (int i = 0; i < n; ++i)
-            {
-                mixAt[i] = fxMix.next (fxTarget, declickStep);
-                live[0][i] *= mixAt[i];
-                live[1][i] *= mixAt[i];
-            }
-        runFx (liveChain, livePlugins, live, 2, n);
-        if (crossfade)
-            for (int i = 0; i < n; ++i)
-            {
-                const auto g = mixAt[i];
-                const auto d0 = dryL != nullptr ? dryL[i] : 0.0f;
-                const auto d1 = dryR != nullptr ? dryR[i] : 0.0f;
-                live[0][i] = (fxOut ? -d0 * g : d0 * (1.0f - g)) + live[0][i] * g;
-                live[1][i] = (fxOut ? -d1 * g : d1 * (1.0f - g)) + live[1][i] * g;
-            }
-        if (! fxOut)
-        {
-            liveL = live[0];
-            liveR = live[1];
-        }
-    }
 
     // the track's mute: a press's change waiting for its beat / bar lands on its sample
     auto& muteRamp = muteGain[index];
@@ -7121,22 +7411,16 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         const auto ir = instrumentMonitor ? instR.next (instTargetR, smoothCoeff) : 1.0f;
         const auto ml = monitorSilent ? 0.0f : monL.next (monTargetL, monitorStep) * level[i] * il;
         const auto mr = monitorSilent ? 0.0f : monR.next (monTargetR, monitorStep) * level[i] * ir;
-        b0[i] = b0[i] * loopLevel * gl + liveL[i] * ml;
-        b1[i] = b1[i] * loopLevel * gr + liveR[i] * mr;
-        if (audioFade)
+        b0[i] = b0[i] * loopLevel * gl + x0[i] * ml;
+        b1[i] = b1[i] * loopLevel * gr + x1[i] * mr;
+        if (gone)
         {
             // The instrument this track just lost fades out on the monitor it was heard on. It is
             // never part of what the track records now (its input, the input chain's output).
             // It keeps the level and the place it had: its track's fader and pan, in stereo.
             // (where it is recorded it is in the input already, at the input's level)
-            b0[i] += fadeL[i] * ml * (instL.current - (fadeRecorded ? 1.0f : 0.0f));
-            b1[i] += fadeR[i] * mr * (instR.current - (fadeRecorded ? 1.0f : 0.0f));
-        }
-        if (fxOut)
-        {
-            // what its FX still make of it, fading out (at the same level and place)
-            b0[i] += scratchLive[0][(size_t) i] * ml * instL.current;
-            b1[i] += scratchLive[1][(size_t) i] * mr * instR.current;
+            b0[i] += gone0[i] * ml * (instL.current - (fadeRecorded ? 1.0f : 0.0f));
+            b1[i] += gone1[i] * mr * (instR.current - (fadeRecorded ? 1.0f : 0.0f));
         }
     }
 
@@ -7808,15 +8092,17 @@ void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
         auto& c = slot (t, s);
         if (c.audio == nullptr || c.audio->midiTag == 0 || c.state == ClipState::Empty || c.state == ClipState::ArmedRecord)
             continue;
-        // where the take or the overdub writes what the instrument plays now
-        const bool dub = c.dubEnd > c.dubStart && pos >= c.dubStart && pos < c.dubEnd;
-        const bool take = ! dub && pos >= c.recStart && pos < c.recEnd;
+        // Where the take or the overdub writes what the instrument plays now: what it plays now
+        // arrives there only once it has come through the instrument and its FX.
+        const auto dubbed = pos + c.dubSound, taken = pos + c.recSound;
+        const bool dub = c.dubEnd > c.dubStart && dubbed >= c.dubStart && dubbed < c.dubEnd;
+        const bool take = ! dub && taken >= c.recStart && taken < c.recEnd;
         auto& held = c.midiHeld[key >> 6];
         bool keep = false;
         e.end = -1;
         if (take || dub)
         {
-            c.midiLatency = take ? c.recLatency : c.dubLatency;
+            c.midiLatency = take ? c.recLatency - c.recSound : c.dubLatency - c.dubSound;
             c.midiLastDub = dub;
             e.layer = take ? 1 : (c.layerWritten > 0 ? c.layerCount : c.layerCount + 1);
             if (! c.midiStateSent)
@@ -7827,7 +8113,7 @@ void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
                 MidiCaptureEvent state = e;
                 state.scene = (int16_t) s;
                 state.tag = c.audio->midiTag;
-                state.at = (dub ? c.dubStart : c.recStart) - c.midiLatency - c.anchor - 1;
+                state.at = (dub ? c.dubStart - c.dubLatency : c.recStart - c.recLatency) - c.anchor - 1;
                 controllers.forEachAway ([this, &state, &c] (const uint8_t* m, int n)
                 {
                     state.size = (uint8_t) n;
@@ -7848,7 +8134,7 @@ void Engine::captureLoopMidi (int t, const uint8_t* data, int size) noexcept
         else if (pedalUp && c.midiSustain)
         {
             keep = true;   // so is the release of a pedal it caught down, after the window's end
-            e.end = (c.midiLastDub ? c.dubEnd : c.recEnd) - c.midiLatency - c.anchor;
+            e.end = (c.midiLastDub ? c.dubEnd - c.dubLatency : c.recEnd - c.recLatency) - c.anchor;
         }
         if (kind == MidiKind::Off)
             held &= ~bit;
@@ -8541,6 +8827,7 @@ void Engine::render (int offset, int numSamples) noexcept
             if (slotsInUse().used (t) || trackFading (t)
                 || (t < numTracks && (monLSm[(size_t) t].current > 0.0f || monRSm[(size_t) t].current > 0.0f)))
                 renderTrack (t, off, n);
+        drainTrackFx (n);
         {
             const auto songCount = numSongTracksValue.load (std::memory_order_relaxed);
             for (int st = 0; st < songCount; ++st)
@@ -8609,6 +8896,7 @@ void Engine::process (const float* const* inputs, int numInputs,
     snapshotChains (songInstruments);
     if (! wasRunning)
         boardPathValid = false;   // (a chain or plugin set from before the stop may be gone)
+    settleSceneSounds (true, wasRunning);
     for (int t = 0; t < kMaxTracks; ++t)
     {
         takeInstrument (t, static_cast<Instrument*> (cell (t, activeScene).instrument.current.load (std::memory_order_acquire)), wasRunning);
@@ -8698,6 +8986,7 @@ void Engine::process (const float* const* inputs, int numInputs,
         fireDeferredUndo();
         if (running)
             firePending();
+        settleSceneSounds (false, true);
 
         int next = std::min (numSamples, nextKey);
         if (it != end)

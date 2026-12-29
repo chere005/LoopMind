@@ -38,7 +38,7 @@ void write (const Engine& engine, ProjectInfo& info, int t, int s, ProjectInfo::
 
 bool sameSettings (const SceneValues& a, const SceneValues& b)
 {
-    return a.macros == b.macros && a.preset == b.preset && a.on == b.on && a.liveFx == b.liveFx && a.replayFx == b.replayFx
+    return a.macros == b.macros && a.preset == b.preset && a.pan == b.pan && a.on == b.on && a.liveFx == b.liveFx && a.replayFx == b.replayFx
         && a.replayFxChanges == b.replayFxChanges && a.captureFxChanges == b.captureFxChanges && a.midiInput == b.midiInput
         && a.fx == b.fx;
 }
@@ -188,9 +188,15 @@ void copyCell (Engine& engine, ProjectInfo& info, int track, int scene, int toTr
     }
     else
     {
+        // The instrument comes last: a take that waits for it starts with its first sample
+        // (Engine::adoptKeysInstrument), which has to sound through all of its FX.
         ensureChain (engine, toTrack);
-        InstrumentTracks::fromVar (engine, info, toTrack, InstrumentTracks::toVar (engine, info, track, scene), toScene);
+        if (toScene == info.viewScene)
+            info.trackFx[(size_t) toTrack] = toConfig (values.fx);
         copyPlugins (track, scene, toTrack, toScene);
+        if (engine.getSceneInstrument (toTrack, toScene) == nullptr)
+            engine.setSceneValues (toTrack, toScene, values);
+        InstrumentTracks::fromVar (engine, info, toTrack, InstrumentTracks::toVar (engine, info, track, scene), toScene);
     }
     engine.setScenePlaybackFx (toTrack, toScene, state.playbackFx);
     engine.setSceneValues (toTrack, toScene, values);

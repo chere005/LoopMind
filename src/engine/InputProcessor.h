@@ -42,6 +42,14 @@ struct InputProcessor
         channels) for the next process call only, numSamples long: it keys the amp's input gate,
         so a pedal swell or a half-down pedal does not close it. Unset, the input is the key. */
     virtual void setGateKey (const float*) noexcept {}
+    /** Audio thread: how far an instrument track's live FX have rung out since something was last
+        heard through them (Engine::drainTrackFx). Kept here because scenes share the processors. */
+    struct Drain
+    {
+        int64_t left = 0;     // samples they still run on for, at most
+        int64_t quiet = 0;    // samples of silence so far
+        int64_t ranAt = -1;   // the engine clock they last ran at
+    } drain;
     /** process() with user plugins at their insert points. A stack without fixed points (a
         bus, an output, a test chain) runs every point after itself, in point order. */
     virtual void processWithInserts (float* const* channels, int numChannels, int numSamples,

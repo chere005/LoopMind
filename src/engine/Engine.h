@@ -99,6 +99,10 @@ struct TrackParams
     /** The instrument slot's On switch: off, the track's instrument still takes its notes
         (no hung voices when it comes back) but renders silence. No effect on an audio track. */
     std::atomic<bool> instrumentOn { true };
+    /** The instrument's performance pan (-1..1, 0 = as it is): part of what it plays, after its live
+        FX and plugins, so it is heard and recorded like them. `pan` above is the mixer's: it moves the
+        track's loops and is never recorded. No effect on an audio track. */
+    std::atomic<float> playPan { 0.0f };
     MixerMeter inputMeter, outputMeter;
 };
 
@@ -270,12 +274,13 @@ private:
 };
 
 /** What a track is set to in one scene, beside its instrument, its plugins and its mute
-    (docs/DESIGN.md "Model"): the instrument's macros and pads bank, its slot's On switch, the four
-    FX switches, the keyboard that plays it and its FX chain (fx.count 0: not set). */
+    (docs/DESIGN.md "Model"): the instrument's macros and pads bank, its performance pan, its slot's On
+    switch, the four FX switches, the keyboard that plays it and its FX chain (fx.count 0: not set). */
 struct SceneValues
 {
     std::array<float, kInstrumentMacros> macros {};
     int preset = -1;
+    float pan = 0.0f;
     bool on = true, liveFx = true, replayFx = true, replayFxChanges = true, captureFxChanges = false;
     uint32_t midiInput = 0;
     FxState fx;
@@ -427,8 +432,9 @@ public:
         much earlier). Any thread. */
     int boardLatencySamples() const noexcept                 { return transportStatus.boardLatency.load (std::memory_order_relaxed); }
 
-    /** Swap an INSTRUMENT track's FX chain (nullptr = none): its monitor rack; the engine adds
-        the replay rack its loops play through. An audio track never runs it. Same swap rules. */
+    /** Swap an INSTRUMENT track's FX chain (nullptr = none): what it sounds through, heard and
+        recorded. The engine adds a replay rack for loops recorded dry by an older version. An audio
+        track never runs it. Same swap rules. */
     void setTrackChain (int track, std::unique_ptr<InputProcessor> chain);
     /** Message thread. A nonempty stack replaces the default loop playback sound on
         this track. Empty restores it. Neither the monitor nor recording uses this stack. */
@@ -549,11 +555,12 @@ public:
     void lendMonitor (int from, int to) noexcept;
 
     /** User plugins (src/plugins) of an INSTRUMENT track: two insert sets with the same plugins
-        (two instances each): `live` runs at its insert points in the monitor path, `replay` in
-        loop playback. The replay set's latency is added to the track's record compensation
-        (the dry take is written that much earlier), so loops played through a latent plugin
-        stay sample-aligned. Same prepare / swap / release rules as setTrackChain. An audio
-        track never runs them (the input chain has its own: setInputInserts). */
+        (two instances each): `live` runs at its insert points in what the instrument plays (heard
+        and recorded), `replay` in the playback of loops an older version recorded dry. The live
+        set's latency is part of the track's record compensation (the take is written that much
+        earlier), so a take through a latent plugin stays sample-aligned. Same prepare / swap /
+        release rules as setTrackChain. An audio track never runs them (the input chain has its
+        own: setInputInserts). */
     void setTrackInserts (int track, std::unique_ptr<FxInserts> live, std::unique_ptr<FxInserts> replay);
     void setBusInserts (int bus, std::unique_ptr<FxInserts>);
     void setOutputInserts (int pair, std::unique_ptr<FxInserts>);
@@ -612,6 +619,26 @@ public:
         audio thread also refuses it (dropping the new audio) when the clip changed meanwhile. */
     bool fadeSwapClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
                        uint32_t stackTag, uint32_t midiTag = 0);
+    /** The gain of the left (side -1) or right (side 1) channel at a performance pan: 1 on both at the
+        centre and up to it, the far side falling to nothing. */
+    static float playPanGain (float pan, float side) noexcept
+    {
+        return std::clamp (1.0f + side * snapPlayPan (pan), 0.0f, 1.0f);
+    }
+    /** The performance pan of a cell (the active scene's is what sounds). */
+    float playPan (int track, int scene) const noexcept
+    {
+        return scene == stateScene() && ! soundWaitsFor (track) ? tracks[(size_t) track].playPan.load() : cell (track, scene).pan.load();
+    }
+    /** Message thread: turn the active scene's. */
+    void setPlayPan (int track, float pan) noexcept
+    {
+        cell (track, stateScene()).pan.store (snapPlayPan (pan));
+        if (! soundWaitsFor (track))
+            tracks[(size_t) track].playPan.store (snapPlayPan (pan));
+    }
+    /** A 7-bit knob has no exact centre: the nearest steps are it. */
+    static float snapPlayPan (float pan) noexcept { return std::abs (pan) < 0.012f ? 0.0f : std::clamp (pan, -1.0f, 1.0f); }
     bool copyClip (int srcTrack, int srcScene, int dstTrack, int dstScene, const ClipBuffer** posted = nullptr);
     /** A copy, then clearMovedClip: the source goes only once the copy is in, and only as it was copied. */
     bool moveClip (int srcTrack, int srcScene, int dstTrack, int dstScene);
@@ -1174,6 +1201,7 @@ private:
         // capture windows in input-arrival positions
         int64_t recStart = 0, recEnd = 0, recLatency = 0;
         int64_t dubStart = 0, dubEnd = 0, dubLatency = 0;
+        int64_t recSound = 0, dubSound = 0;   // the part of it a note takes to sound (soundLatencyFor)
         int64_t fxPointSpacing = 1;
         bool capturingFx = false;
         // click-free edges of what is captured (kLoopDeclickSeconds): a take fades in, and the
@@ -1213,10 +1241,12 @@ private:
         bool fromInstrument = false;  // recorded from an instrument (its playback is declicked)
         bool tailDecided = false;     // the new-note check at tailFrom has passed
         bool tailLayer = false;       // the tail of an overdub: part of that layer's undo
+        bool tailBarred = false;      // the sound was changed before it began: the end fades instead
         bool dubSmooth = false;       // the overdub continues a tail: no fade-in
         int64_t tailFrom = 0, tailEnd = 0, tailLatency = 0;
         int64_t tailNotesFrom = 0;    // a note-on at or after this position is a new note
         int64_t tailWritten = 0, tailMax = 0, tailQuiet = 0;
+        int64_t tailQuietMax = 0;     // it ends after this long a silence (armTail)
         int tailFadeOut = 0;          // its last samples fade out (a new overdub takes over)
         uint32_t tailNotes = 0;
         const void* tailInstrument = nullptr;
@@ -1340,6 +1370,22 @@ private:
     void armTail (Slot& c, int t, int64_t from, int64_t tailLatency, bool layer) noexcept;
     void decideTail (Slot& c, int t, int s, const Instrument* instrument) noexcept;
     void endTail (Slot& c, int64_t at, bool fade) noexcept;
+    /** What an instrument sounds like while its tail is recorded. The tail is the sound the take
+        ended with ringing out: a change of any of this ends it (renderTrack), so nothing turned
+        after the close is written into the loop. (A move inside a plugin's own window is not seen.) */
+    struct TailSound
+    {
+        std::array<float, kInstrumentMacros> macros {};
+        int preset = -1;
+        float pan = 0.0f;
+        bool on = true, liveFx = true;
+        const void* inserts = nullptr;
+        std::array<int, 4> plugins {};   // each one switched on or off
+        FxState fx;
+        bool operator== (const TailSound&) const noexcept = default;
+    };
+    std::array<TailSound, kMaxTracks> tailSounds {};
+    TailSound tailSoundNow (int track) const noexcept;
     void pushTail (int t, const Slot& c, int64_t index, float l, float r) noexcept;
     bool trackFading (int t) const noexcept;
     void halve (Slot& c) noexcept;
@@ -1488,6 +1534,11 @@ private:
     void serviceUndo();
     void serviceWrap();
     void serviceCompaction();
+    /** A one-channel loop where an instrument plays gets two channels (the same audio), so an overdub
+        keeps the instrument's stereo and pan. */
+    void serviceMonoClips();
+    bool postFadeSwap (int track, int scene, const ClipSnapshot&, const float* const* data, int numChannels,
+                       uint32_t stackTag, uint32_t midiTag, bool sameAudio);
 
     const float* inPtr (int deviceChannel) const noexcept;
     float* outPtr (int deviceChannel) const noexcept;
@@ -1657,11 +1708,24 @@ private:
     // The instrument taken out takes its FX with it (InstrumentTracks::chooseSlot removes the track's
     // chain and plugins at once): the audio thread keeps running the ones it was heard through
     // (chain, live plugins, replay plugins) until both mixes have faded to 0, then lets them go.
+    // So it does with a chain or plugin set that is replaced under an instrument that plays on (a
+    // plugin added, removed, moved), until the live mix has faded: the next one fades in after it.
     // They stay alive while fxHeldPublished names them (serviceRetired).
     static constexpr int kHeldFx = 3;
     std::array<std::array<InputProcessor*, kHeldFx>, kMaxTracks> fxHeld {};
     std::array<std::array<std::atomic<const InputProcessor*>, kHeldFx>, kMaxTracks> fxHeldPublished {};
-    bool holdsFx (size_t track) const noexcept { return fxHeld[track][0] != nullptr || fxHeld[track][1] != nullptr || fxHeld[track][2] != nullptr; }
+    std::array<uint8_t, kMaxTracks> fxHolds {};    // bit k: fxHeld[k] is held (null: that there was none)
+    std::array<bool, kMaxTracks> fxLeaves {};      // held because the instrument left: the replay rack fades too
+    bool holdsFx (size_t track) const noexcept { return fxHolds[track] != 0; }
+    /** Something may be heard or recorded through a track's live FX. In Loops always, so they are
+        settled when a take starts; in Multitrack only while the track captures or waits to. */
+    bool liveWanted (int track) const noexcept;
+    /** Live FX nobody listens to any more run on with silence at their input until they have rung
+        out (kBoardQuietSeconds, kBoardDrainSeconds), so no old echo is left in them to sound in,
+        or be recorded with, what plays through them next. */
+    void drainTrackFx (int numSamples) noexcept;
+    std::array<bool, kMaxTracks> fxDraining {};    // one of the track's sets may still ring
+    std::array<Smoothed, kMaxTracks> playPanL {}, playPanR {};   // TrackParams::playPan
     // the input trim the instrument was heard at, for its fade-out once the track reads its input
     std::array<float, kMaxTracks> fadeTrim = [] { std::array<float, kMaxTracks> a {}; a.fill (1.0f); return a; }();
     struct InputBridge { float last0 = 0.0f, last1 = 0.0f, d0 = 0.0f, d1 = 0.0f; int left = 0; bool armed = false; };
@@ -1725,6 +1789,7 @@ private:
     void undoPressKind (int track, int scene, Slot&) noexcept;
     int keysSource = -1;   // while a keyboard's control acts: the track whose instrument a new track takes
     int keysInstrumentTrack() const noexcept;
+    std::atomic<float>& keysPan() noexcept;   // what the keyboard's Pan knob turns
     void adoptKeysInstrument (int track) noexcept;
     uint32_t newMidiTag() noexcept;
     void beginTakeMidi (int track, int scene, Slot&) noexcept;
@@ -1867,6 +1932,7 @@ private:
         std::atomic<bool> playbackOn { false };
         std::array<std::atomic<float>, kInstrumentMacros> macros {};
         std::atomic<int> preset { -1 };
+        std::atomic<float> pan { 0.0f };
         std::atomic<bool> on { true }, liveFx { true }, replayFx { true }, replayFxChanges { true }, captureFxChanges { false };
         std::atomic<uint32_t> midiInput { 0 };
         AtomicWords<FxState> fx;
@@ -1888,6 +1954,18 @@ private:
     std::atomic<uint32_t> keysWaiting { 0 };    // keysWait as last published
     MonitorState monitorsIn (int scene, const MonitorState& now, int selected) const noexcept;   // as launching `scene` leaves them
     std::atomic<uint32_t> resetsPosted { 0 }, resetsApplied { 0 };   // ResetAll: the active scene is 0 once it was applied
+    // A launch that closes a take leaves the last of it still to arrive (the record latency). Where
+    // both scenes play the same instrument, the track goes on sounding as the scene it leaves until
+    // that is in the loop, then it takes the new scene's settings (settleSceneSounds).
+    std::array<int, kMaxTracks> soundScene {};                      // the scene a track sounds as: activeScene, but for that
+    std::array<std::atomic<bool>, kMaxTracks> soundWaits {};        // ... and it has the active scene's settings still to take
+    bool soundWaitsFor (int track) const noexcept                   // message thread: they are in the scene's cell only
+    {
+        return soundWaits[(size_t) track].load() && resetsPosted.load() == resetsApplied.load();
+    }
+    bool closesTakeOutside (int track, int scene) const noexcept;
+    void loadTrackState (int track, int scene, bool wasRunning) noexcept;
+    void settleSceneSounds (bool blockStart, bool wasRunning) noexcept;
     static SceneValues storedValues (const SceneCell&) noexcept;
     static void storeValues (SceneCell&, const SceneValues&) noexcept;
     void setPart (int track, ScenePart&, std::shared_ptr<InputProcessor>);
@@ -2002,6 +2080,9 @@ private:
         return static_cast<Instrument*> (instrumentSlots[(size_t) track].active);
     }
     int64_t recordLatencyFor (int track) const noexcept;
+    /** How long a note takes from the instrument to what the track monitors and records: the
+        instrument's latency, and its live FX chain's and plugins' while they are on. */
+    int soundLatencyFor (int track) const noexcept;
     int trackOfSlot (const Slot& c) const noexcept;
 
     /** The engine side of KeyboardHub (audio thread). */
@@ -2037,6 +2118,7 @@ private:
     std::array<int, kMaxDeviceChannels> outMap {};
     using StereoBuffer = std::array<std::array<float, kChunk>, 2>;
     StereoBuffer scratchIn {}, scratchLive {}, scratchBus {}, scratchInstrument {}, scratchFading {}, scratchFaded {};
+    StereoBuffer scratchGone {};   // an instrument taken out, fading out through its FX
     StereoBuffer scratchPlayback {};   // the loop alone, before the instrument replay rack
     StereoBuffer scratchReplayDry {};   // a loop's dry sound while the replay rack fades in or out
     std::array<float, kChunk> scratchFxMix {};   // liveFxMix / replayFxMix a sample, while they fade
@@ -2204,6 +2286,7 @@ private:
 
     // message-thread bookkeeping for compaction
     std::array<std::array<ClipBuffer*, kMaxScenes>, kMaxTracks> compactRequested {};
+    std::array<std::array<uint64_t, kMaxScenes>, kMaxTracks> widenRequested {};   // the gen it was asked for at
     uint32_t lastCompactBlock = 0;
 
     JUCE_DECLARE_NON_COPYABLE (Engine)

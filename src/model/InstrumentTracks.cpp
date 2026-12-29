@@ -86,6 +86,7 @@ void clearInstrument (Engine& engine, int track)
         auto values = engine.sceneValues (track, s);
         values.midiInput = 0;
         values.on = true;
+        values.pan = 0.0f;
         engine.setSceneValues (track, s, values);
     }
     engine.setMonitorOfKind (track, true, true);
@@ -182,6 +183,7 @@ void leaveInstrument (Engine& engine, ProjectInfo& info, int track, int scene)
     auto values = engine.sceneValues (track, scene);
     values.midiInput = 0;
     values.on = true;
+    values.pan = 0.0f;
     engine.setSceneValues (track, scene, values);
     (scene == active ? info.trackMidiInputs[(size_t) track] : info.sceneTracks[(size_t) track][(size_t) scene].midiInput).clear();
     // the loop it left plays as recorded from now on (docs/INPUT-FX.md), so it is final: a next
@@ -393,6 +395,8 @@ juce::var toVar (const Engine& engine, const ProjectInfo& info, int track, int s
     for (const auto macro : values.macros)
         macros.add (macro);
     o->setProperty ("macros", macros);
+    if (values.pan != 0.0f)
+        o->setProperty ("pan", values.pan);
     const auto& midiIn = scene == info.viewScene ? info.trackMidiInputs[(size_t) track]
                                                  : info.sceneTracks[(size_t) track][(size_t) scene].midiInput;
     if (midiIn.isNotEmpty())
@@ -415,6 +419,7 @@ void fromVar (Engine& engine, ProjectInfo& info, int track, const juce::var& v, 
         auto values = engine.sceneValues (track, scene);
         values.midiInput = 0;
         values.on = true;
+        values.pan = 0.0f;
         engine.setSceneValues (track, scene, values);
         midiIn.clear();
         return;
@@ -440,6 +445,7 @@ void fromVar (Engine& engine, ProjectInfo& info, int track, const juce::var& v, 
     auto values = engine.sceneValues (track, scene);
     values.midiInput = midiIn.isEmpty() ? 0u : midiDeviceId (midiIn);
     values.on = (bool) v.getProperty ("on", true);
+    values.pan = Engine::snapPlayPan ((float) (double) v.getProperty ("pan", 0.0));
     if (isHosted && named)
         values.macros = macros;   // (scenes share a plugin: its saved state may hold another scene's)
     engine.setSceneValues (track, scene, values);
