@@ -829,7 +829,7 @@ public:
             for (const int active : { 0, 1 })
             {
                 rig.post (Command::Type::LaunchScene, 0, active);
-                rig.run (4800);
+                rig.run (96000 + 4800);   // (a scene is launched at the end of the one that plays)
                 expectEquals (e.transport().activeScene.load(), active);
                 expectWithinAbsoluteError (e.transport().bpm.load(), active == 0 ? 120.0 : 160.0, 1.0e-6);
                 expect (e.renderOverridePrint (0, 1, printed[active], right));

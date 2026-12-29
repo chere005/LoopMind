@@ -2256,6 +2256,16 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             confirmLeave ([&proceeded] { proceeded = true; });
         if (! proceeded)
             errors.add ("Unchanged saved project requested a save");
+        // a save that waits for a MIDI edit: the project is not left before it is over
+        bool waited = false;
+        proceeded = false;
+        editsWait = [&waited] (bool) { waited = true; };
+        confirmLeave ([&proceeded] { proceeded = true; });
+        if (proceeded || waited)
+            errors.add ("A project was left while a save waited for a MIDI edit");
+        endEditsWait (true);
+        if (! proceeded || ! waited || editsWait || queuedAction)
+            errors.add ("Leaving did not go on after a save that waited for a MIDI edit");
         edited();
         if (! updateSession().unsaved)
             errors.add ("Mixer edit did not require a save");
@@ -3618,11 +3628,10 @@ void MainComponent::serviceEditsWait()
 {
     if (! editsWait || editsAsked || writer)
         return;
-    const auto finish = [this] (bool go) { std::exchange (editsWait, nullptr) (go); };
     if (! canChangeProject())
-        return finish (false);
+        return endEditsWait (false);
     if (! midiEditPending())
-        return finish (true);
+        return endEditsWait (true);
     // An edit needs a running device to reach its loop, and an editor's own timer.
     const auto now = juce::Time::getMillisecondCounterHiRes();
     if (const auto block = engine.transport().blocksProcessed.load(); block != editsBlock)
@@ -3651,13 +3660,22 @@ void MainComponent::serviceEditsWait()
         {
             if (! safe)
                 return;
-            safe->editsAsked = false;
             if (answer == 1)
                 for (auto* edit : safe->midiEdits())
                     if (edit != nullptr)
                         edit->leaveOut();
-            std::exchange (safe->editsWait, nullptr) (answer == 1);
+            safe->endEditsWait (answer == 1);
         });
+}
+
+void MainComponent::endEditsWait (bool go)
+{
+    editsAsked = false;
+    if (const auto next = std::exchange (editsWait, nullptr))
+        next (go);
+    if (writer == nullptr)   // (else once that is written)
+        if (const auto action = std::exchange (queuedAction, nullptr))
+            action();
 }
 
 bool MainComponent::checkpoint (bool report)
@@ -3984,7 +4002,7 @@ void MainComponent::requestQuit()
 void MainComponent::confirmLeave (std::function<void()> proceed)
 {
     if (confirming || naming || ! canChangeProject()) return;
-    if (writer)
+    if (writer || editsWait)   // (a save that waits for a MIDI edit is this project's, never the next one's)
     {
         if (! queuedAction) queuedAction = [this, proceed] { confirmLeave (proceed); };
         return;
@@ -4086,7 +4104,7 @@ void MainComponent::newProject()
         savedClipFingerprint = 0;   // baseline is captured after reset reaches the engine
     };
 
-    if (writer || updateSession().unsaved || draft.folder() != juce::File())
+    if (writer || editsWait || updateSession().unsaved || draft.folder() != juce::File())
         confirmLeave (reset);
     else
         reset();
@@ -4113,7 +4131,7 @@ void MainComponent::openProjectFile (const juce::File& f)
         showError ("This is the current autosave. Use Save to keep it.");
         return;
     }
-    if (writer || updateSession().unsaved || draft.folder() != juce::File())
+    if (writer || editsWait || updateSession().unsaved || draft.folder() != juce::File())
         confirmLeave ([this, f] { loadProjectFile (f); });
     else
         loadProjectFile (f);

@@ -197,6 +197,7 @@ private:
         cannot get there); `next (false)` when not. */
     void whenEditsAreIn (std::function<void (bool)> next);
     void serviceEditsWait();
+    void endEditsWait (bool go);
     std::array<MidiEditSession*, 2> midiEdits() const { return { grid.midiEdit(), songView.midiEdit() }; }
     bool midiEditPending() const;
     std::function<void (bool)> editsWait;
