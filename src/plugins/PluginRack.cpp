@@ -532,14 +532,16 @@ std::shared_ptr<FxInserts> PluginRack::offlineSet (const juce::var& v, double ra
         const auto id = PluginIdentity::fromVar (entry);
         juce::String error;
         auto instance = instantiate (id, error);
+        const bool bypassed = (bool) entry.getProperty ("bypassed", false);
         if (instance == nullptr)
         {
-            missing.addIfNotAlreadyThere (id.name);   // it passed audio through where it is missing, too
+            if (! bypassed)   // switched off, the sound is whole without it
+                missing.addIfNotAlreadyThere (id.name);   // it passed audio through where it is missing, too
             continue;
         }
         auto control = std::make_shared<PluginSlotControl>();
         control->name = id.name;
-        control->bypassed.store ((bool) entry.getProperty ("bypassed", false));
+        control->bypassed.store (bypassed);
         auto hosted = std::make_shared<HostedPlugin> (std::move (instance), control, false);
         if (entry.hasProperty ("state"))
         {
