@@ -1457,7 +1457,7 @@ public:
             expect (folder.createDirectory().wasOk());
             const std::vector<float> keys (4800, 0.25f);
             // both loops of track 1 as recorded: the audio, and what is heard (no effects on it)
-            const auto asRecorded = [&keys] (Stage& s)
+            const auto asRecorded = [&keys, this] (Stage& s)
             {
                 for (int t = 0; t < s.numTracks(); ++t)
                     s.rig.engine->setTrackMonitor (t, false);
@@ -1468,7 +1468,9 @@ public:
                         return false;
                     s.rig.post (Command::Type::Launch, 0, scene);
                     s.rig.run (4800);
-                    if (std::abs (outputPeak (s.rig, 4800) - 0.25f) > 1.0e-4f)
+                    const auto heard = outputPeak (s.rig, 4800);
+                    logMessage ("scene " + juce::String (scene + 1) + ": " + juce::String (heard, 6));
+                    if (std::abs (heard - 0.25f) > 1.0e-4f)
                         return false;
                 }
                 return true;
