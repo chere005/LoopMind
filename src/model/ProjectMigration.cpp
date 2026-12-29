@@ -169,7 +169,7 @@ void render (std::vector<Bake>& bakes, juce::StringArray& notes)
         bake.done = renderOne (bake, inserts.get());
     }
 
-    // 2. the others on worker threads (the DSP is the offline replay render: any thread)
+    // 2. the others on worker threads (the DSP is offline: any thread)
     if (! plain.empty())
     {
         std::atomic<size_t> next { 0 };

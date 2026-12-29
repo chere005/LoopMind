@@ -1459,12 +1459,14 @@ public:
             // both loops of track 1 as recorded: the audio, and what is heard (no effects on it)
             const auto asRecorded = [&keys] (Stage& s)
             {
+                for (int t = 0; t < s.numTracks(); ++t)
+                    s.rig.engine->setTrackMonitor (t, false);
                 for (int scene = 0; scene < 2; ++scene)
                 {
                     if (s.rig.copyClip (0, scene) != keys)
                         return false;
                     s.rig.post (Command::Type::Launch, 0, scene);
-                    s.settle (16);
+                    s.rig.run (48000);   // the monitored guitar has rung out
                     if (std::abs (outputPeak (s.rig, 4800) - 0.25f) > 1.0e-4f)
                         return false;
                 }
