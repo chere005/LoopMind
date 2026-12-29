@@ -52,6 +52,40 @@ struct Plugin final : FxInserts
     int64_t calls = 0;
 };
 
+/** A hosted reverb as the engine sees it: repeats half a second apart, and a prepare at the rate it
+    already runs at leaves what is in it (HostedPlugin::prepare). */
+struct KeepsItsHistory final : FxInserts
+{
+    void prepare (double sampleRate, int) override
+    {
+        if (sampleRate == rate)
+            return;
+        rate = sampleRate;
+        for (auto& line : lines)
+            line.assign ((size_t) (0.5 * sampleRate), 0.0f);
+        at = 0;
+    }
+    int latencySamples() const noexcept override { return 0; }
+    void processPoint (int point, float* const* channels, int numChannels, int n) noexcept override
+    {
+        if (point != 1)
+            return;
+        for (int i = 0; i < n; ++i)
+        {
+            for (int c = 0; c < std::min (2, numChannels); ++c)
+            {
+                const auto old = lines[(size_t) c][at];
+                lines[(size_t) c][at] = channels[c][i] + 0.6f * old;
+                channels[c][i] += old;
+            }
+            at = (at + 1) % lines[0].size();
+        }
+    }
+    double rate = 0.0;
+    std::array<std::vector<float>, 2> lines;
+    size_t at = 0;
+};
+
 FxStackConfig louder()
 {
     auto fx = trackChain();
@@ -309,7 +343,109 @@ public:
                     juce::String ((juce::int64) loudest) + ", wanted " + juce::String ((juce::int64) wanted));
         }
 
-        beginTest ("a note is kept where its sound is, through latent FX too, and one struck at the end is not lost");
+        for (const bool overdub : { false, true })
+        {
+            beginTest (juce::String (overdub ? "an overdub" : "a take") + " through a latent plugin keeps the notes that sound in it, from the first to the last");
+            constexpr int kPlugin = 1000, kDevice = 200;
+            Rig r (kRate, 20.0, 0, 2);
+            ProjectInfo info;
+            r.source = [] (int64_t, int) { return 0.0f; };
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, kDevice);
+            r.post (Command::Type::Select, 0, 0);
+            r.engine->setTrackInstrument (0, createInstrument (InstrumentPresets::indexOf ("organ-jazz")));
+            r.engine->setTrackInserts (0, std::make_unique<Plugin> (1.0f, kPlugin), std::make_unique<Plugin> (1.0f, kPlugin));
+            r.run (4800);
+            const auto key = [&r] (int status, int note)
+            {
+                const uint8_t m[3] { (uint8_t) status, (uint8_t) note, 100 };
+                r.engine->pushKeyboardMidi (7, m, 3);
+            };
+            const auto press = [&]
+            {
+                if (overdub)
+                    r.post (Command::Type::Overdub, 0, 0);
+                else
+                    r.cycle (0, 0);
+                r.block (1);
+                return r.pos() - 1;
+            };
+            if (overdub)
+            {
+                r.cycle (0, 0);
+                r.block (1);
+                r.run (96000);
+                r.cycle (0, 0);
+                r.run (48000 * 4);
+                expect (! r.slot (0, 0).capturing.load());
+            }
+            const auto opened = press();
+            r.runTo (opened + kDevice + 64);   // its sound arrives 64 samples into the window
+            const auto first = r.pos();
+            key (0x90, 60);
+            r.run (24000);
+            const auto closed = press();
+            r.runTo (closed + kDevice + 300);   // this one's when the window has closed
+            key (0x90, 67);
+            r.run (kPlugin + 4800);
+            expect (! r.slot (0, 0).capturing.load(), "a new note was struck: no tail");
+            key (0x80, 67);
+            key (0x80, 60);
+            r.run (9600);
+            MidiTakes::service (*r.engine, info);
+            const auto clip = MidiTakes::loopClip (*r.engine, info, 0, 0);
+            expect (clip != nullptr && clip->notes.size() == 1, "the first note, and not the last");
+            if (clip != nullptr && ! clip->notes.empty())
+            {
+                const auto length = r.length (0, 0);
+                expectEquals ((int) clip->notes.front().pitch, 60);
+                expectEquals ((juce::int64) clip->notes.front().start, (juce::int64) ((first - kDevice - r.anchor (0, 0)) % length));
+            }
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        for (const bool struck : { false, true })
+        {
+            beginTest (juce::String ("a take closed late through a latent plugin ")
+                       + (struck ? "has no tail when a new note sounds past the loop's end" : "rings on into the loop's start"));
+            constexpr int kPlugin = 1000, kDevice = 200;
+            constexpr int64_t kLoop = 48000;
+            Rig r (kRate, 20.0, 0, 2);
+            r.source = [] (int64_t, int) { return 0.0f; };
+            r.post (Command::Type::SetMode, 0, 0, (int) LoopMode::Free);
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, kDevice);
+            r.post (Command::Type::Select, 0, 0);
+            r.engine->setTrackInstrument (0, createInstrument (InstrumentPresets::indexOf ("organ-jazz")));
+            r.engine->setTrackInserts (0, std::make_unique<Plugin> (1.0f, kPlugin), std::make_unique<Plugin> (1.0f, kPlugin));
+            const std::vector<float> silence ((size_t) kLoop, 0.0f);
+            const float* ptrs[] { silence.data() };
+            r.engine->installClip (1, 0, ptrs, 1, kLoop, 0.0, 1, nullptr, true);
+            r.run (256);
+            r.post (Command::Type::Launch, 1, 0);
+            r.run (4800);
+            const auto key = [&r] (int note)
+            {
+                const uint8_t m[3] { 0x90, (uint8_t) note, 100 };
+                r.engine->pushKeyboardMidi (7, m, 3);
+            };
+            const auto from = r.anchor (1, 0) + kLoop;
+            r.runTo (from);
+            r.cycle (0, 0);
+            r.runTo (from + 24000);
+            key (60);
+            r.runTo (from + kLoop + kDevice + 300);   // heard after the loop's end, though struck before that had arrived
+            if (struck)
+                key (67);
+            r.runTo (from + kLoop + 9600);
+            r.cycle (0, 0);
+            r.run (kDevice + kPlugin + 4800);
+            expectEquals ((juce::int64) r.length (0, 0), (juce::int64) kLoop);
+            expect (r.slot (0, 0).capturing.load() == ! struck);
+            expectEquals (r.callbackAllocations, 0LL);
+        }
+
+        beginTest ("a note is kept where its sound is, through latent FX too");
         {
             Rig r (kRate, 20.0, 0, 2);
             ProjectInfo info;
@@ -396,6 +532,47 @@ public:
             k.r.run (64);
             k.e().trackParams (0).liveFx.store (false);
             k.r.run (48000 * 12);   // it has long rung out, unheard
+            k.e().trackParams (0).liveFx.store (true);
+            k.r.run (64);
+            k.begin();
+            k.r.run (48000);
+            k.close();
+            expectLessThan (peak (k.r.copyClip (0, 0), 0, 48000), 1.0e-4f, "nothing old is recorded");
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
+        for (const bool replaced : { false, true })
+        {
+            beginTest (juce::String ("a plugin that rings when the device restarts rings out after it, unheard")
+                       + (replaced ? ", also in the set that took its place meanwhile" : ""));
+            auto on = std::make_shared<bool> (true);
+            Keys k ([on] (int64_t n) { return *on ? tone (n) : 0.0f; });
+            // (two sets with the same plugin in them, as the rack makes them)
+            struct Shares final : FxInserts
+            {
+                explicit Shares (std::shared_ptr<KeepsItsHistory> p) : plugin (std::move (p)) {}
+                void prepare (double sampleRate, int block) override { plugin->prepare (sampleRate, block); }
+                int latencySamples() const noexcept override { return 0; }
+                void processPoint (int point, float* const* channels, int numChannels, int n) noexcept override
+                {
+                    plugin->processPoint (point, channels, numChannels, n);
+                }
+                std::shared_ptr<KeepsItsHistory> plugin;
+            };
+            auto plugin = std::make_shared<KeepsItsHistory>();
+            k.e().setTrackInserts (0, std::make_unique<Shares> (plugin), nullptr);
+            k.r.run (24000);
+            *on = false;
+            k.r.run (64);
+            k.e().trackParams (0).liveFx.store (false);
+            k.r.run (4800);
+            expectGreaterThan (peak (plugin->lines[0], 0, plugin->lines[0].size()), 0.1f, "it still rings");
+            k.e().audioStopped();
+            if (replaced)
+                k.e().setTrackInserts (0, std::make_unique<Shares> (plugin), nullptr);
+            k.e().prepare (kRate, 256, 2, 2);
+            k.r.run (48000 * 20);
+            expectLessThan (peak (plugin->lines[0], 0, plugin->lines[0].size()), 1.0e-4f, "it has rung out");
             k.e().trackParams (0).liveFx.store (true);
             k.r.run (64);
             k.begin();
@@ -533,6 +710,81 @@ public:
             expectWithinAbsoluteError (e.playPan (0, 0), 0.0f, 1.0e-6f);
             expectLessThan (k.heardStep (from), 0.02f, "heard");
             expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
+        for (const bool amp : { false, true })
+        {
+            beginTest (juce::String ("the instrument of a launched scene starts at its own pan, the one it replaces fades out at its own")
+                       + (amp ? ", through FX too" : ""));
+            for (const bool take : { false, true })
+            {
+                Keys k (tone, amp ? louder() : trackChain());
+                auto& e = k.e();
+                const auto fresh = [] (int64_t n) { return 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 440.0 * (double) n / kRate); };
+                e.setSceneInstrument (0, 1, std::make_shared<SignalInstrument> (fresh));
+                auto values = e.sceneValues (0, 1);
+                values.pan = 1.0f;
+                e.setSceneValues (0, 1, values);
+                e.setPlayPan (0, -1.0f);
+                std::vector<float> silence (48000, 0.0f);
+                const float* ptrs[] { silence.data() };
+                e.installClip (1, 0, ptrs, 1, 48000, 0.0, 1, nullptr, true);
+                e.installClip (1, 1, ptrs, 1, 48000, 0.0, 1, nullptr, true);
+                k.r.run (4800);
+                k.r.post (Command::Type::LaunchScene, 0, 0);
+                k.r.run (9600);
+                const auto from = k.heard[0].size();
+                expectGreaterThan (peak (k.heard[0], from - 960, from), 0.19f);
+                expectLessThan (peak (k.heard[1], from - 960, from), 1.0e-5f);
+                if (take)
+                {
+                    k.begin (1);
+                    k.r.run (19200);
+                    k.close (1);
+                    expectLessThan (peak (k.r.copyClip (0, 1, 0), 0, 19200), 1.0e-3f, "the take has nothing on the left");
+                    expectGreaterThan (peak (k.r.copyClip (0, 1, 1), 0, 480), 0.15f, "and its start on the right");
+                }
+                else
+                {
+                    k.r.post (Command::Type::LaunchScene, 0, 1);
+                    k.r.run (9600);
+                    const auto fade = (size_t) std::lround (Engine::kInstrumentFadeSeconds * kRate);
+                    expectLessThan (peak (k.heard[0], from + fade + 1, k.heard[0].size()), 1.0e-5f, "nothing more on the left");
+                    expectGreaterThan (peak (k.heard[0], from + 240, from + fade), 0.02f, "where the old one fades out");
+                    expectLessThan (k.heardStep (from), amp ? 0.06f : 0.02f, "on no step");
+                    if (! amp)
+                    {
+                        float most = 0.0f;
+                        for (size_t i = 0; i < 960; ++i)
+                            most = std::max (most, std::abs (k.heard[1][from + i] - fresh ((int64_t) i)));
+                        expectLessThan (most, 1.0e-4f, "its first sample is as loud as the rest");
+                    }
+                }
+                expectEquals (k.r.callbackAllocations, 0LL);
+            }
+        }
+
+        beginTest ("a mono take that all but fills its buffer gets its second channel too");
+        {
+            Rig r (kRate, 2.0, 0, 2);
+            r.source = [] (int64_t clock, int) { return tone (clock); };
+            r.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            r.engine->trackParams (0).inputChannel.store (1);   // (beside the board's: one channel)
+            r.engine->trackParams (0).stereoInput.store (false);
+            r.run (256);
+            r.cycleNow (0, 0);
+            r.run (90000);
+            r.cycleNow (0, 0);
+            r.run (9600);
+            expectEquals (r.slot (0, 0).channels.load(), 1);
+            const auto spare = r.slot (0, 0).audio.load()->capacity - r.length (0, 0);
+            expect (spare > 0 && spare <= r.length (0, 0) / 8 + 4800, "a buffer that is not worth compacting");
+            const auto mono = r.copyClip (0, 0);
+            r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
+            r.run (4800);
+            expectEquals (r.slot (0, 0).channels.load(), 2);
+            expect (r.copyClip (0, 0, 0) == mono && r.copyClip (0, 0, 1) == mono);
+            expectEquals (r.callbackAllocations, 0LL);
         }
 
         for (const bool converted : { false, true })
