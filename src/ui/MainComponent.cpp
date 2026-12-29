@@ -1470,7 +1470,7 @@ juce::String MainComponent::checkSongStems()
                 errors.add (file.getFileName() + ": wrong length");
         }
     };
-    const auto faders = song.numTracks();
+    const auto lanes = song.numTracks();
     save (lanes, "first save");
     saveProject (false);   // nothing changed
     if (writer) writer->waitForThreadToExit (-1);
