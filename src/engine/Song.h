@@ -63,8 +63,8 @@ struct SongItem
     juce::String sourceName, sourceSceneName;
     int sourceColour = -1;
     int sourceInstrument = -1;
-    /** The take already carries the effects it was heard through (a stack member, a loop printed
-        through its Playback FX): it plays after the lane's rack instead of through it. */
+    /** The take carries Playback FX, or is a stack member. A record only: the lane's own chain
+        applies on top of every item. */
     bool printed = false;
     /** A name of its own (a stem, a dropped file); empty: named from its clip or track. Message
         thread only: the audio thread never copies items, so this never allocates there. */

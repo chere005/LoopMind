@@ -109,9 +109,8 @@ public:
         long as the scene's longest loop, each printed like addClip. */
     std::vector<int> addScene (int scene, int64_t start);
     /** Every loop of `scene` onto ONE track (`toTrack`) at `start` as a stack: each loop is a
-        member item that the lane's rack leaves alone, printed like addClip, at its source
-        track's level, pan and mute, as long as the scene's longest loop. One
-        undo step. Returns the new ids. */
+        member item, printed like addClip, at its source track's level, pan and mute, as long
+        as the scene's longest loop; the lane's chain applies on top. One undo step. Returns the new ids. */
     std::vector<int> addSceneStack (int scene, int toTrack, int64_t start);
     /** Add a copy of `item` (any track / start; its take is shared) under a fresh id: one undo
         step. Returns the id, 0 when the item has no audio. */

@@ -13,7 +13,7 @@
 namespace lm
 {
 /** Effect types. Projects and presets store the type's id string, never this value, but
-    keep new types appended before Count so captured automation stays readable. */
+    keep new types appended before Count so the effect changes older projects recorded stay readable. */
 enum class FxType : uint8_t { Gain, HighPass, Drive, Chorus, Delay, Reverb, Wah, Amp, Cab, Compressor, Eq, Room,
                               Phaser, Tremolo, AutoFunk, Whammy, Count };
 
