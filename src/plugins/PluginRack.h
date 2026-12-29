@@ -18,8 +18,8 @@ namespace lm
 
     A plugin has one instance: loops are recorded through the input chain's plugins
     (Engine::setInputInserts) and an instrument track's (Engine::setTrackInserts). An audio
-    track has no plugins. Every change builds new PluginInsertSets and swaps them into the engine (never touching the audio
-    thread's sets). A plugin that is not installed becomes a "Missing: <name>" slot that
+    track has no plugins. Every change builds new PluginInsertSets and swaps them into the
+    engine (never touching the audio thread's sets). A plugin that is not installed becomes a "Missing: <name>" slot that
     passes audio through and keeps its saved state for the next save.
 
     JSON of a slot: { format, uid, file, name, version, description, state (base64),
@@ -85,7 +85,8 @@ public:
     /** Puts the plugin instrument `description` on `track` (InstrumentTracks hook target). */
     bool choosePluginInstrument (int track, const juce::PluginDescription&, juce::String& error);
 
-    /** Message-thread housekeeping (a UI timer, ~10 Hz): instrument macros, and one notice per new fault / overload ("Foo on Track 2 ..."). */
+    /** Message-thread housekeeping (a UI timer, ~10 Hz): instrument macros, and one notice
+        per new fault / overload ("Foo on Track 2 ..."). */
     juce::StringArray poll();
 
     /** Something about the slots changed (the mixer refreshes, editors of removed slots close). */

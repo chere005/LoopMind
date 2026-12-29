@@ -8,8 +8,8 @@
 
 namespace lm
 {
-/** State of one user plugin slot, shared by the insert sets it is in: the user's bypass, the guard's auto-bypass and the FBV switch. Atomics:
-    the audio thread reads and the FBV press flips them, the message thread shows them. */
+/** State of one user plugin slot, shared by the insert sets it is in: the user's
+    bypass, the guard's auto-bypass and the FBV switch. Atomics: the audio thread reads and the FBV press flips them, the message thread shows them. */
 struct PluginSlotControl
 {
     std::atomic<bool> bypassed { false };

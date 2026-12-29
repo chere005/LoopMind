@@ -27,7 +27,8 @@ struct LoopStackMember
 /** A scene folded into one loop cell (docs/DESIGN.md "Loop stacks"). The cell's clip is the stack's
     mix, made like SceneMerge's: each member at its level and pan relative to the gains the target
     track had when the stack was made (`refLeft` / `refRight`), summed, as long as the longest
-    member. A member edit renders a new mix off the audio thread and swaps it in with Engine::fadeSwapClip. */
+    member. A member edit renders a new mix off the audio thread and swaps it in with
+    Engine::fadeSwapClip. */
 struct LoopStack
 {
     std::vector<LoopStackMember> members;
@@ -125,11 +126,11 @@ namespace LoopStacks
     /** Message thread: install the copy on (track, scene) (replacing what is there). */
     bool pasteLoop (Engine&, ProjectInfo&, const Clipboard&, int track, int scene, juce::String& error);
     /** Message thread: the grid's drag of the loop on (fromTrack, fromScene) onto (toTrack, toScene),
-        a copy or a move. A move clears
-        the source only after the copy is installed, and only if it is still what was copied
-        (Engine::clearMovedClip); its name leaves the source once the engine has cleared it (service).
+        a copy or a move. A move clears the source only after the copy is installed, and only if it is
+        still what was copied (Engine::clearMovedClip); its name leaves the source once the engine has cleared it (service).
         A stack follows its clip (service). A move never loses stack members: a stack not bound to
-        its clip yet is copied and stays where it was. `note` (optional) gets what the user should know when a move became a copy. */
+        its clip yet is copied and stays where it was. `note` (optional) gets what the user
+        should know when a move became a copy. */
     bool dropLoop (Engine&, ProjectInfo&, int fromTrack, int fromScene, int toTrack, int toScene, bool copy,
                    juce::String& error, juce::String* note = nullptr);
     /** The cell menu's Duplicate: a drag-copy onto the next empty scene of the track. That scene, or -1. */

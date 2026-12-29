@@ -15,8 +15,8 @@ namespace lm
     that scene when it has some (the print the SONG view makes for a dragged-in loop), summed. Its
     length is the scene's longest loop; shorter loops repeat inside it, on their own period.
 
-    The result goes onto the FIRST track that has a loop in the scene. That track's own fader and pan do still apply to the clip on that track, so the mix is made
-    against them (each loop is scaled by its level relative to the target's) and the clip plays
+    The result goes onto the FIRST track that has a loop in the scene. That track's own fader
+    and pan do still apply to the clip on that track, so the mix is made against them (each loop is scaled by its level relative to the target's) and the clip plays
     at the same level the scene had.
 
     Three steps so the slow one can run on a worker: prepare (message thread: copies the loops
