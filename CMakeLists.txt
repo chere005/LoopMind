@@ -354,7 +354,9 @@ if(LOOPMIND_BUILD_TESTS)
         tests/MigrationTests.cpp
         tests/PianoLoopTests.cpp
         tests/AudioLoopClickTests.cpp
-        tests/InputFxClickTests.cpp)
+        tests/InputFxClickTests.cpp
+        tests/WetTakeTests.cpp
+        tests/PerformancePanTests.cpp)
     target_include_directories(LoopMindTests PRIVATE src tests plugins/stack/src plugins/pedalboard/src)
     target_compile_definitions(LoopMindTests PRIVATE ${LOOPMIND_COMMON_DEFS} ${LOOPMIND_STEM_DEFS}
         LOOPMIND_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
@@ -497,7 +499,9 @@ if(LOOPMIND_BUILD_TESTS)
         PedalboardFbvPort
         PedalboardRealtime
         InputChain
-        ProjectMigration)
+        ProjectMigration
+        WetTake
+        PerformancePan)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
         add_test(NAME ${name} COMMAND LoopMindTests ${name})
     endforeach()
