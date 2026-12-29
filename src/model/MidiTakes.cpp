@@ -24,7 +24,7 @@ namespace
                 c.instrument = {};
             else
                 c.instrument = inst->preset().id;
-            c.instrumentName = inst->displayName();
+            c.instrumentName = juce::String::fromUTF8 (inst->displayName());
             for (int i = 0; i < kInstrumentMacros; ++i)
                 c.macros[(size_t) i] = inst->getMacro (i);
         }
@@ -406,18 +406,6 @@ juce::var saveLoop (const Engine& engine, const ProjectInfo& info, int t, int s)
     if (c == nullptr)
         return {};
     return MidiJson::toVar (*c);
-}
-
-void loadLoop (ProjectInfo& info, int t, int s, const juce::var& midi, uint32_t tag, double ratio)
-{
-    if (t < 0 || t >= kMaxTracks || s < 0 || s >= kMaxScenes)
-        return;
-    auto clip = MidiJson::fromVar (midi);
-    if (clip == nullptr || tag == 0)
-        return;
-    clip->cyclic = true;
-    clip->rescale (ratio);
-    restoreLoop (info, t, s, std::move (clip), tag);
 }
 
 void restoreLoop (ProjectInfo& info, int t, int s, std::shared_ptr<const MidiClip> clip, uint32_t tag)

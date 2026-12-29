@@ -77,6 +77,20 @@ void MidiClip::rescale (double ratio)
     sort();
 }
 
+void MidiClip::shift (int64_t by)
+{
+    if (by == 0)
+        return;
+    for (auto& n : notes)
+        n.start = cyclic ? foldLoopTime (n.start + by, period()) : n.start + by;
+    if (cyclic && length > 0)   // (a fractional period may reach a sample past the clip)
+        for (auto& n : notes)
+            n.start = std::min (n.start, length - 1);
+    for (auto& m : controls)
+        m.at += by;
+    sort();
+}
+
 void MidiClip::closeHeld (int64_t at)
 {
     for (auto& n : notes)
@@ -530,6 +544,8 @@ juce::var toVar (const MidiClip& c)
         macros.add ((double) m);
     o->setProperty ("macros", macros);
     o->setProperty ("trim", (double) c.trim);
+    if (c.early)
+        o->setProperty ("early", true);
     o->setProperty ("cyclic", c.cyclic);
     o->setProperty ("length", (juce::int64) c.length);
     if (c.exactLength > 0.0 && c.exactLength != (double) c.length)
@@ -568,6 +584,7 @@ std::shared_ptr<MidiClip> fromVar (const juce::var& v)
         for (int i = 0; i < std::min (kInstrumentMacros, macros->size()); ++i)
             c->macros[(size_t) i] = std::clamp ((float) (double) (*macros)[i], 0.0f, 1.0f);
     c->trim = std::clamp ((float) (double) v.getProperty ("trim", 1.0), 0.0f, 4.0f);
+    c->early = (bool) v.getProperty ("early", false);
     c->cyclic = (bool) v.getProperty ("cyclic", false);
     c->length = std::max<int64_t> (0, (int64_t) (juce::int64) v.getProperty ("length", (juce::int64) 0));
     c->exactLength = (double) v.getProperty ("exactLength", 0.0);

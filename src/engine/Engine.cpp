@@ -1819,9 +1819,13 @@ bool Engine::postClip (PreparedClip clip, bool printedFx, uint32_t stackTag, con
     auto& cmd = clip.command;
     cmd.a = clip.audio.get();
     cmd.b = clip.undo.get();
-    // Only a clip on an instrument track can still play through that track's FX.
-    // The destination instrument may have changed since prepareClip.
-    cmd.a->printedFx = cmd.b->printedFx = printedFx || getSceneInstrument (cmd.track, cmd.scene) == nullptr;
+    // A loop is finished audio on every track: an older project's dry ones were rendered before they came here.
+    juce::ignoreUnused (printedFx);
+    cmd.a->printedFx = cmd.b->printedFx = true;
+   #if LOOPMIND_TEST_SEAMS
+    if (installsDryClips)
+        cmd.a->printedFx = cmd.b->printedFx = printedFx || getSceneInstrument (cmd.track, cmd.scene) == nullptr;
+   #endif
     cmd.a->stackTag = stackTag;
     cmd.a->midiTag = cmd.b->midiTag = midiTag;
     if (! post (cmd))

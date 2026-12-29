@@ -169,8 +169,18 @@ struct ProjectInfo
     juce::StringArray keptFiles;
 
     /** Set by load: effects of an older project that had no slot in the track chain, and what
-        opening a version 1 project changed (loops rendered through their track effects). */
+        opening it changed (loops rendered through their track effects). */
     juce::StringArray fxNotes;
+
+    /** Set by load: what loops of an older project were converted without (a plugin, an amp model or a
+        cabinet IR that is not on this computer), and which ones (track, scene). The player is told
+        in a message of its own (ProjectMigration::missingMessage). */
+    struct ConvertedWithout
+    {
+        juce::String piece;
+        std::vector<std::pair<int, int>> loops;
+    };
+    std::vector<ConvertedWithout> convertedWithout;
 
     /** Set by load: the board input is missing or disabled on this device (ProjectIO::boardInputNote), for the open message. */
     juce::String inputNote;
@@ -188,19 +198,24 @@ namespace ProjectIO
         project ("Not a LoopMind project") instead of loading it without its effects. Version 1
         (kFormatV1) is opened and converted (ProjectMigration). */
     // v3 uses flat WAV paths. Earlier readers must refuse it before loading silent clips.
-    constexpr int kFormatVersion = 3;
+    // v4: every loop is finished audio, an instrument's too (docs/INPUT-FX.md "Format 4"). An earlier
+    // reader would record dry overdubs into it and drop the performance pan. Older projects are converted.
+    constexpr int kFormatVersion = 4;
     constexpr const char* kFormat = "LoopMind2";
     constexpr const char* kFormatV1 = "LoopMind";
     /** Where the first save of a converted version 1 project keeps that project: its
         project.loopmind and every audio file it used, a complete LoopMind 4 project. */
     constexpr const char* kBackupFolderName = "backup-before-5.0";
+    /** The same for a project of version 2 or 3 (LoopMind 5.0 to 6.5). */
+    constexpr const char* kBackupFolderNameV3 = "backup-before-6.6";
 
     /** Saves without ever damaging the previous save: every clip is written to a new,
         uniquely named WAV and verified, the JSON is written to a temporary file and then
         swapped in, and only after that are the WAVs the old JSON used (and the new one does
         not) deleted. If anything fails, the files written so far are removed and the
-        existing project is left exactly as it was. Saving over a version 1 project first
-        copies it into kBackupFolderName (a failed copy fails the save). Refused while a project
+        existing project is left exactly as it was. Saving over a project of an older version first
+        copies it into its backup folder (kBackupFolderName, kBackupFolderNameV3; a failed copy fails
+        the save). Refused while a project
         just loaded is not in the engine yet (ProjectInfo::loadPending). */
     bool save (const Engine&, const ProjectInfo&, const juce::File&, juce::String& error);
 
@@ -232,7 +247,7 @@ namespace ProjectIO
     /** Posts commands to the engine (ResetAll, settings, clip installs). The engine applies
         them at its next block. Clips are resampled to the engine's rate when the project
         was saved at another rate, keeping whole multiples of the master loop. A project of a
-        newer format is refused before anything is reset. A version 1 project is converted in
+        newer format is refused before anything is reset. An older project is converted in
         memory (ProjectMigration: its loops rendered through the effects they played through);
         the file is not touched until the next save. Tracks beyond the project's count start on
         `newTrackInput` and end on the project's board input. A board input `usable` rejects is
@@ -367,7 +382,7 @@ namespace ProjectIO
         runs for duplicateTrack. `offline` builds a prepared plugin set of its own from a saved
         "plugins" value (fresh instances, used by nothing else; null when it holds no plugin
         that loads; `missing` gets the names of those that do not): the project migration
-        renders a version 1 project's loops through it. Message thread. Unset in the tests
+        renders an older project's loops through it. Message thread. Unset in the tests
         that do not host plugins. */
     struct PluginHooks
     {

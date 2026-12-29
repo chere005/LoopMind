@@ -2,6 +2,7 @@
 
 #include "engine/AmpCab.h"
 #include "engine/CabIrLibrary.h"
+#include "engine/MixerFx.h"
 #include "engine/NamModel.h"
 
 #include <atomic>
@@ -13,10 +14,7 @@ namespace ProjectMigration
 {
 Fate fateOf (const Track& track, int scene, bool printed, bool automated)
 {
-    const bool sceneOwn = scene >= 0 && scene < kMaxScenes && track.scenes[(size_t) scene].has_value();
-    if (track.instrument && ! sceneOwn)
-        return Fate::Keep;   // (a printed flag stays as it is)
-    if (printed || ! track.replayFx)
+    if (printed || ! track.replayFx || track.playbackFx)
         return Fate::MarkFinal;
     const bool moves = automated && track.replayFxChanges;
     if (! moves && ! track.hasPlugins() && fxStackIsDry (track.fxFor (scene)))
@@ -61,6 +59,12 @@ bool renderOne (Bake& bake, FxInserts* inserts)
         std::vector<float> left, right;
         if (! Engine::renderPrint (source, left, right))
             return false;
+        if (bake.hasNotes)
+        {
+            MixerFxStack chain (bake.stack);
+            chain.prepare (bake.rate, 512);
+            bake.latency = std::max (0, chain.signalLatencySamples()) + (inserts != nullptr ? std::max (0, inserts->latencySamples()) : 0);
+        }
         // the clip keeps its layer count (a later overdub averages as before): stored at the
         // level its playback gain (1 / layers) brings back to the print
         for (auto* channel : { &left, &right })
@@ -117,7 +121,7 @@ void render (std::vector<Bake>& bakes, juce::StringArray& notes)
 {
     // 0. an amp model or a cabinet IR that is not on this computer: the loop is rendered as
     //    LoopMind 4 would play it here (without it), and the user is told
-    for (const auto& bake : bakes)
+    for (auto& bake : bakes)
     {
         auto missing = missingModels (bake.stack, bake.rate);
         for (const auto& point : bake.points)   // its recorded effect changes
@@ -126,8 +130,11 @@ void render (std::vector<Bake>& bakes, juce::StringArray& notes)
             missing.mergeArray (missingModels ({ point.state.slots.begin(), point.state.slots.begin() + count }, bake.rate));
         }
         for (const auto& what : missing)
+        {
+            bake.missing.addIfNotAlreadyThere ("the " + what);
             notes.addIfNotAlreadyThere ("Track " + juce::String (bake.track + 1) + ": its " + what
                                         + " is not on this computer, so its loops were rendered without it");
+        }
     }
 
     // The model and IR libraries load here, once, on the calling thread: the racks the worker
@@ -155,6 +162,7 @@ void render (std::vector<Bake>& bakes, juce::StringArray& notes)
             inserts = offline (bake.plugins, bake.rate, missing);
         else
             missing.add ("its plugins");
+        bake.missing.mergeArray (missing);
         for (const auto& name : missing)
             notes.addIfNotAlreadyThere ("Track " + juce::String (bake.track + 1) + ": " + name
                                         + " is not available here, so its loops were rendered without it");
@@ -195,6 +203,50 @@ void render (std::vector<Bake>& bakes, juce::StringArray& notes)
         if (! bake.done)
             notes.add ("Track " + juce::String (bake.track + 1) + ", scene " + juce::String (bake.scene + 1)
                        + ": the loop could not be rendered through its effects (it stays in the project and is rendered when the project is opened again)");
+}
+
+bool playedOn (const MidiClip& clip, const juce::String& plugin)
+{
+    // (an overdub on the same plugin with its knobs moved names it twice: MidiTakes::loopClip)
+    // Up to 6.5 a take read the name's bytes as single characters.
+    const juce::String asBytes (juce::CharPointer_ASCII (plugin.toRawUTF8()));
+    const auto names = [&clip] (const juce::String& name)
+    { return clip.instrumentName == name || clip.instrumentName == name + " and " + name; };
+    return plugin.isNotEmpty() && clip.instrument.isEmpty() && (names (plugin) || names (asBytes));
+}
+
+void alignNotes (MidiClip& clip, const Instrument* now, bool older, const Track* was, int printLatency)
+{
+    int64_t later = printLatency;
+    if (older || clip.early)
+    {
+        if (now != nullptr && now->isPlugin() && playedOn (clip, juce::String::fromUTF8 (now->displayName())))
+        {
+            later += std::max (0, now->latencySamples());
+            clip.early = false;
+        }
+        else if (older)
+            clip.early = was != nullptr && playedOn (clip, was->pluginInstrument);
+    }
+    clip.shift (later);
+}
+
+juce::String missingMessage (const ProjectInfo& info)
+{
+    const auto& all = info.convertedWithout;
+    if (all.empty())
+        return {};
+    juce::String text;
+    for (const auto& entry : all)
+    {
+        juce::StringArray loops;
+        for (const auto& [track, scene] : entry.loops)
+            loops.add ("Track " + juce::String (track + 1) + ", scene " + juce::String (scene + 1));
+        text << (text.isEmpty() ? "" : "\n\n") << "These loops were converted without " << entry.piece << ": "
+             << loops.joinIntoString ("; ") << ".";
+    }
+    return text + (all.size() == 1 ? " " : "\n\n") + "The original project is unchanged. Open it on a computer that has "
+           + (all.size() == 1 ? all.front().piece : juce::String ("them")) + " to convert them fully.";
 }
 } // namespace ProjectMigration
 } // namespace lm

@@ -50,6 +50,8 @@ struct MidiClip
     juce::String instrumentName;          // for the editor ("Concert Grand", a plugin's name)
     std::array<float, kInstrumentMacros> macros {};
     float trim = 1.0f;                    // the track's input trim it was recorded at (linear)
+    bool early = false;                   // its notes lie ahead of their sound by its plugin's latency (a take from before
+                                          // project format 4 whose plugin was not there when it was opened)
     uint32_t nextId = 1;
 
     double period() const noexcept { return exactLength > 0.0 ? exactLength : (double) length; }
@@ -65,6 +67,9 @@ struct MidiClip
     void flatten();
     /** Times scaled by `ratio` (a sample-rate change). */
     void rescale (double ratio);
+    /** Every note and controller `by` samples later. On a loop a note that passes the end comes round to the
+        start; a controller past it stays there, as one recorded after the end does. */
+    void shift (int64_t by);
     /** Notes still held (length 0) end at `at` (time on the clip's own axis: a loop's linear take time is
         not folded here). */
     void closeHeld (int64_t at);
@@ -164,7 +169,7 @@ namespace MidiRender
 
 namespace MidiJson
 {
-    /** {"instrument", "name", "macros", "trim", "cyclic", "length", "exactLength", "notes": [[start,
+    /** {"instrument", "name", "macros", "trim", "early", "cyclic", "length", "exactLength", "notes": [[start,
         length, pitch, velocity, channel]...], "controls": [[at, status, data1, data2]...]}. */
     juce::var toVar (const MidiClip&);
     /** Null when `v` is not such an object (an older project has no "midi": its takes are audio only). */

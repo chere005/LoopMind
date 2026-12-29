@@ -1,28 +1,33 @@
 #pragma once
 
+#include "MidiClip.h"
 #include "Project.h"
 
 #include <vector>
 
 namespace lm
 {
-/** Opening a version 1 project (LoopMind 4 and older) in the one-input-chain model
-    (docs/INPUT-FX.md "Project format 2 and migration").
+/** Opening an older project where every loop is finished audio (docs/INPUT-FX.md "Project format 2
+    and migration" and "Format 4").
 
-    Version 1 loops are dry: each played through its track's replay rack (the scene's own chain
-    where the scene had one) and its replay plugins. Version 2 audio loops carry their sound.
+    Version 1 loops (LoopMind 4 and older) are dry: each played through its track's replay rack (the
+    scene's own chain where the scene had one) and its replay plugins. In versions 2 and 3 (LoopMind
+    5.0 to 6.5) that is still so for the loops of instrument tracks, each scene with its own FX.
     ProjectIO::load collects one Bake per loop that needs it and render() prints them: the
     frozen-replay render of 4.x (Engine::renderPrint), so a loop sounds as it did. */
 namespace ProjectMigration
 {
-    /** A version 1 track as its file describes it. */
+    /** What a loop played through, as its file describes it: a version 1 track, or a track of a later
+        version in one scene where it plays an instrument. */
     struct Track
     {
         bool instrument = false;
         FxStackConfig fx;                                              // its shared chain
-        std::array<std::optional<FxStackConfig>, kMaxScenes> scenes;   // scenes with a chain of their own
+        std::array<std::optional<FxStackConfig>, kMaxScenes> scenes;   // version 1: scenes with a chain of their own
         juce::var plugins;                                             // its saved "plugins" (void: none)
-        bool monitor = true, replayFx = true, replayFxChanges = true;
+        bool monitor = true, liveFx = true, replayFx = true, replayFxChanges = true;
+        bool playbackFx = false;                                       // it has a Playback FX stack (played instead of `fx`)
+        juce::String pluginInstrument;                                 // the hosted instrument it names (empty: a built-in one)
         TrackInput input;
         float inputTrim = 1.0f;
 
@@ -35,12 +40,12 @@ namespace ProjectMigration
         }
     };
 
-    /** What a version 1 loop becomes. */
+    /** What such a loop becomes. */
     enum class Fate
     {
-        Keep,       // an instrument track's loop: it still plays through that track's FX
         Print,      // rendered through the chain it played through, then final
-        MarkFinal   // it was heard as recorded (Replay FX off, a chain all off): final as it is
+        MarkFinal   // it was heard as recorded (Replay FX off, a chain all off), or through a Playback FX
+                    // stack, which stays: final as it is
     };
     /** `printed`: the clip already had its effects in its audio; `automated`: it has recorded
         effect changes. */
@@ -58,7 +63,11 @@ namespace ProjectMigration
         std::vector<FxAutomationPoint> points;   // its recorded effect changes, when the track replayed them
         juce::var plugins;                        // the track's plugins (void: none)
         double bpm = 120.0, rate = 48000.0;
-        bool done = false;                        // set by render()
+        bool hasNotes = false;                    // its MIDI is kept: render() sets `latency`
+        // set by render():
+        bool done = false;
+        int latency = 0;                          // how much later the print sounds than the take (its effects and plugins)
+        juce::StringArray missing;                // what it was rendered without (a plugin, an amp model, a cabinet IR)
     };
 
     /** Calling (message) thread; returns when every loop is rendered. Loops without plugins
@@ -69,6 +78,19 @@ namespace ProjectMigration
     void render (std::vector<Bake>&, juce::StringArray& notes);
     /** Tests only: a loop this returns true for is not rendered, as when memory runs out. */
     std::function<bool (const Bake&)>& renderFault();
+
+    /** The notes of a loaded take, moved onto their sound. Before version 4 (`older`) a take's notes were
+        saved ahead of it by the latency of its plugin instrument and of the plugins its loop played
+        through. `printLatency`: Bake::latency (0: not rendered). The instrument's is known when the cell
+        plays that plugin now; while the plugin is missing the clip stays marked `early`, for the open that
+        finds it. `was`: what the cell was in the file (null: no instrument). */
+    void alignNotes (MidiClip&, const Instrument* now, bool older, const Track* was, int printLatency);
+    /** The take was played on this plugin (Instrument::displayName, a saved plugin's name). */
+    bool playedOn (const MidiClip&, const juce::String& plugin);
+
+    /** What the player is told after an open that converted loops without a plugin, an amp model or a
+        cabinet IR (ProjectInfo::convertedWithout). Empty when nothing was missing. */
+    juce::String missingMessage (const ProjectInfo&);
 
     /** The version 1 track whose sound the input chain starts from: track 1 when it records an
         audio input (the live track of a project just opened in LoopMind 4), else the lowest

@@ -594,7 +594,8 @@ public:
     /** Copy `numChannels` x `length` samples into a new clip on (track, scene).
         `exactLength` is the loop period when it is not a whole number of samples (tempo
         mode); 0 = length. The engine refuses to replace a slot that is capturing. `posted`, when
-        given, gets the new clip's audio (for clearMovedClip). */
+        given, gets the new clip's audio (for clearMovedClip). Whatever `printedFx` says, the clip is
+        final audio: a loop plays as recorded on every track. */
     bool installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
                       double exactLength = 0.0, int layerCount = 1, const FxAutomation* automation = nullptr,
                       bool printedFx = false, uint32_t stackTag = 0, const ClipBuffer** posted = nullptr,
@@ -1146,6 +1147,8 @@ public:
                   int64_t callbackTicks = juce::Time::getHighResolutionTicks()) noexcept;
 
 #if LOOPMIND_TEST_SEAMS
+    /** Tests of the replay rack only: installed clips may be unprinted, as before project format 4. */
+    bool installsDryClips = false;
     int failClipUndoAllocationOnTrack = -1;   // fail after allocating the first of the two buffers
     /** Tests only: a MarkPrinted waits for track `t`'s replay rack to fade out (audio thread state,
         read between blocks). */

@@ -65,9 +65,7 @@ namespace MidiTakes
 
     /** A cell's MIDI as a project saves it ("midi" beside a clip); void when none. */
     juce::var saveLoop (const Engine&, const ProjectInfo&, int track, int scene);
-    /** A loaded clip's "midi": installed with `tag` (Engine::installClip's midiTag), bound by service. */
-    void loadLoop (ProjectInfo&, int track, int scene, const juce::var& midi, uint32_t tag, double ratio);
-    /** A cell's MIDI kept in a project state (undo) or a clipboard, for the clip just posted with
+    /** A cell's MIDI from a project, a project state (undo) or a clipboard, for the clip just posted with
         `tag`: kept until the slot holds that clip (however many UI ticks come first), then bound.
         Dropped if the engine never takes the clip. */
     void restoreLoop (ProjectInfo&, int track, int scene, std::shared_ptr<const MidiClip>, uint32_t tag);

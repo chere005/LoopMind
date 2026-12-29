@@ -3,6 +3,7 @@
 #include "../model/PedalboardLayout.h"
 #include "../model/LoopStack.h"
 #include "../model/MidiTakes.h"
+#include "../model/ProjectMigration.h"
 #include "../midi/BoardKeys.h"
 #include "../midi/MidiDuplicateFilter.h"
 #include "MidiLearnPanel.h"
@@ -4085,6 +4086,10 @@ void MainComponent::loadProjectFile (const juce::File& f)
     if (project.inputNote.isNotEmpty())
         message << " - " << project.inputNote;
     showError (message);
+    if (const auto missing = ProjectMigration::missingMessage (project); missing.isNotEmpty())
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::WarningIcon)
+                                          .withTitle ("Effects are missing").withMessage (missing)
+                                          .withButton ("OK").withAssociatedComponent (this), nullptr);
 }
 
 void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> done)
