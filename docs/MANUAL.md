@@ -510,12 +510,12 @@ Double-click it for 0 dB, or raise it up to +12 dB. The project stores the maste
 **Loop playback FX.** Click **FX** on a track in Loops to open its effects stack. Pick an effect and switch it on or choose a preset. The first edit creates a playback override for all loops on that track. Its **FX** button lights up. The editor follows track selection and the project remembers each track's settings. **Reset FX** restores normal playback.
 
 - An audio loop keeps any effects recorded into it. Playback FX process that recording without rewriting it.
-- An instrument loop holds its instrument's effects, plugins and pan as you heard them. Changing them later affects the next take. Loops recorded by an older version have their effects applied as they play; a playback override replaces those, including captured moves, until you reset it.
+- An instrument loop holds its instrument's effects, plugins and pan as you heard them. Changing them later affects the next take.
 - Live monitoring, the pedalboard and new recordings stay unchanged. Open the full **Mixer** to change live instrument effects. In **Multitrack**, **FX** opens the timeline track's own chain.
 
-Projects from LoopMind 4 are converted when they open: each loop is rendered once through the effects it played through, so it sounds the same. The first save keeps the LoopMind 4 project, with its dry recordings, in `backup-before-5.0` inside the project folder. LoopMind 4 does not open a project saved by LoopMind 5.
+Projects from older versions are converted when they open: each loop that played through effects is rendered once through them, so it sounds the same, and its notes stay with it. The original project is not changed; LoopMind saves a converted one as a copy in a new folder. If a project is ever saved over an older one, that one is first kept whole in `backup-before-6.6` (a LoopMind 4 project: `backup-before-5.0`) inside the project folder. When a plugin, an amp model or a cabinet IR is not on this computer, a message lists the loops that were converted without it: open the original on a computer that has it to convert them fully. Older versions do not open a project saved by LoopMind 6.6.
 
-On an instrument track, what you turn or switch while you record is in the take. **Replay FX** and **Replay captured moves** apply to loops an older version recorded without their effects. The board's pedal (wah position) sweeps the Wah of the Input FX, and the sweep is in what you record.
+On an instrument track, what you turn or switch while you record is in the take. The board's pedal (wah position) sweeps the Wah of the Input FX, and the sweep is in what you record.
 
 In the full **Mixer**, click a channel name or its FX button to edit its effects. An audio channel on the pedalboard input opens **Input FX**. The **Instrument** tab holds sound selection, monitoring, capture options and **Duplicate track**.
 

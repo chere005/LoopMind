@@ -62,14 +62,11 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   runs through the track's own chain (EQ, delay, reverb...), its plugins and its performance pan
   (`TrackParams::playPan`). That is what the monitor plays and what a take, an overdub and a
   ring-out over the loop start record, with MON on or off, so an instrument's take is final like
-  an audio one (`printedFx`). With **Live FX** off both are dry. Loops recorded by an older
-  version are dry (`printedFx` false) and still play through the replay rack (frozen when
-  settled), with their captured FX moves. The FX belong to the instrument slot: emptying the slot ("None")
-  clears them; a dry loop then plays as recorded, and is final from then on: once the rack has
-  faded out they are marked printed (`Command::MarkPrinted`), as a saved and reopened project
-  loads an audio track's loops. An instrument picked again later plays them as recorded, never
-  through its own FX, in the session as after a reopen. The replay rack only runs on a track with an
-  instrument (`renderTrack`): when the instrument is taken out, its chain, rack and plugins
+  an audio one (`printedFx`). With **Live FX** off both are dry. Every clip that is installed
+  (an open, an import, a paste, undo) is final as well, on every track (`Engine::installClip`):
+  the loops an older version recorded dry were rendered when the project was opened ("Format 4"
+  below), so the replay rack has nothing left to play. The FX belong to the instrument slot:
+  emptying the slot ("None") clears them. When the instrument is taken out, its chain and plugins
   run on only while they fade out (5 ms), so an audio track is never coloured by a leftover
   chain.
 - **MON, arm, input, mixer** are unchanged: one monitoring track per input
@@ -171,9 +168,8 @@ Opening a version 1 project (`ProjectMigration`):
    render (`Engine::renderPrint`, the DSP of `MixerFxPlayback`): 12 s of loop passes so tails
    wrap the seam, then one pass kept. The result replaces the clip in memory, stereo, marked
    printed. A track with Replay FX off was heard dry and is only marked printed.
-3. **Instrument tracks** keep their chain and plugins. A scene of an instrument track that had
-   its own chain has its loops rendered through that chain and marked printed, so they sound
-   the same without scene chains.
+3. **Instrument tracks** keep their chain and plugins; their loops are rendered like the others,
+   a scene that had its own chain through that one.
 4. NAM models and cabinet IRs are loaded by the render rack itself (`MixerFxPlayback::prepare`:
    `NamLibrary::scan`, `CabIrLibrary::prepareRate`; both libraries lock, so the worker threads
    may). A NAM file, user IR or plugin that is missing on this computer is reported in the open
@@ -183,9 +179,41 @@ Opening a version 1 project (`ProjectMigration`):
 5. Nothing on disk changes at open. The first **save into the same folder** copies the version 1
    `project.loopmind` and every audio file it used into `backup-before-5.0/` (a complete 4.x
    project, openable in LoopMind 4; `-2`, `-3`... when a folder of that name is already
-   there), then writes the version 2 project. A failed backup fails
+   there), then writes the new project. A failed backup fails
    the save and leaves the old project as it was. Save As to another folder leaves the
    original untouched.
+
+## Format 4
+
+`"version": 4` (LoopMind 6.6): every loop is finished audio, an instrument's too. Version 3 (6.0
+to 6.5) and version 2 (5.x) saved the loops of instrument tracks dry; an older LoopMind would
+record dry layers into a version 4 project and drop its performance pan, so it refuses it.
+
+Opening a version 1, 2 or 3 project gives each loop one fate (`ProjectMigration::fateOf`), with what
+its cell played through in its own scene (`sameAs` resolved):
+
+1. An entry with `convert` (a loop an earlier open could not read or render) goes first: it is
+   rendered with the chain, plugins and tempo saved in it, whatever its cell is by now.
+2. Already printed, on an audio track, Replay FX off, a Playback FX stack on (it played instead of
+   the replay rack), or a chain that is off with no recorded changes and no plugins: final as it is.
+3. Everything else is rendered once, as above, at the tempo its scene played at.
+
+- **Notes.** A converted loop keeps its MIDI. Before version 4 a take's notes were saved ahead of its
+  sound by the latency of its plugin instrument, and of the effects and plugins it was played
+  through. `ProjectMigration::alignNotes` moves them later by the latency of what the loop was
+  rendered through, and by the instrument's when the take was played on the plugin the cell has. If
+  that plugin is missing, the take's MIDI is saved with `"early": true` and moved by the open that finds it.
+- **A loop stack** that has to be rendered becomes one loop; the open message says that its layers
+  stay in the original project.
+- **Live FX off, Replay FX on**: the message says that new takes there are recorded without effects.
+- **A missing plugin, NAM model or cabinet IR**: the loop is rendered without it, as the older version
+  would have played it here, and a message names it and the loops (`ProjectInfo::convertedWithout`).
+  The original project is the way back.
+- **A loop that cannot be read or rendered** stays in the project with `convert`; its recording is kept
+  on disk after it is rendered from a version 4 project, which has no backup.
+- **Nothing on disk changes at open.** The app saves an older project as a copy in a new folder
+  (`ProjectInfo::saveAsCopy`). A save into the same folder first copies the whole project into
+  `backup-before-6.6/` (version 1: `backup-before-5.0/`); a failed backup fails the save.
 
 Settings need no migration: presets and the default sound are a chain, plugins and the switch
 table as before and are now applied to the input chain; the FBV / FCB mapping profile stays
@@ -197,5 +225,5 @@ and `LivePedal` keep their saved ids).
 `InputFxHook` (engine: wet takes, PDC through the chain, loops unchanged by the chain,
 instrument tracks), `InputChain` (board and track routes: nothing moves a sound, MON rules),
 `ProjectMigration` and `PluginMigration` (version 1 projects, the backup, refusal of a newer
-format), `PluginLatency` / `PluginNoAllocation` (plugins on the input chain), the
+format), `ProjectFormat4` (a project 6.4 saved against what 6.4 played, notes, backups, missing pieces), `PluginLatency` / `PluginNoAllocation` (plugins on the input chain), the
 `WindowsAddTrackRoutes` self-check in the app.

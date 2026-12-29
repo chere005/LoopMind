@@ -655,8 +655,9 @@ Nothing changed afterwards is heard in the loop.
   turned: that is not the sound the take was played with.
 - A loop where an instrument plays has two channels; a mono one gets them (`serviceMonoClips`),
   so an overdub keeps its stereo.
-- Loops of older versions are dry with `printedFx` false: Replay FX, Replay captured moves and the
-  frozen replay below apply to those only.
+- Loops of older versions were dry; a project that has them renders them when it is opened (format 4),
+  and every clip installed in the engine is final. Replay FX, Replay captured moves and the frozen
+  replay below have no loop left to play.
 
 **Multitrack lanes are unchanged**: per-track chain and plugins (docs/SONG-TRACKS.md).
 
@@ -943,8 +944,10 @@ A format 1 project is migrated on load (`ProjectMigration`): each dry loop is re
 through the chain it played through (scene chain, plugins and captured moves included; the
 4.x frozen-replay render) and replaced in memory; the input chain starts from track 1's
 sound. Nothing on disk changes until the first save, which first copies the old
-`project.loopmind` and the audio it names into `backup-before-5.0/`. Details:
-docs/INPUT-FX.md.
+`project.loopmind` and the audio it names into `backup-before-5.0/`.
+Format 4 (6.6): an instrument's loops are final too. The dry ones of formats 1 to 3 are rendered
+the same way at open, their notes moved onto their sound; a save over such a project keeps it in
+`backup-before-6.6/` first. Details: docs/INPUT-FX.md "Format 4".
 
 ## Later (not v0)
 
