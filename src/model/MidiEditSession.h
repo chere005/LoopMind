@@ -19,6 +19,7 @@ struct MidiEditTarget
     juce::String title;                                    // "Keys / Scene 1"
     MidiGrid grid;
     double rate = 48000.0;                                 // the clip rate the take renders at
+    std::function<void (MidiEditTarget&)> measure;         // sets `rate` and the grid's beats as they are now
     std::function<std::shared_ptr<MidiClip>()> load;       // the MIDI as it is now (null: gone)
     std::function<juce::String()> blocked;                 // why an edit cannot be applied now (empty: it can)
     std::function<uint64_t()> revision;                    // changes whenever the MIDI changes
@@ -73,7 +74,9 @@ public:
 
     /** `now`: milliseconds. `dragging`: the notes are in the middle of a change. */
     void tick (double now, bool dragging);
-    /** Closes once the last edit is in the take, or can not get there. */
+    /** Closes once the last edit is in the take, or can not get there. While the audio device is stopped an
+        edit waits for it: the window stays open and says so when there are later ones; asked again, it closes
+        without them. */
     void requestClose();
     bool closed() const noexcept { return finished; }
     bool closing() const noexcept { return closeRequested; }
@@ -114,7 +117,7 @@ private:
     void sayIdle();
 
     std::unique_ptr<MidiEditTarget> take;
-    uint8_t accepted;
+    uint8_t accepted;                    // the gaps the player agreed to lose, of the take as it is now
     bool gapBlocked = false;             // audio its notes do not describe came in while this was open
     MidiHistory history;
     juce::String readOnly, soundWas;     // why the notes are read-only; soundProblem as last seen
@@ -128,6 +131,7 @@ private:
     uint64_t first = 0, applied = 0;     // the history states the visit started from and the take plays
     uint64_t failed = 0;                 // the state that could not be rendered (0: none)
     uint64_t pendingId = 0;
+    uint64_t heldBack = 0;               // the state the player was told waits for a stopped device
     std::shared_ptr<const MidiAudio> pending, ready;
     uint64_t readyId = 0;
     int refusals = 0;

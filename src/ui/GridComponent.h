@@ -120,8 +120,9 @@ private:
     void showCellMenu (Cell c);
     void showSceneMenu (int scene);
     void openRegionEditor (Cell c);
-    /** `acceptedGaps`: what the player has agreed to lose (MidiGap); asked first when the loop holds more. */
-    void openMidiEditor (Cell c, uint8_t acceptedGaps = 0);
+    /** `acceptedGaps`: what the player agreed to lose (MidiGap) of the loop as it was at `askedAt` (its
+        revision); asked first when the loop holds more, or changed since. */
+    void openMidiEditor (Cell c, uint8_t acceptedGaps = 0, uint64_t askedAt = 0);
     void renameDialog (const juce::String& title, const juce::String& current, std::function<void (juce::String)> apply);
     void post (Command::Type type, int t = 0, int s = 0);
     void setGridSize (int tracks, int scenes);

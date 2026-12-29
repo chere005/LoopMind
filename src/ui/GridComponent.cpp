@@ -1295,7 +1295,7 @@ void GridComponent::openRegionEditor (Cell c)
     regionWindow->toFront (true);
 }
 
-void GridComponent::openMidiEditor (Cell c, uint8_t acceptedGaps)
+void GridComponent::openMidiEditor (Cell c, uint8_t acceptedGaps, uint64_t askedAt)
 {
     if (midiWindow != nullptr)
     {
@@ -1309,12 +1309,12 @@ void GridComponent::openMidiEditor (Cell c, uint8_t acceptedGaps)
             // another loop: that one closes once its last edit plays, then this one opens
             open->requestClose();
             juce::Component::SafePointer<GridComponent> safe (this);
-            juce::Timer::callAfterDelay (250, [safe, c, acceptedGaps]
+            juce::Timer::callAfterDelay (250, [safe, c, acceptedGaps, askedAt]
             {
                 if (auto* self = safe.getComponent())
                 {
                     if (self->midiWindow == nullptr)
-                        self->openMidiEditor (c, acceptedGaps);
+                        self->openMidiEditor (c, acceptedGaps, askedAt);
                     else if (self->onError)
                         self->onError ("The MIDI editor is still applying the other loop's edit: choose Edit MIDI again in a moment.");
                 }
@@ -1329,6 +1329,9 @@ void GridComponent::openMidiEditor (Cell c, uint8_t acceptedGaps)
         if (onError) onError (error);
         return;
     }
+    const auto revision = target->revision();
+    if (revision != askedAt)
+        acceptedGaps = 0;   // (an overdub while the question was open: ask about that one too)
     if (const auto loop = MidiTakes::loopClip (engine, project, c.track, c.scene); loop != nullptr && (loop->gaps & ~acceptedGaps) != 0)
     {
         const auto gaps = loop->gaps;
@@ -1339,10 +1342,10 @@ void GridComponent::openMidiEditor (Cell c, uint8_t acceptedGaps)
                                           .withButton ("Edit the notes")
                                           .withButton ("Cancel")
                                           .withAssociatedComponent (this),
-                                      [safe = juce::Component::SafePointer<GridComponent> (this), c, gaps] (int result)
+                                      [safe = juce::Component::SafePointer<GridComponent> (this), c, gaps, revision] (int result)
         {
             if (result == 1 && safe != nullptr)
-                safe->openMidiEditor (c, gaps);
+                safe->openMidiEditor (c, gaps, revision);
         });
         return;
     }

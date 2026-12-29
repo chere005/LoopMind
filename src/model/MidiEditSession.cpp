@@ -26,14 +26,18 @@ std::unique_ptr<MidiEditTarget> MidiEditTarget::forLoop (Engine& engine, Project
     }
     auto target = std::make_unique<MidiEditTarget>();
     target->title = info.trackNames[(size_t) t] + " / " + info.sceneNames[(size_t) s];
-    target->rate = engine.clipRate();
-    const auto& ts = engine.transport();
-    const auto bpm = ts.sceneBpm[(size_t) s].load() > 0.0 ? ts.sceneBpm[(size_t) s].load() : ts.bpm.load();
-    const auto den = std::max (1, ts.denominator.load());
-    target->grid.beat = target->rate * 60.0 / std::max (1.0, bpm) * 4.0 / den;
-    target->grid.beatsPerBar = std::max (1, ts.numerator.load());
     auto* e = &engine;
     auto* p = &info;
+    target->measure = [e, s] (MidiEditTarget& m)
+    {
+        m.rate = e->clipRate();
+        const auto& ts = e->transport();
+        const auto bpm = ts.sceneBpm[(size_t) s].load() > 0.0 ? ts.sceneBpm[(size_t) s].load() : ts.bpm.load();
+        const auto den = std::max (1, ts.denominator.load());
+        m.grid.beat = m.rate * 60.0 / std::max (1.0, bpm) * 4.0 / den;
+        m.grid.beatsPerBar = std::max (1, ts.numerator.load());
+    };
+    target->measure (*target);
     target->load = [e, p, t, s] { return MidiTakes::loopClip (*e, *p, t, s); };
     target->blocked = [e, p, t, s] { return MidiTakes::loopEditBlocked (*e, *p, t, s); };
     target->revision = [e, p, t, s]
@@ -97,12 +101,17 @@ std::unique_ptr<MidiEditTarget> MidiEditTarget::forSongItem (Engine& engine, Son
     auto target = std::make_unique<MidiEditTarget>();
     const auto name = item->name.isNotEmpty() ? item->name : song.trackName (item->track);
     target->title = name;
-    target->rate = engine.clipRate();
-    target->grid.beat = (double) std::max<int64_t> (1, song.beatSamples());
-    target->grid.beatsPerBar = (int) std::max<int64_t> (1, song.barSamples() / std::max<int64_t> (1, song.beatSamples()));
-    target->grid.origin = -(double) (item->start - item->offset);   // the timeline's beats, on the take's axis
     auto* e = &engine;
     auto* model = &song;
+    target->measure = [e, model, id] (MidiEditTarget& m)
+    {
+        m.rate = e->clipRate();
+        m.grid.beat = (double) std::max<int64_t> (1, model->beatSamples());
+        m.grid.beatsPerBar = (int) std::max<int64_t> (1, model->barSamples() / std::max<int64_t> (1, model->beatSamples()));
+        if (const auto* it = model->find (id))
+            m.grid.origin = -(double) (it->start - it->offset);   // the timeline's beats, on the take's axis
+    };
+    target->measure (*target);
     target->load = [model, id]() -> std::shared_ptr<MidiClip>
     {
         const auto* it = model->find (id);
@@ -179,10 +188,12 @@ void MidiEditSession::dropJob()
 void MidiEditSession::reload (const juce::String& why)
 {
     dropJob();
+    if (take->measure)
+        take->measure (*take);   // (another device rate: the take was converted to it)
     const auto now = take->load ? take->load() : nullptr;
     history.clear();
     first = applied = history.present();
-    failed = pendingId = readyId = 0;
+    failed = pendingId = readyId = heldBack = 0;
     pending = ready = nullptr;
     binding = stuck = moved = busy = gapBlocked = false;
     refusals = 0;
@@ -200,7 +211,7 @@ void MidiEditSession::reload (const juce::String& why)
                      + ": only takes on one built-in instrument can be re-rendered, so the notes are read-only.";
     }
     else if (gapBlocked = (clip.gaps & ~accepted) != 0; gapBlocked)
-        readOnly = "This loop now holds audio its notes do not describe, so the notes are read-only here. Close, then choose Edit MIDI again to edit them.";
+        readOnly = "This loop holds audio its notes do not describe, so the notes are read-only here. Close, then choose Edit MIDI again to edit them.";
     else
     {
         soundWas = take->soundProblem ? take->soundProblem() : juce::String();
@@ -316,6 +327,7 @@ void MidiEditSession::tick (double now, bool dragging)
         else
         {
             closeRequested = false;   // (the player sees what became of the edit)
+            accepted = 0;             // (agreed to for the audio as it was: what came in since is asked about)
             reload ("The take changed outside the editor: reloaded (unapplied edits are gone).");
         }
         return;
@@ -359,12 +371,23 @@ void MidiEditSession::settle (double now)
 {
     if (take->applying && take->applying())
     {
-        // (a stopped device takes it when it starts again)
+        // a stopped device takes it when it starts again: only this edit, no later one
         if (closeRequested && now - bindingSince > 3000.0)
-            finished = true;
+        {
+            const auto id = history.present();
+            finished = id == pendingId || id == heldBack;
+            if (! finished)
+            {
+                heldBack = id;
+                closeRequested = false;
+                say ("The audio device is not running, so the latest changes are not in the loop. They go in when it runs again. Close again to leave them out.",
+                     Tone::Warning);
+            }
+        }
         return;
     }
     binding = false;
+    heldBack = 0;
     switch (take->landed ? take->landed() : MidiEditTarget::Landing::Landed)
     {
         case MidiEditTarget::Landing::Landed: inPlace(); break;
@@ -434,6 +457,7 @@ void MidiEditSession::startRender (uint64_t id)
         }
         readOnly = {};
         sound = next->sound = std::move (now);
+        next->rate = sound->rate;
         next->sound->describe (next->clip);
     }
     auto* work = next.get();
@@ -445,7 +469,7 @@ void MidiEditSession::startRender (uint64_t id)
             {
                 work->ok = work->sound != nullptr
                                ? MidiRender::render (work->clip, *work->sound, work->rate, work->left, work->right, work->error, &work->stop)
-                               : MidiRender::render (work->clip, work->rate, work->left, work->right, work->error);
+                               : MidiRender::render (work->clip, work->rate, work->left, work->right, work->error, 4.0, &work->stop);
             }
             catch (const std::exception&)
             {
