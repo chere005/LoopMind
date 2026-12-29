@@ -16,13 +16,9 @@ namespace lm
     input chain (MixerStripKind::Input, docs/INPUT-FX.md), per instrument track, bus and output
     pair, and the plugin instruments in tracks' instrument slots.
 
-    The input chain's plugins have one instance each (Engine::setInputInserts): loops are
-    recorded through them. An instrument track's slot has two instances of its plugin (the
-    live monitor path and loop playback, which run separately in the engine; see
-    Engine::setTrackInserts) sharing one PluginSlotControl. An audio track has no plugins. The
-    editor edits the live instance; its parameters follow to the
-    replay instance on poll() and its whole state when the editor closes. Every change
-    builds new PluginInsertSets and swaps them into the engine (never touching the audio
+    A plugin has one instance: loops are recorded through the input chain's plugins
+    (Engine::setInputInserts) and an instrument track's (Engine::setTrackInserts). An audio
+    track has no plugins. Every change builds new PluginInsertSets and swaps them into the engine (never touching the audio
     thread's sets). A plugin that is not installed becomes a "Missing: <name>" slot that
     passes audio through and keeps its saved state for the next save.
 
@@ -63,12 +59,8 @@ public:
     /** Insert points (pre-amp / post-cab / end) exist where the fixed chain does. */
     static bool hasInsertPoints (MixerStripKind kind) noexcept { return kind == MixerStripKind::Track || kind == MixerStripKind::Input; }
 
-    /** The instance the editor shows (the live one), or null for a missing plugin. */
+    /** The instance the editor shows, or null for a missing plugin. */
     std::shared_ptr<HostedPlugin> editorPlugin (MixerStripKind, int index, int slot) const;
-    /** The editor closed: the replay instance takes the live instance's whole state. */
-    void syncReplay (MixerStripKind, int index, int slot);
-    void syncReplay (const HostedPlugin* live);   // whichever scene's slot plays it
-
     juce::var toVar (MixerStripKind, int index) const;
     void fromVar (MixerStripKind, int index, const juce::var&);
     void copyTrack (int source, int target);   // the active scene's
@@ -93,8 +85,7 @@ public:
     /** Puts the plugin instrument `description` on `track` (InstrumentTracks hook target). */
     bool choosePluginInstrument (int track, const juce::PluginDescription&, juce::String& error);
 
-    /** Message-thread housekeeping (a UI timer, ~10 Hz): replay parameter sync, instrument
-        macros, and one notice per new fault / overload ("Foo on Track 2 ..."). */
+    /** Message-thread housekeeping (a UI timer, ~10 Hz): instrument macros, and one notice per new fault / overload ("Foo on Track 2 ..."). */
     juce::StringArray poll();
 
     /** Something about the slots changed (the mixer refreshes, editors of removed slots close). */
@@ -109,20 +100,19 @@ private:
     {
         PluginIdentity id;
         std::shared_ptr<PluginSlotControl> control;
-        std::shared_ptr<HostedPlugin> live, replay;   // replay: tracks only
+        std::shared_ptr<HostedPlugin> live;
         juce::MemoryBlock keptState;                   // a missing plugin's saved state
         InsertPoint point = InsertPoint::End;
         bool reportedFault = false;
         uint32_t reportedOverloads = 0;
         float load = 0.0f;
-        std::vector<float> paramCache;
     };
     using Strip = std::vector<Slot>;
 
     Strip* strip (MixerStripKind, int index);
     const Strip* strip (MixerStripKind, int index) const;
     std::unique_ptr<juce::AudioPluginInstance> instantiate (const PluginIdentity&, juce::String& error);
-    bool makeSlot (MixerStripKind, const PluginIdentity&, const juce::MemoryBlock* state, Slot& out, juce::String& error,
+    bool makeSlot (const PluginIdentity&, const juce::MemoryBlock* state, Slot& out, juce::String& error,
                    bool allowMissing);
     void install (MixerStripKind, int index);
     void installTrack (int track, int scene);

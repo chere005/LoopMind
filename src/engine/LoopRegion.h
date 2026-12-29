@@ -175,84 +175,6 @@ namespace LoopRegion
         return index;
     }
 
-    /** FX changes of the source, moved with the audio: points inside the kept windows go
-        to their new place (then rotated by slip), and the rack state at the new loop start
-        becomes the first point. */
-    inline void remapFxAutomation (const FxAutomation& source, const std::vector<Window>& windows, int64_t slip,
-                                   FxAutomation& out)
-    {
-        out.count = 0;
-        const auto count = std::clamp (source.count, 0, kMaxFxAutomationPoints);
-        if (count == 0 || windows.empty())
-            return;
-
-        int64_t total = 0;
-        for (const auto& w : windows)
-            total += w.length();
-        if (total <= 0)
-            return;
-        const auto shift = wrap (slip, total);
-
-        auto stateAt = [&source, count] (int64_t p) -> const FxState&
-        {
-            int found = count - 1;   // before the first point: the loop wraps to the last one
-            for (int i = 0; i < count; ++i)
-                if (source.points[(size_t) i].sample <= p)
-                    found = i;
-            return source.points[(size_t) found].state;
-        };
-
-        std::vector<std::pair<int64_t, const FxState*>> mapped;   // new position, state from there on
-        int64_t offset = 0;
-        for (const auto& w : windows)
-        {
-            // every window starts with the state the source had at its start
-            mapped.push_back ({ wrap (offset + shift, total), &stateAt (w.start) });
-            for (int i = 0; i < count; ++i)
-            {
-                const auto p = source.points[(size_t) i].sample;
-                if (p > w.start && p < w.end)
-                    mapped.push_back ({ wrap (offset + (p - w.start) + shift, total), &source.points[(size_t) i].state });
-            }
-            offset += w.length();
-        }
-        std::stable_sort (mapped.begin(), mapped.end(),
-                          [] (const auto& a, const auto& b) { return a.first < b.first; });
-
-        // the state at new position 0 is the one at the source position that now plays there
-        const auto first = wrap (-shift, total);
-        int64_t sourceFirst = windows.front().start;
-        offset = 0;
-        for (const auto& w : windows)
-        {
-            if (first < offset + w.length())
-            {
-                sourceFirst = w.start + (first - offset);
-                break;
-            }
-            offset += w.length();
-        }
-
-        auto append = [&out] (int64_t sample, const FxState& state)
-        {
-            if (out.count > 0)
-            {
-                auto& last = out.points[(size_t) (out.count - 1)];
-                if (last.state == state)
-                    return;
-                if (last.sample == sample)
-                {
-                    last.state = state;
-                    return;
-                }
-            }
-            if (out.count < kMaxFxAutomationPoints)
-                out.points[(size_t) out.count++] = { sample, state };
-        };
-        append (0, stateAt (sourceFirst));
-        for (const auto& [sample, state] : mapped)
-            append (sample, *state);
-    }
 } // namespace LoopRegion
 
 /** Message-thread side of the loop-region editor for one clip.
@@ -275,9 +197,7 @@ public:
         double exactLength = 0.0;
         int channels = 1;
         int layerCount = 1;
-        bool printedFx = false;
         std::vector<std::vector<float>> data;
-        std::unique_ptr<FxAutomation> automation;
     };
 
     bool begin (Engine& engine, int track, int scene, juce::String& error)
@@ -434,8 +354,6 @@ public:
             built.back().b = new ClipBuffer (mainClip.channels, len);
             for (int c = 0; c < mainClip.channels; ++c)
                 LoopRegion::renderEdit (mainClip.data[(size_t) c].data(), mainClip.length, e, a->channel (c));
-            const std::vector<LoopRegion::Window> windows { { e.trimStart, mainClip.length - e.trimEnd } };
-            finishBuffers (mainClip, windows, e.slip, *a, *built.back().b);
 
             if (trims || othersTouched)
             {
@@ -452,7 +370,6 @@ public:
                     for (int c = 0; c < o.channels; ++c)
                         LoopRegion::renderWindows (o.data[(size_t) c].data(), o.length, windows2.data(), (int) windows2.size(),
                                                    joinFade, oa->channel (c));
-                    finishBuffers (o, windows2, 0, *oa, *built.back().b);
                 }
             }
         }
@@ -548,19 +465,9 @@ private:
         out.exactLength = snap.exactLength;
         out.channels = std::clamp (snap.channels, 1, 2);
         out.layerCount = snap.layerCount;
-        out.printedFx = snap.audio->printedFx;
-        out.automation = std::make_unique<FxAutomation> (snap.audio->fxAutomation);
         out.data.assign ((size_t) out.channels, {});
         for (int c = 0; c < out.channels; ++c)
             out.data[(size_t) c].assign (snap.audio->channel (c), snap.audio->channel (c) + snap.length);
-    }
-
-    void finishBuffers (const Clip& c, const std::vector<LoopRegion::Window>& windows, int64_t slip,
-                        ClipBuffer& a, ClipBuffer& b) const
-    {
-        a.printedFx = b.printedFx = c.printedFx;
-        LoopRegion::remapFxAutomation (*c.automation, windows, slip, a.fxAutomation);
-        b.fxAutomation = a.fxAutomation;
     }
 
     /** A clip still holding its source (nothing changed it, or our edit was undone) may

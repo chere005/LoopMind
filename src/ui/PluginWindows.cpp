@@ -907,8 +907,6 @@ void PluginHost::closeEditor (EditorWindow* window)
     for (auto it = editors.begin(); it != editors.end(); ++it)
         if (it->get() == window)
         {
-            if (window->kind != MixerStripKind::Master)
-                rack.syncReplay (window->getPlugin().get());
             editors.erase (it);
             return;
         }

@@ -1,7 +1,6 @@
 #include "LoopStack.h"
 #include "SceneState.h"
 #include "MidiTakes.h"
-#include "ProjectMigration.h"
 
 #include "../engine/VolumeLaw.h"
 
@@ -230,7 +229,7 @@ bool commitDrop (Engine& engine, ProjectInfo& info, SceneDrop& d, juce::String& 
 
     const auto tag = newTag();
     const float* ptrs[2] = { d.left.data(), d.right.data() };
-    if (! engine.installClip (d.track, d.scene, ptrs, 2, p.length, p.exactLength, 1, nullptr, true, tag))
+    if (! engine.installClip (d.track, d.scene, ptrs, 2, p.length, p.exactLength, 1, tag))
     {
         error = "Not enough memory for the loop stack.";
         return false;
@@ -430,7 +429,6 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
     {
         for (int ch = 0; ch < snap.channels; ++ch)
             c.audio.emplace_back (snap.audio->channel (ch), snap.audio->channel (ch) + snap.length);
-        c.automation = std::make_shared<FxAutomation> (snap.audio->fxAutomation);
     }
     catch (const std::bad_alloc&)
     {
@@ -441,32 +439,15 @@ bool copyLoop (const Engine& engine, const ProjectInfo& info, int track, int sce
     c.length = snap.length;
     c.exactLength = snap.exactLength;
     c.layers = std::max (1, snap.layerCount);
-    c.printedFx = snap.audio->printedFx;
     c.name = info.clipNames[(size_t) track][(size_t) scene];
     if (const auto* st = find (info, track, scene); st != nullptr && st->tag == snap.audio->stackTag && st->tag != 0)
         c.stack = st->clone();
     c.midi = MidiTakes::loopClip (engine, info, track, scene);
-    if (engine.replaysTrackFx (track, scene, *snap.audio))
-    {
-        c.replaysSourceFx = true;
-        c.sourceFx = ProjectIO::liveTrackFx (engine, info, track, scene);
-        if (engine.sceneValues (track, scene).replayFxChanges && c.automation != nullptr)
-            c.sourcePoints.assign (c.automation->points.begin(),
-                                   c.automation->points.begin() + std::clamp (c.automation->count, 0, kMaxFxAutomationPoints));
-        if (const auto plugins = SceneStates::plugins (engine, track, scene); plugins.isArray())
-            c.sourcePlugins = plugins;
-        c.sourceBpm = engine.transport().bpm.load();
-    }
     out = std::move (c);
     return true;
 }
 
-namespace
-{
-/** pasteLoop; `posted` gets the installed clip's audio (a drag's move clears its source after it),
-    `notDone` ends an error ("not pasted", "not moved", "not copied"). */
-bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, int scene, juce::String& error,
-            const ClipBuffer** posted, const char* notDone)
+bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, int scene, juce::String& error)
 {
     if (c.empty())
     {
@@ -489,43 +470,12 @@ bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, in
         error = "That slot is recording or overdubbing - not replaced.";
         return false;
     }
-    // An instrument loop that played through its track's FX, pasted on an audio track: audio
-    // there is final, so print the source track's FX into it first (as 5.0's migration prints a
-    // 4.x loop) and it sounds as it did. Its stack members are dry, so it lands as a plain loop.
-    const bool print = c.replaysSourceFx && engine.getSceneInstrument (track, scene) == nullptr;
-    std::vector<std::vector<float>> printed;
-    if (print)
+    const auto tag = c.stack != nullptr ? newTag() : 0u;
+    const auto midiTag = c.midi != nullptr && c.stack == nullptr && c.length == c.midi->length ? MidiTakes::newTag() : 0u;
+    const float* ptrs[2] = { c.audio[0].data(), c.audio[std::min<size_t> (1, c.audio.size() - 1)].data() };
+    if (! engine.installClip (track, scene, ptrs, (int) c.audio.size(), c.length, c.exactLength, c.layers, tag, nullptr, midiTag))
     {
-        printed = c.audio;
-        ProjectMigration::Bake bake;
-        bake.track = track;
-        bake.scene = scene;
-        bake.audio = &printed;
-        bake.layers = c.layers;
-        bake.stack = c.sourceFx;
-        bake.points = c.sourcePoints;
-        bake.plugins = c.sourcePlugins;
-        bake.bpm = c.sourceBpm;
-        bake.rate = c.rate > 0.0 ? c.rate : 48000.0;
-        std::vector<ProjectMigration::Bake> bakes { std::move (bake) };
-        juce::StringArray notes;
-        ProjectMigration::render (bakes, notes);
-        if (! bakes.front().done || printed.empty() || (int64_t) printed[0].size() < c.length)
-        {
-            error = "Could not print the instrument track's effects into the loop - " + juce::String (notDone) + "."
-                    + (notes.isEmpty() ? juce::String() : " " + notes.joinIntoString (" "));
-            return false;
-        }
-    }
-    const auto& audio = print ? printed : c.audio;
-    const auto tag = c.stack != nullptr && ! print ? newTag() : 0u;
-    const auto midiTag = c.midi != nullptr && c.stack == nullptr && ! print && c.length == c.midi->length ? MidiTakes::newTag() : 0u;
-    const float* ptrs[2] = { audio[0].data(), audio[std::min<size_t> (1, audio.size() - 1)].data() };
-    const auto* motion = ! print && c.automation != nullptr && c.automation->count > 0 ? c.automation.get() : nullptr;
-    if (! engine.installClip (track, scene, ptrs, (int) audio.size(), c.length, c.exactLength, c.layers, motion,
-                              c.printedFx || print, tag, posted, midiTag))
-    {
-        error = "Not enough memory (or the engine is busy) - " + juce::String (notDone) + ".";
+        error = "Not enough memory (or the engine is busy) - not pasted.";
         return false;
     }
     info.clipNames[(size_t) track][(size_t) scene] = c.name;
@@ -533,7 +483,7 @@ bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, in
     info.loopMidi[(size_t) track][(size_t) scene] = nullptr;
     if (midiTag != 0)
         MidiTakes::restoreLoop (info, track, scene, c.midi, midiTag);
-    if (c.stack != nullptr && ! print)
+    if (c.stack != nullptr)
     {
         auto st = c.stack->clone();
         st->pendingTag = tag;
@@ -542,13 +492,6 @@ bool paste (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, in
         info.loopStacks[(size_t) track][(size_t) scene] = std::move (st);
     }
     return true;
-}
-
-} // namespace
-
-bool pasteLoop (Engine& engine, ProjectInfo& info, const Clipboard& c, int track, int scene, juce::String& error)
-{
-    return paste (engine, info, c, track, scene, error, nullptr, "not pasted");
 }
 
 bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int tsc, bool copy, juce::String& error,
@@ -578,7 +521,6 @@ bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int ts
         return false;
     }
     const ClipBuffer* posted = nullptr;
-    const bool print = engine.replaysTrackFx (ft, fs, *snap.audio) && engine.getSceneInstrument (tt, tsc) == nullptr;
     // a stack's members are only carried by service, to a copy of the clip its stack is bound to
     const auto* stack = find (info, ft, fs);
     const bool bound = stack != nullptr && stack->tag != 0 && stack->tag == snap.audio->stackTag;
@@ -587,37 +529,24 @@ bool dropLoop (Engine& engine, ProjectInfo& info, int ft, int fs, int tt, int ts
         const auto& scene = info.sceneNames[(size_t) s];
         return trackName (info, t) + " / " + (scene.isNotEmpty() ? scene : "Scene " + juce::String (s + 1));
     };
-    if (print)
+    if (! engine.copyClip (ft, fs, tt, tsc, &posted))
     {
-        // an instrument loop dropped on an audio track, where audio is final: printed through its
-        // track's FX first, as Paste does, so it keeps its sound (paste names it, drops a stack)
-        Clipboard c;
-        if (! copyLoop (engine, info, ft, fs, c, error) || ! paste (engine, info, c, tt, tsc, error, &posted, notDone))
-            return false;
+        error = "Not enough memory (or the engine is busy) - " + juce::String (notDone) + ".";
+        return false;
     }
-    else
-    {
-        if (! engine.copyClip (ft, fs, tt, tsc, &posted))
-        {
-            error = "Not enough memory (or the engine is busy) - " + juce::String (notDone) + ".";
-            return false;
-        }
-        info.clipNames[(size_t) tt][(size_t) tsc] = info.clipNames[(size_t) ft][(size_t) fs];
-        // a loop stack follows its clip (service gives the copy its own); what was here goes
-        info.loopStacks[(size_t) tt][(size_t) tsc] = nullptr;
-    }
+    info.clipNames[(size_t) tt][(size_t) tsc] = info.clipNames[(size_t) ft][(size_t) fs];
+    // a loop stack follows its clip (service gives the copy its own); what was here goes
+    info.loopStacks[(size_t) tt][(size_t) tsc] = nullptr;
     if (copy)
         return true;
 
-    // A move never loses stack members: printed, the stack lands as one loop; not yet bound to
-    // its clip, service could not carry it. Either way the source stays: the move is a copy.
-    if (stack != nullptr && (print || ! bound))
+    // A move never loses stack members: not yet bound to its clip, service could not carry the
+    // stack. The source stays: the move is a copy.
+    if (stack != nullptr && ! bound)
     {
         if (note != nullptr)
-            *note = print ? cellName (ft, fs) + " is a loop stack: it was copied to the audio track as one loop, printed"
-                            " through its track's effects, and the stack stays where it was (not moved)."
-                          : cellName (ft, fs) + " was copied, not moved: its loop stack was still being set up."
-                            " Drag it again to move it.";
+            *note = cellName (ft, fs) + " was copied, not moved: its loop stack was still being set up."
+                    " Drag it again to move it.";
         return true;
     }
     // the source goes after the copy is in (commands keep their order), and only if it is still

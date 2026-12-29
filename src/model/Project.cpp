@@ -149,9 +149,6 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
         track.solo.store (defaults.solo.load());
         track.monitor.store (defaults.monitor.load());
         track.liveFx.store (defaults.liveFx.load());
-        track.replayFx.store (defaults.replayFx.load());
-        track.captureFxChanges.store (defaults.captureFxChanges.load());
-        track.replayFxChanges.store (defaults.replayFxChanges.load());
         track.inputChannel.store (newTrackInput.valid() ? newTrackInput.channel : defaults.inputChannel.load());
         track.stereoInput.store (newTrackInput.valid() ? newTrackInput.stereo : defaults.stereoInput.load());
         track.outputChannel.store (defaults.outputChannel.load());
@@ -505,52 +502,17 @@ static FxStackConfig trackChainFromVar (const juce::var& value, ProjectInfo& inf
     return std::move (mapped.chain);
 }
 
-static juce::Array<juce::var> fxAutomationToVar (const FxAutomation& automation, int64_t length)
+/** The effect changes LoopMind 6.4 and older recorded with a loop ("fxChanges"), for its conversion. */
+static std::vector<FxAutomationPoint> fxAutomationFromVar (const juce::var& value, int64_t length)
 {
-    juce::Array<juce::var> result;
-    for (int i = 0; i < automation.count; ++i)
-    {
-        const auto& point = automation.points[(size_t) i];
-        if (point.sample >= length)
-            break;
-        juce::Array<juce::var> stack;
-        for (int slot = 0; slot < point.state.count; ++slot)
-            stack.add (fxSlotToVar (point.state.slots[(size_t) slot]));
-        auto* entry = new juce::DynamicObject();
-        entry->setProperty ("phase", (double) point.sample / (double) length);
-        entry->setProperty ("fx", stack);
-        result.add (juce::var (entry));
-    }
-    return result;
-}
-
-static void appendFxPoint (FxAutomation& automation, const FxAutomationPoint& point)
-{
-    if (automation.count > 0)
-    {
-        auto& previous = automation.points[(size_t) (automation.count - 1)];
-        if (point.sample < previous.sample)
-            return;
-        if (point.sample == previous.sample)
-        {
-            previous = point;
-            return;
-        }
-    }
-    if (automation.count < kMaxFxAutomationPoints)
-        automation.points[(size_t) automation.count++] = point;
-}
-
-static std::unique_ptr<FxAutomation> fxAutomationFromVar (const juce::var& value, int64_t length)
-{
-    auto owned = std::make_unique<FxAutomation>(); // too large for the stack
-    auto& result = *owned;
+    constexpr size_t kMostPoints = 1024;   // as many as a loop could hold
+    std::vector<FxAutomationPoint> result;
     if (length <= 0)
-        return owned;
+        return result;
     if (const auto* entries = value.getArray())
         for (const auto& entry : *entries)
         {
-            if (result.count >= kMaxFxAutomationPoints)
+            if (result.size() >= kMostPoints)
                 break;
             const auto phase = entry.getProperty ("phase", {});
             const auto effects = entry.getProperty ("fx", {});
@@ -564,28 +526,13 @@ static std::unique_ptr<FxAutomation> fxAutomationFromVar (const juce::var& value
             point.sample = std::min (length - 1, (int64_t) std::llround (position * (double) length));
             point.state.count = (int) stack.size();
             std::copy (stack.begin(), stack.end(), point.state.slots.begin());
-            appendFxPoint (result, point);
+            if (result.empty() || point.sample > result.back().sample)
+                result.push_back (point);
+            else if (point.sample == result.back().sample)
+                result.back() = point;
         }
-    return owned;
+    return result;
 }
-
-static std::unique_ptr<FxAutomation> rescaleFxAutomation (const FxAutomation& automation, int64_t before, int64_t after)
-{
-    auto owned = std::make_unique<FxAutomation>(); // too large for the stack
-    auto& result = *owned;
-    if (before <= 0 || after <= 0)
-        return owned;
-    for (int i = 0; i < automation.count; ++i)
-    {
-        auto point = automation.points[(size_t) i];
-        if (point.sample >= before)
-            break;
-        point.sample = std::min (after - 1, (int64_t) std::llround ((double) point.sample * (double) after / (double) before));
-        appendFxPoint (result, point);
-    }
-    return owned;
-}
-
 
 static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
 {
@@ -621,9 +568,6 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     {
         o->setProperty ("instrument", instrument);
         o->setProperty ("liveFx", tp.liveFx.load());
-        o->setProperty ("replayFx", tp.replayFx.load());
-        o->setProperty ("captureFxChanges", tp.captureFxChanges.load());
-        o->setProperty ("replayFxChanges", tp.replayFxChanges.load());
         o->setProperty ("fx", fxStackToVar (info.trackFx[(size_t) t], e.getTrackChain (t)));
         if (const auto plugins = savedPlugins (MixerStripKind::Track, t); plugins.isArray())
             o->setProperty ("plugins", plugins);
@@ -907,14 +851,13 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
                                  && (stack->tag == tag || stack->pendingTag == tag);
             if (memory)
             {
-                ProjectState::Loop loop { t, s, snap.layerCount, snap.exactLength, snap.gen, version, snap.audio->printedFx, {}, {}, {}, {} };
+                ProjectState::Loop loop { t, s, snap.layerCount, snap.exactLength, snap.gen, version, {}, {}, {} };
                 if (previous && previous->rate == memory->rate)
                     for (const auto& old : previous->loops)
                         if (old.track == t && old.scene == s && old.generation == snap.gen && old.version == version
                             && (int64_t) old.audio->front().size() == snap.length)
                         {
                             loop.audio = old.audio;
-                            loop.motion = old.motion;
                             break;
                         }
                 if (! loop.audio)
@@ -923,8 +866,6 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
                     for (int ch = 0; ch < snap.channels; ++ch)
                         samples->emplace_back (snap.audio->channel (ch), snap.audio->channel (ch) + snap.length);
                     loop.audio = samples;
-                    if (snap.audio->fxAutomation.count > 0)
-                        loop.motion = std::make_shared<FxAutomation> (snap.audio->fxAutomation);
                 }
                 if (boundStack)
                 {
@@ -982,11 +923,6 @@ static bool captureProject (const Engine& engine, const ProjectInfo& info, const
             c->setProperty ("file", name);
             c->setProperty ("length", (juce::int64) snap.length);
             c->setProperty ("layers", snap.layerCount);
-            if (snap.audio->printedFx)
-                c->setProperty ("printedFx", true);
-            const auto fxChanges = fxAutomationToVar (snap.audio->fxAutomation, snap.length);
-            if (! fxChanges.isEmpty())
-                c->setProperty ("fxChanges", fxChanges);
             if (snap.exactLength != (double) snap.length)
                 c->setProperty ("exactLength", snap.exactLength);
             if (boundStack)
@@ -1421,7 +1357,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 const auto& samples = *loop.audio;
                 const float* data[] { samples.front().data(), samples.back().data() };
                 prepared.push_back (engine.prepareClip (loop.track, loop.scene, data, (int) samples.size(),
-                                                        (int64_t) samples.front().size(), loop.exact, loop.layers, loop.motion.get()));
+                                                        (int64_t) samples.front().size(), loop.exact, loop.layers));
                 if (! prepared.back())
                 {
                     error = "Could not restore loop audio. Check available memory.";
@@ -1510,13 +1446,10 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 if (engine.getSceneInstrument (t, s) == nullptr)
                     return;
                 // Only an instrument track has FX of its own: its chain (a stack saved before the
-                // fixed chain is mapped onto it, same rules as presets), its plugins, its switches.
+                // fixed chain is mapped onto it, same rules as presets), its plugins, its Live FX.
                 SceneStates::ensureChain (engine, t);
                 auto values = engine.sceneValues (t, s);
                 values.liveFx = (bool) state.getProperty ("liveFx", true);
-                values.replayFx = (bool) state.getProperty ("replayFx", true);
-                values.captureFxChanges = (bool) state.getProperty ("captureFxChanges", false);
-                values.replayFxChanges = (bool) state.getProperty ("replayFxChanges", true);
                 const auto fx = trackChainFromVar (state.getProperty ("fx", {}), info, t, -1);
                 if (older && ! version1)
                 {
@@ -1525,8 +1458,8 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                     old->fx = fx;
                     old->plugins = state.getProperty ("plugins", {});
                     old->liveFx = values.liveFx;
-                    old->replayFx = values.replayFx;
-                    old->replayFxChanges = values.replayFxChanges;
+                    old->replayFx = (bool) state.getProperty ("replayFx", true);
+                    old->replayFxChanges = (bool) state.getProperty ("replayFxChanges", true);
                     old->playbackFx = ! playbackStack.empty();
                     old->pluginInstrument = state.getProperty ("instrument", {}).getProperty ("plugin", {}).getProperty ("name", "").toString();
                     played[(size_t) t][(size_t) s] = std::move (old);
@@ -1700,7 +1633,6 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         int track = 0, scene = 0, layers = 1;
         std::vector<std::vector<float>> data;
         double exact = 0.0;
-        std::unique_ptr<FxAutomation> motion;
         std::shared_ptr<LoopStack> stack;
         juce::var midi;            // its MIDI ("midi"; void: an audio take or an older project)
         double midiRatio = 1.0;    // loaded length / saved length (a rate change)
@@ -1763,20 +1695,19 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             // from version 1 or later: it goes first, its cell may be something else by now.
             const bool savedPrinted = (bool) c.getProperty ("printedFx", c.getProperty ("legacyPrintedFx", legacyPrintedTracks[(size_t) t]));
             const auto* old = played[(size_t) t][(size_t) s].get();
-            bool convertIt = false, isFinal = false;
+            bool convertIt = false;
             juce::var convert, kept = c;
             if (! version1 && c.getProperty ("convert", {}).isObject())
             {
                 convert = c.getProperty ("convert", {});
-                convertIt = isFinal = true;
+                convertIt = true;
             }
             else if (old != nullptr)
             {
                 // (whether it has recorded effect changes does not depend on its length)
                 const auto fate = ProjectMigration::fateOf (*old, s, savedPrinted,
-                                                            fxAutomationFromVar (c.getProperty ("fxChanges", {}), 1)->count > 0);
+                                                            ! fxAutomationFromVar (c.getProperty ("fxChanges", {}), 1).empty());
                 convertIt = fate == ProjectMigration::Fate::Print;
-                isFinal = true;
                 kept = c.clone();
                 if (auto* entry = kept.getDynamicObject())
                 {
@@ -1791,8 +1722,6 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                         o->setProperty ("bpm", tempoOf (s));
                         entry->setProperty ("convert", convert);
                     }
-                    else
-                        entry->setProperty ("printedFx", true);   // it was heard as recorded
                     // (saved in this version, its notes would pass for ones that lie on their sound)
                     if (const auto notes = kept.getProperty ("midi", {}); notes.isObject())
                     {
@@ -1841,7 +1770,6 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             const auto length = (int64_t) data[0].size();
             if (shortestClip[(size_t) s] == 0 || length < shortestClip[(size_t) s])
                 shortestClip[(size_t) s] = length;
-            clip.motion = fxAutomationFromVar (c.getProperty ("fxChanges", {}), length);
             // (a stack's members hold no effects: once its mix is rendered through them it is one loop)
             if (c.hasProperty ("stack") && ! convertIt)
             {
@@ -1872,7 +1800,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 bake.layers = layers;
                 bake.stack = fxStackFromVar (convert.getProperty ("fx", {}));
                 if ((bool) convert.getProperty ("replayFxChanges", true))
-                    bake.points.assign (clip.motion->points.begin(), clip.motion->points.begin() + clip.motion->count);
+                    bake.points = fxAutomationFromVar (c.getProperty ("fxChanges", {}), length);
                 const auto plugins = convert.getProperty ("plugins", {});
                 bake.plugins = plugins.isArray() && plugins.size() > 0 ? plugins : juce::var();
                 bake.bpm = (double) convert.getProperty ("bpm", projectBpm);
@@ -1881,8 +1809,6 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 bakes.push_back (std::move (bake));
                 bakeClip.push_back (pending.size());
             }
-            if (isFinal)
-                clip.motion->count = 0;     // its recorded effect changes are in the print (or were not played)
             pending.push_back (std::move (clip));
         }
     }
@@ -1950,7 +1876,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
         const auto notes = MidiJson::fromVar (clip.midi);
         const auto midiTag = notes != nullptr ? MidiTakes::newTag() : 0u;
         if (! engine.installClip (clip.track, clip.scene, ptrs, (int) data.size(), length, clip.exact, clip.layers,
-                                  clip.motion->count > 0 ? clip.motion.get() : nullptr, true, tag, nullptr, midiTag))
+                                  tag, nullptr, midiTag))
         {
             error += "Engine command queue is full (or not enough memory): " + clip.fileName + "\n";
             info.unloadedClips.add (clip.entry);   // kept in the project, file never deleted
@@ -1993,7 +1919,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                 const auto& loop = memory->loops[i];
                 const auto tag = loop.stack ? LoopStacks::newTag() : 0u;
                 const auto midiTag = loop.midi ? MidiTakes::newTag() : 0u;
-                if (! engine.postClip (std::move (prepared[i]), loop.printed, tag, nullptr, midiTag))
+                if (! engine.postClip (std::move (prepared[i]), tag, nullptr, midiTag))
                 {
                     error = "Engine command queue is full.";
                     return false;
@@ -2152,9 +2078,7 @@ bool resampleSession (Engine& engine, double oldRate, juce::String& error)
                     Resampler::process (snap.audio->channel (c), snap.length, data[(size_t) c].data(), len, step, true);
 
                 const float* ptrs[2] = { data[0].data(), data[std::min<size_t> (1, data.size() - 1)].data() };
-                const auto motion = rescaleFxAutomation (snap.audio->fxAutomation, snap.length, len);
-                if (! engine.installClip (t, s, ptrs, snap.channels, len, exact, snap.layerCount,
-                                          motion->count > 0 ? motion.get() : nullptr, snap.audio->printedFx, 0, nullptr,
+                if (! engine.installClip (t, s, ptrs, snap.channels, len, exact, snap.layerCount, 0, nullptr,
                                           snap.audio->midiTag))   // the same take: its MIDI follows (MidiTakes::service)
                 {
                     error += "Could not convert track " + juce::String (t + 1) + " scene " + juce::String (s + 1) + "\n";

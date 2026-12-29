@@ -967,8 +967,7 @@ public:
                 }
 
         // An instrument track as the app makes one (InstrumentTracks::chooseSlot), its FX set in
-        // its panel, a plugin in its rack (live and replay instances, as PluginRack installs them)
-        // and a hosted instrument in its slot (PluginRack::choosePluginInstrument): a held note.
+        // its panel, a plugin in its rack and a hosted instrument in its slot (PluginRack::choosePluginInstrument): a held note.
         // The rack's hook takes the plugins away as the app's does.
         struct Keys
         {
@@ -984,13 +983,13 @@ public:
                 ProjectIO::pluginHooks().load = [this] (MixerStripKind kind, int index, const juce::var& plugins)
                 {
                     if (kind == MixerStripKind::Track && plugins.isVoid())
-                        r.engine->setTrackInserts (index, nullptr, nullptr);
+                        r.engine->setTrackInserts (index, nullptr);
                 };
                 InstrumentTracks::chooseSlot (*r.engine, info, track, InstrumentPresets::defaultIndex());
                 info.trackFx[(size_t) track] = fxKind == 1 ? ambient() : fxKind == 3 ? trackChain() : boosted();
                 info.applyFxStack (*r.engine, MixerStripKind::Track, track);
                 if (fxKind == 2)
-                    r.engine->setTrackInserts (track, inserts ({ plugin (2.0f) }), inserts ({ plugin (2.0f) }));
+                    r.engine->setTrackInserts (track, inserts ({ plugin (2.0f) }));
                 r.engine->setTrackInstrument (track, makeHeldNote());
                 auto& tp = r.engine->trackParams (track);
                 tp.volume.store (0.7f);
@@ -1021,13 +1020,9 @@ public:
                 const uint8_t on[3] { 0x90, 50, 100 };
                 r.engine->pushKeyboardMidi (7, on, 3);
             }
-            /** A loop of the held note on `track`, playing through the replay rack: one an older version
-                recorded without its FX (a take is final now, so it is recorded dry, with Live FX off,
-                and put back as such a loop). */
+            /** A loop of the held note on `track`, recorded through its FX, playing. */
             bool loop (int track, int64_t length)
             {
-                auto& liveFx = r.engine->trackParams (track).liveFx;
-                const bool live = liveFx.exchange (false);
                 r.run (4800);
                 r.cycle (track, 0);
                 r.run (1);
@@ -1036,18 +1031,9 @@ public:
                 r.run (4800);
                 r.post (Command::Type::StopTrack, track, 0);   // (the held note rings on into the loop until it stops)
                 r.run (4800);
-                liveFx.store (live);
-                const auto left = r.copyClip (track, 0, 0), right = r.copyClip (track, 0, 1);
-                const float* both[] { left.data(), right.data() };
-                r.engine->installsDryClips = true;   // the replay rack, as before project format 4
-                if (! r.engine->installClip (track, 0, both, 2, (int64_t) left.size()))
-                    return false;
-                r.run (256);
                 r.post (Command::Type::Launch, track, 0);
                 r.run (9600);
-                ClipSnapshot snapshot;
-                return r.state (track, 0) == ClipState::Playing && r.engine->readClip (track, 0, snapshot)
-                       && r.engine->replaysTrackFx (track, 0, *snapshot.audio);
+                return r.state (track, 0) == ClipState::Playing;
             }
             float maxStep (size_t from) const
             {
@@ -1072,9 +1058,9 @@ public:
 
         // The instrument is taken out the way the app does it (None in the slot: chooseSlot, which
         // takes its chain and plugins away in the same call; the track removed: -Track) or changed
-        // for another one, while its note rings through Live FX and / or its loop plays through
-        // the replay rack, at unity and at another input trim: nothing steps. What the chain, the
-        // plugins and the rack made of them fades out with the instrument.
+        // for another one, while its note rings through Live FX and / or its loop plays, at
+        // unity and at another input trim: nothing steps. What the chain and the plugins made of
+        // the note fades out with the instrument; the loop has them in its audio and plays on.
         for (const int path : { 0, 1, 2 })
             for (const int fxKind : { 0, 1, 2, 3 })
                 for (const int what : { 0, 1, 2 })
@@ -1084,8 +1070,8 @@ public:
                             if (path == 1 && what != 0)
                                 continue;   // (a track with loops is not removed)
                             static const char* const paths[] { "taken out (None)", "taken out with its track (-Track)", "changed for another" };
-                            static const char* const names[] { "its note rings through Live FX", "its loop plays through the replay rack",
-                                                               "its note rings through Live FX and its loop through the replay rack" };
+                            static const char* const names[] { "its note rings through Live FX", "its loop plays",
+                                                               "its note rings through Live FX and its loop plays" };
                             beginTest (juce::String ("an instrument is ") + paths[path] + " (" + Keys::fxName (fxKind) + ", trim "
                                        + juce::String (trim, 1) + "): " + names[what] + "; at " + juce::String (offset));
                             constexpr int64_t kTake = 35111;
@@ -1098,7 +1084,7 @@ public:
                             k.key();
                             k.r.run (4800);
                             if (what >= 1)
-                                expect (k.loop (track, kTake), "its loop plays through the replay rack");
+                                expect (k.loop (track, kTake), "its loop plays");
                             k.r.run (offset);
                             const auto from = k.heard.size();
                             if (path == 0)
@@ -1138,7 +1124,7 @@ public:
             r.run (4800);
             expect (r.engine->getTrackInstrument (0) == nullptr && r.engine->getTrackChain (0) == nullptr, "an audio track");
             expect (InstrumentTracks::chooseSlot (*r.engine, info, 0, InstrumentPresets::indexOf ("organ-jazz")));
-            r.engine->setTrackInserts (0, inserts ({ plugin (0.0f) }), inserts ({ plugin (0.0f) }));
+            r.engine->setTrackInserts (0, inserts ({ plugin (0.0f) }));
             r.engine->trackParams (0).liveFx.store (liveFx);
             const uint8_t on[3] { 0x90, 48, 100 };
             r.engine->pushKeyboardMidi (7, on, 3);
@@ -1155,28 +1141,21 @@ public:
             expectEquals (r.callbackAllocations, 0LL);
         }
 
-        // Live FX and Replay FX switched off and on again while the note rings / the loop plays:
-        // what is heard crosses over between the FX and the dry sound, never on a step. The same
+        // Live FX switched off and on again while the note rings: what is heard crosses over between the FX and the dry sound, never on a step. The same
         // for the track's MON (the note through Live FX goes silent and comes back): the FX
         // come back without an echo or a chorus that resumes on a step.
-        for (const int what : { 0, 1, 2 })
+        for (const bool mon : { false, true })
             for (const int fxKind : { 0, 1, 2 })
                 for (const int offset : { 0, 109 })
                 {
-                    static const char* const switches[] { "Live FX", "Replay FX", "MON" };
-                    const bool replay = what == 1;
-                    beginTest (juce::String (switches[what]) + " is switched off and on (" + Keys::fxName (fxKind)
-                               + ") while " + (replay ? "a loop plays through Replay FX" : "a note rings through Live FX")
-                               + "; at " + juce::String (offset));
+                    beginTest (juce::String (mon ? "MON" : "Live FX") + " is switched off and on (" + Keys::fxName (fxKind)
+                               + ") while a note rings through Live FX; at " + juce::String (offset));
                     Keys k (fxKind, 1.0f);
                     auto& tp = k.r.engine->trackParams (0);
-                    tp.monitor.store (! replay);
                     k.key();
                     k.r.run (4800);
-                    if (replay)
-                        expect (k.loop (0, 35111), "its loop plays through the replay rack");
                     k.r.run (offset);
-                    auto& flag = what == 0 ? tp.liveFx : what == 1 ? tp.replayFx : tp.monitor;
+                    auto& flag = mon ? tp.monitor : tp.liveFx;
                     const auto from = k.heard.size();
                     const auto wet = k.peak (from - 4800, from);
                     flag.store (false);
@@ -1185,7 +1164,7 @@ public:
                     flag.store (true);
                     k.r.run (24000 + 109);
                     expectLessThan (k.maxStep (from), 0.02f, "heard");
-                    if (what == 2)
+                    if (mon)
                         expectLessThan (off, 1.0e-4f, "silent");
                     else if (fxKind != 1)
                         expectGreaterThan (wet, off * 1.5f, "the switch changes the sound");
@@ -1293,7 +1272,7 @@ public:
                         k.r.block (16);
                         k.info.trackFx[0] = trackChain();
                         k.info.applyFxStack (*k.r.engine, MixerStripKind::Track, 0);
-                        k.r.engine->setTrackInserts (0, nullptr, nullptr);
+                        k.r.engine->setTrackInserts (0, nullptr);
                     }
                     if (when == 0 || when == 3)
                         expect (k.r.engine->getTrackChain (0) == nullptr && k.r.engine->getTrackInserts (0) == nullptr,

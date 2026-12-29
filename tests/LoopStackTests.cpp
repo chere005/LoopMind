@@ -30,7 +30,7 @@ void putMono (Rig& r, int track, int scene, int64_t length, F f)
 /** A quiet rig: no live input, no limiter, the click off, launches at once. */
 struct StackRig
 {
-    StackRig() : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f)
+    StackRig() : r (48000.0, 20.0, 0, 4, false, 0.0f, 0.0f)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         for (int t = 0; t < kMaxTracks; ++t)
@@ -105,16 +105,14 @@ public:
 
     void runTest() override
     {
-        beginTest ("a stack's mix is SceneMerge's mix of the same scene, sample for sample (levels, pan, replay effects, mutes)");
+        beginTest ("a stack's mix is SceneMerge's mix of the same scene, sample for sample (levels, pan, Playback FX, mutes)");
         {
             const auto build = [] (StackRig& s)
             {
                 auto& e = s.e();
                 auto gain = defaultFxSlot (FxType::Gain);
                 gain.values[0] = 6.0f;
-                e.setTrackInstrument (1, std::make_unique<SignalInstrument> (0.0f));   // an instrument track (silent here)
-                s.info.trackFx[1] = { gain };   // its replay rack: +6 dB
-                ProjectIO::installTrackChains (e, s.info);
+                s.info.setPlaybackFx (e, 1, { gain });   // +6 dB on what it plays
                 s.r.block (64);
                 putMono (s.r, 0, 0, 4800, [] (int64_t i) { return 0.2f * std::sin ((float) i * 0.01f); });
                 putMono (s.r, 1, 0, 2400, [] (int64_t i) { return 0.1f + 0.0001f * (float) (i % 300); });
@@ -143,8 +141,6 @@ public:
                 const auto x = a.clip (0, landed, ch), y = b.clip (0, landed, ch);
                 expect (x == y, "channel " + juce::String (ch) + " identical");
             }
-            ClipSnapshot snap;
-            expect (b.e().readClip (0, landed, snap) && snap.audio->printedFx, "printed: the target's rack is not run again");
             expectEquals (b.info.clipNames[0][(size_t) landed], juce::String ("Scene 1"));
         }
 
@@ -501,8 +497,6 @@ public:
             p.settle();
             expect (p.stack (0, 2) == nullptr);
             expect (p.clip (0, 2, 0) == s.clip (0, 2, 0));
-            ClipSnapshot snap;
-            expect (p.e().readClip (0, 2, snap) && snap.audio->printedFx);
             folder.deleteRecursively();
         }
     }
@@ -522,11 +516,9 @@ public:
         {
             StackRig s;
             auto& e = s.e();
-            e.installsDryClips = true;   // the replay rack, as before project format 4
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = 6.0f;
-            // instrument tracks (silent here): a loop that is not final plays through the rack of
-            // the track it is on. The destination's: +6 dB
+            // instrument tracks (silent here): their FX are for what is played, never for a loop
             e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
             e.setTrackInstrument (3, std::make_unique<SignalInstrument> (0.0f));
             s.info.trackFx[3] = { gain };
@@ -554,90 +546,54 @@ public:
             expect (e.doubleClipLength (3, 2));
             s.settle();
             expectEquals (s.r.length (0, 0), (int64_t) 3000);
-            expectWithinAbsoluteError (s.heard (2).first, 0.1f * 0.5f * std::pow (10.0f, 0.3f), 2.0e-3f);
+            expectWithinAbsoluteError (s.heard (2).first, 0.1f * 0.5f, 1.0e-4f);
         }
 
-        beginTest ("an instrument loop pasted on an audio track is printed through its source track's FX");
+        beginTest ("an instrument loop pasted on, or dragged (copied or moved) to, an audio track and back is the same audio");
         {
             StackRig s;
             auto& e = s.e();
-            e.installsDryClips = true;   // the replay rack, as before project format 4
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = 6.0f;
             e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
-            s.info.trackFx[0] = { gain };   // the source instrument track's FX: +6 dB
+            e.setTrackInstrument (1, std::make_unique<SignalInstrument> (0.0f));
+            s.info.trackFx[0] = s.info.trackFx[1] = { gain };   // the instrument tracks' FX: +6 dB
             ProjectIO::installTrackChains (e, s.info);
             s.r.block (64);
-            std::vector<float> data (3000, 0.1f);
-            const float* ptrs[] { data.data() };
-            e.installClip (0, 0, ptrs, 1, 3000, 3000.0, 1);
-            s.r.block (16);
-            LoopStacks::Clipboard board;
-            juce::String error;
-            expect (LoopStacks::copyLoop (e, s.info, 0, 0, board, error), error);
-            expect (board.replaysSourceFx, "it played through its instrument track's FX");
-            expect (LoopStacks::pasteLoop (e, s.info, board, 3, 2, error), error);   // track 3: audio
-            s.settle();
-            ClipSnapshot snap;
-            expect (e.readClip (3, 2, snap) && snap.audio != nullptr && snap.audio->printedFx, "final on an audio track");
-            expectEquals (s.r.length (3, 2), (int64_t) 3000);
-            expectWithinAbsoluteError (s.clip (3, 2, 0)[1500], 0.1f * std::pow (10.0f, 0.3f), 5.0e-3f);
-            // the source keeps its dry audio, still played through its track's FX
-            expectWithinAbsoluteError (s.clip (0, 0, 0)[1500], 0.1f, 1.0e-7f);
-        }
-
-        beginTest ("an instrument loop dragged (copied or moved) to an audio track is printed through its source track's FX");
-        {
-            StackRig s;
-            auto& e = s.e();
-            e.installsDryClips = true;   // the replay rack, as before project format 4
-            auto gain = defaultFxSlot (FxType::Gain);
-            gain.values[0] = 6.0f;
-            e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
-            s.info.trackFx[0] = { gain };   // the source instrument track's FX: +6 dB
-            ProjectIO::installTrackChains (e, s.info);
-            s.r.block (64);
-            std::vector<float> data (3000, 0.1f);
+            const std::vector<float> data (3000, 0.1f);
             const float* ptrs[] { data.data() };
             e.installClip (0, 0, ptrs, 1, 3000, 3000.0, 1);
             e.installClip (0, 1, ptrs, 1, 3000, 3000.0, 1);
             s.info.clipNames[0][1] = "Keys";
             s.r.block (16);
-            const auto wet = 0.1f * std::pow (10.0f, 0.3f);
             juce::String error;
 
-            // Alt-drag: a copy on audio track 3; the source keeps its dry audio, still through its FX
+            LoopStacks::Clipboard board;
+            expect (LoopStacks::copyLoop (e, s.info, 0, 0, board, error), error);
+            expect (LoopStacks::pasteLoop (e, s.info, board, 3, 1, error), error);   // track 4: audio
+            s.settle();
+            expect (s.clip (3, 1, 0) == data, "pasted");
+
+            // Alt-drag: a copy on an audio track
             expect (LoopStacks::dropLoop (e, s.info, 0, 0, 3, 2, true, error), error);
             s.settle();
-            ClipSnapshot snap;
-            expect (e.readClip (3, 2, snap) && snap.audio != nullptr && snap.audio->printedFx, "final on an audio track");
-            expectEquals (s.r.length (3, 2), (int64_t) 3000);
-            expectWithinAbsoluteError (s.clip (3, 2, 0)[1500], wet, 5.0e-3f);
-            expect (e.readClip (0, 0, snap) && snap.audio != nullptr && ! snap.audio->printedFx);
-            expectWithinAbsoluteError (s.clip (0, 0, 0)[1500], 0.1f, 1.0e-7f);
+            expect (s.clip (3, 2, 0) == data, "copied");
+            expect (s.clip (0, 0, 0) == data, "the source is as it was");
 
-            // a plain drag moves it: printed on the audio track, then the source is cleared
+            // a plain drag moves it, then the source is cleared
             expect (LoopStacks::dropLoop (e, s.info, 0, 1, 2, 3, false, error), error);
             s.settle();
-            expect (e.readClip (2, 3, snap) && snap.audio != nullptr && snap.audio->printedFx, "final on an audio track");
-            expectWithinAbsoluteError (s.clip (2, 3, 0)[1500], wet, 5.0e-3f);
+            expect (s.clip (2, 3, 0) == data, "moved");
             expect (e.slotStatus (0, 1).getState() == ClipState::Empty, "the source is gone once the copy is in");
             expectEquals (s.info.clipNames[2][3], juce::String ("Keys"));
             expect (s.info.clipNames[0][1].isEmpty());
 
-            // dragged back to the instrument track it stays as it sounds (printed), not printed twice
+            // back to the instrument track, and to another one: the same again
             expect (LoopStacks::dropLoop (e, s.info, 2, 3, 0, 3, false, error), error);
-            s.settle();
-            expect (e.readClip (0, 3, snap) && snap.audio != nullptr && snap.audio->printedFx);
-            expectWithinAbsoluteError (s.clip (0, 3, 0)[1500], wet, 5.0e-3f);
-
-            // between instrument tracks nothing is printed: it plays through the destination's FX
-            e.setTrackInstrument (1, std::make_unique<SignalInstrument> (0.0f));
-            s.r.block (16);
             expect (LoopStacks::dropLoop (e, s.info, 0, 0, 1, 0, true, error), error);
             s.settle();
-            expect (e.readClip (1, 0, snap) && snap.audio != nullptr && ! snap.audio->printedFx);
-            expectWithinAbsoluteError (s.clip (1, 0, 0)[1500], 0.1f, 1.0e-7f);
+            expect (s.clip (0, 3, 0) == data && s.clip (1, 0, 0) == data);
+            expectWithinAbsoluteError (s.heard (3).first, 0.1f, 1.0e-4f, "heard as recorded, not through the track's FX");
         }
 
         beginTest ("a move never clears its source when the copy was refused or the source changed meanwhile");
@@ -722,15 +678,13 @@ public:
             expect (s.keptMoves.empty() && s.info.pendingMoves.empty(), "a real move is not reported as a copy");
         }
 
-        beginTest ("a loop stack moved from an instrument track to an audio track keeps its members (the move becomes a copy)");
+        beginTest ("a loop stack moved from an instrument track to an audio track keeps its members");
         {
             StackRig s;
             auto& e = s.e();
-            e.installsDryClips = true;   // the replay rack, as before project format 4
             e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
             ProjectIO::installTrackChains (e, s.info);
             s.r.block (64);
-            // a stack on instrument track 1 whose mix plays through the track's replay rack (not printed)
             auto st = std::make_shared<LoopStack>();
             st->length = 3000;
             st->exactLength = 3000.0;
@@ -749,26 +703,22 @@ public:
             LoopStacks::renderMix (*st, left, right);
             const auto tag = LoopStacks::newTag();
             const float* ptrs[] { left.data(), right.data() };
-            expect (e.installClip (0, 0, ptrs, 2, 3000, 3000.0, 1, nullptr, false, tag));
+            expect (e.installClip (0, 0, ptrs, 2, 3000, 3000.0, 1, tag));
             st->tag = tag;
             s.info.loopStacks[0][0] = st;
             s.info.clipNames[0][0] = "Stack";
             s.settle();
             expect (s.stack (0, 0) == st.get(), "a live stack");
-            ClipSnapshot snap;
-            expect (e.readClip (0, 0, snap) && snap.audio != nullptr && e.replaysTrackFx (0, 0, *snap.audio));
+            const auto mix = s.clip (0, 0, 0);
 
             juce::String error, note;
             expect (LoopStacks::dropLoop (e, s.info, 0, 0, 2, 1, false, error, &note), error);
-            expect (note.contains ("loop stack") && note.contains ("not moved"), note);
+            expect (note.isEmpty(), note);
             for (int i = 0; i < 4; ++i)
                 s.settle();
-            expect (s.r.state (0, 0) != ClipState::Empty, "the stack stays where it was");
-            expect (s.stack (0, 0) != nullptr && s.stack (0, 0)->members.size() == 2, "with its members");
-            expectEquals (s.info.clipNames[0][0], juce::String ("Stack"));
-            expect (e.readClip (2, 1, snap) && snap.audio != nullptr && snap.audio->printedFx, "the audio track has it printed");
-            expect (s.stack (2, 1) == nullptr, "as one loop");
-            expectWithinAbsoluteError (s.clip (2, 1, 0)[1500], 0.1f, 5.0e-3f);
+            expect (s.r.state (0, 0) == ClipState::Empty && s.stack (0, 0) == nullptr, "moved");
+            expect (s.stack (2, 1) != nullptr && s.stack (2, 1)->members.size() == 2, "with its members");
+            expect (s.clip (2, 1, 0) == mix, "the same audio");
             expectEquals (s.info.clipNames[2][1], juce::String ("Stack"));
         }
 

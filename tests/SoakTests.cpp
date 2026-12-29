@@ -157,13 +157,11 @@ public:
         }
         const auto seconds = juce::SystemStats::getEnvironmentVariable ("LOOPMIND_SOAK_SECONDS", "1").getDoubleValue();
         // LOOPMIND_SOAK_TRACKS (default 4) loops: audio tracks recording the input chain, and (with
-        // two or more) the last one an instrument track that plays and records through its own FX;
-        // LOOPMIND_SOAK_FREEZE=0 runs without the frozen renders of older loops
+        // two or more) the last one an instrument track that plays and records through its own FX
         const auto loops = std::clamp (juce::SystemStats::getEnvironmentVariable ("LOOPMIND_SOAK_TRACKS", "4").getIntValue(), 1, 8);
-        const auto freeze = juce::SystemStats::getEnvironmentVariable ("LOOPMIND_SOAK_FREEZE", "1") != "0";
         for (const auto block : sizes)
         {
-            lmtest::Rig r (rate, 30.0, 0, loops, true, freeze);
+            lmtest::Rig r (rate, 30.0, 0, loops, true);
             r.sizes = { block };
             r.source = [&prog] (int64_t clock, int channel)
             { return channel == 0 ? prog.audio[(size_t) clock % prog.audio.size()] : 0.0f; };
@@ -208,18 +206,12 @@ public:
                 r.run ((int64_t) (0.5 * rate));
                 loadSum = 0.0, loadPeak = 0.0f, blocks = 0;
                 r.run ((int64_t) (2.0 * seconds * rate));
-                int frozen = 0;
-                for (int k = 0; k <= t; ++k)
-                    frozen += r.engine->isReplayFrozen (k) ? 1 : 0;
-                phase ("live + " + juce::String (t + 1) + " loops (" + juce::String (frozen) + " frozen)");
+                phase ("live + " + juce::String (t + 1) + " loops");
             }
             expect (finite, "non-finite engine output");
             expectEquals (r.callbackAllocations, 0LL);
             for (int t = 0; t < loops; ++t)
-            {
                 expect (r.state (t, 0) == ClipState::Playing, "track " + juce::String (t) + " loop is not playing");
-                expect (! r.engine->isReplayFrozen (t), "a loop plays as recorded: nothing to freeze");
-            }
         }
     }
 };

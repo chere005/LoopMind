@@ -2,7 +2,7 @@
 
 // Long-run (soak) checks of the FX chains at the device's real block size: a repeating DI
 // programme (normal, very hot and quiet playing, long sustains, silent gaps with a hum and
-// hiss floor) through a live MixerFxStack and optional replayed MixerFxPlayback racks, with
+// hiss floor) through a live MixerFxStack and optional MixerFxPlayback racks, with
 // pedal automation (wah sweeps and toe toggles, whammy pedal, tapped delay times, the
 // volume pedal). Reports non-finite samples, peaks, per-second level growth between cycles
 // of the identical programme (state that builds up over time) and per-block CPU time.
@@ -234,8 +234,8 @@ inline float volumePedal (double t) noexcept
     return (float) std::clamp (0.5 + 0.5 * std::cos (2.0 * tonerig::pi * (phase - 20.0) / 5.0), 0.0, 1.0);   // swells
 }
 
-/** Runs `live` (and `replay` racks fed by the same programme at other offsets, like loops
-    replaying through their tracks' FX) for opt.seconds. The live chain's output is analysed;
+/** Runs `live` (and `replay` racks fed by the same programme at other offsets, like
+    Multitrack lanes) for opt.seconds. The live chain's output is analysed;
     timing covers every chain of the block. */
 inline Report run (const FxStackConfig& live, const std::vector<FxStackConfig>& replay, const Programme& prog,
                    const Options& opt = {})

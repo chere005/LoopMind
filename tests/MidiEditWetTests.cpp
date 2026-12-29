@@ -379,7 +379,7 @@ private:
             Hosting hosting;
             hosting.effect = "Half";
             Keys k (std::make_unique<Synth>(), louder());
-            k.e().setTrackInserts (0, std::make_unique<Half>(), std::make_unique<Half>());
+            k.e().setTrackInserts (0, std::make_unique<Half>());
             k.e().trackParams (0).inputTrim.store (0.8f);
             k.e().setPlayPan (0, 0.5f);
             k.settle (9600);
@@ -587,7 +587,7 @@ private:
             const auto audio = k.audio();
             const float* data[] { audio[0].data(), audio[1].data() };
             const auto tag = MidiTakes::newTag();
-            expect (k.e().installClip (0, 0, data, 2, (int64_t) audio[0].size(), 0.0, 1, nullptr, true, 0, nullptr, tag));
+            expect (k.e().installClip (0, 0, data, 2, (int64_t) audio[0].size(), 0.0, 1, 0, nullptr, tag));
             MidiTakes::restoreLoop (k.info, 0, 0, early, tag);
             k.settle();
             k.settle();

@@ -55,19 +55,10 @@ struct EngineConfig
     float outputHeadroomDb = -4.5f;
     /** Restore live monitoring to unity. Loop compensation never affects live or recorded samples. */
     float liveMonitorLiftDb = 4.5f;
-    /** Frozen replay: a playing loop whose track rack has effects on is rendered through a
-        copy of that rack off the audio thread, then replayed from the wet render, so a
-        replayed loop costs almost nothing. The live replay rack plays until the render is
-        ready and while the rack's settings are moving (re-frozen after freezeIdleSeconds).
-        Tracks with replay plugin inserts are never frozen (see serviceFreeze). */
-    bool freezeReplay = true;
-    /** Render freezes on a background thread (the app). Tests turn this off: service()
-        renders them synchronously. */
-    bool asyncFreeze = true;
-    double freezeIdleSeconds = 0.3;
-    /** Allow the amp input leveller to settle on repeated picks as well as letting
-        delay and reverb tails wrap the seam. High-gain Lead needs more than 10 s. */
-    double freezePreRollSeconds = 12.0;
+    /** How long a loop plays through its effects before the pass that is printed (Engine::renderPrint):
+        the amp input leveller settles on repeated picks, and delay and reverb tails wrap the seam.
+        High-gain Lead needs more than 10 s. */
+    double printPreRollSeconds = 12.0;
 };
 
 /** What the transport, the Record button and the live monitor act on (docs/SONG-TRACKS.md). */
@@ -82,12 +73,9 @@ struct TrackParams
     std::atomic<bool> mute { false };
     std::atomic<bool> solo { false };
     std::atomic<bool> monitor { true };      // software monitoring of its input (default on)
-    // The four FX switches belong to an INSTRUMENT track (its own chain, docs/INPUT-FX.md). An
-    // audio track records the input chain's output. Playback overrides are separate from both.
-    std::atomic<bool> liveFx { true };       // apply the instrument's rack to live monitoring
-    std::atomic<bool> replayFx { true };     // apply an independent rack to its loops' playback
-    std::atomic<bool> replayFxChanges { true };
-    std::atomic<bool> captureFxChanges { false };
+    /** An INSTRUMENT track plays through its own chain and plugins (docs/INPUT-FX.md): what is heard
+        and recorded. An audio track records the input chain's output. Playback FX are separate from both. */
+    std::atomic<bool> liveFx { true };
     std::atomic<int> inputChannel { 0 };     // first device input channel
     std::atomic<bool> stereoInput { false }; // pair (inputChannel, inputChannel + 1)
     std::atomic<int> outputChannel { 0 };    // first device output channel of the pair
@@ -120,7 +108,6 @@ struct SlotStatus
     std::atomic<int64_t> anchor { 0 };
     std::atomic<int> channels { 1 };
     std::atomic<int> layerCount { 0 };
-    std::atomic<bool> hasFxAutomation { false };
     std::atomic<bool> canUndo { false };
     std::atomic<bool> canRedo { false };
     std::atomic<bool> capturing { false };
@@ -276,15 +263,23 @@ private:
 
 /** What a track is set to in one scene, beside its instrument, its plugins and its mute
     (docs/DESIGN.md "Model"): the instrument's macros and pads bank, its performance pan, its slot's On
-    switch, the four FX switches, the keyboard that plays it and its FX chain (fx.count 0: not set). */
+    switch, its Live FX, the keyboard that plays it and its FX chain (fx.count 0: not set). */
 struct SceneValues
 {
     std::array<float, kInstrumentMacros> macros {};
     int preset = -1;
     float pan = 0.0f;
-    bool on = true, liveFx = true, replayFx = true, replayFxChanges = true, captureFxChanges = false;
+    bool on = true, liveFx = true;
     uint32_t midiInput = 0;
     FxState fx;
+};
+
+/** An effect change recorded with a loop, at a sample inside it. Only LoopMind 6.4 and older recorded
+    them: the conversion of their projects prints them into the loop (Engine::renderPrint). */
+struct FxAutomationPoint
+{
+    int64_t sample = 0;
+    FxState state;
 };
 
 /** The real-time loop engine. No GUI dependencies; fully drivable offline.
@@ -363,13 +358,6 @@ public:
     /** Callbacks that overran their budget since the device started (dropouts: crackle). */
     uint32_t overloadCount() const noexcept { return load.overloads.load (std::memory_order_relaxed); }
 
-    /** Track `track`'s loop plays from its frozen wet render (not the live replay rack). Any thread. */
-    bool isReplayFrozen (int track) const noexcept;
-    /** Bytes held by frozen renders: in use, waiting to be swapped in, or being rendered. Any thread. */
-    size_t frozenBytes() const noexcept { return frozenByteCount.load(); }
-    /** Freeze renders finished so far. Any thread. */
-    uint32_t freezeRenderCount() const noexcept { return freezeRenders.load(); }
-
     // ---- message thread ----------------------------------------------------------
     bool post (const Command& c);
     int freeCommandSlots() const noexcept { return commands.getFreeSpace(); }
@@ -434,8 +422,7 @@ public:
     int boardLatencySamples() const noexcept                 { return transportStatus.boardLatency.load (std::memory_order_relaxed); }
 
     /** Swap an INSTRUMENT track's FX chain (nullptr = none): what it sounds through, heard and
-        recorded. The engine adds a replay rack for loops recorded dry by an older version. An audio
-        track never runs it. Same swap rules. */
+        recorded. An audio track never runs it. Same swap rules. */
     void setTrackChain (int track, std::unique_ptr<InputProcessor> chain);
     /** Message thread. A nonempty stack replaces the default loop playback sound on
         this track. Empty restores it. Neither the monitor nor recording uses this stack. */
@@ -464,7 +451,7 @@ public:
 
     /** Per-scene track state (docs/DESIGN.md "Model"). A track can be an instrument track in one
         scene and an audio track in another, with other FX, macros and plugins in each. Everything
-        above (setTrackInstrument, getTrackInstrument, trackParams' FX switches...) is the ACTIVE
+        above (setTrackInstrument, getTrackInstrument, trackParams' Live FX...) is the ACTIVE
         scene's; setTrackInstrument, setTrackInserts and setPlaybackFx, which name no scene, set
         every scene. When another scene becomes active, each track takes that scene's state on that
         sample: an instrument that is the same object in both plays on, another fades out.
@@ -476,9 +463,8 @@ public:
     /** The track plays `instrument` in `scene` (null: it is an audio track there). One object may
         serve several scenes of the SAME track. */
     void setSceneInstrument (int track, int scene, std::shared_ptr<InputProcessor> instrument);
-    void setSceneInserts (int track, int scene, std::shared_ptr<InputProcessor> live, std::shared_ptr<InputProcessor> replay);
+    void setSceneInserts (int track, int scene, std::shared_ptr<InputProcessor> inserts);
     FxInserts* getSceneInserts (int track, int scene) const noexcept;
-    FxInserts* getSceneReplayInserts (int track, int scene) const noexcept;
     void setScenePlaybackFx (int track, int scene, const FxStackConfig&);
     SceneValues sceneValues (int track, int scene) const;
     void setSceneValues (int track, int scene, const SceneValues&);
@@ -555,18 +541,15 @@ public:
     /** `to` holds the MON of the input `from` left by becoming an instrument, until it is back. */
     void lendMonitor (int from, int to) noexcept;
 
-    /** User plugins (src/plugins) of an INSTRUMENT track: two insert sets with the same plugins
-        (two instances each): `live` runs at its insert points in what the instrument plays (heard
-        and recorded), `replay` in the playback of loops an older version recorded dry. The live
-        set's latency is part of the track's record compensation (the take is written that much
-        earlier), so a take through a latent plugin stays sample-aligned. Same prepare / swap /
-        release rules as setTrackChain. An audio track never runs them (the input chain has its
-        own: setInputInserts). */
-    void setTrackInserts (int track, std::unique_ptr<FxInserts> live, std::unique_ptr<FxInserts> replay);
+    /** User plugins (src/plugins) of an INSTRUMENT track: they run at their insert points in what
+        the instrument plays (heard and recorded). Their latency is part of the track's record
+        compensation (the take is written that much earlier), so a take through a latent plugin
+        stays sample-aligned. Same prepare / swap / release rules as setTrackChain. An audio track
+        never runs them (the input chain has its own: setInputInserts). */
+    void setTrackInserts (int track, std::unique_ptr<FxInserts>);
     void setBusInserts (int bus, std::unique_ptr<FxInserts>);
     void setOutputInserts (int pair, std::unique_ptr<FxInserts>);
     FxInserts* getTrackInserts (int track) const noexcept;
-    FxInserts* getReplayInserts (int track) const noexcept;
     FxInserts* getBusInserts (int bus) const noexcept;
     FxInserts* getOutputInserts (int pair) const noexcept;
     /** UiRequest::effect of an FBV effects-bank press that switched a plugin slot
@@ -595,12 +578,11 @@ public:
     /** Copy `numChannels` x `length` samples into a new clip on (track, scene).
         `exactLength` is the loop period when it is not a whole number of samples (tempo
         mode); 0 = length. The engine refuses to replace a slot that is capturing. `posted`, when
-        given, gets the new clip's audio (for clearMovedClip). Whatever `printedFx` says, the clip is
-        final audio: a loop plays as recorded on every track. */
+        given, gets the new clip's audio (for clearMovedClip). A loop is finished audio: it plays as
+        it is on every track. */
     bool installClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                      double exactLength = 0.0, int layerCount = 1, const FxAutomation* automation = nullptr,
-                      bool printedFx = false, uint32_t stackTag = 0, const ClipBuffer** posted = nullptr,
-                      uint32_t midiTag = 0);
+                      double exactLength = 0.0, int layerCount = 1, uint32_t stackTag = 0,
+                      const ClipBuffer** posted = nullptr, uint32_t midiTag = 0);
     /** Allocate clips before a project restore can stop playback or replace the session.
         Only posting transfers ownership of the buffers to the audio thread. */
     class PreparedClip
@@ -613,8 +595,8 @@ public:
         Command command;
     };
     PreparedClip prepareClip (int track, int scene, const float* const* data, int numChannels, int64_t length,
-                              double exactLength, int layerCount, const FxAutomation* automation);
-    bool postClip (PreparedClip, bool printedFx, uint32_t stackTag, const ClipBuffer** posted = nullptr, uint32_t midiTag = 0);
+                              double exactLength, int layerCount);
+    bool postClip (PreparedClip, uint32_t stackTag, const ClipBuffer** posted = nullptr, uint32_t midiTag = 0);
     /** Replace the audio of the playing or stopped clip on (track, scene) with `length` samples of the
         same length, in place: it keeps its state and phase and crossfades into the new audio over
         10 ms (the loop-region fade). False when the slot holds no such clip or the queue is full; the
@@ -655,30 +637,11 @@ public:
     bool doubleClipLength (int track, int scene);
     /** Read the published clip fields of a slot without tearing (retries across a publish). */
     bool readClip (int track, int scene, ClipSnapshot& out) const noexcept;
-    /** A loop plays through its track's replay rack: the track plays an instrument in `scene`, its Replay
-        FX is on there and the clip is not printed (docs/INPUT-FX.md). Message thread. */
-    bool replaysTrackFx (int track, int scene, const ClipBuffer& clip) const noexcept
-    {
-        return getSceneInstrument (track, scene) != nullptr && ! clip.printedFx && sceneFlag (track, scene, &TrackParams::replayFx, &SceneCell::replayFx);
-    }
-    /** Message thread: loop (track, scene) as its replay rack plays it through `stack` (its
-        layer gain, and its recorded effect changes when the track replays them), as a stereo
-        wet print in `outLeft` / `outRight`. False (nothing written) for an empty slot or when
-        the track's replay rack holds plugin inserts: those cannot run off the audio thread. */
-    bool renderReplayPrint (int track, int scene, const FxStackConfig& stack,
-                            std::vector<float>& outLeft, std::vector<float>& outRight);
-    /** renderReplayPrint in two halves, so the slow half can run off the message thread: begin
-        (message thread) copies the loop, its stack and its recorded moves, finish (any thread,
-        static) renders. Null when begin has nothing to print (same cases as renderReplayPrint). */
-    struct ReplayPrint;
-    std::shared_ptr<ReplayPrint> beginReplayPrint (int track, int scene, const FxStackConfig& stack);
-    static bool finishReplayPrint (const ReplayPrint&, std::vector<float>& outLeft, std::vector<float>& outRight);
-    /** Any thread, no engine: `length` samples of a loop (`right` null: mono) through the replay
-        DSP with `stack`, as the replay rack of 4.x played it once settled (the frozen-replay
-        render: `preRollSeconds` of loop passes, then the pass that is kept). `gain` is the
-        loop's layer gain (1 / layers), `points` its recorded effect changes (empty: none),
-        `inserts` its plugins, prepared at `rate` and used by nothing else (null: none). The
-        project migration prints the loops of a version 1 project with it. */
+    /** Any thread, no engine: `length` samples of a loop (`right` null: mono) through `stack`, as a
+        stereo print: `preRollSeconds` of loop passes, then the pass that is kept, as LoopMind 6.4 and
+        older played a dry loop once its effects had settled. `gain` is the loop's layer gain
+        (1 / layers), `points` its recorded effect changes (empty: none), `inserts` its plugins,
+        prepared at `rate` and used by nothing else (null: none). */
     struct PrintSource
     {
         const float* left = nullptr;
@@ -689,9 +652,19 @@ public:
         FxStackConfig stack;
         std::vector<FxAutomationPoint> points;
         FxInserts* inserts = nullptr;
-        double preRollSeconds = EngineConfig {}.freezePreRollSeconds;
+        double preRollSeconds = EngineConfig {}.printPreRollSeconds;
     };
     static bool renderPrint (const PrintSource&, std::vector<float>& outLeft, std::vector<float>& outRight);
+    /** Message thread: loop (track, scene) through its scene's Playback FX, at its layer gain, as a
+        stereo print. False (nothing written) for an empty slot, or with no Playback FX there: the
+        loop's own audio is what is heard. */
+    bool renderOverridePrint (int track, int scene, std::vector<float>& outLeft, std::vector<float>& outRight);
+    /** The same in two halves, so the slow half can run off the message thread: begin (message
+        thread) copies the loop and its stack, finish (any thread) renders. Null when begin has
+        nothing to print. */
+    struct OverridePrint;
+    std::shared_ptr<OverridePrint> beginOverridePrint (int track, int scene);
+    static bool finishOverridePrint (const OverridePrint&, std::vector<float>& outLeft, std::vector<float>& outRight);
 
     // ---- SONG tracks (docs/SONG-TRACKS.md): their own strips, independent of the LOOPER tracks.
     //      Items of SONG track `st` (SongItem::track) play through that strip only: its chain,
@@ -700,7 +673,7 @@ public:
     void setNumSongTracks (int n) noexcept                    { numSongTracksValue.store (std::clamp (n, 0, kMaxSongTracks)); }
     int getNumSongTracks() const noexcept                     { return numSongTracksValue.load(); }
     /** A song strip's settings (volume, pan, mute, solo, monitor, input, output / bus / send). Any thread.
-        liveFx / replayFx and the scene flags are not used by song strips. */
+        liveFx and the scene flags are not used by song strips. */
     TrackParams& songTrackParams (int st) noexcept            { return songTracks[(size_t) st]; }
     const TrackParams& songTrackParams (int st) const noexcept { return songTracks[(size_t) st]; }
     /** The strip's chain: swapped like setTrackChain (prepared here, released once the audio
@@ -1150,12 +1123,7 @@ public:
                   int64_t callbackTicks = juce::Time::getHighResolutionTicks()) noexcept;
 
 #if LOOPMIND_TEST_SEAMS
-    /** Tests of the replay rack only: installed clips may be unprinted, as before project format 4. */
-    bool installsDryClips = false;
     int failClipUndoAllocationOnTrack = -1;   // fail after allocating the first of the two buffers
-    /** Tests only: a MarkPrinted waits for track `t`'s replay rack to fade out (audio thread state,
-        read between blocks). */
-    bool printPendingForTest (int t) const noexcept { return t >= 0 && t < kMaxTracks && printWhenDry[(size_t) t] >= 0; }
     /** Tests only (the test runner's build): called inside process() after the instruments are
         read and before the tracks' FX are, so a test can make the message thread's stores land
         between the two (InstrumentChanges). */
@@ -1208,8 +1176,6 @@ private:
         int64_t recStart = 0, recEnd = 0, recLatency = 0;
         int64_t dubStart = 0, dubEnd = 0, dubLatency = 0;
         int64_t recSound = 0, dubSound = 0;   // the part of it a note takes to sound (soundLatencyFor)
-        int64_t fxPointSpacing = 1;
-        bool capturingFx = false;
         // click-free edges of what is captured (kLoopDeclickSeconds): a take fades in, and the
         // seamFold samples that arrive past its loop end are added, fading out, at its start; an
         // overdub fades in from dubFadeFrom and out over the last dubFadeOut samples of its window
@@ -1459,7 +1425,6 @@ private:
     int boardLatencyNow() const noexcept;
     void stepBoardBank (int step) noexcept;
     void cycleTrack (int t) noexcept;
-    void markTrackPrinted (int t, int s) noexcept;   // track t's loop in scene s (audio and undo) is final
     void keysFollowBoard (TrackInput next, int count) noexcept;
     void onBoardInput (int first, int end) noexcept;   // tracks first..end-1 the board adds: on the board input
     void addTrack (int slot, bool keys = false) noexcept;
@@ -1510,10 +1475,7 @@ private:
     void songDrainLoopEvents();
     void startSongRecordNow (uint32_t mask) noexcept;
     void resetSongRecorder();
-    void renderReplayFx (int track, int scene, const FxAutomation*, float* left, float* right, int numSamples) noexcept;
-    void selectReplayScene (int track, int scene) noexcept;
     FxState trackFxState (int track) const noexcept;
-    void captureTrackFx (Slot&, int64_t sample, const FxState&) noexcept;
     void syncBusRouting() noexcept;
     void mixToHardware (int channel, const float* left, const float* right, int offset, int numSamples) noexcept;
     void mixToBus (int bus, const float* left, const float* right, int numSamples) noexcept;
@@ -1707,22 +1669,21 @@ private:
     };
     static constexpr int kLoopTails = 4;
     std::array<std::array<LoopTail, kLoopTails>, kMaxTracks> loopTails {};
-    std::array<Ramp, kMaxTracks> loopEnvelope {};          // the loop bus after the replay rack
+    std::array<Ramp, kMaxTracks> loopEnvelope {};          // the loop bus, after the Playback FX
     // An instrument track's own FX come and go with a fade (kLoopDeclickSeconds): 1 is through them, 0 the
-    // dry sound. Live FX on its monitor (they run on an instrument taken out until they have faded), the
-    // replay rack on its loops. Switched, or the instrument put in or taken out: never a step.
-    std::array<Ramp, kMaxTracks> liveFxMix {}, replayFxMix {};
+    // dry sound. They run on an instrument taken out until they have faded. Switched, or the instrument
+    // put in or taken out: never a step.
+    std::array<Ramp, kMaxTracks> liveFxMix {};
     // The instrument taken out takes its FX with it (InstrumentTracks::chooseSlot removes the track's
     // chain and plugins at once): the audio thread keeps running the ones it was heard through
-    // (chain, live plugins, replay plugins) until both mixes have faded to 0, then lets them go.
+    // (chain, plugins) until the mix has faded to 0, then lets them go.
     // So it does with a chain or plugin set that is replaced under an instrument that plays on (a
-    // plugin added, removed, moved), until the live mix has faded: the next one fades in after it.
+    // plugin added, removed, moved): the next one fades in after it.
     // They stay alive while fxHeldPublished names them (serviceRetired).
-    static constexpr int kHeldFx = 3;
+    static constexpr int kHeldFx = 2;
     std::array<std::array<InputProcessor*, kHeldFx>, kMaxTracks> fxHeld {};
     std::array<std::array<std::atomic<const InputProcessor*>, kHeldFx>, kMaxTracks> fxHeldPublished {};
     std::array<uint8_t, kMaxTracks> fxHolds {};    // bit k: fxHeld[k] is held (null: that there was none)
-    std::array<bool, kMaxTracks> fxLeaves {};      // held because the instrument left: the replay rack fades too
     bool holdsFx (size_t track) const noexcept { return fxHolds[track] != 0; }
     /** Something may be heard or recorded through a track's live FX. In Loops always, so they are
         settled when a take starts; in Multitrack only while the track captures or waits to. */
@@ -1740,7 +1701,6 @@ private:
     std::array<float, kMaxTracks> fadeTrim = [] { std::array<float, kMaxTracks> a {}; a.fill (1.0f); return a; }();
     struct InputBridge { float last0 = 0.0f, last1 = 0.0f, d0 = 0.0f, d1 = 0.0f; int left = 0; bool armed = false; };
     std::array<InputBridge, kMaxTracks> inputBridges {};   // a device restart under a capture, an instrument at another pan: the input's jump, let go over 5 ms
-    std::array<bool, kMaxTracks> loopFading {};             // keeps the frozen replay out of a fade
     // The input chain never changes on a jump. What the board renders with (its socket, its
     // chain, its plugins) is replaced under a short dip: the output fades out with the old
     // set (kLoopDeclickSeconds), the new one is taken at silence and fades in. The old chain
@@ -1784,8 +1744,6 @@ private:
     // instruments: a replaced one fades out, the On switch ramps, note-ons are timed
     static constexpr int kInstrumentFades = 3;   // instruments replaced inside one fade-out, fading side by side
     std::array<Instrument*, kMaxTracks> seenInstrument {};
-    static constexpr std::array<int, kMaxTracks> kNoScenes = [] { std::array<int, kMaxTracks> a {}; a.fill (-1); return a; }();
-    std::array<int, kMaxTracks> printWhenDry = kNoScenes;   // MarkPrinted waiting for the replay rack to fade out: the scene, or -1
     // A track a keyboard added (its track button, NextTrackOrNew) takes the keys' instrument: the
     // message thread installs a copy (UiRequest::keysTrack), and so does an audio track a keyboard
     // records on. Until it is there, however long a plugin takes to load, the track reads silence,
@@ -1906,7 +1864,7 @@ private:
         int bus = kMixerHardware;
         int channel = 0;
         bool audible = true;
-        int replayScene = -1, playbackScene = -1;
+        int playbackScene = -1;
         float level = 1.0f;
         Smoothed gain;
     };
@@ -1926,7 +1884,6 @@ private:
         std::unique_ptr<InputProcessor> owned;
     };
     void setChain (ChainSlot&, std::unique_ptr<InputProcessor>);
-    void ensureReplayChain (int track);
     /** One track in one scene. The message thread owns the processors and writes a scene's values
         while it is not active; the audio thread stores the active scene's values (TrackParams, the
         instrument, the chain) here when it leaves it. `current` is null again at once when a
@@ -1938,12 +1895,12 @@ private:
     };
     struct SceneCell
     {
-        ScenePart instrument, inserts, replayInserts, playback;
+        ScenePart instrument, inserts, playback;
         std::atomic<bool> playbackOn { false };
         std::array<std::atomic<float>, kInstrumentMacros> macros {};
         std::atomic<int> preset { -1 };
         std::atomic<float> pan { 0.0f };
-        std::atomic<bool> on { true }, liveFx { true }, replayFx { true }, replayFxChanges { true }, captureFxChanges { false };
+        std::atomic<bool> on { true }, liveFx { true };
         std::atomic<uint32_t> midiInput { 0 };
         AtomicWords<FxState> fx;
         std::atomic<bool> fxSet { false };
@@ -1954,10 +1911,6 @@ private:
     SceneCell& cell (int t, int s) noexcept { return (*sceneCells)[(size_t) t][(size_t) s]; }
     const SceneCell& cell (int t, int s) const noexcept { return (*sceneCells)[(size_t) t][(size_t) s]; }
     static bool isCell (int t, int s) noexcept { return t >= 0 && t < kMaxTracks && s >= 0 && s < kMaxScenes; }
-    bool sceneFlag (int t, int s, std::atomic<bool> TrackParams::* live, std::atomic<bool> SceneCell::* stored) const noexcept
-    {
-        return s == stateScene() ? (tracks[(size_t) t].*live).load() : (cell (t, s).*stored).load();
-    }
     std::array<std::array<std::atomic<bool>, 2>, kMaxTracks> kindMonitorOff {};   // monitorOfKind, inverted: [track][instrument]
     std::array<std::atomic<int8_t>, kMaxTracks> monitorFrom {}, monitorLoan {};   // MonitorState (kNoTrack: the constructor)
     std::atomic<uint32_t> monitorSwaps { 0 };   // odd while the audio thread changes tracks' kinds
@@ -1988,97 +1941,14 @@ private:
     std::array<std::atomic<const InputProcessor*>, kMaxTracks> playbackPublished {};   // a scene's playback stack fading out after it
     ChainSlot inputChain, inputInserts;              // the looper's one pedalboard (docs/INPUT-FX.md)
     std::array<ChainSlot, kMaxTracks> trackChains {};   // instrument tracks: their own FX
-    std::array<ChainSlot, kMaxTracks> replayChains {};
-    std::array<ChainSlot, kMaxTracks> playbackFx {};   // (this, instrumentSlots, trackInserts, replayInserts: only `active`; sceneCells holds them)
+    std::array<ChainSlot, kMaxTracks> playbackFx {};   // (this, instrumentSlots, trackInserts: only `active`; sceneCells holds them)
     std::array<Ramp, kMaxTracks> playbackFxMix {};
 
-    // ---- frozen replay (EngineFreeze.cpp)
-    /** One loop rendered through a copy of its replay rack: left/right indexed like the clip. */
-    struct FrozenLoop
-    {
-        const ClipBuffer* audio = nullptr;
-        uint64_t gen = 0;
-        int64_t length = 0;
-        int scene = -1;
-        float gain = 1.0f;
-        uint32_t fxVersion = 0;
-        double bpm = 0.0, rate = 0.0;
-        std::vector<float> left, right;
-        size_t bytes() const noexcept { return (left.capacity() + right.capacity()) * sizeof (float); }
-    };
-    /** Audio -> message thread: the key of a loop to freeze (and the rack state it plays). */
-    struct FreezeRequest
-    {
-        int track = -1, scene = -1;
-        const ClipBuffer* audio = nullptr;
-        uint64_t gen = 0;
-        int64_t length = 0;
-        float gain = 1.0f;
-        uint32_t fxVersion = 0;
-        double bpm = 0.0, rate = 0.0;
-        bool automated = false;
-        FxState state;
-    };
-    struct FreezeJob
-    {
-        FreezeRequest request;
-        int channels = 1;
-        std::vector<float> dryLeft, dryRight;
-        std::vector<FxAutomationPoint> points;
-        FxInserts* inserts = nullptr;   // renderPrint only: plugins of its own, never the engine's
-    };
-    struct TrackFreeze
-    {
-        std::atomic<FrozenLoop*> ready { nullptr };   // rendered, not yet taken by the audio thread
-        std::atomic<bool> frozen { false };
-        // audio thread
-        FrozenLoop* active = nullptr;
-        FrozenLoop* next = nullptr;
-        const ClipBuffer* audio = nullptr;
-        uint64_t gen = 0;
-        int64_t length = 0;
-        int scene = -1;
-        float gain = 0.0f;
-        double bpm = 0.0;
-        bool automated = false;
-        FxState state;
-        uint32_t fxVersion = 0;
-        int64_t changedAt = 0;
-        bool requested = false;
-        bool liveStale = false;
-        float mix = 0.0f;   // 0 = live replay rack, 1 = frozen render
-    };
-    class FreezeWorker;
-    bool renderFrozenReplay (int track, int scene, int playingCount, const FxAutomation* motion,
-                             float* left, float* right, int numSamples) noexcept;
-    void dropFreeze (int track) noexcept;
-    bool retireFrozen (FrozenLoop*&) noexcept;
-    bool frozenMatches (const FrozenLoop&, const TrackFreeze&) const noexcept;
-    void serviceFreeze();
-    void publishFrozen (int track, FrozenLoop*);
-    static FrozenLoop* renderFreeze (MixerFxPlayback& rack, const FreezeJob& job, double preRollSeconds);
-    static FrozenLoop* renderFreezeChecked (MixerFxPlayback& rack, const FreezeJob& job, double preRollSeconds,
-                                            const juce::Thread* thread);
-    void deleteFrozen (FrozenLoop*);
-    void freeAllFrozen();
-    std::array<TrackFreeze, kMaxTracks> freezes {};
-    SpscFifo<FreezeRequest, 64> freezeRequests;   // audio -> message
-    SpscFifo<FrozenLoop*, 256> frozenGarbage;     // audio -> message
-    std::array<std::unique_ptr<FreezeRequest>, kMaxTracks> pendingFreeze {};   // message thread
-    std::array<FreezeRequest, kMaxTracks> lastFreezeDispatch {};
-    int freezeCursor = 0;
-    std::unique_ptr<MixerFxPlayback> freezeRack;  // owned by the worker while it renders
-    double freezeRackRate = 0.0;
-    size_t freezeRackStateFloats = 0;
-    struct FreezeWorkerDeleter { void operator() (FreezeWorker*) const noexcept; };   // EngineFreeze.cpp
-    std::unique_ptr<FreezeWorker, FreezeWorkerDeleter> freezeWorker;
-    std::atomic<size_t> frozenByteCount { 0 };
-    std::atomic<uint32_t> freezeRenders { 0 };
     std::array<ChainSlot, kMixerBusCount> busChains {};
     std::array<ChainSlot, kMixerOutputCount> outputChains {};
     std::array<ChainSlot, kMaxTracks> instrumentSlots {};
     std::array<ChainSlot, kMaxSongTracks> songInstruments {};
-    std::array<ChainSlot, kMaxTracks> trackInserts {}, replayInserts {};
+    std::array<ChainSlot, kMaxTracks> trackInserts {};
     std::array<ChainSlot, kMixerBusCount> busInserts {};
     std::array<ChainSlot, kMixerOutputCount> outputInserts {};
     static FxInserts* activeInserts (const ChainSlot& slot) noexcept { return static_cast<FxInserts*> (slot.active); }
@@ -2129,11 +1999,9 @@ private:
     using StereoBuffer = std::array<std::array<float, kChunk>, 2>;
     StereoBuffer scratchIn {}, scratchLive {}, scratchBus {}, scratchInstrument {}, scratchFading {}, scratchFaded {};
     StereoBuffer scratchGone {};   // an instrument taken out, fading out through its FX
-    StereoBuffer scratchPlayback {};   // the loop alone, before the instrument replay rack
-    StereoBuffer scratchReplayDry {};   // a loop's dry sound while the replay rack fades in or out
-    std::array<float, kChunk> scratchFxMix {};   // liveFxMix / replayFxMix a sample, while they fade
+    StereoBuffer scratchPlayback {};   // the loop alone, through the Playback FX
+    std::array<float, kChunk> scratchFxMix {};   // liveFxMix a sample, while it fades
     StereoBuffer scratchBoard {};   // the input chain's output: what board tracks monitor and record
-    std::array<int64_t, kChunk> scratchReplayPhase {};
     std::array<StereoBuffer, kMixerBusCount> groupBuffers {};
     std::array<bool, kMixerBusCount> groupHasSignal {};
     std::array<float, kChunk> scratchSendLeft {}, scratchSendRight {}, scratchMissingOutput {};

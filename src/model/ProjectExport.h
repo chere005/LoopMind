@@ -81,19 +81,18 @@ public:
         EngineConfig config;
         config.recordPoolBuffers = 2;
         config.maxClipSeconds = 1;
-        config.asyncPoolRefill = config.freezeReplay = false;
+        config.asyncPoolRefill = false;
         engine = std::make_unique<Engine> (config);
         engine->prepare (rate, block, 0, kMaxDeviceChannels);
         ProjectIO::PluginHooks hooks;
         juce::StringArray missing;
         hooks.load = [&] (MixerStripKind kind, int index, const juce::var& slots)
         {
-            if (! slots.isArray() || slots.size() == 0 || kind == MixerStripKind::Input
-                || (kind == MixerStripKind::Track && (song || ! used[(size_t) index])) || (stems && kind != MixerStripKind::Track)) return;
+            // (a loop is finished audio: its track's plugins are in it)
+            if (! slots.isArray() || slots.size() == 0 || stems || (kind != MixerStripKind::Bus && kind != MixerStripKind::Output)) return;
             const auto set = offline ? offline (slots, rate, missing) : nullptr;
             if (! set) { missing.addIfNotAlreadyThere ("unavailable insert"); return; }
             auto path = std::make_unique<InsertPath> (set);
-            if (kind == MixerStripKind::Track) engine->setTrackInserts (index, nullptr, std::move (path));
             if (kind == MixerStripKind::Bus) engine->setBusInserts (index, std::move (path));
             if (kind == MixerStripKind::Output) engine->setOutputInserts (index, std::move (path));
         };

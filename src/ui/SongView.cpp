@@ -2479,15 +2479,13 @@ void SongView::addLoopAtPlayhead (int track, int scene)
 {
     const auto at = SongLayout::placeDrop (-1, song.selectedTrack(), numTracks(), engine.song().position(),
                                            song.barSamples(), song.beatSamples(), snap);
-    bool missed = false;
-    const auto id = song.addClip (track, scene, at.track, at.start, 0, &missed);
+    const auto id = song.addClip (track, scene, at.track, at.start);
     if (id == 0)
     {
         if (onMessage) onMessage ("Select a recorded loop to add it to Multitrack");
         return;
     }
     if (onWorking) onWorking (WorkFocus::DropOnSong);
-    if (missed && onMessage) onMessage ("Some replay plug-ins could not be printed. This loop came in dry.");
     setSelection ({ id });
     followPlayhead (at.start);
     grabKeyboardFocus();
@@ -2511,18 +2509,15 @@ bool SongView::loopDrop (const juce::var& what, juce::Point<int> screenPos)
     {
         if (onWorking) onWorking (WorkFocus::DropOnSong);
         std::vector<int> ids;
-        bool missed = false;
         if (kind == "clip")
         {
-            if (const auto id = song.addClip (track, scene, drop.front().track, drop.front().start, 0, &missed); id != 0)
+            if (const auto id = song.addClip (track, scene, drop.front().track, drop.front().start); id != 0)
                 ids.push_back (id);
         }
         else if (drop.front().stack)
-            ids = song.addSceneStack (scene, drop.front().track, drop.front().start, &missed);
+            ids = song.addSceneStack (scene, drop.front().track, drop.front().start);
         else
-            ids = song.addScene (scene, drop.front().start, &missed);
-        if (missed && onMessage)
-            onMessage ("Some replay plug-ins could not be printed: those loops came in dry");
+            ids = song.addScene (scene, drop.front().start);
         if (! ids.empty())
             setSelection (ids);
     }

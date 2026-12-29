@@ -408,8 +408,7 @@ void TrackHeader::refresh()
     const auto instrument = instrumentName().isNotEmpty();
     const bool overridden = ! song && ! project.playbackFx[(size_t) track].empty();
     const auto effects = song ? (track < (int) project.songTracks.size() ? fxActiveCount (project.songTracks[(size_t) track].fx) : 0)
-                              : overridden ? fxActiveCount (project.playbackFx[(size_t) track])
-                              : instrument && params().replayFx.load() ? fxActiveCount (project.trackFx[(size_t) track]) : 0;
+                              : fxActiveCount (project.playbackFx[(size_t) track]);
     fxButton.setButtonText (effects == 0 ? juce::String ("FX") : "FX " + juce::String (effects));
     fxButton.setToggleState (overridden, juce::dontSendNotification);
     fxButton.setTooltip ((song ? "Edit effects for " : "Edit loop playback effects for ") + storedName());
@@ -583,8 +582,6 @@ juce::PopupMenu TrackHeader::trackMenu()
     menu.addItem (2, song ? "Edit FX" : "Edit playback FX");
     if (song)
         menu.addItem (8, juce::String::fromUTF8 ("Rename\xe2\x80\xa6"));
-    else if (hasOwnFx())
-        menu.addItem (6, "Replay instrument FX on loops", project.playbackFx[(size_t) track].empty(), params().replayFx.load());
     menu.addSubMenu ("Source: " + input.getText().replace ("  ", " "), sourceMenu(), ! sourceLocked());
     menu.addSubMenu ("Output: " + output.getText(), outputs, outputs.getNumItems() > 0);
     menu.addSeparator();
@@ -636,12 +633,6 @@ void TrackHeader::trackMenuChosen (int result, int last)
         chooseInstrument (InstrumentTracks::kNoInstrument);
     if (result == kMakeInstrumentItem)
         chooseInstrument (last);
-    if (result == 6)
-    {
-        auto& replay = params().replayFx;
-        replay.store (! replay.load());
-        if (onEdited) onEdited();
-    }
     if (result == 8)
         beginRename();
     if (result == 9 && onDelete)

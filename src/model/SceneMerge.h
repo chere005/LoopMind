@@ -11,15 +11,11 @@ namespace lm
     "Duplicate scene as one loop"; docs/DESIGN.md, "Merging a scene").
 
     The merged loop sounds as the scene did: every loop that is audible (not muted, not
-    silenced by another track's solo) at its track's level and pan, through its track's REPLAY
-    effects for that scene (the print the SONG view makes for a dragged-in loop), summed. Its
+    silenced by another track's solo) at its track's level and pan, through its Playback FX in
+    that scene when it has some (the print the SONG view makes for a dragged-in loop), summed. Its
     length is the scene's longest loop; shorter loops repeat inside it, on their own period.
 
-    The result goes onto the FIRST track that has a loop in the scene. That track's replay
-    effects must not run again over a mix that already has every track's effects in it, so the
-    merged clip is installed with `printedFx` set (the flag an older, already-printed take
-    carries): playback skips the replay rack for it, exactly as it skips it for a printed take.
-    The track's own fader and pan do still apply to the clip on that track, so the mix is made
+    The result goes onto the FIRST track that has a loop in the scene. That track's own fader and pan do still apply to the clip on that track, so the mix is made
     against them (each loop is scaled by its level relative to the target's) and the clip plays
     at the same level the scene had.
 
@@ -38,8 +34,8 @@ namespace SceneMerge
             double exactLength = 0.0;
             int channels = 1;
             uint64_t gen = 0;
-            std::vector<float> left, right;                // the dry loop, its layers averaged (the fallback)
-            std::shared_ptr<Engine::ReplayPrint> print;    // its replay effects, when they apply
+            std::vector<float> left, right;                // the loop, its layers averaged
+            std::shared_ptr<Engine::OverridePrint> print;  // through its Playback FX, when it has some
             float gainL = 1.0f, gainR = 1.0f;              // level and pan, relative to the target track's
             float volume = 1.0f, pan = 0.0f;               // its track's fader (clamped) and pan
             bool silent = false;                           // muted, or silenced by another track's solo (Options::keepSilent)
@@ -54,7 +50,6 @@ namespace SceneMerge
         float targetLeft = 1.0f, targetRight = 1.0f;   // the target's gains the mix is made against
         bool targetMuted = false;      // the target track is muted, or another track's solo silences it
         bool targetResets = false;     // its fader / pan are so low the merged loop would stay silent: back to unity, centre
-        bool pluginsDry = false;       // a track with replay plug-in inserts comes in without its effects
         std::vector<int> clearTracks;  // the other tracks that hold a loop in the scene
         std::vector<Source> sources;
 
@@ -74,11 +69,11 @@ namespace SceneMerge
     std::unique_ptr<Prepared> prepare (Engine&, const ProjectInfo&, int scene, bool needTwo, juce::String& error,
                                        const Options&);
 
-    /** Any thread: the replay effects of each source, then the mix. */
+    /** Any thread: each source's Playback FX, then the mix. */
     void render (Prepared&);
 
     /** Any thread: one source as it is heard before its gains, one pass of `length` samples per channel:
-        its replay print, else the dry loop with its layers averaged. Releases the source's copies. */
+        through its Playback FX, else the loop with its layers averaged. Releases the source's copies. */
     void printSource (Prepared::Source&, std::vector<float>& left, std::vector<float>& right);
 
     /** Add `src` (one loop, `period` samples long in exact terms) into `dst` from sample 0, repeating it

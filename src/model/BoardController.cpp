@@ -689,9 +689,6 @@ void BoardController::trackRemoved (int track)
         p.mute.store (defaults.mute.load());
         p.solo.store (defaults.solo.load());
         p.liveFx.store (defaults.liveFx.load());
-        p.replayFx.store (defaults.replayFx.load());
-        p.captureFxChanges.store (defaults.captureFxChanges.load());
-        p.replayFxChanges.store (defaults.replayFxChanges.load());
         p.outputChannel.store (defaults.outputChannel.load());
         p.inputTrim.store (defaults.inputTrim.load());
         p.outputBus.store (defaults.outputBus.load());

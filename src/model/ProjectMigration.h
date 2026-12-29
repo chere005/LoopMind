@@ -14,7 +14,7 @@ namespace lm
     scene's own chain where the scene had one) and its replay plugins. In versions 2 and 3 (LoopMind
     5.0 to 6.5) that is still so for the loops of instrument tracks, each scene with its own FX.
     ProjectIO::load collects one Bake per loop that needs it and render() prints them: the
-    frozen-replay render of 4.x (Engine::renderPrint), so a loop sounds as it did. */
+    render 4.x froze a replayed loop with (Engine::renderPrint), so a loop sounds as it did. */
 namespace ProjectMigration
 {
     /** What a loop played through, as its file describes it: a version 1 track, or a track of a later

@@ -91,7 +91,7 @@ private:
 /** An instrument track (track 0, the Tine EP or a Blip) and the model, ticked like the app's UI timer. */
 struct KeysRig
 {
-    explicit KeysRig (int outputLatency = 0, bool blip = false, double rate = 48000.0) : r (rate, 20.0, 0, 4, false, true, 0.0f, 0.0f)
+    explicit KeysRig (int outputLatency = 0, bool blip = false, double rate = 48000.0) : r (rate, 20.0, 0, 4, false, 0.0f, 0.0f)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         for (int t = 0; t < kMaxTracks; ++t)

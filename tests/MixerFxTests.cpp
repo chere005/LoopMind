@@ -158,7 +158,7 @@ public:
             expect (! fxTypeFromId ("other").has_value());
         }
 
-        beginTest ("live wah position and a captured replay state are independent");
+        beginTest ("the live wah position and a playback state are independent");
         {
             auto wah = defaultFxSlot (FxType::Wah);
             wah.values[0] = 0.0f;

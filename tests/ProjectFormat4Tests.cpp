@@ -156,8 +156,8 @@ void makeVersion3 (const juce::File& folder, const std::function<void (const juc
     root.getDynamicObject()->setProperty ("requires", "LoopMind with flat project folders (format 3)");
     const auto clips = root.getProperty ("clips", {});
     for (int i = 0; i < clips.size(); ++i)
-        if (trackIn (root, (int) clips[i].getProperty ("track", 0)).hasProperty ("instrument"))
-            clips[i].getDynamicObject()->removeProperty ("printedFx");
+        if (! trackIn (root, (int) clips[i].getProperty ("track", 0)).hasProperty ("instrument"))
+            clips[i].getDynamicObject()->setProperty ("printedFx", true);
     if (edit)
         edit (root);
     projectFile (folder).replaceWithText (juce::JSON::toString (root));
@@ -196,7 +196,7 @@ double rmsOf (const std::vector<float>& x)
 /** An engine with a project, ticked like the app. */
 struct Session
 {
-    explicit Session (int tracks = 2, bool freeze = true) : r (kRate, 5.0, 0, tracks, false, freeze)
+    explicit Session (int tracks = 2) : r (kRate, 5.0, 0, tracks)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         r.block (64);
@@ -224,11 +224,6 @@ struct Session
         return ProjectIO::save (e(), info, folder, error);
     }
     bool has (int t, int s) const { return r.state (t, s) != ClipState::Empty; }
-    bool printed (int t, int s) const
-    {
-        ClipSnapshot snap;
-        return r.engine->readClip (t, s, snap) && snap.audio != nullptr && snap.audio->printedFx;
-    }
     Audio clip (int t, int s) const
     {
         Audio audio;
@@ -242,7 +237,7 @@ struct Session
     {
         const float* data[] { audio.data() };
         const auto tag = midi != nullptr ? MidiTakes::newTag() : 0u;
-        e().installClip (t, s, data, 1, (int64_t) audio.size(), 0.0, 1, nullptr, true, 0, nullptr, tag);
+        e().installClip (t, s, data, 1, (int64_t) audio.size(), 0.0, 1, 0, nullptr, tag);
         if (midi != nullptr)
             MidiTakes::restoreLoop (info, t, s, std::move (midi), tag);
         settle();
@@ -355,7 +350,7 @@ private:
                 check (t, s, "track " + juce::String (t + 1) + ", scene " + juce::String (s + 1));
             }
         };
-        Session session (3, false);
+        Session session (3);
         expect (session.open (folder), session.error);
         expectEquals ((int) session.info.unloadedClips.size(), 0);
         expect (session.info.saveAsCopy, "the app saves it as a copy");
@@ -371,7 +366,6 @@ private:
             if (! session.has (t, s))
                 return;
             const auto entry = clipEntry (root, t, s);
-            expect (session.printed (t, s), label + ": finished audio");
             expectEquals ((int) session.r.length (t, s), (int) entry["length"], label);
             expectEquals (session.r.slot (t, s).layerCount.load(), (int) entry.getProperty ("layers", 1), label + ": its layers");
             const auto notes = session.notes (t, s);
@@ -421,7 +415,7 @@ private:
             const auto now = projectIn (saved);
             expectEquals ((int) now.getProperty ("version", 0), 4);
             expectEquals (now.getProperty ("requires", "").toString(), juce::String ("LoopMind 6.6 or newer (format 4)"));
-            everyLoop ([&] (int t, int s, const juce::String& label) { expect ((bool) clipEntry (now, t, s).getProperty ("printedFx", false), label); });
+            everyLoop ([&] (int t, int s, const juce::String& label) { expect (clipEntry (now, t, s).isObject() && ! clipEntry (now, t, s).hasProperty ("convert"), label); });
             Session again (3);
             expect (again.open (saved), again.error);
             expect (again.info.fxNotes.isEmpty() && ! again.info.saveAsCopy, again.info.fxNotes.joinIntoString ("\n"));
@@ -535,7 +529,6 @@ private:
             {
                 const auto label = juce::String (c.label) + ", scene " + juce::String (scene + 1);
                 const auto bpm = c.played[(size_t) scene];
-                expect (s.printed (0, scene), label);
                 expectLessThan (apart (s.clip (0, scene), at (lengths[(size_t) scene], bpm)), 1.0e-5, label);
                 s.r.post (Command::Type::StopAll);
                 s.r.run (4096);
@@ -563,7 +556,7 @@ private:
             Session s;
             expect (s.open (folder), s.error);
             expected = s.clip (0, 0);
-            expect (expected.size() == 2 && s.printed (0, 0));
+            expect (expected.size() == 2);
         }
         const auto original = filesIn (folder);
         const auto copy = folder.getSiblingFile (folder.getFileName() + "-copy");
@@ -582,7 +575,7 @@ private:
             expect (filesIn (folder) == original);
             const auto entry = clipEntry (projectIn (copy), 0, 0);
             wav = entry["file"].toString();
-            expect (entry["convert"].isObject() && ! (bool) entry.getProperty ("printedFx", false), "still to convert");
+            expect (entry["convert"].isObject(), "still to convert");
             expect ((bool) entry["midi"].getProperty ("early", false), "its notes are known to be early");
             expect (wav.isNotEmpty() && copy.getChildFile (wav).existsAsFile(), "its recording came along");
         }
@@ -598,7 +591,7 @@ private:
             projectFile (copy).replaceWithText (juce::JSON::toString (root));
             Session s;
             expect (s.open (copy), s.error);
-            expect (s.has (0, 0) && s.printed (0, 0) && s.clip (0, 0) == expected, label + ": its own chain and plugins");
+            expect (s.has (0, 0) && s.clip (0, 0) == expected, label + ": its own chain and plugins");
             const auto notes = s.notes (0, 0);
             expect (notes != nullptr, label);
             if (notes != nullptr)
@@ -645,7 +638,7 @@ private:
         {
             Session s;
             expect (s.open (folder), s.error);
-            expect (s.info.fxNotes.isEmpty() && s.printed (0, 0), s.info.fxNotes.joinIntoString ("\n"));
+            expect (s.info.fxNotes.isEmpty(), s.info.fxNotes.joinIntoString ("\n"));
             expectEquals (onset (s.clip (0, 0)[0]), (int64_t) 2000);
             const auto notes = s.notes (0, 0);
             expect (notes != nullptr && startOf (*notes, 60) == 2000);

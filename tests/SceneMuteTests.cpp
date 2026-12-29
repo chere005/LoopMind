@@ -16,7 +16,7 @@ using namespace lmtest;
 /** A quiet rig at exact levels: no live input, no limiter, the click off. */
 struct MuteRig
 {
-    MuteRig() : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f)
+    MuteRig() : r (48000.0, 20.0, 0, 4, false, 0.0f, 0.0f)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         for (int t = 0; t < kMaxTracks; ++t)

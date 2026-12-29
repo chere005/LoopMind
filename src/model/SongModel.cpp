@@ -216,25 +216,21 @@ juce::String SongModel::sourceTitle (int track, int scene) const
     return SongNames::item (info, item);
 }
 
-SongModel::Print SongModel::printLoop (int track, int scene, const ClipSnapshot& snap, bool& missedPlugins) const
+SongModel::Print SongModel::printLoop (int track, int scene, const ClipSnapshot& snap) const
 {
     Print out;
     out.take = std::make_shared<SongTake>();
     const auto& params = engine.trackParams (track);
-    // A playback override also processes audio whose input effects are already in the take.
-    const bool replay = ! SceneStates::playbackFx (engine, info, track, scene).empty() || engine.replaysTrackFx (track, scene, *snap.audio);
     std::vector<float> wetL, wetR;
-    if (replay && engine.renderReplayPrint (track, scene, ProjectIO::liveTrackFx (engine, info, track, scene), wetL, wetR))
+    if (engine.renderOverridePrint (track, scene, wetL, wetR))
     {
-        // as it sounds in the LOOPER: through the instrument's replay effects (the print carries its layer gain)
+        // as it sounds in the LOOPER, through its Playback FX (the print carries its layer gain)
         out.take->channels = { std::move (wetL), std::move (wetR) };
         out.printed = true;
         out.gain = 1.0f;
     }
     else
     {
-        if (replay)
-            missedPlugins = true;   // plugin inserts: the loop comes in dry
         out.take->channels.resize ((size_t) juce::jlimit (1, 2, snap.channels));
         for (int c = 0; c < out.take->numChannels(); ++c)
         {
@@ -247,19 +243,14 @@ SongModel::Print SongModel::printLoop (int track, int scene, const ClipSnapshot&
     return out;
 }
 
-int SongModel::addClip (int track, int scene, int toTrack, int64_t start, int64_t length, bool* missedPlugins)
+int SongModel::addClip (int track, int scene, int toTrack, int64_t start, int64_t length)
 {
-    if (missedPlugins != nullptr)
-        *missedPlugins = false;
     if (toTrack < 0 || toTrack >= kMaxSongTracks)
         return 0;
     ClipSnapshot snap;
     if (! engine.readClip (track, scene, snap) || snap.length <= 0 || snap.audio == nullptr)
         return 0;
-    bool missed = false;
-    const auto print = printLoop (track, scene, snap, missed);
-    if (missedPlugins != nullptr)
-        *missedPlugins = missed;
+    const auto print = printLoop (track, scene, snap);
     remember();
     coverTrack (toTrack);
     SongItem item;
@@ -312,11 +303,9 @@ std::array<int, kMaxTracks> SongModel::sceneLanes (int scene) const
     return lanes;
 }
 
-std::vector<int> SongModel::addScene (int scene, int64_t start, bool* missedPlugins)
+std::vector<int> SongModel::addScene (int scene, int64_t start)
 {
     std::vector<int> ids;
-    if (missedPlugins != nullptr)
-        *missedPlugins = false;
     const auto nt = engine.transport().numTracks.load();
     int64_t longest = 0;
     for (int t = 0; t < nt; ++t)
@@ -335,21 +324,16 @@ std::vector<int> SongModel::addScene (int scene, int64_t start, bool* missedPlug
         if (lane < 0)
             continue;
         coverTrack (lane, SongNames::track (info, t));   // a SONG track for each LOOPER track with a loop, named after it
-        bool missed = false;
-        if (const auto id = addClip (t, scene, lane, start, longest, &missed); id != 0)
+        if (const auto id = addClip (t, scene, lane, start, longest); id != 0)
             ids.push_back (id);
-        if (missed && missedPlugins != nullptr)
-            *missedPlugins = true;
     }
     endGesture();
     return ids;
 }
 
-std::vector<int> SongModel::addSceneStack (int scene, int toTrack, int64_t start, bool* missedPlugins)
+std::vector<int> SongModel::addSceneStack (int scene, int toTrack, int64_t start)
 {
     std::vector<int> ids;
-    if (missedPlugins != nullptr)
-        *missedPlugins = false;
     if (toTrack < 0 || toTrack >= kMaxSongTracks)
         return ids;
     const auto nt = engine.transport().numTracks.load();
@@ -365,10 +349,7 @@ std::vector<int> SongModel::addSceneStack (int scene, int toTrack, int64_t start
         if (! engine.readClip (t, scene, snap) || snap.length <= 0 || snap.audio == nullptr)
             continue;
         const auto& params = engine.trackParams (t);
-        bool missed = false;
-        const auto print = printLoop (t, scene, snap, missed);
-        if (missed && missedPlugins != nullptr)
-            *missedPlugins = true;
+        const auto print = printLoop (t, scene, snap);
 
         SongItem item;
         item.track = toTrack;
@@ -1214,7 +1195,7 @@ int SongModel::captureLoops (const SongRecording& rec)
 
     struct Printed { Print print; int64_t length = 0; bool ok = false; };
     std::map<std::pair<int, int>, Printed> prints;   // each loop is printed once per take, its spans share it
-    const auto printed = [this, &prints] (int track, int scene, bool& missed) -> const Printed&
+    const auto printed = [this, &prints] (int track, int scene) -> const Printed&
     {
         auto [it, fresh] = prints.try_emplace ({ track, scene });
         if (fresh)
@@ -1222,7 +1203,7 @@ int SongModel::captureLoops (const SongRecording& rec)
             ClipSnapshot snap;
             if (engine.readClip (track, scene, snap) && snap.length > 0 && snap.audio != nullptr)
             {
-                it->second.print = printLoop (track, scene, snap, missed);   // the clip as it is now (its final content)
+                it->second.print = printLoop (track, scene, snap);   // the clip as it is now (its final content)
                 it->second.length = snap.length;
                 it->second.ok = true;
             }
@@ -1231,7 +1212,7 @@ int SongModel::captureLoops (const SongRecording& rec)
     };
 
     int firstId = 0, scenesCaptured = 0;
-    bool missed = false, noRoom = false;
+    bool noRoom = false;
     for (auto& [scene, spans] : byScene)
     {
         std::stable_sort (spans.begin(), spans.end(), [] (const SongLoopSpan& a, const SongLoopSpan& b)
@@ -1271,7 +1252,7 @@ int SongModel::captureLoops (const SongRecording& rec)
                 activeEnd = span.end;
             }
             activeEnd = std::max (activeEnd, span.end);
-            const auto& p = printed (span.track, scene, missed);
+            const auto& p = printed (span.track, scene);
             if (! p.ok)
                 continue;
             const auto& params = engine.trackParams (span.track);
@@ -1305,8 +1286,6 @@ int SongModel::captureLoops (const SongRecording& rec)
     }
     if (onMessage)
     {
-        if (missed)
-            onMessage ("Some replay plug-ins could not be printed: those loops came in dry");
         if (noRoom)
             onMessage ("No free Multitrack lane to capture the scene");
         if (scenesCaptured > 0)

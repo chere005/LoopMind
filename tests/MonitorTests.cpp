@@ -76,7 +76,7 @@ double loudestRms (Rig& r, int64_t samples)
 double guitarRms()
 {
     const auto di = tonerig::diGuitar (48000.0, -12.0f);
-    Rig r (48000.0, 20.0, 0, 4, true, true, kAppHeadroomDb, kAppLiftDb);
+    Rig r (48000.0, 20.0, 0, 4, true, kAppHeadroomDb, kAppLiftDb);
     ProjectInfo info;
     ProjectIO::installTrackChains (*r.engine, info);
     const auto& factory = FxPresets::factory();
@@ -92,7 +92,7 @@ double guitarRms()
     triad: the loudest-window RMS of the output. */
 double keysRms (int preset, float volume = 1.0f, bool monitor = true)
 {
-    Rig r (48000.0, 20.0, 0, 4, true, true, kAppHeadroomDb, kAppLiftDb);
+    Rig r (48000.0, 20.0, 0, 4, true, kAppHeadroomDb, kAppLiftDb);
     ProjectInfo info;
     ProjectIO::installTrackChains (*r.engine, info);
     r.source = [] (int64_t, int) { return 0.0f; };
@@ -167,7 +167,7 @@ public:
             int i = 0;
             for (const auto volume : { 1.0f, 0.25f })
             {
-                Rig r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f);
+                Rig r (48000.0, 20.0, 0, 4, false, 0.0f, 0.0f);
                 r.source = [&di] (int64_t clock, int) { return clock < (int64_t) di.size() ? di[(size_t) clock] : 0.0f; };
                 r.engine->trackParams (0).volume.store (volume);
                 r.run (48000);
@@ -404,7 +404,7 @@ void putMono (Rig& r, int track, int scene, int64_t length, F f)
 /** A quiet rig for scene tests: no live input, no limiter, the click off, starts at once. */
 struct SceneRig
 {
-    SceneRig() : r (48000.0, 20.0, 0, 4, false, true, 0.0f, 0.0f)
+    SceneRig() : r (48000.0, 20.0, 0, 4, false, 0.0f, 0.0f)
     {
         r.source = [] (int64_t, int) { return 0.0f; };
         for (int t = 0; t < kMaxTracks; ++t)
@@ -475,8 +475,6 @@ public:
             expectEquals (s.r.slot (0, 0).channels.load(), 2);
             expectEquals (s.info.clipNames[1][0], juce::String());
             expectWithinAbsoluteError (e.trackParams (0).volume.load(), 0.5f, 1.0e-6f);   // the track's fader is left alone
-            ClipSnapshot snap;
-            expect (e.readClip (0, 0, snap) && snap.audio->printedFx, "marked as printed: no replay effects on top");
             expectWithinAbsoluteError (s.clip (0, 0, 0)[100], 0.2f / 0.5f, 2.0e-3f);   // the scene's 0.2, stored against the target's 0.5 fader
 
             const auto after = s.heard (0);
@@ -541,17 +539,13 @@ public:
             expectEquals (s.r.engine->transport().numScenes.load(), scenes + 1);
         }
 
-        beginTest ("the replay effects are printed once: the merged loop does not get its track's effects again");
+        beginTest ("a track's Playback FX are printed into the merge, once");
         {
             SceneRig s;
             auto& e = *s.r.engine;
-            e.installsDryClips = true;   // the replay rack, as before project format 4
             auto gain = defaultFxSlot (FxType::Gain);
             gain.values[0] = 6.0f;
-            // track 1 is an instrument track (silent here): its loops play through its replay rack, +6 dB
-            e.setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
-            s.info.trackFx[0] = { gain };
-            ProjectIO::installTrackChains (e, s.info);
+            s.info.setPlaybackFx (e, 1, { gain });   // track 2's loops play at +6 dB
             s.r.block (64);
             putMono (s.r, 0, 0, 4800, [] (int64_t) { return 0.1f; });
             putMono (s.r, 1, 0, 4800, [] (int64_t) { return 0.1f; });
@@ -568,12 +562,9 @@ public:
             expectWithinAbsoluteError (after.second, before.second, 3.0e-3f);
             expectLessThan (after.first, 0.1f * g * g + 0.1f * g - 0.02f);   // not the effect twice
 
-            // and as a duplicate: the same mix in the new scene, the original still plays through its rack
+            // and as a duplicate: the same mix in the new scene, the original still plays through its Playback FX
             SceneRig d;
-            d.r.engine->installsDryClips = true;
-            d.r.engine->setTrackInstrument (0, std::make_unique<SignalInstrument> (0.0f));
-            d.info.trackFx[0] = { gain };
-            ProjectIO::installTrackChains (*d.r.engine, d.info);
+            d.info.setPlaybackFx (*d.r.engine, 1, { gain });
             d.r.block (64);
             putMono (d.r, 0, 0, 4800, [] (int64_t) { return 0.1f; });
             putMono (d.r, 1, 0, 4800, [] (int64_t) { return 0.1f; });

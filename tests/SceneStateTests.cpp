@@ -62,7 +62,7 @@ struct Stage
         for (int t = 0; t < kMaxTracks; ++t)
             empty = empty && rig.state (t, scene) == ClipState::Empty;
         if (empty)
-            put (e().transport().numTracks.load() - 1, scene, 0.0f, 4800, true);
+            put (e().transport().numTracks.load() - 1, scene, 0.0f, 4800);
         rig.post (Command::Type::LaunchScene, 0, scene);
         rig.run (9600);   // past the playing scene's loop end
         settle();
@@ -72,11 +72,11 @@ struct Stage
         InstrumentTracks::chooseSlot (e(), project, track, preset (id));
         settle();
     }
-    void put (int track, int scene, float value = 0.1f, int64_t length = 4800, bool printed = false)
+    void put (int track, int scene, float value = 0.1f, int64_t length = 4800)
     {
         std::vector<float> data ((size_t) length, value);
         const float* ptrs[] { data.data() };
-        e().installClip (track, scene, ptrs, 1, length, 0.0, 1, nullptr, printed);
+        e().installClip (track, scene, ptrs, 1, length);
         settle();
     }
     /** FBV A-D (1-4) or the FCB1010's: a pedalboard's track switch. */
@@ -162,17 +162,16 @@ public:
             s.project.applyFxStack (s.e(), MixerStripKind::Track, 0);
             s.settle();
             expect (s.e().trackParams (0).liveFx.load());
-            s.e().trackParams (0).replayFx.store (false);
 
             s.activate (0);
             expectEquals (s.e().getTrackInstrument (0)->getPresetIndex(), preset ("grand"));
             expectWithinAbsoluteError (s.e().getTrackInstrument (0)->getMacro (0), 0.9f, 1.0e-6f);
-            expect (! s.e().trackParams (0).liveFx.load() && s.e().trackParams (0).replayFx.load());
+            expect (! s.e().trackParams (0).liveFx.load());
             expect (ProjectIO::liveTrackFx (s.e(), s.project, 0) == grandFx, "the grand's FX are back");
             s.activate (1);
             expectEquals (s.e().getTrackInstrument (0)->getPresetIndex(), preset ("ladder-lead"));
             expect (ProjectIO::liveTrackFx (s.e(), s.project, 0) == withDelay());
-            expect (s.e().trackParams (0).liveFx.load() && ! s.e().trackParams (0).replayFx.load());
+            expect (s.e().trackParams (0).liveFx.load());
             s.activate (2);
             expect (s.isAudio (0, 2) && s.e().getTrackInstrument (0) == nullptr);
             expectEquals (s.rig.callbackAllocations, 0LL, "a scene change allocates nothing");
@@ -204,7 +203,7 @@ public:
             {
                 e.setSceneInstrument (0, scene, std::make_shared<SignalInstrument> (level));
                 auto v = e.sceneValues (0, scene);
-                v.liveFx = v.replayFx = false;
+                v.liveFx = false;
                 e.setSceneValues (0, scene, v);
             };
             signal (0, 0.25f);
@@ -258,7 +257,7 @@ public:
             if (take.size() > 2000)
                 expect (std::abs (take[1000]) > 0.1f, "the input, from the press");
             ClipSnapshot snap;
-            expect (s.e().readClip (0, 1, snap) && snap.audio->printedFx);
+            expect (s.e().readClip (0, 1, snap) && snap.audio->midiTag == 0, "not a take of the instrument");
             expectEquals (s.rig.callbackAllocations, 0LL);
             // an overdub from the board keeps the loop's kind
             s.activate (0);
@@ -285,7 +284,7 @@ public:
                 s.key (0);
                 s.rig.run (4800);
                 ClipSnapshot snap;
-                expect (s.e().readClip (0, 0, snap) && snap.audio->printedFx && snap.audio->midiTag != 0, "the take is the instrument's");
+                expect (s.e().readClip (0, 0, snap) && snap.audio->midiTag != 0, "the take is the instrument's");
                 expectEquals (s.rig.callbackAllocations, 0LL);
             }
             {
@@ -403,7 +402,7 @@ public:
             {
                 s.choose (1, "grand");
                 SceneStates::spread (s.e(), s.project, 1);
-                s.put (0, 1, 0.0f, 4800, true);
+                s.put (0, 1, 0.0f, 4800);
                 s.e().setTrackMonitor (2, true);   // (not the selected one, nor the lowest)
                 s.settle();
                 expectEquals (s.mon(), juce::String ("011"));
@@ -450,7 +449,7 @@ public:
             }
             {
                 Stage s;   // the other way: a keyboard makes the track that holds the MON an instrument
-                s.put (2, 1, 0.0f, 4800, true);
+                s.put (2, 1, 0.0f, 4800);
                 s.e().setTrackMonitor (0, true);
                 s.settle();
                 expectEquals (s.mon(), juce::String ("100"));
@@ -619,10 +618,9 @@ public:
             }
         }
 
-        beginTest ("a loop's Duplicate into a scene where its track is audio is printed, as a drag-copy is");
+        beginTest ("a loop's Duplicate into a scene where its track is audio is the same audio, as a drag-copy is");
         {
             Stage s;
-            s.e().installsDryClips = true;   // the replay rack, as before project format 4
             s.choose (0, "grand");
             auto fx = trackChain();
             for (auto& slot : fx)
@@ -631,23 +629,21 @@ public:
             s.project.trackFx[0] = fx;
             s.project.applyFxStack (s.e(), MixerStripKind::Track, 0);
             s.settle();
-            s.put (0, 0, 0.1f, 4800, false);
+            s.put (0, 0, 0.1f, 4800);
             s.project.clipNames[0][0] = "Riff";
-            s.put (0, 1, 0.1f, 4800, true);
+            s.put (0, 1, 0.1f, 4800);
             juce::String error;
             expectEquals (LoopStacks::duplicateLoop (s.e(), s.project, 0, 0, error), 2, error);
             expect (LoopStacks::dropLoop (s.e(), s.project, 0, 0, 0, 3, true, error), error);
             s.settle();
             expect (s.isAudio (0, 2));
             ClipSnapshot made, dragged;
-            expect (s.e().readClip (0, 2, made) && s.e().readClip (0, 3, dragged) && made.audio->printedFx);
-            float changed = 0.0f, worst = 0.0f;
+            expect (s.e().readClip (0, 2, made) && s.e().readClip (0, 3, dragged));
+            float worst = 0.0f;
             for (int i = 0; i < 4800; ++i)
-            {
-                changed = std::max (changed, std::abs (made.audio->channel (0)[i] - 0.1f));
-                worst = std::max (worst, std::abs (made.audio->channel (0)[i] - dragged.audio->channel (0)[i]));
-            }
-            expect (changed > 1.0e-3f && worst < 1.0e-6f, juce::String (changed) + " " + juce::String (worst));
+                for (const auto* copy : { &made, &dragged })
+                    worst = std::max (worst, std::abs (copy->audio->channel (0)[i] - 0.1f));
+            expectEquals (worst, 0.0f, "not through the FX of the instrument it is copied from");
             expect (s.project.clipNames[0][2].contains ("Riff"));
             for (int scene = 0; scene < s.e().transport().numScenes.load(); ++scene)
                 if (s.rig.state (0, scene) == ClipState::Empty)
@@ -660,7 +656,7 @@ public:
         {
             Stage s;
             s.choose (0, "grand");
-            s.put (2, 1, 0.0f, 4800, true);
+            s.put (2, 1, 0.0f, 4800);
             s.rig.post (Command::Type::Cycle, 0, 0);
             s.rig.run (4800);
             s.rig.post (Command::Type::LaunchScene, 0, 1);   // no message thread between the two
@@ -685,7 +681,7 @@ public:
                 s.e().setSceneValues (0, scene, values);
             }
             expect (s.e().getSceneInstrument (0, 0) == s.e().getSceneInstrument (0, 1));
-            s.put (2, 1, 0.0f, 4800, true);
+            s.put (2, 1, 0.0f, 4800);
             s.rig.post (Command::Type::Cycle, 0, 0);
             s.rig.run (4800);
             s.rig.post (Command::Type::LaunchScene, 0, 1);
@@ -781,8 +777,8 @@ public:
             Stage s;
             s.activate (1);
             s.choose (1, "ep-tine");
-            s.put (0, 1, 0.1f, 4800, true);
-            s.put (1, 1, 0.2f, 4800, true);
+            s.put (0, 1, 0.1f, 4800);
+            s.put (1, 1, 0.2f, 4800);
             juce::String error;
             auto prepared = SceneMerge::prepare (s.e(), s.project, 1, {}, error);
             expect (prepared != nullptr, error);
@@ -868,9 +864,8 @@ public:
         beginTest ("loops copied to the Multitrack sound as in their own scene, and keep their name, colour and kind");
         {
             Stage s;
-            s.e().installsDryClips = true;   // the replay rack, as before project format 4
             s.project.trackNames[0] = "Guitar";
-            s.put (0, 0, 0.1f, 4800, true);         // audio in scene 1
+            s.put (0, 0, 0.1f, 4800);               // audio in scene 1
             s.activate (1);
             s.choose (0, "grand");                   // an instrument with FX in scene 2
             auto fx = trackChain();
@@ -880,7 +875,7 @@ public:
             s.project.trackFx[0] = fx;
             s.project.applyFxStack (s.e(), MixerStripKind::Track, 0);
             s.settle();
-            s.put (0, 1, 0.1f, 4800, false);
+            s.put (0, 1, 0.1f, 4800);
             SongModel song (s.e(), s.project);
             const auto all = song.addSceneStack (1, 0, 0);   // while scene 2 plays (its silent loop comes too)
             const std::vector<int> wet { all.empty() ? 0 : all[0] };
@@ -892,14 +887,11 @@ public:
             if (wetToo.size() == 2 && dry.size() == 1)
             {
                 const auto a = *song.find (wet[0]), b = *song.find (wetToo[0]), c = *song.find (dry[0]);
-                float worst = 0.0f, changed = 0.0f;
+                float worst = 0.0f;
                 for (int64_t i = 0; i < 4800; ++i)
-                {
-                    worst = std::max (worst, std::abs (a.take->channels[0][(size_t) i] - b.take->channels[0][(size_t) i]));
-                    changed = std::max (changed, std::abs (b.take->channels[0][(size_t) i] - 0.1f));
-                }
-                expect (worst < 1.0e-6f, "the same print whichever scene plays: " + juce::String (worst));
-                expect (changed > 1.0e-3f, "through the instrument's FX");
+                    for (const auto* item : { &a, &b })
+                        worst = std::max (worst, std::abs (item->take->channels[0][(size_t) i] - 0.1f));
+                expect (worst < 1.0e-6f, "the loop's own audio whichever scene plays: " + juce::String (worst));
                 expectWithinAbsoluteError (c.take->channels[0][100], 0.1f, 1.0e-6f);
                 expectEquals (c.sourceName, juce::String ("Guitar"));
                 expectEquals (b.sourceName, juce::String (InstrumentPresets::get (preset ("grand")).name));

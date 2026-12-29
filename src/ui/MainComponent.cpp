@@ -3489,18 +3489,6 @@ void MainComponent::prepareSnapshotDemo()
     grid.setChannelNames ({ "Guitar Hi-Z", "Room Mic" }, { "Left", "Right" }, demoInputs);
     songView.setChannelNames ({ "Guitar Hi-Z", "Room Mic" }, { "Left", "Right" }, demoInputs);
 
-    auto wah = defaultFxSlot (FxType::Wah);
-    const auto delay = defaultFxSlot (FxType::Delay);
-    auto ownedCapture = std::make_unique<FxAutomation>(); // too large for the stack
-    auto& capture = *ownedCapture;
-    capture.count = 2;
-    capture.points[0].state.count = 2;
-    capture.points[0].state.slots[0] = wah;
-    capture.points[0].state.slots[1] = delay;
-    capture.points[1] = capture.points[0];
-    capture.points[1].sample = 48000;
-    capture.points[1].state.slots[0].values[0] = 0.8f;
-
     std::vector<float> sample (96000);
     const float* channels[] { sample.data() };
     for (int track = 0; track < demoTracks; ++track)
@@ -3513,8 +3501,7 @@ void MainComponent::prepareSnapshotDemo()
                 const auto envelope = std::exp (-5.0 * std::fmod (t, 0.13 + 0.11 * track));
                 sample[i] = (float) (0.67 * envelope * std::sin (juce::MathConstants<double>::twoPi * t * base));
             }
-            engine.installClip (track, scene, channels, 1, (int64_t) sample.size(), 0.0, 1 + scene % 3,
-                                track == 0 && scene == 0 ? &capture : nullptr);
+            engine.installClip (track, scene, channels, 1, (int64_t) sample.size(), 0.0, 1 + scene % 3);
         }
     project.clipNames[0][0] = "Fingerpicked guitar";
     project.clipNames[1][0] = "Low bass";

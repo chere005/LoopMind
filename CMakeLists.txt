@@ -63,7 +63,7 @@ endif()
 # ---------------------------------------------------------------------------
 set(LOOPMIND_CORE_SOURCES
     src/engine/Engine.cpp
-    src/engine/EngineFreeze.cpp
+    src/engine/EnginePrint.cpp
     src/engine/Metronome.cpp
     src/engine/Transport.cpp
     src/model/Project.cpp
@@ -338,7 +338,6 @@ if(LOOPMIND_BUILD_TESTS)
         tests/InstrumentSlotTests.cpp
         tests/SoakTests.cpp
         tests/SourceTextTests.cpp
-        tests/FreezeTests.cpp
         tests/SongTests.cpp
         tests/SongTrackTests.cpp
         tests/SongTrackModelTests.cpp
@@ -457,7 +456,6 @@ if(LOOPMIND_BUILD_TESTS)
         FbvTwoModes
         PresetPageSlots
         BoardKeys
-        Freeze
         Song
         SongTracks
         SongTrackModel

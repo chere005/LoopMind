@@ -109,8 +109,7 @@ private:
     juce::TextButton audioInputs { "Audio Inputs" };
     juce::Component stripBank, fxList;
     juce::Viewport stripViewport, fxViewport;
-    juce::Label fxTarget, fxEmpty, chainHeading, scope,
-                captureNote { {}, "The next new take stores effect moves separately from its audio." };
+    juce::Label fxTarget, fxEmpty, chainHeading, scope;
     juce::TextButton effectsTab { "Effects" }, pluginsTab { "Plugins" }, instrumentTab { "Instrument" };
     juce::TextButton addFx { "+ Effect" }, duplicateTrack { "Duplicate track" };
     MenuButton presets { "Presets" };
@@ -126,8 +125,7 @@ private:
     int selectedEffect = -1;
     bool browsing = false, sharedInput = false, streamSelected = false;
     int messageTicks = 0;
-    juce::ToggleButton liveFx { "Live FX" }, captureFx { "Capture FX changes" };
-    juce::ToggleButton replayMoves { "Replay captured moves" };
+    juce::ToggleButton liveFx { "Live FX" };
     std::vector<std::unique_ptr<Strip>> tracks, songTracks, buses, outputs;
     std::unique_ptr<Strip> master;
     std::unique_ptr<StreamStrip> streamStrip;

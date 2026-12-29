@@ -345,7 +345,7 @@ public:
         beginTest ("The app leaves one and two loops alone, then progressively compensates denser mixes");
         {
             expectWithinAbsoluteError (EngineConfig {}.outputHeadroomDb, -4.5f, 1.0e-6f);
-            Rig r (48000, 0.1, 0, 4, true, true, EngineConfig {}.outputHeadroomDb);
+            Rig r (48000, 0.1, 0, 4, true, EngineConfig {}.outputHeadroomDb);
             silenceMonitors (r);
             r.post (CommandType::SetQuantize, 0, 0, (int) Quantize::Off);
             std::array<float, 512> loop;
@@ -480,7 +480,7 @@ public:
         {
             const auto liveOut = [] (float headroomDb, float liftDb)
             {
-                Rig r (48000, 0.1, 0, 4, true, true, headroomDb, liftDb);
+                Rig r (48000, 0.1, 0, 4, true, headroomDb, liftDb);
                 r.source = [] (int64_t, int c) { return c == 0 ? 0.2f : 0.0f; };
                 r.run (16000);
                 return std::abs (r.out[0][0]);
@@ -496,7 +496,7 @@ public:
         beginTest ("three playing loops leave room for a live fourth track without changing its dry recording");
         {
             const EngineConfig app;
-            Rig r (48000, 2.0, 0, 4, true, true, app.outputHeadroomDb, app.liveMonitorLiftDb);
+            Rig r (48000, 2.0, 0, 4, true, app.outputHeadroomDb, app.liveMonitorLiftDb);
             silenceMonitors (r);
             r.engine->trackParams (3).monitor.store (true);
             r.source = [] (int64_t, int) { return 0.3f; };
@@ -520,7 +520,7 @@ public:
         beginTest ("Five aligned loop peaks plus live audio stay below the limiter knee at 0.3 each");
         {
             const EngineConfig app;
-            Rig r (48000, 2.0, 0, 6, true, true, app.outputHeadroomDb, app.liveMonitorLiftDb);
+            Rig r (48000, 2.0, 0, 6, true, app.outputHeadroomDb, app.liveMonitorLiftDb);
             silenceMonitors (r);
             r.engine->trackParams (5).monitor.store (true);
             r.source = [] (int64_t, int) { return 0.3f; };

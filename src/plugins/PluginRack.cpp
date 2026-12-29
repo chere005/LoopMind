@@ -8,7 +8,6 @@ namespace lm
 {
 namespace
 {
-constexpr int kParamSyncLimit = 512;   // parameters followed per poll (live -> replay)
 
 juce::MemoryBlock stateOf (const HostedPlugin* plugin)
 {
@@ -172,34 +171,24 @@ std::unique_ptr<juce::AudioPluginInstance> PluginRack::instantiate (const Plugin
     return instance;
 }
 
-bool PluginRack::makeSlot (MixerStripKind kind, const PluginIdentity& id, const juce::MemoryBlock* state, Slot& out,
+bool PluginRack::makeSlot (const PluginIdentity& id, const juce::MemoryBlock* state, Slot& out,
                            juce::String& error, bool allowMissing)
 {
     out.id = id;
     out.control = std::make_shared<PluginSlotControl>();
     out.control->name = id.name;
     auto live = instantiate (id, error);
-    std::unique_ptr<juce::AudioPluginInstance> replay;
-    if (live != nullptr && kind == MixerStripKind::Track)
-        replay = instantiate (id, error);
-    if (live == nullptr || (kind == MixerStripKind::Track && replay == nullptr))
+    if (live == nullptr)
     {
         if (! allowMissing)
             return false;
         // a placeholder: passes audio, keeps the state for the next save
-        live.reset();
-        replay.reset();
         if (state != nullptr)
             out.keptState = *state;
     }
     out.live = std::make_shared<HostedPlugin> (std::move (live), out.control, false);
-    if (kind == MixerStripKind::Track)
-        out.replay = std::make_shared<HostedPlugin> (std::move (replay), out.control, false);
     if (state != nullptr)
-    {
         applyState (out.live.get(), *state);
-        applyState (out.replay.get(), *state);
-    }
     return true;
 }
 
@@ -208,14 +197,12 @@ void PluginRack::install (MixerStripKind kind, int index)
     auto* s = strip (kind, index);
     if (s == nullptr)
         return;
-    std::vector<PluginInsertSet::Entry> live, replay;
+    std::vector<PluginInsertSet::Entry> live;
     for (size_t i = 0; i < s->size(); ++i)
     {
         const auto& slot = (*s)[i];
         const auto point = hasInsertPoints (kind) ? slot.point : InsertPoint::End;
         live.push_back ({ slot.live, point, (int) i });
-        if (slot.replay != nullptr)
-            replay.push_back ({ slot.replay, point, (int) i });
     }
     switch (kind)
     {
@@ -245,18 +232,14 @@ void PluginRack::installTrack (int track, int scene)
     const auto& s = tracks[(size_t) track][(size_t) scene];
     if (s.empty())
     {
-        if (engine.getSceneInserts (track, scene) != nullptr || engine.getSceneReplayInserts (track, scene) != nullptr)
-            engine.setSceneInserts (track, scene, nullptr, nullptr);
+        if (engine.getSceneInserts (track, scene) != nullptr)
+            engine.setSceneInserts (track, scene, nullptr);
         return;
     }
-    std::vector<PluginInsertSet::Entry> live, replay;
+    std::vector<PluginInsertSet::Entry> live;
     for (size_t i = 0; i < s.size(); ++i)
-    {
         live.push_back ({ s[i].live, s[i].point, (int) i });
-        replay.push_back ({ s[i].replay, s[i].point, (int) i });
-    }
-    engine.setSceneInserts (track, scene, std::make_shared<PluginInsertSet> (std::move (live)),
-                            std::make_shared<PluginInsertSet> (std::move (replay)));
+    engine.setSceneInserts (track, scene, std::make_shared<PluginInsertSet> (std::move (live)));
 }
 
 void PluginRack::own (MixerStripKind kind, int index)
@@ -341,7 +324,7 @@ bool PluginRack::addPlugin (MixerStripKind kind, int index, const juce::PluginDe
         return false;
     }
     Slot slot;
-    if (! makeSlot (kind, PluginIdentity::from (description), nullptr, slot, error, false))
+    if (! makeSlot (PluginIdentity::from (description), nullptr, slot, error, false))
         return false;
     slot.point = hasInsertPoints (kind) ? point : InsertPoint::End;
     own (kind, index);
@@ -407,28 +390,6 @@ std::shared_ptr<HostedPlugin> PluginRack::editorPlugin (MixerStripKind kind, int
     if (s == nullptr || which < 0 || which >= (int) s->size() || (*s)[(size_t) which].live->instance() == nullptr)
         return {};
     return (*s)[(size_t) which].live;
-}
-
-void PluginRack::syncReplay (MixerStripKind kind, int index, int which)
-{
-    auto* s = strip (kind, index);
-    if (s == nullptr || which < 0 || which >= (int) s->size())
-        return;
-    auto& slot = (*s)[(size_t) which];
-    if (slot.replay != nullptr)
-        applyState (slot.replay.get(), stateOf (slot.live.get()));
-}
-
-void PluginRack::syncReplay (const HostedPlugin* live)
-{
-    for (auto& row : tracks)
-        for (auto& scene : row)
-            for (auto& slot : scene)
-                if (slot.live.get() == live && slot.replay != nullptr)
-                {
-                    applyState (slot.replay.get(), stateOf (live));
-                    return;
-                }
 }
 
 juce::var PluginRack::slotToVar (const Slot& slot) const
@@ -617,26 +578,8 @@ juce::StringArray PluginRack::poll()
     juce::StringArray notices;
     const auto check = [&] (MixerStripKind kind, int index, Slot& slot)
     {
-        // replay follows the live instance's parameters (the editor edits the live one)
-        if (slot.replay != nullptr && slot.live->instance() != nullptr && slot.replay->instance() != nullptr)
-        {
-            const auto& from = slot.live->instance()->getParameters();
-            const auto& to = slot.replay->instance()->getParameters();
-            const auto count = std::min ({ from.size(), to.size(), kParamSyncLimit });
-            slot.paramCache.resize ((size_t) count, -1.0f);
-            for (int p = 0; p < count; ++p)
-            {
-                const auto value = from[p]->getValue();
-                if (value != slot.paramCache[(size_t) p])
-                {
-                    slot.paramCache[(size_t) p] = value;
-                    if (to[p]->getValue() != value)
-                        to[p]->setValue (value);
-                }
-            }
-        }
-        slot.load = std::max (slot.live->takePeakLoad(), slot.replay != nullptr ? slot.replay->takePeakLoad() : 0.0f);
-        const auto overloads = slot.live->overloadCount() + (slot.replay != nullptr ? slot.replay->overloadCount() : 0u);
+        slot.load = slot.live->takePeakLoad();
+        const auto overloads = slot.live->overloadCount();
         if (slot.control->faulted.load() && ! slot.reportedFault)
         {
             slot.reportedFault = true;

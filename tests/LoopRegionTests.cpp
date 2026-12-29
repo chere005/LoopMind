@@ -125,7 +125,7 @@ public:
             expectLessThan (maxStep (cut, true), slope * 1.6f);
         }
 
-        beginTest ("zero crossings and FX changes follow the edit");
+        beginTest ("zero crossings");
         {
             std::vector<float> steps (100);   // sign changes at 10, 20, 30, ...
             for (size_t i = 0; i < steps.size(); ++i)
@@ -135,20 +135,6 @@ public:
             expectEquals ((juce::int64) z, (juce::int64) 50);
             expectEquals ((juce::int64) LoopRegion::nearestZeroCrossing (wave, 100, 47, 10, -1), (juce::int64) 40);
             expectEquals ((juce::int64) LoopRegion::nearestZeroCrossing (wave, 100, 47, 10, 0), (juce::int64) 50);
-
-            FxAutomation src;
-            FxState a, b;
-            b.count = 1;
-            src.points[0] = { 0, a };
-            src.points[1] = { 400, b };
-            src.count = 2;
-            auto out = std::make_unique<FxAutomation>();
-            LoopRegion::remapFxAutomation (src, { { 100, 1000 } }, 200, *out);
-            // loop [100, 1000) slipped by 200: new 0 plays source 800 (state b); b starts at 500
-            expectEquals (out->count, 3);
-            expect (out->points[0].sample == 0 && out->points[0].state == b);
-            expect (out->points[1].sample == 200 && out->points[1].state == a);
-            expect (out->points[2].sample == 500 && out->points[2].state == b);
         }
 
         beginTest ("the engine swaps in a slipped loop; undo and redo restore it exactly");

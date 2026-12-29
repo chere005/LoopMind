@@ -1450,7 +1450,7 @@ public:
             for (const auto& item : song.items())
             {
                 expectEquals (item.track, 2);
-                expect (item.printed, "a stack member carries its own source's replay effects");
+                expect (item.printed, "a stack member carries its own source's effects");
                 expectEquals (item.stack, song.items().front().stack);
                 expect (item.stack != 0);
             }

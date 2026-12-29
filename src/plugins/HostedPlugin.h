@@ -8,8 +8,7 @@
 
 namespace lm
 {
-/** State one user plugin slot shares between its instances (a track slot has a live and a
-    replay instance): the user's bypass, the guard's auto-bypass and the FBV switch. Atomics:
+/** State of one user plugin slot, shared by the insert sets it is in: the user's bypass, the guard's auto-bypass and the FBV switch. Atomics:
     the audio thread reads and the FBV press flips them, the message thread shows them. */
 struct PluginSlotControl
 {

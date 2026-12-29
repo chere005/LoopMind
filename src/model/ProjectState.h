@@ -14,9 +14,7 @@ struct ProjectState
         double exact;
         uint64_t generation;
         uint32_t version;
-        bool printed;
         std::shared_ptr<const std::vector<std::vector<float>>> audio;
-        std::shared_ptr<const FxAutomation> motion;
         std::shared_ptr<LoopStack> stack;
         std::shared_ptr<const MidiClip> midi;   // an instrument take's MIDI (model/MidiTakes.h)
     };

@@ -435,10 +435,7 @@ public:
             ClipSnapshot clip;
             expect (engine.readClip (1, 0, clip) && clip.audio != nullptr);
             if (clip.audio != nullptr)
-            {
-                expect (clip.audio->printedFx, "an instrument take: final, as it was heard");
                 expectEquals (clip.channels, 2);
-            }
             // the guitar (the rig's input) never reached it: silence up to the note, then the piano
             const auto take = s.rig.copyClip (1, 0);
             float before = 0.0f, after = 0.0f;
@@ -778,7 +775,7 @@ public:
             const auto wet = outputPeak (rig, 24000);
             expectGreaterThan (std::abs (wet - before), 0.001f, "Printed audio did not pass through the override");
             std::vector<float> wetL, wetR;
-            expect (e.renderReplayPrint (0, 0, {}, wetL, wetR));
+            expect (e.renderOverridePrint (0, 0, wetL, wetR));
             select (rig, s.controller, 1);
             expect (s.input() == board && s.project.playbackFx[1].empty());
             expectWithinAbsoluteError (outputPeak (rig, 24000), wet, 0.001f, "Selecting another track changed the loop");
@@ -799,9 +796,11 @@ public:
             s.project.setPlaybackFx (e, 0, {});
             rig.run (4800);
             expectWithinAbsoluteError (outputPeak (rig, 24000), before, 0.001f, "Reset missed the original level");
-            std::vector<float> expectedL, expectedR;
-            expect (e.renderReplayPrint (0, 0, stack, expectedL, expectedR));
-            expect (! wetL.empty() && wetL == expectedL && wetR == expectedR, "A transferred loop missed its playback effects");
+            float moved = 0.0f;
+            for (size_t i = 0; i < std::min (wetL.size(), original.size()); ++i)
+                moved = std::max (moved, std::abs (wetL[i] - original[i]));
+            expect (wetL.size() == original.size() && wetR.size() == original.size() && moved > 0.001f, "A transferred loop missed its playback effects");
+            expect (! e.renderOverridePrint (0, 0, wetL, wetR), "without playback effects there is nothing to print");
             expect (s.input() == board && rig.copyClip (0, 0) == original);
             expectEquals (rig.callbackAllocations, 0LL);
         }
@@ -1313,9 +1312,7 @@ public:
                 expectEquals (monitors (s.rig, 2), juce::String ("01"), "the selected track is the one heard");
                 const TrackParams defaults;
                 const auto& params = s.rig.engine->trackParams (1);
-                expect (params.liveFx.load() == defaults.liveFx.load() && params.replayFx.load() == defaults.replayFx.load()
-                        && params.captureFxChanges.load() == defaults.captureFxChanges.load()
-                        && params.replayFxChanges.load() == defaults.replayFxChanges.load(), "the instrument's FX switches are reset");
+                expect (params.liveFx.load() == defaults.liveFx.load(), "the instrument's FX switch is reset");
             }
             {
                 // the only track, converted in place and back
@@ -1458,57 +1455,54 @@ public:
             const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
                                     .getNonexistentChildFile ("LoopMindEmptiedSlot", "");
             expect (folder.createDirectory().wasOk());
-            const auto printed = [] (Stage& s, int scene)
+            const std::vector<float> keys (4800, 0.25f);
+            // both loops of track 1 as recorded: the audio, and what is heard (no effects on it)
+            const auto asRecorded = [&keys] (Stage& s)
             {
-                ClipSnapshot snap;
-                return s.rig.engine->readClip (0, scene, snap) && snap.audio->printedFx
-                       && ! s.rig.engine->replaysTrackFx (0, 0, *snap.audio);
+                for (int scene = 0; scene < 2; ++scene)
+                {
+                    if (s.rig.copyClip (0, scene) != keys)
+                        return false;
+                    s.rig.post (Command::Type::Launch, 0, scene);
+                    s.settle (16);
+                    if (std::abs (outputPeak (s.rig, 4800) - 0.25f) > 1.0e-4f)
+                        return false;
+                }
+                return true;
+            };
+            const auto loudFx = [] (Stage& s)
+            {
+                auto stack = trackChain();
+                auto& gain = stack[(size_t) TrackSlot::Eq1];
+                gain.bypassed = false;
+                gain.values[EqParam::Low] = gain.values[EqParam::High] = 12.0f;
+                s.rig.engine->setTrackChain (0, std::make_unique<MixerFxStack> (stack));
+                s.settle();
             };
             juce::String error;
             {
                 Stage s (2);
-                s.rig.engine->installsDryClips = true;   // the replay rack, as before project format 4
                 s.makeInstrument (0);
                 s.makeInstrument (1);   // a second keys track, to copy a loop onto
-                std::vector<float> keys (4800, 0.25f);
                 const float* data[] { keys.data() };
                 for (int scene = 0; scene < 2; ++scene)
                     expect (s.rig.engine->installClip (0, scene, data, 1, (int64_t) keys.size()));
                 s.settle();
-                s.rig.post (Command::Type::Launch, 0, 0);
-                s.settle (4);
-                expect (s.rig.state (0, 0) == ClipState::Playing);
-                {
-                    ClipSnapshot snap;
-                    expect (s.rig.engine->readClip (0, 0, snap) && s.rig.engine->replaysTrackFx (0, 0, *snap.audio),
-                            "an instrument's loop plays through its replay rack");
-                }
-                // None while the loop plays: the track is an audio track, its loops play as recorded
+                expect (asRecorded (s), "an instrument's loop is finished audio");
                 InstrumentTracks::chooseSlot (*s.rig.engine, s.project, 0, InstrumentTracks::kNoInstrument);
-                s.settle (16);   // past the rack's fade-out
-                expect (s.rig.state (0, 0) == ClipState::Playing);
-                {
-                    ClipSnapshot snap;
-                    expect (s.rig.engine->readClip (0, 0, snap) && snap.audio->printedFx
-                            && s.rig.engine->readClip (0, 1, snap) && snap.audio->printedFx,
-                            "final once the rack has faded out, before any instrument is picked again");
-                }
-                // copied to the other keys track now: it keeps the sound it has, never that track's FX
+                s.settle (16);
+                expect (asRecorded (s), "an audio track's now");
                 LoopStacks::Clipboard clip;
                 expect (LoopStacks::copyLoop (*s.rig.engine, s.project, 0, 0, clip, error), error);
                 expect (LoopStacks::pasteLoop (*s.rig.engine, s.project, clip, 1, 1, error), error);
                 s.settle();
-                {
-                    ClipSnapshot snap;
-                    expect (s.rig.engine->readClip (1, 1, snap) && snap.audio->printedFx && ! s.rig.engine->replaysTrackFx (1, 1, *snap.audio),
-                            "the copy on a keys track plays as recorded");
-                }
+                expect (s.rig.copyClip (1, 1) == keys, "the copy on a keys track is the same audio");
                 expect (ProjectIO::save (*s.rig.engine, s.project, folder, error), error);
                 // another instrument picked in the session
                 s.makeInstrument (0);
-                s.settle();
+                loudFx (s);
                 expect (s.rig.engine->getTrackInstrument (0) != nullptr);
-                expect (printed (s, 0) && printed (s, 1), "in the session: as recorded, not through the new instrument's FX");
+                expect (asRecorded (s), "in the session: as recorded, not through the new instrument's FX");
             }
             {
                 // the same project saved with the slot empty, reopened, then the instrument picked
@@ -1517,8 +1511,8 @@ public:
                 s.controller.projectChanged();
                 s.settle();
                 s.makeInstrument (0);
-                s.settle();
-                expect (printed (s, 0) && printed (s, 1), "reopened: as recorded, the same");
+                loudFx (s);
+                expect (asRecorded (s), "reopened: as recorded, the same");
             }
             folder.deleteRecursively();
         }
@@ -1682,30 +1676,6 @@ public:
             expect (engine.boardInput() == TrackInput { 1, false } && onBoardInput (s.rig, 0));
             for (const int t : { 1, kMaxTracks - 1 })
                 expectEquals (engine.trackParams (t).inputChannel.load(), 1);
-        }
-
-        beginTest ("a MarkPrinted still waiting is dropped when its track is removed or added again");
-        {
-            for (const bool readd : { false, true })
-            {
-                Stage s (2);
-                auto& engine = *s.rig.engine;
-                s.makeInstrument (1);
-                std::vector<float> keys (4800, 0.25f);
-                const float* data[] { keys.data() };
-                expect (engine.installClip (1, 0, data, 1, (int64_t) keys.size()));
-                s.settle();
-                s.rig.post (Command::Type::Launch, 1, 0);
-                s.settle (4);
-                // None and -Track (and + Track again) before the engine's next block: the rack is still up
-                InstrumentTracks::chooseSlot (engine, s.project, 1, InstrumentTracks::kNoInstrument);
-                s.rig.post (Command::Type::SetGridSize, 1, engine.transport().numScenes.load());
-                s.controller.trackRemoved (1);
-                if (readd)
-                    expect (engine.postAction (Action::AddTrack));
-                s.rig.block (16);
-                expect (! engine.printPendingForTest (1), readd ? "re-added: nothing waits for its old loops" : "removed: nothing waits");
-            }
         }
     }
 };

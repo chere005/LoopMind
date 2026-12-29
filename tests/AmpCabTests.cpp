@@ -222,7 +222,7 @@ public:
             source.deleteFile();
         }
 
-        beginTest ("replayed amp and cab states switch on the audio thread without allocating");
+        beginTest ("amp and cab states played over a loop switch on the audio thread without allocating");
         {
             MixerFxPlayback playback;
             playback.prepare (48000.0, 512);

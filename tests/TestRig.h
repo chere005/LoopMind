@@ -16,8 +16,8 @@ using namespace lm;
 
 /** An instrument that plays a test signal instead of notes: `signal (n)` for the n-th sample
     it renders, on both channels, with no trim and no ceiling. A track with it in its slot is an
-    instrument track: it records the signal before its effects and has a chain, a replay rack
-    and Live FX / Replay FX of its own (an audio track has none: docs/INPUT-FX.md).
+    instrument track: it has a chain and Live FX of its own and records its signal through them
+    (an audio track has none: docs/INPUT-FX.md).
     Like a real instrument it counts a note-on only when one is sent to it (strike(), as the
     KeyboardHub does): until then its signal is the ringing of what was played before, which
     the engine records on past a loop's end (the instrument tail, Engine::armTail). */
@@ -65,15 +65,13 @@ protected:
 struct Rig
 {
     explicit Rig (double sampleRate = 48000.0, double maxClipSeconds = 20.0, int poolBuffers = 0, int tracks = 4,
-                  bool limiter = false, bool freeze = true, float headroomDb = 0.0f, float liveLiftDb = 0.0f)
+                  bool limiter = false, float headroomDb = 0.0f, float liveLiftDb = 0.0f)
         : sr (sampleRate)
     {
         EngineConfig cfg;
         cfg.maxClipSeconds = maxClipSeconds;
         cfg.recordPoolBuffers = poolBuffers;
         cfg.asyncPoolRefill = false;   // deterministic: service() refills the pool
-        cfg.asyncFreeze = false;       // deterministic: service() renders loop freezes
-        cfg.freezeReplay = freeze;
         cfg.outputLimiter = limiter;   // sample counters pass through the outputs unchanged
         cfg.outputHeadroomDb = headroomDb;   // 0: levels exact (the app trims by EngineConfig's default)
         cfg.liveMonitorLiftDb = liveLiftDb;  // 0: the live monitor exact (the app lifts it slightly)

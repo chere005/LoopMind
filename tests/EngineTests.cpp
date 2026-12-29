@@ -1107,7 +1107,6 @@ public:
             expect (r.engine->readClip (0, 0, wet) && r.engine->readClip (1, 0, dry));
             expectEquals (wet.channels, 2);
             expectEquals (dry.channels, 1);     // a mono input off the board: as before
-            expect (wet.audio->printedFx && dry.audio->printedFx);
             const auto chainOut = [&] (int64_t i) { return 2.0f * r.rampAt (r.anchor (0, 0) + i); };
             const auto other = [&] (int64_t i) { return r.rampAt (r.anchor (1, 0) + i); };
             int differences = 0;
@@ -1166,7 +1165,6 @@ public:
             auto* controls = stack.get();
             r.engine->setInputChain (std::move (stack));
             auto& track = r.engine->trackParams (0);
-            track.captureFxChanges.store (true);   // an instrument track's switch: nothing to capture here
             track.monitor.store (false);
             r.run (4800);   // the chain settled
             const auto wet = 0.25f * std::pow (10.0f, 0.3f);
@@ -1180,15 +1178,12 @@ public:
             expect (std::all_of (recorded.begin(), recorded.end(), [wet] (float v) { return std::abs (v - wet) < 0.001f; }));
             ClipSnapshot snapshot;
             expect (r.engine->readClip (0, 0, snapshot));
-            expectEquals (snapshot.audio->fxAutomation.count, 0);
-            expect (snapshot.audio->printedFx);
             expectWithinAbsoluteError (r.out[0][1023], wet, 0.001f);
 
             expect (controls->toggleEffect (FxType::Gain));   // the board switches the effect off
             r.block (2048);
             expectWithinAbsoluteError (r.out[0][2047], wet, 0.001f);
             r.engine->setInputChain (nullptr);                // another sound altogether
-            track.replayFx.store (false);
             r.block (2048);
             expectWithinAbsoluteError (r.out[0][2047], wet, 0.001f);
             expect (r.copyClip (0, 0) == recorded);
@@ -1212,8 +1207,7 @@ public:
             r.post (Command::Type::Launch, 0, 1);
             r.block (1024);
             expectWithinAbsoluteError (r.out[0][1023], 0.25f, 0.0001f);
-            expect (! r.engine->isReplayFrozen (0));
-            r.engine->trackParams (0).replayFx.store (false);
+            r.engine->trackParams (0).liveFx.store (false);
             r.block (1024);
             expectWithinAbsoluteError (r.out[0][1023], 0.25f, 0.0001f);
             expectEquals (r.callbackAllocations, 0LL);
@@ -1306,12 +1300,11 @@ public:
             }
             ClipSnapshot snapshot;
             expect (r.engine->readClip (0, 0, snapshot));
-            expect (snapshot.audio->printedFx);
             const auto playedLast = [&] { return clip[(size_t) ((r.pos() - 1 - r.anchor (0, 0)) % 4800)]; };
             track.monitor.store (false);
             r.block (2048);
             expectWithinAbsoluteError (r.out[0][2047], playedLast(), 0.001f);
-            track.replayFx.store (false);
+            r.engine->setTrackChain (0, nullptr);   // its effects are in the take: taking them away changes nothing
             r.block (2048);
             expectWithinAbsoluteError (r.out[0][2047], playedLast(), 0.001f);
             expect (r.copyClip (0, 0) == clip);
@@ -1393,7 +1386,6 @@ public:
             r.engine->setTrackInstrument (0, std::move (owned));
             r.engine->setTrackChain (0, std::move (stack));
             auto& track = r.engine->trackParams (0);
-            track.captureFxChanges.store (true);
             track.monitor.store (false);
             r.run (4800);
             r.cycle (0, 0);
@@ -1410,8 +1402,7 @@ public:
             r.block (512);
             expectEquals ((juce::int64) r.length (0, 0), (juce::int64) 4800);
             ClipSnapshot recorded;
-            expect (r.engine->readClip (0, 0, recorded) && recorded.audio->printedFx);
-            expectEquals (recorded.audio->fxAutomation.count, 0, "no moves to play back");
+            expect (r.engine->readClip (0, 0, recorded));
             const auto wet = 0.25f * std::pow (10.0f, 0.3f);
             const auto clip = r.copyClip (0, 0);
             // an instrument has no input path: the take is placed by the output latency only

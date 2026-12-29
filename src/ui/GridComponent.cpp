@@ -244,7 +244,6 @@ void GridComponent::dropClip (Cell from, Cell to, bool copy)
         return;
     }
 
-    // an instrument loop dropped on an audio track is printed through its track's FX first
     juce::String error, note;
     if (! LoopStacks::dropLoop (engine, project, from.track, from.scene, to.track, to.scene, copy, error, &note))
     {
@@ -1489,7 +1488,7 @@ void GridComponent::mergeScene (int scene, bool asNewScene)
                                       .withTitle ("Merge scene to one loop?")
                                       .withMessage ("Mix every loop in " + project.sceneNames[(size_t) scene]
                                                     + " down to one loop on its first track, as the scene sounds now (levels, pan, mutes and "
-                                                      "replay effects), and remove the other tracks' loops from the scene? "
+                                                      "playback effects), and remove the other tracks' loops from the scene? "
                                                       "This cannot be undone. \"Duplicate scene as one loop\" keeps the original.")
                                       .withButton ("Merge")
                                       .withButton ("Cancel")
@@ -1534,8 +1533,7 @@ void GridComponent::runMerge (int scene, bool asNewScene)
                         + " as one loop on " + self->project.trackNames[(size_t) job->targetTrack]
                         + (asNewScene ? " in " + self->project.sceneNames[(size_t) landed] : juce::String())
                         + (job->targetResets ? "; its fader and pan went back to 0 dB, centre" : "")
-                        + (job->targetMuted && asNewScene ? "; that track is muted, so the loop is silent until it is unmuted" : "")
-                        + (job->pluginsDry ? "; a track with replay plug-ins came in without them" : "") + ".";
+                        + (job->targetMuted && asNewScene ? "; that track is muted, so the loop is silent until it is unmuted" : "") + ".";
             if (self->onError) self->onError (note);
             if (self->onProjectEdited) self->onProjectEdited();
             self->repaint();
@@ -1636,8 +1634,7 @@ void GridComponent::runSceneDrop (int scene, Cell target)
                         + self->project.trackNames[(size_t) job->track]
                         + (job->inPlace ? juce::String() : " in " + self->project.sceneNames[(size_t) job->scene])
                         + (p.targetResets && job->inPlace ? "; its fader and pan went back to 0 dB, centre" : "")
-                        + (p.targetMuted && ! job->inPlace ? "; that track is muted" : "")
-                        + (p.pluginsDry ? "; a track with replay plug-ins came in without them" : "") + ".";
+                        + (p.targetMuted && ! job->inPlace ? "; that track is muted" : "") + ".";
             if (self->onError) self->onError (note);
             if (self->onProjectEdited) self->onProjectEdited();
             self->repaint();

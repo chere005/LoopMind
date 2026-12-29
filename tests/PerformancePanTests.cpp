@@ -50,7 +50,7 @@ struct Stage
         std::vector<float> data (4800, 0.0f);
         const float* ptrs[] { data.data() };
         if (r.state (2, scene) == ClipState::Empty)
-            e().installClip (2, scene, ptrs, 1, 4800, 0.0, 1, nullptr, true);
+            e().installClip (2, scene, ptrs, 1, 4800);
         settle();
         r.post (Command::Type::LaunchScene, 0, scene);
         r.run (9600);

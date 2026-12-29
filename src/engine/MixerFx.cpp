@@ -1668,13 +1668,13 @@ void MixerFxPlayback::process (float* const* channels, int numChannels, int numS
 void MixerFxPlayback::processWithInserts (float* const* channels, int numChannels, int numSamples,
                                           FxInsertTap* inserts) noexcept
 {
-    // replayed loops follow their captured track-chain state: the same insert points
+    // a track chain runs its plugins at the same insert points as the live one
     if (inserts == nullptr || impl == nullptr || state.count != kTrackChainSize)
     {
         InputProcessor::processWithInserts (channels, numChannels, numSamples, inserts);
         return;
     }
-    // a replayed loop recorded the pedal with the guitar: its own level keys the gate
+    // a recording has the pedal in it: its own level keys the gate
     const auto* key = impl->buffer.gateKey (channels, numChannels, numSamples, nullptr);
     const std::span<FxSlot* const> slots (impl->selected.data(), (size_t) state.count);
     size_t from = 0;

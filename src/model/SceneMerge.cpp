@@ -157,16 +157,10 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
             for (auto& v : *channel)
                 v *= layers;   // as the loop plays: its overdub layers averaged
 
-        // The destination's own override remains on its output after a merge.
-        // Only print overrides on tracks that leave that output path.
-        const bool replay = SceneStates::playbackFx (engine, info, t, scene).empty() ? engine.replaysTrackFx (t, scene, *snap.audio)
-                                                                : t != out->targetTrack;
-        if (replay)
-        {
-            source.print = engine.beginReplayPrint (t, scene, ProjectIO::liveTrackFx (engine, info, t, scene));
-            if (source.print == nullptr)
-                out->pluginsDry = true;   // plug-in inserts cannot run off the audio thread: the loop comes in dry
-        }
+        // The destination's own Playback FX remain on its output after a merge.
+        // Only print those of the tracks that leave that output path.
+        if (t != out->targetTrack)
+            source.print = engine.beginOverridePrint (t, scene);
         out->sources.push_back (std::move (source));
     }
 
@@ -181,7 +175,7 @@ std::unique_ptr<Prepared> prepare (Engine& engine, const ProjectInfo& info, int 
 void printSource (Prepared::Source& s, std::vector<float>& left, std::vector<float>& right)
 {
     std::vector<float> wetL, wetR;
-    const bool printed = s.print != nullptr && Engine::finishReplayPrint (*s.print, wetL, wetR)
+    const bool printed = s.print != nullptr && Engine::finishOverridePrint (*s.print, wetL, wetR)
                           && (int64_t) wetL.size() >= s.length && (int64_t) wetR.size() >= s.length;
     if (printed)
     {
@@ -253,7 +247,7 @@ bool commit (Engine& engine, ProjectInfo& info, Prepared& p, bool newScene, int&
     }
 
     const float* ptrs[2] = { p.left.data(), p.right.data() };
-    if (! engine.installClip (p.targetTrack, dest, ptrs, 2, p.length, p.exactLength, 1, nullptr, true))
+    if (! engine.installClip (p.targetTrack, dest, ptrs, 2, p.length, p.exactLength))
     {
         error = "Not enough memory for the merged loop.";
         return false;

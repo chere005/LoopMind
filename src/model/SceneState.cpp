@@ -38,9 +38,8 @@ void write (const Engine& engine, ProjectInfo& info, int t, int s, ProjectInfo::
 
 bool sameSettings (const SceneValues& a, const SceneValues& b)
 {
-    return a.macros == b.macros && a.preset == b.preset && a.pan == b.pan && a.on == b.on && a.liveFx == b.liveFx && a.replayFx == b.replayFx
-        && a.replayFxChanges == b.replayFxChanges && a.captureFxChanges == b.captureFxChanges && a.midiInput == b.midiInput
-        && a.fx == b.fx;
+    return a.macros == b.macros && a.preset == b.preset && a.pan == b.pan && a.on == b.on && a.liveFx == b.liveFx
+        && a.midiInput == b.midiInput && a.fx == b.fx;
 }
 
 /** The two scenes of the track are the same (cheap: no plugin state is read). */
@@ -284,9 +283,6 @@ juce::var toVar (const Engine& engine, const ProjectInfo& info, int track)
             const auto values = engine.sceneValues (track, s);
             o->setProperty ("instrument", InstrumentTracks::toVar (engine, info, track, s, plugin));
             o->setProperty ("liveFx", values.liveFx);
-            o->setProperty ("replayFx", values.replayFx);
-            o->setProperty ("captureFxChanges", values.captureFxChanges);
-            o->setProperty ("replayFxChanges", values.replayFxChanges);
             o->setProperty ("fx", ProjectIO::fxStackToJson (toConfig (values.fx)));
             juce::var inserts;
             for (int n = 0; n < s && inserts.isVoid(); ++n)
@@ -329,7 +325,7 @@ juce::var only (const juce::var& settings, int scene)
             while (from.sameAs >= 0)
                 from = saved (track, from.sameAs);
             const auto state = from.state;
-            for (const auto* key : { "instrument", "liveFx", "replayFx", "captureFxChanges", "replayFxChanges", "fx", "plugins", "playbackFx" })
+            for (const auto* key : { "instrument", "liveFx", "fx", "plugins", "playbackFx" })
             {
                 o->removeProperty (key);
                 if (state.hasProperty (key))

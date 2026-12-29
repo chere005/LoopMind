@@ -1566,7 +1566,6 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     configureLabel (fxEmpty, Type::small);
     fxEmpty.setJustificationType (juce::Justification::topLeft);
     fxEmpty.setMinimumHorizontalScale (1.0f);
-    configureLabel (captureNote, Type::caption);
     fxEmpty.setInterceptsMouseClicks (false, false);
 
     stripViewport.setViewedComponent (&stripBank, false);
@@ -1599,7 +1598,7 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
              &stripViewport, &fxViewport, &effectsTab, &pluginsTab, &instrumentTab, &fxTarget, &presets, &scope })
         addAndMakeVisible (component);
     for (auto* component : std::initializer_list<juce::Component*> {
-             &liveFx, &captureFx, &captureNote, &replayMoves, &fxEmpty, &duplicateTrack, &addFx,
+             &liveFx, &fxEmpty, &duplicateTrack, &addFx,
              &chainHeading, &chain, &fxLibrary })
         fxList.addAndMakeVisible (component);
 
@@ -1679,25 +1678,16 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     goToStream.onClick = [this] { showStream(); };
     audioInputs.setTooltip ("Open audio settings and choose which input channels are active");
     audioInputs.onClick = [this] { if (onAudioSettings) onAudioSettings(); };
-    const auto bindTrackToggle = [this] (juce::ToggleButton& toggle, std::atomic<bool> TrackParams::* setting,
-                                         const char* tooltip)
+    // an instrument track's own FX (an audio track has none: this is hidden for it)
+    liveFx.setTooltip ("Play the instrument through its effects and plugins. What you hear is what is recorded.");
+    liveFx.onClick = [this]
     {
-        toggle.setTooltip (tooltip);
-        toggle.onClick = [this, control = &toggle, setting]
+        if (selectedKind == MixerStripKind::Track)
         {
-            if (selectedKind == MixerStripKind::Track)
-            {
-                (engine.trackParams (selectedIndex).*setting).store (control->getToggleState());
-                if (onEdited) onEdited();
-            }
-        };
+            engine.trackParams (selectedIndex).liveFx.store (liveFx.getToggleState());
+            if (onEdited) onEdited();
+        }
     };
-    // an instrument track's own FX (an audio track has none: these are hidden for it)
-    bindTrackToggle (liveFx, &TrackParams::liveFx, "Apply the instrument's effects to live monitoring. Its recorded audio stays dry.");
-    bindTrackToggle (captureFx, &TrackParams::captureFxChanges,
-                     "Enable before recording to replay effect moves with the loop. Its audio stays dry.");
-    bindTrackToggle (replayMoves, &TrackParams::replayFxChanges,
-                     "With Replay FX on, use the captured moves. Turn off to use the instrument's current effects.");
 
     master = std::make_unique<Strip> (*this, MixerStripKind::Master, 0);
     addAndMakeVisible (*master);
@@ -1986,19 +1976,7 @@ void MixerPanel::timerCallback()
         updateSlider (boardTrim, decibels (engine.getBoardTrim()));
     }
     if (selectedKind == MixerStripKind::Track)
-    {
-        const auto& params = engine.trackParams (selectedIndex);
-        liveFx.setToggleState (params.liveFx.load(), quiet);
-        captureFx.setToggleState (params.captureFxChanges.load(), quiet);
-        replayMoves.setToggleState (params.replayFxChanges.load(), quiet);
-        const auto captured = page == Page::Instrument && shownInstrumentTrack
-                           && engine.slotStatus (selectedIndex, engine.transport().selectedScene.load()).hasFxAutomation.load();
-        if (replayMoves.isVisible() != captured)
-        {
-            replayMoves.setVisible (captured);
-            layoutFx();
-        }
-    }
+        liveFx.setToggleState (engine.trackParams (selectedIndex).liveFx.load(), quiet);
     const auto target = streamSelected ? juce::String ("Stream routing")
                       : selectedKind == MixerStripKind::Input ? juce::String ("Shared input") : stripName (selectedKind, selectedIndex);
     if (fxTarget.getText() != target)
@@ -2264,13 +2242,10 @@ void MixerPanel::refreshFx()
         }
         syncChain (*stack);
     }
-    for (auto* component : std::initializer_list<juce::Component*> { &liveFx, &captureFx, &captureNote })
-        component->setVisible (instrument && shownInstrumentTrack);
+    liveFx.setVisible (instrument && shownInstrumentTrack);
     duplicateTrack.setVisible (instrument);
     for (auto* component : std::initializer_list<juce::Component*> { &boardInputLabel, &boardInputPick, &boardTrimLabel, &boardTrim })
         component->setVisible (input && effects);
-    replayMoves.setVisible (instrument && shownInstrumentTrack
-                            && engine.slotStatus (selectedIndex, engine.transport().selectedScene.load()).hasFxAutomation.load());
 
     resetPlayback.setVisible (editingPlayback());
     resetPlayback.setEnabled (editingPlayback() && ! project.playbackFx[(size_t) selectedIndex].empty());
@@ -2347,14 +2322,7 @@ void MixerPanel::layoutFx()
         y += 4;
     }
     if (liveFx.isVisible())
-    {
-        auto options = next (28);
-        liveFx.setBounds (options.removeFromLeft (100));
-        captureFx.setBounds (options);
-        captureNote.setBounds (next (34));
-        if (replayMoves.isVisible())
-            replayMoves.setBounds (next (28));
-    }
+        liveFx.setBounds (next (28).removeFromLeft (100));
 
     if (duplicateTrack.isVisible())
         duplicateTrack.setBounds (next (32));
@@ -2389,8 +2357,7 @@ void MixerPanel::readPlaybackFx()
     // Opening the editor, inspecting a bypassed effect and browsing must not create an override.
     playbackDraft = project.playbackFx[(size_t) selectedIndex];
     if (playbackDraft.empty())
-        playbackDraft = instrumentTrackSelected() && engine.trackParams (selectedIndex).replayFx.load()
-                          ? ProjectIO::liveTrackFx (engine, project, selectedIndex) : trackChain();
+        playbackDraft = trackChain();
     browsing = fxStackIsDry (playbackDraft);
 }
 

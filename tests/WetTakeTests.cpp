@@ -145,7 +145,7 @@ struct Keys
     MixerFxStack& chain() { return *dynamic_cast<MixerFxStack*> (e().getTrackChain (0)); }
     void plugin (float gain, int latency = 0)
     {
-        e().setTrackInserts (0, std::make_unique<Plugin> (gain, latency), std::make_unique<Plugin> (gain, latency));
+        e().setTrackInserts (0, std::make_unique<Plugin> (gain, latency));
     }
     void begin (int scene = 0)
     {
@@ -303,15 +303,13 @@ public:
             expectSame ("effects changed");
             k.plugin (3.0f, 50);
             expectSame ("another plugin");
-            k.e().setTrackInserts (0, nullptr, nullptr);
+            k.e().setTrackInserts (0, nullptr);
             expectSame ("no plugin");
             k.e().setPlayPan (0, -1.0f);
             expectSame ("panned");
             k.e().trackParams (0).liveFx.store (false);
-            k.e().trackParams (0).replayFx.store (false);
             expectSame ("its FX off");
             k.e().trackParams (0).liveFx.store (true);
-            k.e().trackParams (0).replayFx.store (true);
             k.e().setTrackInstrument (0, createInstrument (InstrumentPresets::indexOf ("organ-jazz")));
             expectSame ("another instrument");
             expect (k.r.slot (0, 0).contentVersion.load() == version);
@@ -354,7 +352,7 @@ public:
             r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, kDevice);
             r.post (Command::Type::Select, 0, 0);
             r.engine->setTrackInstrument (0, createInstrument (InstrumentPresets::indexOf ("organ-jazz")));
-            r.engine->setTrackInserts (0, std::make_unique<Plugin> (1.0f, kPlugin), std::make_unique<Plugin> (1.0f, kPlugin));
+            r.engine->setTrackInserts (0, std::make_unique<Plugin> (1.0f, kPlugin));
             r.run (4800);
             const auto key = [&r] (int status, int note)
             {
@@ -417,10 +415,10 @@ public:
             r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, kDevice);
             r.post (Command::Type::Select, 0, 0);
             r.engine->setTrackInstrument (0, createInstrument (InstrumentPresets::indexOf ("organ-jazz")));
-            r.engine->setTrackInserts (0, std::make_unique<Plugin> (1.0f, kPlugin), std::make_unique<Plugin> (1.0f, kPlugin));
+            r.engine->setTrackInserts (0, std::make_unique<Plugin> (1.0f, kPlugin));
             const std::vector<float> silence ((size_t) kLoop, 0.0f);
             const float* ptrs[] { silence.data() };
-            r.engine->installClip (1, 0, ptrs, 1, kLoop, 0.0, 1, nullptr, true);
+            r.engine->installClip (1, 0, ptrs, 1, kLoop);
             r.run (256);
             r.post (Command::Type::Launch, 1, 0);
             r.run (4800);
@@ -454,7 +452,7 @@ public:
             r.post (Command::Type::SetDeviceLatency, 0, 0, 0, 0.0, 200);
             r.post (Command::Type::Select, 0, 0);
             r.engine->setTrackInstrument (0, createInstrument (InstrumentPresets::indexOf ("organ-jazz")));
-            r.engine->setTrackInserts (0, std::make_unique<Plugin> (1.0f, 1000), std::make_unique<Plugin> (1.0f, 1000));
+            r.engine->setTrackInserts (0, std::make_unique<Plugin> (1.0f, 1000));
             r.run (4800);
             const auto key = [&r] (int status, int note)
             {
@@ -498,7 +496,7 @@ public:
             {
                 std::vector<float> silence (48000, 0.0f);   // (the transport runs)
                 const float* ptrs[] { silence.data() };
-                k.e().installClip (1, 0, ptrs, 1, 48000, 0.0, 1, nullptr, true);
+                k.e().installClip (1, 0, ptrs, 1, 48000);
                 k.r.run (256);
                 k.r.post (Command::Type::Launch, 1, 0);
             }
@@ -510,7 +508,7 @@ public:
                 if (change == 1) k.plugin (1.5f, 300);
                 if (change == 2) k.plugin (0.0f);
                 if (change == 3) k.plugin (1.0f);
-                if (change == 4) k.e().setTrackInserts (0, nullptr, nullptr);
+                if (change == 4) k.e().setTrackInserts (0, nullptr);
                 k.r.run (4800 + 109 * change);
             }
             k.r.run (4800);
@@ -560,7 +558,7 @@ public:
                 std::shared_ptr<KeepsItsHistory> plugin;
             };
             auto plugin = std::make_shared<KeepsItsHistory>();
-            k.e().setTrackInserts (0, std::make_unique<Shares> (plugin), nullptr);
+            k.e().setTrackInserts (0, std::make_unique<Shares> (plugin));
             k.r.run (24000);
             *on = false;
             k.r.run (64);
@@ -569,7 +567,7 @@ public:
             expectGreaterThan (peak (plugin->lines[0], 0, plugin->lines[0].size()), 0.1f, "it still rings");
             k.e().audioStopped();
             if (replaced)
-                k.e().setTrackInserts (0, std::make_unique<Shares> (plugin), nullptr);
+                k.e().setTrackInserts (0, std::make_unique<Shares> (plugin));
             k.e().prepare (kRate, 256, 2, 2);
             k.r.run (48000 * 20);
             expectLessThan (peak (plugin->lines[0], 0, plugin->lines[0].size()), 1.0e-4f, "it has rung out");
@@ -587,7 +585,7 @@ public:
             Keys k (tone);
             auto owned = std::make_unique<Plugin> (1.0f);
             auto* live = owned.get();
-            k.e().setTrackInserts (0, std::move (owned), std::make_unique<Plugin> (1.0f));
+            k.e().setTrackInserts (0, std::move (owned));
             k.e().trackParams (0).monitor.store (false);
             k.r.run (48000);
             auto calls = live->calls;
@@ -680,13 +678,13 @@ public:
         {
             Keys k (tone);
             auto& e = k.e();
-            e.setSceneInserts (0, 1, std::make_shared<Plugin> (0.0f, 200), std::make_shared<Plugin> (0.0f, 200));
+            e.setSceneInserts (0, 1, std::make_shared<Plugin> (0.0f, 200));
             auto values = e.sceneValues (0, 1);
             values.pan = 1.0f;
             e.setSceneValues (0, 1, values);
             std::vector<float> silence (48000, 0.0f);
             const float* ptrs[] { silence.data() };
-            e.installClip (1, 1, ptrs, 1, 48000, 0.0, 1, nullptr, true);
+            e.installClip (1, 1, ptrs, 1, 48000);
             k.r.run (4800);
             k.begin();
             k.r.run (48000);
@@ -729,7 +727,7 @@ public:
                 std::vector<float> silence (48000, 0.0f);
                 const float* ptrs[] { silence.data() };
                 if (! take)   // (a take is the scene's first loop: it starts at the press)
-                    e.installClip (1, 1, ptrs, 1, 48000, 0.0, 1, nullptr, true);
+                    e.installClip (1, 1, ptrs, 1, 48000);
                 k.r.run (4800);
                 k.r.post (Command::Type::TransportPlay);
                 k.r.run (9600);
@@ -775,7 +773,7 @@ public:
             for (size_t i = 0; i < data.size(); ++i)
                 data[i] = tone ((int64_t) i);
             const float* ptrs[] { data.data() };
-            r.engine->installClip (0, 0, ptrs, 1, 9600, 0.0, 1, nullptr, true);
+            r.engine->installClip (0, 0, ptrs, 1, 9600);
             r.run (256);
             r.post (Command::Type::Halve, 0, 0);
             r.run (4800);
@@ -801,12 +799,12 @@ public:
             if (converted)
             {
                 // the loop is there first; then the track gets its instrument
-                k.e().installClip (1, 0, ptrs, 1, 48000, 0.0, 1, nullptr, true);
+                k.e().installClip (1, 0, ptrs, 1, 48000);
                 k.r.run (256);
                 expectEquals (k.r.slot (1, 0).channels.load(), 1);
             }
             else
-                k.e().installClip (0, 0, ptrs, 1, 48000, 0.0, 1, nullptr, true);
+                k.e().installClip (0, 0, ptrs, 1, 48000);
             const int t = converted ? 1 : 0;
             const auto version = k.r.slot (t, 0).contentVersion.load();
             if (converted)

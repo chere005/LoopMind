@@ -311,7 +311,7 @@ public:
                 if (r.state (loop.track, loop.scene) == ClipState::Empty)
                     continue;
                 ClipSnapshot snap;
-                expect (r.engine->readClip (loop.track, loop.scene, snap) && snap.audio->printedFx, label + ": the loop carries its sound");
+                expect (r.engine->readClip (loop.track, loop.scene, snap), label);
                 expectEquals ((juce::int64) snap.length, (juce::int64) loop.audio[0].size(), label);
                 expectEquals (snap.layerCount, loop.layers, label + ": its layers are kept (an overdub averages as before)");
                 const auto clip = clipOf (r, loop.track, loop.scene);
@@ -422,7 +422,7 @@ public:
             expect (clips != nullptr && clips->size() == 4);
             if (clips != nullptr)
                 for (const auto& clip : *clips)
-                    expect ((bool) clip.getProperty ("printedFx", false), "every loop is saved as carrying its sound");
+                    expect (! clip.hasProperty ("convert"), "every loop is saved as finished audio");
 
             // a later save makes no second backup
             expect (ProjectIO::save (*opened.engine, openedInfo, folder, error), error);
@@ -537,8 +537,6 @@ public:
             r.run (256);
             expect (r.engine->getTrackInstrument (0) != nullptr);
             expect (info.trackFx[0] == keysFx && r.engine->getTrackChain (0) != nullptr, "the instrument's FX");
-            ClipSnapshot snap;
-            expect (r.engine->readClip (0, 0, snap) && snap.audio->printedFx, "its loop is finished audio");
             const auto heard = clipOf (r, 0, 0);
             const auto reference = playedByLoopMind4 ({ dry }, 1, keysFx, tempoOf (juce::JSON::parse (keysText), 0));
             expectEquals ((int) heard.size(), 2);
@@ -824,14 +822,13 @@ public:
                 expectEquals (saved.getProperty ("format", "").toString(), juce::String (ProjectIO::kFormat));
                 const auto kept = clipOfTrack (saved, 0);
                 expectEquals (kept.getProperty ("file", "").toString(), rel, "the loop is still in the project, on its dry file");
-                expect (! (bool) kept.getProperty ("printedFx", false), "not as a final loop");
                 const auto convert = kept.getProperty ("convert", {});
                 expect (convert.isObject(), "with its conversion still to do");
                 expect (ProjectIO::fxStackFromJson (convert.getProperty ("fx", {})) == crunch, "through the chain it played through");
                 expect ((bool) convert.getProperty ("replayFxChanges", false));
                 expectGreaterThan ((double) convert.getProperty ("bpm", 0.0), 0.0, "at the tempo it played at");
                 const auto untouched = clipOfTrack (saved, 1);
-                expect ((bool) untouched.getProperty ("printedFx", false) && ! untouched.hasProperty ("convert"), "the other loop is an ordinary one");
+                expect (untouched.isObject() && ! untouched.hasProperty ("convert"), "the other loop is an ordinary one");
                 juce::MemoryBlock onDisk;
                 expect (wav.loadFileAsData (onDisk) && dry.count (wav.getFileName()) == 1 && onDisk == dry.at (wav.getFileName()),
                         "the dry recording is where it was, byte for byte");
@@ -846,8 +843,6 @@ public:
                 again.run (256);
                 expectEquals (reopened.unloadedClips.size(), 0);
                 expect (again.state (0, 0) != ClipState::Empty, "the loop is there");
-                ClipSnapshot snap;
-                expect (again.engine->readClip (0, 0, snap) && snap.audio->printedFx, "carrying its sound");
                 expect (again.state (0, 0) != ClipState::Empty && clipOf (again, 0, 0) == expected, "sample for sample what the conversion makes");
                 expect (again.copyClip (1, 0) == plain, "the loop without effects is as recorded");
                 expect (reopened.fxNotes.size() == 1 && reopened.fxNotes[0].contains ("1 loop was rendered"), reopened.fxNotes.joinIntoString ("\n"));
@@ -858,7 +853,7 @@ public:
                 const auto savedClips = saved.getProperty ("clips", {});
                 expectEquals (savedClips.size(), 2);
                 for (int i = 0; i < savedClips.size(); ++i)
-                    expect ((bool) savedClips[i].getProperty ("printedFx", false) && ! savedClips[i].hasProperty ("convert"));
+                    expect (! savedClips[i].hasProperty ("convert"));
             }
             {
                 Rig third (kRate, 5.0, 0, 2);
@@ -937,10 +932,10 @@ public:
                 expect (ProjectIO::save (*r.engine, info, faults, why), why);
                 const auto saved = juce::JSON::parse (file.loadFileAsString());
                 const auto kept = entryOf (saved, 0);
-                expect (kept.getProperty ("convert", {}).isObject() && ! (bool) kept.getProperty ("printedFx", false),
+                expect (kept.getProperty ("convert", {}).isObject(),
                         "saved with its conversion still to do, never as a final dry loop");
                 expect (ProjectIO::fxStackFromJson (kept.getProperty ("convert", {}).getProperty ("fx", {})) == crunch);
-                expect ((bool) entryOf (saved, 1).getProperty ("printedFx", false));
+                expect (entryOf (saved, 1).isObject() && ! entryOf (saved, 1).hasProperty ("convert"));
                 expect (faults.getChildFile (kept.getProperty ("file", "").toString()).existsAsFile(), "its dry recording is kept");
             }
 
@@ -967,7 +962,7 @@ public:
                 expect (ProjectIO::save (*r.engine, info, faults, why), why);
                 const auto saved = juce::JSON::parse (file.loadFileAsString());
                 expect (entryOf (saved, 0).getProperty ("convert", {}).isObject(), "still to convert");
-                expect ((bool) entryOf (saved, 1).getProperty ("printedFx", false), "still carrying its sound");
+                expect (entryOf (saved, 1).isObject() && ! entryOf (saved, 1).hasProperty ("convert"), "still carrying its sound");
                 for (const int t : { 0, 1 })
                     expect (faults.getChildFile (entryOf (saved, t).getProperty ("file", "").toString()).existsAsFile(),
                             "no recording is deleted");
@@ -982,8 +977,6 @@ public:
                 expectEquals (info.unloadedClips.size(), 0);
                 expect (r.state (0, 0) != ClipState::Empty && clipOf (r, 0, 0) == expected0, "rendered now, sample for sample");
                 expect (r.state (1, 0) != ClipState::Empty && clipOf (r, 1, 0) == expected1, "rendered once, kept as it was");
-                ClipSnapshot snap;
-                expect (r.engine->readClip (0, 0, snap) && snap.audio->printedFx);
             }
             faults.deleteRecursively();
         }
@@ -1207,12 +1200,6 @@ public:
             for (const auto& channel : got)
                 expectLessThan (worstDifference (channel, dry), 1.0e-6, label + ": as recorded");
         };
-        const auto printed = [] (const Rig& r, int t, int s)
-        {
-            ClipSnapshot snap;
-            return r.engine->readClip (t, s, snap) && snap.audio != nullptr && snap.audio->printedFx;
-        };
-
         Audio rendered00, rendered01, rendered02, renderedKeys;
         {
             Rig r (kRate, 20.0, 0, 4);
@@ -1233,7 +1220,6 @@ public:
                                                      std::tuple { 2, &rendered02, sine (147.0, 0.3f) } })
             {
                 const auto label = "Guitar, scene " + juce::String (scene + 1);
-                expect (printed (r, 0, scene), label + ": carries its sound");
                 expect (audio->size() == 2, label);
                 if (audio->size() == 2)
                     expectGreaterThan (worstDifference ((*audio)[0], dry), 0.01, label + ": the chain changed it");
@@ -1254,11 +1240,9 @@ public:
             }
 
             // Rhythm: Replay FX off, heard as recorded: final as it is
-            expect (printed (r, 1, 0));
             sameAs (clipOf (r, 1, 0), sine (220.0, 0.2f), "Rhythm");
             // Keys: an instrument track keeps its FX, its loop is rendered through them
             expect (r.engine->getTrackInstrument (2) != nullptr, "Keys still plays its instrument");
-            expect (printed (r, 2, 0), "its loop carries its sound");
             renderedKeys = clipOf (r, 2, 0);
             const auto keysFx = ProjectIO::fxStackFromJson (juce::JSON::parse (original).getProperty ("tracks", {})[2].getProperty ("fx", {}));
             const auto keysHeard = playedByLoopMind4 ({ sine (261.6, 0.2f) }, 1, keysFx, tempoOf (juce::JSON::parse (original), 0));
@@ -1266,7 +1250,6 @@ public:
             for (size_t c = 0; c < renderedKeys.size() && c < 2; ++c)
                 expectLessThan (worstDifference (renderedKeys[c], keysHeard[c]), 1.0e-5, "Keys: as it played through the track's FX");
             // Printed: saved as printed by an older LoopMind: final as it is
-            expect (printed (r, 3, 0));
             sameAs (clipOf (r, 3, 0), sine (330.0, 0.2f), "Printed");
             expect (info.inputFxLoaded, "the input chain starts from a track's sound");
 
@@ -1288,7 +1271,7 @@ public:
             expect (info.fxNotes.isEmpty(), info.fxNotes.joinIntoString ("\n"));
             expect (clipOf (r, 0, 0) == rendered00 && clipOf (r, 0, 1) == rendered01 && clipOf (r, 0, 2) == rendered02,
                     "the rendered loops, sample for sample");
-            expect (r.engine->getTrackInstrument (2) != nullptr && printed (r, 2, 0));
+            expect (r.engine->getTrackInstrument (2) != nullptr);
             expect (clipOf (r, 2, 0) == renderedKeys, "Keys after the save");
         }
         folder.deleteRecursively();

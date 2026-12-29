@@ -367,7 +367,7 @@ public:
                 std::vector<float> data (4800, 0.5f);
                 const float* ptrs[] { data.data() };
                 const auto tag = MidiTakes::newTag();
-                d.e().installClip (4, 5, ptrs, 1, 4800, 0.0, 1, nullptr, false, 0, nullptr, tag);
+                d.e().installClip (4, 5, ptrs, 1, 4800, 0.0, 1, 0, nullptr, tag);
                 MidiTakes::restoreLoop (d.project, 4, 5, std::make_shared<const MidiClip> (notes), tag);
                 for (int i = 0; i < 4; ++i)
                 {

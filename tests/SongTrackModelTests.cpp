@@ -5,6 +5,7 @@
 #include "TestRig.h"
 #include "instruments/Instrument.h"
 #include "model/Project.h"
+#include "model/SceneState.h"
 #include "model/SongModel.h"
 
 #include <juce_core/juce_core.h>
@@ -346,11 +347,10 @@ public:
             expectEquals (song.numTracks(), kMaxSongTracks);
         }
 
-        beginTest ("a loop brought from the LOOPER arrives as it sounds there, at its loop level: an audio loop as recorded, an instrument's printed through its effects");
+        beginTest ("a loop brought from the LOOPER arrives as it sounds there, at its loop level: as recorded, printed only through Playback FX");
         {
             Rig r;
             ProjectInfo info;
-            r.engine->installsDryClips = true;   // the replay rack, as before project format 4
             // track 1: an audio track. Its loop carries its sound (it was recorded through the
             // input chain); whatever the input chain plays now is not put on top
             putClip (r, 0, 0, 4000, 0.25f);
@@ -365,9 +365,8 @@ public:
             r.engine->trackParams (0).pan.store (0.4f);
             SongModel song (*r.engine, info);
             song.addTrack ("Song");
-            bool missed = true;
-            const auto id = song.addClip (0, 0, 0, 0, 0, &missed);
-            expect (id != 0 && ! missed);
+            const auto id = song.addClip (0, 0, 0, 0);
+            expect (id != 0);
             const auto* item = song.find (id);
             expect (item != nullptr);
             if (item != nullptr)
@@ -379,8 +378,8 @@ public:
                 expectEquals (item->take->channels[0][2000], 0.25f, "the wet loop moves sample for sample");
             }
 
-            // track 3: an instrument track. Its loop is recorded before its effects and plays
-            // through them in the LOOPER: it is printed through them
+            // track 3: an instrument track. Its loop has its effects in its audio already: what the
+            // instrument plays through now is not put on top
             r.engine->setTrackInstrument (2, std::make_unique<SignalInstrument> (0.0f));
             for (auto& slot : info.trackFx[2])
                 if (slot.type == FxType::Drive)
@@ -391,18 +390,34 @@ public:
             info.applyFxStack (*r.engine, MixerStripKind::Track, 2);
             putClip (r, 2, 1, 4000, 0.25f);
             r.engine->trackParams (2).volume.store (0.5f);
-            const auto keysId = song.addClip (2, 1, 0, 8000, 0, &missed);
-            expect (keysId != 0 && ! missed);
+            const auto keysId = song.addClip (2, 1, 0, 8000);
             const auto* keys = song.find (keysId);
             expect (keys != nullptr);
             if (keys != nullptr)
             {
-                expect (keys->printed);
+                expect (! keys->printed);
                 expectWithinAbsoluteError (keys->gain, 0.5f, 1e-4f);
                 expect (keys->take->length() == 4000);
-                expect (std::abs (keys->take->channels[0][2000] - 0.25f) > 0.01f, "the instrument's replay chain is in the print");
+                expectEquals (keys->take->channels[0][2000], 0.25f, "sample for sample");
             }
-            // a scene is printed the same way, on the song tracks of the same number
+
+            // with Playback FX the loop sounds through them in the LOOPER: they are printed
+            info.setPlaybackFx (*r.engine, 2, info.trackFx[2]);
+            r.block (64);
+            const auto fxScene = SceneStates::follow (*r.engine, info);
+            putClip (r, 2, fxScene, 4000, 0.25f);
+            const auto wetId = song.addClip (2, fxScene, 0, 16000);
+            const auto* wet = song.find (wetId);
+            expect (wet != nullptr);
+            if (wet != nullptr)
+            {
+                expect (wet->printed);
+                expect (wet->take->length() == 4000);
+                expect (std::abs (wet->take->channels[0][2000] - 0.25f) > 0.01f, "the Playback FX are in the print");
+            }
+            r.post (Command::Type::Clear, 2, fxScene);
+            r.block (64);
+            // a scene comes the same way, on the song tracks of the same number
             putClip (r, 1, 0, 4000, 0.25f);
             const auto ids = song.addScene (0, 8000);
             expectEquals ((int) ids.size(), 2);

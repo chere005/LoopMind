@@ -50,7 +50,7 @@ struct SongItem
     float pan = 0.0f;       // -1 left .. 1 right, before the track's own pan (a stack member's own)
     bool reverse = false;
     bool muted = false;
-    int sourceScene = -1;   // the scene whose replay effects it plays through (-1: the track's)
+    int sourceScene = -1;   // the scene it was copied from (-1: unknown)
     /** A scene dropped on one lane: its loops share a stack id (0: not in a stack) and play
         as one group on that track, each with its own gain and pan. */
     int stack = 0;
@@ -63,8 +63,8 @@ struct SongItem
     juce::String sourceName, sourceSceneName;
     int sourceColour = -1;
     int sourceInstrument = -1;
-    /** The take already carries its source track's replay effects (a stack member): it plays
-        after the lane's replay rack instead of through it. */
+    /** The take already carries the effects it was heard through (a stack member, a loop printed
+        through its Playback FX): it plays after the lane's rack instead of through it. */
     bool printed = false;
     /** A name of its own (a stem, a dropped file); empty: named from its clip or track. Message
         thread only: the audio thread never copies items, so this never allocates there. */

@@ -320,9 +320,8 @@ public:
             expect (r.state (0, 0) == ClipState::Stopped && r.copyClip (0, 0) == before);
             expectEquals (r.engine->trackParams (0).volume.load(), 1.0f);
             ClipSnapshot restored;
-            expect (r.engine->readClip (1, 0, restored) && restored.audio->printedFx && ! r.engine->replaysTrackFx (1, 0, *restored.audio)
-                        && r.engine->getTrackInstrument (1) != nullptr && r.copyClip (1, 0) == before,
-                    "The loop is as it was: finished audio, not played through the restored instrument's effects");
+            expect (r.engine->readClip (1, 0, restored) && r.engine->getTrackInstrument (1) != nullptr && r.copyClip (1, 0) == before,
+                    "The loop is as it was, and so is its track's instrument");
         }
 
         beginTest ("project names count up by local date and skip existing files and folders");
@@ -342,7 +341,6 @@ public:
             EngineConfig config;
             config.maxClipSeconds = 1.0;
             config.asyncPoolRefill = false;
-            config.asyncFreeze = false;
             config.outputHeadroomDb = 0.0f;   // routing check: levels exact
             config.liveMonitorLiftDb = 0.0f;
             auto engine = std::make_unique<Engine> (config);
@@ -424,22 +422,12 @@ public:
             SceneStates::spread (*r.engine, info, 1);   // an instrument track in every scene
             r.run (64);
             const float* ptrs[2] = { l.data(), rch.data() };
-            auto ownedMotion = std::make_unique<FxAutomation>(); // too large for the stack
-            auto& motion = *ownedMotion;
-            motion.count = 2;
-            motion.points[0].state.count = 1;
-            motion.points[0].state.slots[0] = defaultFxSlot (FxType::Wah);
-            motion.points[0].state.slots[0].values[0] = 0.7f;
-            motion.points[1].sample = 3125;
-            expect (r.engine->installClip (1, 2, ptrs, 2, len, 0.0, 3, &motion));
+            expect (r.engine->installClip (1, 2, ptrs, 2, len, 0.0, 3));
             auto& tp = r.engine->trackParams (1);
             tp.volume.store (0.7f);
             tp.pan.store (-0.3f);
             tp.stereoInput.store (true);
             tp.liveFx.store (false);
-            tp.replayFx.store (false);
-            tp.captureFxChanges.store (true);
-            tp.replayFxChanges.store (false);
             tp.monitor.store (false);
             tp.inputTrim.store (1.5f);
             tp.outputBus.store (2);
@@ -562,9 +550,6 @@ public:
             expectWithinAbsoluteError (tp.pan.load(), -0.3f, 1.0e-6f);
             expect (tp.stereoInput.load());
             expect (! tp.liveFx.load());
-            expect (! tp.replayFx.load());
-            expect (tp.captureFxChanges.load());
-            expect (! tp.replayFxChanges.load());
             expect (! tp.monitor.load());
             expectEquals (tp.inputTrim.load(), 1.5f);
             expectEquals (tp.outputBus.load(), 2);
@@ -607,22 +592,12 @@ public:
                 expectEquals ((int) saved.getProperty ("version", 0), ProjectIO::kFormatVersion);
                 expect (saved.getProperty ("requires", {}).toString().isNotEmpty());
                 const auto tracks = saved.getProperty ("tracks", {});
-                expect (! tracks[0].hasProperty ("fx") && ! tracks[0].hasProperty ("replayFx") && ! tracks[0].hasProperty ("sceneFx"));
+                expect (! tracks[0].hasProperty ("fx") && ! tracks[0].hasProperty ("sceneFx"));
                 expect (tracks[1].hasProperty ("fx") && ! tracks[1].hasProperty ("sceneFx"));
-            }
-            ClipSnapshot savedLoop;
-            const auto hasLoop = r.engine->readClip (1, 2, savedLoop);
-            expect (hasLoop);
-            if (hasLoop)
-            {
-                const auto& motion = savedLoop.audio->fxAutomation;
-                expectEquals (motion.count, 2);
-                expectEquals (motion.points[0].state.count, 1);
-                expect (motion.points[0].state.slots[0].type == FxType::Wah);
-                expectWithinAbsoluteError (motion.points[0].state.slots[0].values[0], 0.7f, 0.0001f);
-                expectEquals ((juce::int64) motion.points[1].sample, (juce::int64) 3125);
-                expectEquals (motion.points[1].state.count, 0);
-                expect (savedLoop.audio->printedFx);   // an instrument's loop is finished audio too
+                for (const auto* gone : { "replayFx", "captureFxChanges", "replayFxChanges" })
+                    expect (! tracks[1].hasProperty (gone), gone);
+                const auto loop = saved.getProperty ("clips", {})[0];
+                expect (loop.isObject() && ! loop.hasProperty ("printedFx") && ! loop.hasProperty ("fxChanges"), "a loop is its audio");
             }
             expect (dynamic_cast<MixerFxStack*> (r.engine->getBusChain (2)) != nullptr);
             expect (dynamic_cast<MixerFxStack*> (r.engine->getOutputChain (1)) != nullptr);
@@ -649,7 +624,7 @@ public:
                 auto tracks = root.getProperty ("tracks", {});
                 auto* track = tracks.getArray()->getReference (1).getDynamicObject();
                 for (const auto* field : { "inputTrim", "outputBus", "sendBus", "sendLevel", "fx", "sceneFx", "instrument",
-                                          "liveFx", "replayFx", "captureFxChanges", "replayFxChanges" })
+                                          "liveFx" })
                     track->removeProperty (field);
                 track->setProperty ("printFx", true);
                 expect (manifest.replaceWithText (juce::JSON::toString (root)));
@@ -664,12 +639,6 @@ public:
                 expectEquals (r.engine->trackParams (1).inputTrim.load(), 1.0f);
                 expectEquals (r.engine->trackParams (1).outputBus.load(), kMixerHardware);
                 expect (r.engine->trackParams (1).liveFx.load());
-                expect (r.engine->trackParams (1).replayFx.load());
-                ClipSnapshot legacyClip;
-                const auto hasLegacyClip = r.engine->readClip (1, 2, legacyClip);
-                expect (hasLegacyClip);
-                if (hasLegacyClip)
-                    expect (legacyClip.audio->printedFx);
                 expect (isTrackChain (loaded.trackFx[1]) && fxStackIsDry (loaded.trackFx[1]));
             }
         }

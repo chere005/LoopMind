@@ -162,16 +162,6 @@ std::vector<int> pickerOrder()
     return order;
 }
 
-static void postMarkPrinted (Engine& engine, int track, int scene, bool now)
-{
-    Command c;
-    c.type = Command::Type::MarkPrinted;
-    c.track = track;
-    c.scene = scene;
-    c.flag = now;
-    engine.post (c);
-}
-
 void leaveInstrument (Engine& engine, ProjectInfo& info, int track, int scene)
 {
     const auto active = SceneStates::follow (engine, info);
@@ -188,9 +178,6 @@ void leaveInstrument (Engine& engine, ProjectInfo& info, int track, int scene)
     values.pan = 0.0f;
     engine.setSceneValues (track, scene, values);
     (scene == active ? info.trackMidiInputs[(size_t) track] : info.sceneTracks[(size_t) track][(size_t) scene].midiInput).clear();
-    // the loop it left plays as recorded from now on (docs/INPUT-FX.md), so it is final: a next
-    // instrument never plays it through its FX, as after a save and reopen
-    postMarkPrinted (engine, track, scene, false);
     if (scene == active)
     {
         // back to the audio input it had (an input lost along the way: the first one)
@@ -208,18 +195,14 @@ void leaveInstrument (Engine& engine, ProjectInfo& info, int track, int scene)
             engine.setTrackInput (track, params.inputChannel.load(), params.stereoInput.load());
         before.reset();
         // The instrument's FX and plugins belonged to the instrument: an audio track has none.
-        // It records its input (the input chain's output on the board input), and the loops
-        // the instrument left play as recorded.
+        // It records its input (the input chain's output on the board input). The loops the
+        // instrument left are finished audio.
         info.trackFx[(size_t) track] = trackChain();
         info.applyFxStack (engine, MixerStripKind::Track, track);
     }
     SceneStates::loadPlugins (engine, track, scene, {});
-    const SceneValues defaults;
     values = engine.sceneValues (track, scene);
-    values.liveFx = defaults.liveFx;
-    values.replayFx = defaults.replayFx;
-    values.captureFxChanges = defaults.captureFxChanges;
-    values.replayFxChanges = defaults.replayFxChanges;
+    values.liveFx = SceneValues {}.liveFx;
     engine.setSceneValues (track, scene, values);
 }
 
@@ -281,10 +264,6 @@ bool chooseSlot (Engine& engine, ProjectInfo& info, int track, int presetIndex)
                          || ! params.instrumentOn.load();
     const bool wasAudio = current == nullptr;
     const auto successor = wasAudio ? becomeInstrument (engine, info, track, scene) : -1;
-    // an audio track's loop is final before an instrument can play it through its FX (the
-    // engine applies this before the block that can first see the instrument renders)
-    if (wasAudio)
-        postMarkPrinted (engine, track, scene, true);
     setInstrument (engine, info, track, presetIndex, nullptr, wasAudio);
     params.instrumentOn.store (true);
     if (wasAudio)
@@ -359,7 +338,6 @@ bool addInstrumentTrack (Engine& engine, ProjectInfo& info, int presetIndex, int
     tp.stereoInput.store (board.stereo);
     tp.monitor.store (true);
     tp.liveFx.store (true);
-    tp.replayFx.store (true);
     tp.mute.store (false);
     tp.solo.store (false);
     info.trackNames[(size_t) target] = preset.engine == InstrumentEngine::Pads ? juce::String ("Pads") : juce::String (preset.name);
