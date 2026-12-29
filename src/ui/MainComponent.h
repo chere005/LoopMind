@@ -18,6 +18,7 @@
 #include "../midi/MidiInputRouter.h"
 #include "../model/AppModeFocus.h"
 #include "../model/AppSettings.h"
+#include "../model/FaderRest.h"
 #include "../model/FxPresets.h"
 #include "../model/ProjectState.h"
 #include "../model/SongModel.h"
@@ -183,9 +184,7 @@ private:
     bool quitAfterStems = false;                // the player has answered for this version of the project
     uint64_t quitVersion = 0, quitFingerprint = 0;
     std::function<void (bool written)> afterStems;   // an update waiting to restart the app
-    uint64_t faderFingerprint() const;          // the tracks' and lanes' faders and pans, which nothing reports
-    uint64_t fadersSeen = 0;
-    double fadersMoved = 0.0;
+    FaderRest faderRest;                        // the faders and pans nothing reports
     ProjectDraft draft;
     std::unique_ptr<ProjectWriter> writer;
     std::function<void (ProjectWriter&)> afterWrite;

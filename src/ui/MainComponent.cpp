@@ -3626,12 +3626,10 @@ void MainComponent::serviceHistory()
     }
     if (history.current() && juce::ModifierKeys::getCurrentModifiers().isAnyMouseButtonDown()) return;
     const bool first = ! history.current();
-    // A pedal or a knob on a fader or a pan is one step when it rests, not one per tick. Save and Undo take a
-    // checkpoint of their own at once.
-    const auto now = juce::Time::getMillisecondCounterHiRes();
-    if (const auto faders = faderFingerprint(); std::exchange (fadersSeen, faders) != faders)
-        fadersMoved = now;
-    if (! first && historyVersion == editVersion && now - fadersMoved < 400.0) return;
+    // A pedal or a knob on a fader or a pan is one step when it rests, not one per tick. Save and
+    // Undo take a checkpoint of their own at once.
+    const bool resting = faderRest.resting (faderFingerprint (engine), juce::Time::getMillisecondCounterHiRes());
+    if (! first && historyVersion == editVersion && ! resting) return;
     if (checkpoint (false) && first && ! mixerEdited) savedHistory = history.mark();
 }
 
@@ -4190,28 +4188,6 @@ void MainComponent::saveProject (bool saveAs, std::function<void (bool saved)> d
 
 //==============================================================================
 //==============================================================================
-uint64_t MainComponent::faderFingerprint() const
-{
-    uint64_t h = 0;
-    const auto mix = [&h] (float v) { h = (h ^ (uint64_t) juce::roundToInt (v * 100000.0f)) * 1099511628211ull; };
-    for (int t = 0; t < engine.getNumSongTracks(); ++t)
-    {
-        const auto& params = engine.songTrackParams (t);
-        mix (params.volume.load());
-        mix (params.pan.load());
-        mix (params.solo.load() ? 1.0f : 0.0f);
-        mix (params.mute.load() ? 1.0f : 0.0f);
-    }
-    for (int t = 0; t < engine.transport().numTracks.load(); ++t)
-    {
-        mix (engine.trackParams (t).volume.load());
-        mix (engine.trackParams (t).pan.load());
-        for (int s = 0; s < engine.transport().numScenes.load(); ++s)
-            mix (engine.playPan (t, s));
-    }
-    return h;
-}
-
 uint64_t MainComponent::clipFingerprint() const
 {
     // Include mixer changes from MIDI and pedals that bypass editor callbacks. Nothing here may
@@ -4236,7 +4212,7 @@ uint64_t MainComponent::clipFingerprint() const
     mix (ts.metronomeSubdivisionDb.load());
     for (const auto& beat : ts.metronomeBeats)
         h = (h ^ (uint64_t) beat.load()) * 1099511628211ull;
-    h = (h ^ faderFingerprint()) * 1099511628211ull;
+    h = (h ^ faderFingerprint (engine)) * 1099511628211ull;
     for (int t = 0; t < ts.numTracks.load(); ++t)
     {
         mix (engine.trackParams (t).solo.load() ? 1.0f : 0.0f);
