@@ -805,6 +805,39 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
+        beginTest ("a loop printed with its playback effects follows the tempo of its own scene, whichever plays");
+        {
+            Stage s;
+            auto& rig = s.rig;
+            auto& e = *rig.engine;
+            const std::vector<float> flat (96000, 0.25f);
+            const float* ptrs[] { flat.data() };
+            for (const int scene : { 0, 1 })
+            {
+                expect (e.installClip (0, scene, ptrs, 1, scene == 0 ? 96000 : 72000));
+                rig.run (256);
+                rig.post (Command::Type::SetSceneLoop, 0, scene, scene == 0 ? 96000 : 72000, scene == 0 ? 120.0 : 160.0);
+            }
+            auto stack = trackChain();
+            auto& tremolo = stack[TrackSlot::Tremolo];
+            tremolo.bypassed = false;
+            tremolo.mix = 1.0f;
+            tremolo.values[TremoloParam::Depth] = 1.0f;
+            tremolo.values[TremoloParam::Sync] = 2.0f;   // 1/4
+            e.setScenePlaybackFx (0, 1, stack);
+            std::vector<float> printed[2], right;
+            for (const int active : { 0, 1 })
+            {
+                rig.post (Command::Type::LaunchScene, 0, active);
+                rig.run (4800);
+                expectEquals (e.transport().activeScene.load(), active);
+                expectWithinAbsoluteError (e.transport().bpm.load(), active == 0 ? 120.0 : 160.0, 1.0e-6);
+                expect (e.renderOverridePrint (0, 1, printed[active], right));
+            }
+            expect (printed[0].size() == 72000 && printed[0] == printed[1]);
+            expect (printed[0] != std::vector<float> (72000, 0.25f), "the effect is in it");
+        }
+
         beginTest ("A playback override cannot change live monitoring or what the next recording captures");
         {
             Stage s;

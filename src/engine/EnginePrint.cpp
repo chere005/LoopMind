@@ -108,8 +108,13 @@ std::shared_ptr<Engine::OverridePrint> Engine::beginOverridePrint (int track, in
     source.right = snap.channels > 1 ? print->right.data() : nullptr;
     source.length = snap.length;
     source.gain = 1.0f / (float) std::max (1, snap.layerCount);
-    source.bpm = transport().bpm.load();
     source.rate = sampleRateAtomic.load() > 0.0 ? sampleRateAtomic.load() : 48000.0;
+    // (the tempo of its own scene, whichever scene is active)
+    const auto& ts = transport();
+    source.bpm = ts.bpm.load();
+    if (const auto sceneLength = ts.sceneLength[(size_t) scene].load(); ts.mode.load() == (int) LoopMode::Free && sceneLength > 0)
+        source.bpm = TempoGrid::freeTempo (source.rate, sceneLength, ts.sceneBpm[(size_t) scene].load(),
+                                           ts.numerator.load(), ts.denominator.load());
     source.stack = stack->currentConfig();
     source.preRollSeconds = config.printPreRollSeconds;
     return print;

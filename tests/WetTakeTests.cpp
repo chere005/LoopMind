@@ -3,6 +3,7 @@
 
 #include "TestRig.h"
 #include "engine/FxInserts.h"
+#include "engine/LoopRegion.h"
 #include "engine/MixerFx.h"
 #include "model/InstrumentTracks.h"
 #include "model/MidiTakes.h"
@@ -631,9 +632,9 @@ public:
             expectEquals (k.r.callbackAllocations, 0LL);
         }
 
-        for (const int what : { 0, 1, 2 })
+        for (const int what : { 0, 1, 2, 3 })
         {
-            static const char* const names[] { "the pan", "a knob", "an effect" };
+            static const char* const names[] { "the pan", "a knob", "an effect", "the input trim" };
             beginTest (juce::String (names[what]) + " turned while the tail is recorded ends it: the loop keeps the sound it was played with");
             Keys k (tone);
             k.r.run (4800);
@@ -646,6 +647,7 @@ public:
             if (what == 0) k.e().setPlayPan (0, 1.0f);
             if (what == 1) k.instrument->setMacro (0, k.instrument->getMacro (0) > 0.5f ? 0.1f : 0.9f);
             if (what == 2) k.chain().updateSlot (TrackSlot::Eq1, louder()[(size_t) TrackSlot::Eq1]);
+            if (what == 3) k.e().trackParams (0).inputTrim.store (2.0f);
             k.r.run (64);
             expect (! k.r.slot (0, 0).capturing.load(), "it has ended");
             k.r.run (48000);
@@ -830,6 +832,87 @@ public:
             {
                 most = std::max (most, std::abs (left[i] - mono[i]));
                 added = std::max (added, std::abs (right[i] - mono[i]));
+            }
+            expectLessThan (most, 1.0e-6f, "nothing on the left");
+            expectGreaterThan (added, 0.19f, "the overdub on the right");
+            expectEquals (k.r.callbackAllocations, 0LL);
+        }
+
+        for (const int what : { 0, 1, 2 })
+        {
+            static const char* const names[] { "an overdub that can be undone", "an undone overdub", "a loop-region edit that can be undone" };
+            beginTest (juce::String ("a mono loop with ") + names[what] + " gets its second channel too, and keeps its undo");
+            Keys k (tone);
+            auto& e = k.e();
+            std::vector<float> mono (48000);
+            for (size_t i = 0; i < mono.size(); ++i)
+                mono[i] = 0.1f * (float) i / 48000.0f;
+            const float* ptrs[] { mono.data() };
+            e.installClip (1, 0, ptrs, 1, 48000);
+            k.r.run (256);
+            k.r.post (Command::Type::Launch, 1, 0);
+            k.r.run (4800);
+            if (what == 2)
+            {
+                LoopRegionSession session;
+                juce::String error;
+                expect (session.begin (e, 1, 0, error), error);
+                LoopRegionEdit edit;
+                edit.slip = 1000;
+                expect (session.apply (e, edit, error), error);
+                k.r.run (4800);
+            }
+            else
+            {
+                k.r.source = [] (int64_t, int) { return 0.05f; };
+                k.r.post (Command::Type::Overdub, 1, 0);
+                k.r.run (24000);
+                k.r.post (Command::Type::Overdub, 1, 0);
+                k.r.run (9600);
+                k.r.source = [] (int64_t, int) { return 0.0f; };
+            }
+            const auto edited = k.r.copyClip (1, 0);
+            expect (edited != mono);
+            if (what == 1)
+            {
+                k.r.post (Command::Type::Undo, 1, 0);
+                k.r.run (9600);
+                expect (k.r.copyClip (1, 0) == mono);
+            }
+            expectEquals (k.r.slot (1, 0).channels.load(), 1);
+            const auto version = k.r.slot (1, 0).contentVersion.load();
+            e.setTrackInstrument (1, std::make_unique<SignalInstrument> (0.25f));
+            e.trackParams (1).monitor.store (false);
+            k.r.run (9600);
+
+            const auto both = [&] (const std::vector<float>& wanted, const char* why)
+            {
+                expectEquals (k.r.slot (1, 0).channels.load(), 2, why);
+                expect (k.r.copyClip (1, 0, 0) == wanted && k.r.copyClip (1, 0, 1) == wanted, why);
+            };
+            both (what == 1 ? mono : edited, "the same audio");
+            expect (k.r.slot (1, 0).contentVersion.load() == version, "it is the same loop");
+            expect (k.r.slot (1, 0).canUndo.load() == (what != 1) && k.r.slot (1, 0).canRedo.load() == (what == 1));
+            for (const bool back : { what != 1, what == 1 })
+            {
+                k.r.post (back ? Command::Type::Undo : Command::Type::Redo, 1, 0);
+                k.r.run (9600);
+                both (back ? mono : edited, back ? "undone" : "redone");
+            }
+
+            const auto before = k.r.copyClip (1, 0);
+            e.setPlayPan (1, 1.0f);
+            k.r.run (24000);   // (the pan has arrived)
+            k.r.post (Command::Type::Overdub, 1, 0);
+            k.r.run (24000);
+            k.r.post (Command::Type::Overdub, 1, 0);
+            k.r.run (48000 * 2);
+            const auto left = k.r.copyClip (1, 0, 0), right = k.r.copyClip (1, 0, 1);
+            float most = 0.0f, added = 0.0f;
+            for (size_t i = 0; i < before.size(); ++i)
+            {
+                most = std::max (most, std::abs (left[i] - before[i]));
+                added = std::max (added, std::abs (right[i] - before[i]));
             }
             expectLessThan (most, 1.0e-6f, "nothing on the left");
             expectGreaterThan (added, 0.19f, "the overdub on the right");

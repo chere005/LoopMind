@@ -19,8 +19,8 @@ struct FxInsertTap
 
 /** Real-time insert for a track, group bus, or physical output pair.
 
-    The looper's input chain is one (audio tracks record its output); an instrument track has
-    one for its monitor and a separate playback rack for its loops (docs/INPUT-FX.md).
+    The looper's input chain is one (audio tracks record its output); an instrument track has one
+    of its own, which what it monitors, records and rings out with goes through (docs/INPUT-FX.md).
 
     prepare() is called on the message thread before the chain is swapped in (and again
     whenever the device restarts). process() runs on the audio thread and must obey the

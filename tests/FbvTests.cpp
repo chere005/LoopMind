@@ -955,6 +955,67 @@ public:
             expectEquals (rig.callbackAllocations, 0LL);
         }
 
+        beginTest ("one hold never takes several layers at once: with none to undo the loop stays and the player is told");
+        {
+            Rig rig (1000, 4);
+            auto& engine = *rig.engine;
+            engine.setPressMode (PressMode::Overdub);
+            rig.post (Command::Type::SetQuantize, 0, 0, (int) Quantize::Off);
+            const auto hold = [&]
+            {
+                ccAt (rig, 28, 127);
+                rig.run (650);
+                ccAt (rig, 28, 0);
+                rig.run (100);
+            };
+            const auto told = [&]
+            {
+                int count = 0;
+                Engine::UiRequest request;
+                while (engine.popUiRequest (request))
+                    if (request.effect == Engine::kNoLayerToUndoEffect)
+                    {
+                        ++count;
+                        expect (request.track == 0 && request.scene == 0);
+                    }
+                return count;
+            };
+            press (rig, 28);
+            rig.run (400);
+            press (rig, 28);
+            std::vector<float> twoLayers;
+            for (int layer = 0; layer < 2; ++layer)
+            {
+                rig.run (50);
+                twoLayers = rig.copyClip (0, 0);
+                press (rig, 28);
+                rig.run (500);
+                press (rig, 28);
+            }
+            rig.run (50);
+            expectEquals (rig.slot (0, 0).layerCount.load(), 3);
+            hold();
+            expectEquals (rig.slot (0, 0).layerCount.load(), 2);
+            expect (rig.copyClip (0, 0) == twoLayers);
+            expectEquals (told(), 0);
+            engine.setPressMode (PressMode::Mute);   // (its press records no layer the hold could take back)
+            hold();
+            expect (rig.state (0, 0) == ClipState::Playing, "two layers are left, none can be undone");
+            expectEquals (rig.slot (0, 0).layerCount.load(), 2);
+            expect (rig.copyClip (0, 0) == twoLayers);
+            expectEquals (told(), 1);
+
+            // so does a loop of a project that was opened
+            const float* ptrs[] { twoLayers.data() };
+            expect (engine.installClip (0, 0, ptrs, 1, (int64_t) twoLayers.size(), 0.0, 3));
+            rig.run (100);
+            hold();
+            expect (rig.state (0, 0) != ClipState::Empty);
+            expect (rig.copyClip (0, 0) == twoLayers);
+            expectEquals (told(), 1);
+            expectEquals (rig.callbackAllocations, 0LL);
+        }
+
         beginTest ("press mode MUTE (default): A records, closes, then mutes / unmutes; it never overdubs");
         {
             Rig rig (1000, 4);

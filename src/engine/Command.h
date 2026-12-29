@@ -25,7 +25,7 @@ struct Command
         Clear,              // track, scene
         Halve,              // track, scene
         Install,            // track, scene, a = audio, b = undo, i64 = length, channels, layerCount, value = exact period (0 = length)
-        SwapBuffers,        // track, scene, a/b = new buffers, expected = old audio, gen, i64 = length, flag = keep undo, value = exact period (0 = unchanged)
+        SwapBuffers,        // track, scene, a/b = new buffers, expected = old audio, gen, i64 = length, flag = the same audio (its undo is kept), value = exact period (0 = unchanged)
         UndoInstall,        // track, scene, a = rebuilt audio for a partial-layer undo/redo, expected = current audio, gen
         WrapInstall,        // track, scene, a/b = audio/undo with the overshoot folded into the start, expected = current audio, gen
         TransportPlay,

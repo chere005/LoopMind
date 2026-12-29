@@ -497,6 +497,11 @@ bool BoardController::handle (const Engine::UiRequest& request)
         status (juce::String ("WAH side") + arrow + pedalAimLabel (aim));
         return true;
     }
+    if (request.effect == Engine::kNoLayerToUndoEffect)
+    {
+        status ("Track " + juce::String (request.track + 1) + ": no layer to undo. Clear removes the loop");
+        return true;
+    }
     if (request.effect == Engine::kTrackKindEffect)
     {
         // a press that started a take made its track an audio or an instrument track in the scene

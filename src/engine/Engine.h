@@ -574,6 +574,9 @@ public:
         kWantsKeys = 1,     // a keyboard press: the take waits (silent) for an instrument (keysTrack as below)
         kKindUndone = 2     // that take was dropped (hold, cancel): the scene gets back what it had
     };
+    /** UiRequest::effect of a hold on a loop of several layers none of which can be taken back: nothing
+        is changed, the player is told. */
+    static constexpr int kNoLayerToUndoEffect = -7;
 
     /** Copy `numChannels` x `length` samples into a new clip on (track, scene).
         `exactLength` is the loop period when it is not a whole number of samples (tempo
@@ -1350,7 +1353,7 @@ private:
     {
         std::array<float, kInstrumentMacros> macros {};
         int preset = -1;
-        float pan = 0.0f;
+        float pan = 0.0f, trim = 1.0f;
         bool on = true, liveFx = true;
         const void* inserts = nullptr;
         std::array<int, 4> plugins {};   // each one switched on or off
@@ -1386,6 +1389,7 @@ private:
         int track = -1;
         ClipBuffer* heldAudio = nullptr;   // the other version (owned by the record)
         ClipBuffer* heldUndo = nullptr;
+        int heldChannels = 1;
         int64_t heldLength = 0;
         double heldExact = 0.0;
         const ClipBuffer* current = nullptr; // what the slot holds while the record is valid
@@ -1502,11 +1506,9 @@ private:
     void serviceUndo();
     void serviceWrap();
     void serviceCompaction();
-    /** A one-channel loop where an instrument plays gets two channels (the same audio), so an overdub
-        keeps the instrument's stereo and pan. True: one was posted. */
+    /** A one-channel loop where an instrument plays gets two channels (the same audio, its undo too), so
+        an overdub keeps the instrument's stereo and pan. True: one was posted. */
     bool serviceMonoClips();
-    bool postFadeSwap (int track, int scene, const ClipSnapshot&, const float* const* data, int numChannels,
-                       uint32_t stackTag, uint32_t midiTag, bool sameAudio);
 
     const float* inPtr (int deviceChannel) const noexcept;
     float* outPtr (int deviceChannel) const noexcept;

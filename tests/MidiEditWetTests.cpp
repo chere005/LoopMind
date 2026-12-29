@@ -536,12 +536,15 @@ private:
             k.step (Command::Type::Undo);
             expect (k.audio() == audio);
 
-            // the edit has no layer to take back: a hold clears the loop, as it does a take's only layer
+            // the edit has no layer to take back: a hold clears a loop of one layer, as it does a take's,
+            // and leaves one that holds an overdub as it is
             expect (k.apply (*k.clip(), error), error);
             expectEquals (k.layers(), layers);
             k.r.post (Command::Type::Action, 0, 0, (int) Action::UndoTrack1);
             k.settle();
-            expect (k.r.state (0, 0) == ClipState::Empty);
+            expect (k.r.state (0, 0) == (undone ? ClipState::Empty : ClipState::Playing));
+            if (! undone)
+                expect (k.layers() == layers && k.audio() == audio);
             expectEquals (k.r.callbackAllocations, 0LL);
         }
 

@@ -177,7 +177,7 @@ named layouts stay in place when you switch. LoopMind remembers the board mode.
 
 | Control | Press | Hold (600 ms) |
 |---|---|---|
-| A, B, C, D in **TRACKS** (power-up) | Tracks 1–4 (or the page's four) of the scene: empty → record; recording → close loop and play; playing → mute; muted → unmute (in phase; press mode OVERDUB: playing → overdub, overdubbing → play); stopped → play, in sync on the launch quantisation. The pressed track becomes live. A switch on a track number not in use adds that track and records. | Undo that track's last layer; with one layer left, clear it. After a press that started a recording, hold 1 s to drop that take |
+| A, B, C, D in **TRACKS** (power-up) | Tracks 1–4 (or the page's four) of the scene: empty → record; recording → close loop and play; playing → mute; muted → unmute (in phase; press mode OVERDUB: playing → overdub, overdubbing → play); stopped → play, in sync on the launch quantisation. The pressed track becomes live. A switch on a track number not in use adds that track and records. | Undo that track's last layer; with one layer left, clear it. Layers that cannot be undone one by one (in a loop you opened, or whose MIDI you edited) stay: clear the loop to take them out. After a press that started a recording, hold 1 s to drop that take |
 | STOMP / MODULATION / DELAY / REVERB | Launch scenes 1 / 2 / 3 / 4, or select an empty scene for recording, when you lift your foot. These stay on scenes 1–4 when you page tracks. | Recall presets 1 / 2 / 3 / 4 of the current page on the Input FX (no scene launches) |
 | BANK ▲ / BANK ▼ | Page the tracks on A–D by four (when you lift your foot) | BANK ▲: scene switch **At loop end** ↔ **Immediately** (as HOLD FUNCTION 2). BANK ▼: redo the layer an undo took on the selected track. A hold never pages |
 | FUNCTION 1 | Add a track: a new empty track is selected and monitored on the Input FX input. The sound does not change: it is the Input FX, whatever track is selected. Records nothing, the transport keeps going. At 16 tracks the status bar says so | |
@@ -646,7 +646,7 @@ every fader, knob, encoder, button and pad does and their live values. Click any
 assign it or **Learn** it. A **Pan** knob pans the instrument the keys play, and the take has
 it; with no instrument it pans the selected track. Layouts: **Oxygen 49** (MKV in Preset mode: faders 1-8 track
 volumes, fader 9 master, knobs 1-5 the instrument's knobs, press B1–B8 to cycle tracks 1–8,
-hold for 600 ms to undo the last layer, or clear the loop when no layer can be undone (1.5 s by default after a press that started a recording, set in Settings), button 9 play / stop all,
+hold for 600 ms to undo the last layer, or clear the loop when it has only one (1.5 s by default after a press that started a recording, set in Settings), button 9 play / stop all,
 transport Stop / Play / Record, Loop = next pad sounds;
 its pads send the keys' own channel 1 notes, so they play as keys until **Pad mode** is
 turned on in the Keys view's pads menu, which makes notes 36-51 play the pads), **MiniLab 37**
@@ -744,7 +744,7 @@ devices to 1/2 when available. Use **Audio / Settings** to enable the outputs yo
 |---|---|
 | Space | Cycle the selected loop in Loops mode, or play / stop in Multitrack mode |
 | R | In Multitrack mode, start or stop recording all armed tracks, or the selected track if none are armed |
-| 1–8 | Press to record / play / mute (or overdub) on track N in the selected scene. Hold 600 ms to undo that track's last layer, or clear the loop when no layer can be undone (1.5 s by default after a press that started a recording, set in **Settings → Record hold to undo**). |
+| 1–8 | Press to record / play / mute (or overdub) on track N in the selected scene. Hold 600 ms to undo that track's last layer, or clear the loop when it has only one (1.5 s by default after a press that started a recording, set in **Settings → Record hold to undo**). |
 | S | Stop the selected Loops track, or split at the playhead in the Multitrack pane |
 | Esc | Close the tuner or board if open. Otherwise stop the song in Multitrack mode or all loops in Loops mode |
 | Ctrl+C / Ctrl+V (Cmd on macOS) | Copy the selected loop / paste it on the selected cell (Loops) |

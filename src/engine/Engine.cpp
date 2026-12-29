@@ -1557,19 +1557,51 @@ bool Engine::serviceMonoClips()
         {
             const auto& st = slotStatus (t, s);
             if (st.channels.load() != 1 || st.length.load() <= 0 || getSceneInstrument (t, s) == nullptr
-                || st.capturing.load() || st.canUndo.load() || st.canRedo.load() || st.undoPending.load() || st.wrapPending.load())
+                || st.capturing.load() || st.undoPending.load() || st.wrapPending.load())
                 continue;
             ClipSnapshot snap;
             if (! readClip (t, s, snap) || snap.channels != 1
                 || (snap.state != ClipState::Playing && snap.state != ClipState::Stopped)
                 || widenRequested[(size_t) t][(size_t) s] == snap.gen)
                 continue;   // (asked for and refused: not until it changes again)
+            // its undo too, whatever layer or loop-region edit it can take back
+            const auto* undo = st.undo.load();
+            const auto bytes = sizeof (float) * (size_t) snap.length;
+            std::unique_ptr<ClipBuffer> a, u;
+            try
+            {
+                a = std::make_unique<ClipBuffer> (2, snap.length);
+                u = std::make_unique<ClipBuffer> (2, snap.length);
+            }
+            catch (const std::bad_alloc&)
+            {
+                return false;
+            }
+            for (int c = 0; c < 2; ++c)
+            {
+                std::memcpy (a->channel (c), snap.audio->channel (0), bytes);
+                if (undo != nullptr && undo->capacity >= snap.length)
+                    std::memcpy (u->channel (c), undo->channel (0), bytes);
+            }
+            a->stackTag = snap.audio->stackTag;
+            a->midiTag = u->midiTag = snap.audio->midiTag;
+
+            Command cmd;
+            cmd.type = Command::Type::SwapBuffers;
+            cmd.track = t;
+            cmd.scene = s;
+            cmd.a = a.get();
+            cmd.b = u.get();
+            cmd.expected = snap.audio;
+            cmd.gen = snap.gen;
+            cmd.i64 = snap.length;
+            cmd.flag = true;
+            if (! post (cmd))
+                return false;
+            a.release();
+            u.release();
             widenRequested[(size_t) t][(size_t) s] = snap.gen;
-            const float* both[] { snap.audio->channel (0), snap.audio->channel (0) };
-            const bool posted = postFadeSwap (t, s, snap, both, 2, snap.audio->stackTag, snap.audio->midiTag, true);
-            if (! posted)
-                widenRequested[(size_t) t][(size_t) s] = 0;
-            return posted;   // one a tick
+            return true;   // one a tick
         }
     return false;
 }
@@ -1712,13 +1744,6 @@ bool Engine::fadeSwapClip (int track, int scene, const float* const* data, int n
         return false;
     if (snap.state != ClipState::Playing && snap.state != ClipState::Stopped)
         return false;
-    return postFadeSwap (track, scene, snap, data, numChannels, stackTag, midiTag, false);
-}
-
-bool Engine::postFadeSwap (int track, int scene, const ClipSnapshot& snap, const float* const* data, int numChannels,
-                           uint32_t stackTag, uint32_t midiTag, bool sameAudio)
-{
-    const auto length = snap.length;
     const auto ch = std::clamp (numChannels, 1, 2);
     ClipBuffer* a = nullptr;
     ClipBuffer* u = nullptr;
@@ -1740,7 +1765,6 @@ bool Engine::postFadeSwap (int track, int scene, const ClipSnapshot& snap, const
 
     Command cmd;
     cmd.type = Command::Type::FadeSwap;
-    cmd.flag = sameAudio;
     cmd.track = track;
     cmd.scene = scene;
     cmd.a = a;
@@ -3394,13 +3418,25 @@ void Engine::undoOrClear (int t, int s) noexcept
 
     if (regionUndo (t, s, false))
         return;   // a loop-region edit is undone before anything is cleared
-    // One level of undo: a second hold clears. So does the first on layers that cannot be taken apart
-    // (an edit of the MIDI recorded the loop again, a loop with overdubs was opened).
-    const bool changing = c.undoPending != 0 || c.wrapPending || capturing (c);
-    if (c.layerCount <= 1 || (! c.canUndo && ! changing))
+    if (c.layerCount <= 1)
+    {
         clearSlot (t, s);
-    else
-        undoLayer (t, s, false);
+        return;
+    }
+    // One level of undo. Layers it cannot take apart (the one before an undone overdub, a loop that was
+    // opened, one whose MIDI was edited) stay as they are: only Clear takes them all.
+    if (! c.canUndo && c.undoPending == 0 && ! c.wrapPending && ! capturing (c))
+    {
+        UiRequest request;
+        request.action = Action::Count;
+        request.effect = kNoLayerToUndoEffect;
+        request.track = t;
+        request.scene = s;
+        request.done = true;
+        uiRequests.push (request);
+        return;
+    }
+    undoLayer (t, s, false);
 }
 
 void Engine::playStopAll() noexcept
@@ -3703,6 +3739,7 @@ Engine::TailSound Engine::tailSoundNow (int t) const noexcept
     const auto& tp = tracks[(size_t) t];
     now.on = tp.instrumentOn.load (rl);
     now.pan = tp.playPan.load (rl);
+    now.trim = tp.inputTrim.load (rl);
     now.liveFx = tp.liveFx.load (rl);
     if (const auto* instrument = liveInstrument (t))
     {
@@ -3970,7 +4007,7 @@ void Engine::swapBuffers (const Command& cmd) noexcept
     const bool ok = c.audio == cmd.expected && c.gen == cmd.gen
                      && (c.state == ClipState::Playing || c.state == ClipState::Stopped)
                      && ! capturing && c.undoPending == 0 && ! c.wrapPending && garbage.getFreeSpace() >= 2
-                     && cmd.a != nullptr && cmd.a->capacity >= cmd.i64;
+                     && cmd.a != nullptr && cmd.a->capacity >= cmd.i64 && cmd.a->numChannels >= c.channels;
 
     if (! ok)
     {
@@ -3979,10 +4016,15 @@ void Engine::swapBuffers (const Command& cmd) noexcept
         return;
     }
 
+    if (cmd.flag && region.active && region.scene == cmd.scene)   // the same audio: its loop-region edit can still be undone
+        for (int i = 0; i < region.count; ++i)
+            if (auto& e = region.entries[(size_t) i]; e.track == cmd.track && e.current == c.audio)
+                e.current = cmd.a;
     retire (c.audio);
     retire (c.undo);
     c.audio = cmd.a;
     c.undo = cmd.b;
+    c.channels = std::min (2, cmd.a->numChannels);   // (one that got its second: serviceMonoClips)
     if (c.length != cmd.i64)
         ++c.contentVersion;
     c.length = cmd.i64;
@@ -4018,20 +4060,16 @@ void Engine::fadeSwap (const Command& cmd) noexcept
 {
     auto& c = slot (cmd.track, cmd.scene);
     const bool capturing = this->capturing (c);
-    const bool same = cmd.flag;   // the same audio on two channels (serviceMonoClips): not a new version of the loop
     // (an edit of its MIDI replaces every layer of the loop: MidiTakes keeps what was there, and
     // asks first when the notes do not hold all of it)
     const bool edit = cmd.a != nullptr && cmd.a->midiTag != 0;
     const bool ok = c.audio == cmd.expected && c.gen == cmd.gen && c.length == cmd.i64
-                     && (same ? ! c.canUndo && ! c.canRedo && c.regionFadeLeft == 0 : c.layerWritten == 0 || edit)
+                     && (c.layerWritten == 0 || edit)
                      && (c.state == ClipState::Playing || c.state == ClipState::Stopped)
                      && ! capturing && c.undoPending == 0 && ! c.wrapPending && garbage.getFreeSpace() >= 4
                      && cmd.a != nullptr && cmd.b != nullptr && cmd.a->capacity >= cmd.i64 && cmd.b->capacity >= cmd.i64
                      && cmd.a->numChannels >= cmd.channels && cmd.b->numChannels >= cmd.channels;
-    bool regionUndoes = false;   // (its undo puts back the clip it edited)
-    for (int i = 0; same && region.active && i < region.count; ++i)
-        regionUndoes = regionUndoes || region.entries[(size_t) i].current == c.audio;
-    if (! ok || regionUndoes)
+    if (! ok)
     {
         retire (cmd.a);
         retire (cmd.b);
@@ -4050,8 +4088,7 @@ void Engine::fadeSwap (const Command& cmd) noexcept
     c.layerWritten = 0;
     c.layerStartIdx = 0;
     ++c.gen;
-    if (! same)
-        ++c.contentVersion;
+    ++c.contentVersion;
 }
 
 void Engine::resetAll() noexcept
@@ -9003,6 +9040,7 @@ void Engine::regionSwap() noexcept
         startRegionFade (c);
         std::swap (c.audio, e.heldAudio);
         std::swap (c.undo, e.heldUndo);
+        std::swap (c.channels, e.heldChannels);   // (one of them may have got its second channel: serviceMonoClips)
         std::swap (c.length, e.heldLength);
         std::swap (c.exactLen, e.heldExact);
         e.current = c.audio;
@@ -9051,7 +9089,7 @@ void Engine::regionEdit (const Command& cmd) noexcept
     bool ok = region.active && region.session == session && region.scene == s && ! region.undone && ! region.rejected
                && regionEditable (c) && cmd.a != nullptr && cmd.b != nullptr && cmd.i64 > 0
                && cmd.a->capacity >= cmd.i64 && cmd.b->capacity >= cmd.i64
-               && cmd.a->numChannels >= c.channels && cmd.b->numChannels >= c.channels
+               && cmd.a->numChannels == cmd.b->numChannels
                && garbage.getFreeSpace() >= 2 * kMaxTracks + 8;
     if (ok)
         ok = entry != nullptr ? c.audio == entry->current && c.length == entry->currentLength && c.layerWritten == 0
@@ -9079,12 +9117,14 @@ void Engine::regionEdit (const Command& cmd) noexcept
         entry->track = t;
         entry->heldAudio = c.audio;
         entry->heldUndo = c.undo;
+        entry->heldChannels = c.channels;
         entry->heldLength = c.length;
         entry->heldExact = c.exactLen;
     }
 
     c.audio = cmd.a;
     c.undo = cmd.b;
+    c.channels = std::min (2, cmd.a->numChannels);   // (as the session read it: the loop may have got its second since)
     c.length = cmd.i64;
     c.exactLen = cmd.value > 0.0 && std::abs (cmd.value - (double) cmd.i64) < 1.0 ? cmd.value : (double) cmd.i64;
     c.layerWritten = 0;
