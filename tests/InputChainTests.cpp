@@ -1461,12 +1461,13 @@ public:
             {
                 for (int t = 0; t < s.numTracks(); ++t)
                     s.rig.engine->setTrackMonitor (t, false);
+                s.rig.run (48000 * 4);   // the monitored guitar rings out
                 for (int scene = 0; scene < 2; ++scene)
                 {
                     if (s.rig.copyClip (0, scene) != keys)
                         return false;
                     s.rig.post (Command::Type::Launch, 0, scene);
-                    s.rig.run (48000);   // the monitored guitar has rung out
+                    s.rig.run (4800);
                     if (std::abs (outputPeak (s.rig, 4800) - 0.25f) > 1.0e-4f)
                         return false;
                 }
