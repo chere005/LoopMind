@@ -2212,15 +2212,6 @@ FxStackConfig liveInputFx (const Engine& engine, const ProjectInfo& info)
     return withLiveSettings (info.inputFx, engine.getInputChain());
 }
 
-FxStackConfig liveTrackFx (const Engine& engine, const ProjectInfo& info, int track, int scene)
-{
-    if (track < 0 || track >= kMaxTracks)
-        return {};
-    if (scene >= 0 && (scene != info.viewScene || scene != engine.stateScene()))
-        return SceneStates::trackFx (engine, info, track, scene);
-    return withLiveSettings (info.trackFx[(size_t) track], engine.getTrackChain (track));
-}
-
 void setNewTrackInput (Engine& engine, int firstTrack, TrackInput input)
 {
     if (! input.valid())

@@ -858,7 +858,8 @@ public:
             ProjectIO::pluginHooks() = saved;
             expectEquals (copies, 1);
             expect (r.engine->getTrackInstrument (0) != nullptr);
-            expect (ProjectIO::liveTrackFx (*r.engine, info, 0) == ProjectIO::liveTrackFx (*r.engine, info, 1), "its effects");
+            const auto playing = [&] (int t) { return ProjectIO::withLiveSettings (info.trackFx[(size_t) t], r.engine->getTrackChain (t)); };
+            expect (playing (0) == playing (1), "its effects");
             expect (info.trackFx[0] == info.trackFx[1]);
             expectWithinAbsoluteError (r.engine->playPan (0, 0), -0.5f, 1.0e-6f);
         }

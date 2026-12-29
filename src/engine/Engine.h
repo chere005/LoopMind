@@ -1475,7 +1475,6 @@ private:
     void songDrainLoopEvents();
     void startSongRecordNow (uint32_t mask) noexcept;
     void resetSongRecorder();
-    FxState trackFxState (int track) const noexcept;
     void syncBusRouting() noexcept;
     void mixToHardware (int channel, const float* left, const float* right, int offset, int numSamples) noexcept;
     void mixToBus (int bus, const float* left, const float* right, int numSamples) noexcept;

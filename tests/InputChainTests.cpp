@@ -131,7 +131,7 @@ struct Stage
     /** The input chain as it plays now. */
     FxStackConfig input() const { return ProjectIO::liveInputFx (*rig.engine, project); }
     /** An instrument track's own chain as it plays now. */
-    FxStackConfig fx (int track) const { return ProjectIO::liveTrackFx (*rig.engine, project, track); }
+    FxStackConfig fx (int track) const { return ProjectIO::withLiveSettings (project.trackFx[(size_t) track], rig.engine->getTrackChain (track)); }
     void makeInstrument (int track)
     {
         InstrumentTracks::chooseSlot (*rig.engine, project, track, InstrumentPresets::indexOf ("grand"));

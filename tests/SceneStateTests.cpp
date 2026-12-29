@@ -37,6 +37,8 @@ struct Stage
     }
 
     Engine& e() { return *rig.engine; }
+    /** An instrument track's own chain as it plays now. */
+    FxStackConfig fx (int track) { return ProjectIO::withLiveSettings (project.trackFx[(size_t) track], e().getTrackChain (track)); }
     void settle (int rounds = 4)
     {
         for (int i = 0; i < rounds; ++i)
@@ -167,10 +169,10 @@ public:
             expectEquals (s.e().getTrackInstrument (0)->getPresetIndex(), preset ("grand"));
             expectWithinAbsoluteError (s.e().getTrackInstrument (0)->getMacro (0), 0.9f, 1.0e-6f);
             expect (! s.e().trackParams (0).liveFx.load());
-            expect (ProjectIO::liveTrackFx (s.e(), s.project, 0) == grandFx, "the grand's FX are back");
+            expect (s.fx (0) == grandFx, "the grand's FX are back");
             s.activate (1);
             expectEquals (s.e().getTrackInstrument (0)->getPresetIndex(), preset ("ladder-lead"));
-            expect (ProjectIO::liveTrackFx (s.e(), s.project, 0) == withDelay());
+            expect (s.fx (0) == withDelay());
             expect (s.e().trackParams (0).liveFx.load());
             s.activate (2);
             expect (s.isAudio (0, 2) && s.e().getTrackInstrument (0) == nullptr);
@@ -337,7 +339,7 @@ public:
             expectEquals (s.presetIn (0, 0), preset ("grand"));
             if (! s.isAudio (0, 0))
                 expectWithinAbsoluteError (s.e().getTrackInstrument (0)->getMacro (2), 0.77f, 1.0e-6f);
-            expect (ProjectIO::liveTrackFx (s.e(), s.project, 0) == withDelay());
+            expect (s.fx (0) == withDelay());
             expect (! s.e().trackParams (0).liveFx.load());
 
             // an armed take cancelled before it began

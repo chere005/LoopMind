@@ -338,8 +338,6 @@ namespace ProjectIO
     /** The input chain's stack with the live bypass, pedal and TAP moves (what Save preset
         writes and the project saves). */
     FxStackConfig liveInputFx (const Engine&, const ProjectInfo&);
-    /** An instrument track's stack with the live bypass moves. */
-    FxStackConfig liveTrackFx (const Engine&, const ProjectInfo&, int track, int scene = -1);   // -1: the active scene
     /** `stored` with every slot the live `chain` (a MixerFxStack) also has taken from it: the
         bypass and the values the board, the pedal and TAP moved. The mixer takes them before
         an edit writes the whole stack back, so an edit never reverts them. */

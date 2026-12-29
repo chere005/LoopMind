@@ -6047,13 +6047,6 @@ void Engine::drainTrackFx (int n) noexcept
     }
 }
 
-FxState Engine::trackFxState (int track) const noexcept
-{
-    if (const auto* fx = dynamic_cast<const MixerFxStack*> (trackChains[(size_t) track].active))
-        return fx->snapshot();
-    return {};
-}
-
 //==============================================================================
 // The input chain (docs/INPUT-FX.md)
 
