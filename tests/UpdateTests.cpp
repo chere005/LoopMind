@@ -194,7 +194,7 @@ struct Rehearsal
     SecretKey key = generateSecretKey();
     LoopbackServer server;
     juce::File folder = juce::File::getSpecialLocation (juce::File::tempDirectory)
-                            .getNonexistentChildFile ("loopmind-update-test", "", false);
+                            .getChildFile ("loopmind-update-test-" + juce::Uuid().toString());
 
     ~Rehearsal() { folder.deleteRecursively(); }
 

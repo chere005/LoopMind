@@ -1579,6 +1579,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
                             old.scenes[(size_t) scene] = trackChainFromVar (stack, info, t, scene);
                     }
                 old.plugins = v.getProperty ("plugins", {});
+                old.pluginInstrument = v.getProperty ("instrument", {}).getProperty ("plugin", {}).getProperty ("name", "").toString();
                 old.monitor = tp.monitor.load();
                 old.liveFx = (bool) v.getProperty ("liveFx", true);
                 old.replayFx = (bool) v.getProperty ("replayFx", true);

@@ -117,6 +117,13 @@ double worstDifference (const std::vector<float>& a, const std::vector<float>& b
     return worst;
 }
 
+/** The tempo the loops of `scene` played at (Free mode). */
+double tempoOf (const juce::var& root, int scene)
+{
+    const auto own = (double) root.getProperty ("sceneLoops", {})[scene].getProperty ("bpm", 0.0);
+    return own > 0.0 ? own : (double) root.getProperty ("bpm", 120.0);
+}
+
 /** The project file in `folder` rewritten as LoopMind 4 wrote it: format version 1, no input
     chain, no clip marked as carrying its effects. `edit` then puts the per-track FX in. */
 juce::String makeVersion1 (const juce::File& folder, const std::function<void (juce::Array<juce::var>& tracks)>& edit)
@@ -224,10 +231,12 @@ public:
             expect (ProjectMigration::fateOf (track, 0, false, false) == Fate::Print, "a track with plugins only");
             track.instrument = true;
             track.fx = crunch;
-            expect (ProjectMigration::fateOf (track, 0, false, false) == Fate::Keep, "an instrument track keeps its FX and its dry loops");
+            expect (ProjectMigration::fateOf (track, 0, false, false) == Fate::Print, "an instrument track's loop as any other");
             track.scenes[3] = lead;
-            expect (ProjectMigration::fateOf (track, 3, false, false) == Fate::Print,
-                    "its scene with a chain of its own is printed: scenes have no chains any more");
+            expect (ProjectMigration::fateOf (track, 3, false, false) == Fate::Print, "and in its scene with a chain of its own");
+            track.playbackFx = true;
+            expect (ProjectMigration::fateOf (track, 0, false, true) == Fate::MarkFinal, "a Playback FX stack played instead of the rack");
+            track.playbackFx = false;
 
             // the track whose sound the input chain starts from
             std::vector<ProjectMigration::Track> tracks (3);
@@ -501,7 +510,7 @@ public:
             noLoops.deleteRecursively();
         }
 
-        beginTest ("a LoopMind 4 project of instrument tracks: they keep their FX and dry loops; the input chain takes the app's default sound");
+        beginTest ("a LoopMind 4 project of instrument tracks: they keep their FX, their loops are rendered through them; the input chain takes the app's default sound");
         {
             const auto keysFolder = tempFolder ("LoopMindMigrationKeys");
             const auto dry = plucks (9600, 5, 0.3f);
@@ -518,7 +527,7 @@ public:
                 r.block (64);
                 expect (ProjectIO::save (*r.engine, info, keysFolder, error), error);
             }
-            makeVersion1 (keysFolder, nullptr);
+            const auto keysText = makeVersion1 (keysFolder, nullptr);
 
             Rig r (kRate, 5.0, 0, 1);
             ProjectInfo info;
@@ -528,9 +537,13 @@ public:
             expect (r.engine->getTrackInstrument (0) != nullptr);
             expect (info.trackFx[0] == keysFx && r.engine->getTrackChain (0) != nullptr, "the instrument's FX");
             ClipSnapshot snap;
-            expect (r.engine->readClip (0, 0, snap) && ! snap.audio->printedFx, "its loop still plays through them");
-            expect (r.copyClip (0, 0) == dry, "and is the dry recording");
-            expect (info.fxNotes.isEmpty(), info.fxNotes.joinIntoString ("\n"));
+            expect (r.engine->readClip (0, 0, snap) && snap.audio->printedFx, "its loop is finished audio");
+            const auto heard = clipOf (r, 0, 0);
+            const auto reference = playedByLoopMind4 ({ dry }, 1, keysFx, tempoOf (juce::JSON::parse (keysText), 0));
+            expectEquals ((int) heard.size(), 2);
+            for (size_t c = 0; c < heard.size() && c < 2; ++c)
+                expectLessThan (worstDifference (heard[c], reference[c]), 2.0e-6, "as it played through them");
+            expect (info.fxNotes.size() == 1 && info.fxNotes[0].contains ("1 loop was rendered"), info.fxNotes.joinIntoString ("\n"));
             expect (! info.inputFxLoaded && fxStackIsDry (info.inputFx), "no audio track: no sound to start from");
             BoardController controller (*r.engine, info, juce::File());
             controller.projectChanged();
@@ -636,7 +649,7 @@ public:
             // what an older LoopMind sees in a LoopMind 5 file: a format string it does not accept
             // (LoopMind 4 checks `format == "LoopMind"` and refuses before it resets anything)
             expect (juce::JSON::parse (original).getProperty ("format", "").toString() != "LoopMind");
-            expect (juce::JSON::parse (original).getProperty ("requires", "").toString().contains ("format 3"));
+            expect (juce::JSON::parse (original).getProperty ("requires", "").toString().contains ("format 4"));
 
             Rig r (kRate, 5.0, 0, 2);
             ProjectInfo info;
@@ -1199,7 +1212,7 @@ public:
             return r.engine->readClip (t, s, snap) && snap.audio != nullptr && snap.audio->printedFx;
         };
 
-        Audio rendered00, rendered01, rendered02;
+        Audio rendered00, rendered01, rendered02, renderedKeys;
         {
             Rig r (kRate, 20.0, 0, 4);
             ProjectInfo info;
@@ -1208,7 +1221,7 @@ public:
             r.run (256);
             expectEquals (info.unloadedClips.size(), 0);
             const auto notes = info.fxNotes.joinIntoString ("\n");
-            expect (notes.contains ("3 loops were rendered"), notes);
+            expect (notes.contains ("4 loops were rendered"), notes);
 
             // Guitar: each loop rendered through the chain it played through
             rendered00 = clipOf (r, 0, 0);
@@ -1242,10 +1255,15 @@ public:
             // Rhythm: Replay FX off, heard as recorded: final as it is
             expect (printed (r, 1, 0));
             sameAs (clipOf (r, 1, 0), sine (220.0, 0.2f), "Rhythm");
-            // Keys: an instrument track keeps its FX and its dry loop
+            // Keys: an instrument track keeps its FX, its loop is rendered through them
             expect (r.engine->getTrackInstrument (2) != nullptr, "Keys still plays its instrument");
-            expect (! printed (r, 2, 0), "its loop still plays through the track's FX");
-            sameAs (clipOf (r, 2, 0), sine (261.6, 0.2f), "Keys");
+            expect (printed (r, 2, 0), "its loop carries its sound");
+            renderedKeys = clipOf (r, 2, 0);
+            const auto keysFx = ProjectIO::fxStackFromJson (juce::JSON::parse (original).getProperty ("tracks", {})[2].getProperty ("fx", {}));
+            const auto keysHeard = playedByLoopMind4 ({ sine (261.6, 0.2f) }, 1, keysFx, tempoOf (juce::JSON::parse (original), 0));
+            expect (renderedKeys.size() == 2);
+            for (size_t c = 0; c < renderedKeys.size() && c < 2; ++c)
+                expectLessThan (worstDifference (renderedKeys[c], keysHeard[c]), 1.0e-5, "Keys: as it played through the track's FX");
             // Printed: saved as printed by an older LoopMind: final as it is
             expect (printed (r, 3, 0));
             sameAs (clipOf (r, 3, 0), sine (330.0, 0.2f), "Printed");
@@ -1269,8 +1287,8 @@ public:
             expect (info.fxNotes.isEmpty(), info.fxNotes.joinIntoString ("\n"));
             expect (clipOf (r, 0, 0) == rendered00 && clipOf (r, 0, 1) == rendered01 && clipOf (r, 0, 2) == rendered02,
                     "the rendered loops, sample for sample");
-            expect (r.engine->getTrackInstrument (2) != nullptr && ! printed (r, 2, 0));
-            sameAs (clipOf (r, 2, 0), sine (261.6, 0.2f), "Keys after the save");
+            expect (r.engine->getTrackInstrument (2) != nullptr && printed (r, 2, 0));
+            expect (clipOf (r, 2, 0) == renderedKeys, "Keys after the save");
         }
         folder.deleteRecursively();
     }

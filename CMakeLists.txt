@@ -352,6 +352,7 @@ if(LOOPMIND_BUILD_TESTS)
     tests/TrackSlotTests.cpp
         tests/InputChainTests.cpp
         tests/MigrationTests.cpp
+        tests/ProjectFormat4Tests.cpp
         tests/PianoLoopTests.cpp
         tests/AudioLoopClickTests.cpp
         tests/InputFxClickTests.cpp
@@ -500,6 +501,7 @@ if(LOOPMIND_BUILD_TESTS)
         PedalboardRealtime
         InputChain
         ProjectMigration
+        ProjectFormat4
         WetTake
         PerformancePan)
     foreach(name IN LISTS LOOPMIND_TEST_NAMES)
