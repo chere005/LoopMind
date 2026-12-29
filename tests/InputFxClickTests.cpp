@@ -1022,9 +1022,13 @@ public:
                 r.engine->pushKeyboardMidi (7, on, 3);
             }
             /** A loop of the held note on `track`, playing through the replay rack: one an older version
-                recorded without its FX (a take has them in it now, so it is put back as such a loop). */
+                recorded without its FX (a take is final now, so it is recorded dry, with Live FX off,
+                and put back as such a loop). */
             bool loop (int track, int64_t length)
             {
+                auto& liveFx = r.engine->trackParams (track).liveFx;
+                const bool live = liveFx.exchange (false);
+                r.run (4800);
                 r.cycle (track, 0);
                 r.run (1);
                 r.run (length - 1);
@@ -1032,6 +1036,7 @@ public:
                 r.run (4800);
                 r.post (Command::Type::StopTrack, track, 0);   // (the held note rings on into the loop until it stops)
                 r.run (4800);
+                liveFx.store (live);
                 const auto left = r.copyClip (track, 0, 0), right = r.copyClip (track, 0, 1);
                 const float* both[] { left.data(), right.data() };
                 if (! r.engine->installClip (track, 0, both, 2, (int64_t) left.size()))

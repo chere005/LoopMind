@@ -346,7 +346,7 @@ public:
                 while (onset < (int64_t) audio.size() && std::abs (audio[(size_t) onset]) < 1.0e-4f)
                     ++onset;
                 expectEquals ((juce::int64) start, (juce::int64) (struck - 200 - r.anchor (0, 0)));
-                expect (onset >= start && onset <= start + 16,
+                expect (onset >= start && onset <= start + 96,   // (the organ's attack; an uncounted latency is 200 or 1000)
                         "its sound at " + juce::String ((juce::int64) onset) + ", the note at " + juce::String ((juce::int64) start));
             }
             expectEquals (r.callbackAllocations, 0LL);
