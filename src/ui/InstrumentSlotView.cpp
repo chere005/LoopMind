@@ -27,7 +27,7 @@ constexpr int kLowestRow = 18, kTallestRow = 34, kColumns = 4;
 int widthFor (const juce::String& text, int height)
 {
     const auto font = uiFont (juce::jlimit (Type::caption, Type::small, (float) height * 0.58f), true);   // (LookAndFeel: compact-control)
-    return (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, text) * Type::minimumScale) + 16;
+    return (int) std::ceil (juce::GlyphArrangement::getStringWidth (font, text) * Type::minimumScale) + 20;
 }
 
 const char* groupButtonName (Category c)
@@ -714,7 +714,7 @@ void InstrumentSlotView::layoutKeys()
     slot.removeFromTop (4);
     auto buttons = slot.removeFromTop (28);
     const bool reset = hasVocoder();   // (a longer word than On)
-    const auto step = reset ? juce::jmax (26, buttons.getWidth() / 6) : buttons.getWidth() / 5;
+    const auto step = reset ? juce::jmax (31, buttons.getWidth() / 6) : buttons.getWidth() / 5;
     prev.setBounds (buttons.removeFromLeft (step).reduced (1, 1));
     next.setBounds (buttons.removeFromLeft (step).reduced (1, 1));
     power.setBounds (buttons.removeFromLeft (buttons.getWidth() * (reset ? 56 : 45) / 100).reduced (1, 1));
