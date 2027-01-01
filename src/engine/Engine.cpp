@@ -1072,7 +1072,7 @@ bool Engine::playVocoder (const uint8_t* data, int size) noexcept
         vocoderHeld.fill (false);
     vocoderTrack = t;
     auto& chord = playedChords[(size_t) t];
-    auto* const first = chord.notes.begin();
+    auto* const first = chord.notes.data();
     // the notes whose keys are up make way: a new chord, or the keys still down and this one
     chord.count = (int) (std::remove_if (first, first + chord.count, [this] (uint8_t played) { return ! vocoderHeld[played]; }) - first);
     vocoderHeld[note] = true;
