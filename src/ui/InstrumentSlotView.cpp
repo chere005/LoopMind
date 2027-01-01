@@ -12,6 +12,7 @@ namespace
 using Category = InstrumentTracks::PickerCategory;
 constexpr int kNoneId = 1;          // menu ids: None, then 100 + preset, 100 + kPluginItemOffset + plugin
 constexpr int kPresetBase = 100;
+static_assert (VocoderKnob::Count == kInstrumentMacros && InstrumentTracks::kVocoderChoice < InstrumentUi::kPluginItemOffset);
 
 juce::String trackName (const ProjectInfo& project, int track)
 {
@@ -65,12 +66,20 @@ InstrumentSlotView::InstrumentSlotView (Engine& e, ProjectInfo& p, Style s) : en
     power.setTooltip ("Instrument on / off (off: the track stays an instrument track, silent)");
     power.onClick = [this]
     {
+        if (hasVocoder())
+        {
+            project.resetVocals (engine, track);
+            if (onEdited) onEdited();
+            return refresh();
+        }
         InstrumentTracks::setSlotOn (engine, track, power.getToggleState());
         if (onEdited) onEdited();
     };
     edit.setTooltip ("A plugin instrument: its own editor. A built-in one: its panel (which keyboard plays it)");
     edit.onClick = [this]
     {
+        if (hasVocoder() && onEditVocals)
+            return onEditVocals (track);
         auto* instrument = engine.getTrackInstrument (track);
         if (instrument == nullptr)
             return;
@@ -170,12 +179,7 @@ InstrumentSlotView::InstrumentSlotView (Engine& e, ProjectInfo& p, Style s) : en
         knob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
         knob.setRange (0.0, 1.0);
         knob.setPopupDisplayEnabled (true, false, nullptr);
-        knob.onValueChange = [this, i]
-        {
-            if (auto* instrument = engine.getTrackInstrument (track))
-                instrument->setMacro (i, (float) knobs[(size_t) i].getValue());
-            if (onEdited) onEdited();
-        };
+        knob.onValueChange = [this, i] { turnKnob (i); };
         addChildComponent (knob);
         auto& name = knobNames[(size_t) i];
         name.setJustificationType (juce::Justification::centred);
@@ -216,6 +220,16 @@ bool InstrumentSlotView::choose (Engine& engine, ProjectInfo& project, int track
         InstrumentTracks::setSlotOn (engine, track, true);
         return true;
     }
+    if (choice >= InstrumentTracks::kVocoderChoice)
+    {
+        if (! InstrumentTracks::chooseVocoder (engine, project, track, choice))
+            return false;
+        if (InstrumentUi::showMessage)
+            InstrumentUi::showMessage (juce::String (InstrumentTracks::soundName (choice)) + " on " + trackName (project, track)
+                                       + ": sing into its microphone and play the keys"
+                                       + (engine.trackParams (track).monitor.load() ? juce::String() : juce::String (" (MON on to hear it)")));
+        return true;
+    }
     const auto changed = InstrumentTracks::chooseSlot (engine, project, track, choice);
     if (changed && choice >= 0 && InstrumentUi::presetChosen)
         InstrumentUi::presetChosen (choice);
@@ -241,7 +255,22 @@ void InstrumentSlotView::pick (int choice)
             choice += InstrumentUi::kPluginItemOffset;
     }
     const bool stayOpen = plugin && categoryChosen;   // the plugin list, to try the next
-    if (choose (engine, project, track, choice) && onEdited)
+    bool changed = choose (engine, project, track, choice);
+    if (choice == InstrumentTracks::kNoInstrument && hasVocoder() && ! InstrumentTracks::takeRunning (engine, track))
+    {
+        project.takeLiveVocals (engine);
+        project.setVocalFx (engine, track, false);   // None is the audio input alone
+        changed = true;
+    }
+    if (changed && hasVocoder() && engine.transport().selectedTrack.load() != track)
+    {
+        Command c;   // the keys play the selected track's Vocoder
+        c.type = Command::Type::Select;
+        c.track = track;
+        c.scene = engine.transport().selectedScene.load();
+        engine.post (c);
+    }
+    if (changed && onEdited)
         onEdited();
     categoryChosen = stayOpen;
     shownPreset = -2;
@@ -257,6 +286,19 @@ void InstrumentSlotView::setTrack (int t)
     shownPreset = -2;
     categoryChosen = false;
     refresh();
+}
+
+void InstrumentSlotView::turnKnob (int index)
+{
+    const auto value = (float) knobs[(size_t) index].getValue();
+    if (auto* instrument = engine.getTrackInstrument (track))
+        instrument->setMacro (index, value);
+    else if (hasVocoder())
+    {
+        engine.getVocalChain (track)->setVocoderKnob (index, value);
+        project.takeLiveVocals (engine);
+    }
+    if (onEdited) onEdited();
 }
 
 bool InstrumentSlotView::hasInstrument() const
@@ -275,6 +317,9 @@ void InstrumentSlotView::rebuildMenu()
         for (auto preset : InstrumentTracks::presetsIn ((Category) c))
             sound.addItem (InstrumentPresets::get (preset).name, kPresetBase + preset);
     }
+    sound.addSectionHeading ("Vocoder (sing and play)");
+    for (const auto choice : InstrumentTracks::vocoderChoices())
+        sound.addItem (InstrumentTracks::soundName (choice), kPresetBase + choice);
     if (! pluginNames.isEmpty())
         sound.addSectionHeading (InstrumentTracks::pickerCategoryName (Category::Plugins));
     for (int i = 0; i < pluginNames.size(); ++i)
@@ -317,8 +362,17 @@ void InstrumentSlotView::rebuildSoundButtons()
         sounds.push_back ({ choice, group, std::move (button) });
     };
     for (int c = 0; c < (int) Category::Plugins; ++c)
+    {
         for (auto preset : InstrumentTracks::presetsIn ((Category) c))
             add (preset, (Category) c, InstrumentTracks::pickerShortName (preset), InstrumentPresets::get (preset).name);
+        if ((Category) c == Category::Synths)
+            for (const auto choice : InstrumentTracks::vocoderChoices())
+            {
+                add (choice, Category::Synths, InstrumentTracks::pickerShortName (choice), InstrumentTracks::soundName (choice));
+                sounds.back().button->setTooltip (juce::String (InstrumentTracks::soundName (choice))
+                                                  + ": sing into the track's microphone and play the notes on the keys");
+            }
+    }
     for (int i = 0; i < pluginNames.size(); ++i)
         add (InstrumentUi::kPluginItemOffset + i, Category::Plugins, pluginNames[i], pluginNames[i]);
     status.setText (pluginNames.isEmpty()
@@ -341,13 +395,15 @@ void InstrumentSlotView::refresh()
         }
     }
     auto* instrument = engine.getTrackInstrument (track);
-    const auto preset = instrument == nullptr ? -1
+    const auto vocoder = InstrumentTracks::vocoderChoice (engine, project, track);   // -1 with an instrument
+    const auto preset = instrument == nullptr ? vocoder
                       : instrument->isPlugin() ? InstrumentUi::kPluginItemOffset + (InstrumentUi::playingPlugin ? InstrumentUi::playingPlugin (track) : -1)
                                                : instrument->getPresetIndex();
-    const auto name = instrument == nullptr ? juce::String() : juce::String::fromUTF8 (instrument->displayName());
+    const auto name = vocoder >= 0 ? juce::String (InstrumentTracks::soundName (vocoder))
+                    : instrument == nullptr ? juce::String() : juce::String::fromUTF8 (instrument->displayName());
 
     const auto label = style == Style::Keys
-                           ? (instrument != nullptr ? name : juce::String ("None (audio input)"))
+                           ? (name.isNotEmpty() ? name : juce::String ("None (audio input)"))
                            : juce::String ("Instrument");
     if (style == Style::Keys)
         if (const auto text = trackName (project, track); owner.getText() != text)
@@ -357,14 +413,14 @@ void InstrumentSlotView::refresh()
         heading.setText (label, juce::dontSendNotification);
         heading.setTooltip (style == Style::Keys ? label : juce::String());
     }
-    heading.setColour (juce::Label::textColourId, instrument != nullptr ? Palette::track (track) : Palette::textDim);
+    heading.setColour (juce::Label::textColourId, name.isNotEmpty() ? Palette::track (track) : Palette::textDim);
 
     const bool on = InstrumentTracks::isSlotOn (engine, track);
     power.setToggleState (instrument != nullptr && on, juce::dontSendNotification);
-    power.setButtonText (on ? "On" : "Off");
-    for (auto* b : { &power, &edit })
-        b->setEnabled (instrument != nullptr);
-    const bool stepping = instrument != nullptr && ! instrument->isPlugin();
+    power.setButtonText (vocoder >= 0 ? "Reset" : on ? "On" : "Off");
+    power.setEnabled (instrument != nullptr || vocoder >= 0);
+    edit.setEnabled (instrument != nullptr || (vocoder >= 0 && onEditVocals != nullptr));
+    const bool stepping = vocoder >= 0 || (instrument != nullptr && ! instrument->isPlugin());
     prev.setEnabled (stepping);
     next.setEnabled (stepping);
     edit.setButtonText (instrument != nullptr && instrument->isPlugin() ? "Editor" : "Edit");
@@ -378,7 +434,16 @@ void InstrumentSlotView::refresh()
             categoryChosen = false;   // changed elsewhere (another scene, the mixer): show where the new one is
         shownPreset = preset;
         shownName = name;
-        if (instrument == nullptr)
+        power.setTooltip (vocoder >= 0 ? "Back to this sound as it came: its knobs, its effects and its own chord"
+                                       : "Instrument on / off (off: the track stays an instrument track, silent)");
+        edit.setTooltip (vocoder >= 0 ? "The Vocoder's key, chord and synth, and the vocal effects around it"
+                                      : "A plugin instrument: its own editor. A built-in one: its panel (which keyboard plays it)");
+        if (vocoder >= 0)
+        {
+            if (sound.indexOfItemId (kPresetBase + vocoder) >= 0) sound.setSelectedId (kPresetBase + vocoder, juce::dontSendNotification);
+            else sound.setText (name, juce::dontSendNotification);
+        }
+        else if (instrument == nullptr)
             sound.setSelectedId (kNoneId, juce::dontSendNotification);
         else if (instrument->isPlugin())
             sound.setText (name, juce::dontSendNotification);
@@ -386,7 +451,8 @@ void InstrumentSlotView::refresh()
             sound.setSelectedId (kPresetBase + preset, juce::dontSendNotification);
         if (style == Style::Keys)
         {
-            const auto wanted = instrument == nullptr ? category
+            const auto wanted = vocoder >= 0 ? Category::Synths
+                              : instrument == nullptr ? category
                               : instrument->isPlugin() ? Category::Plugins
                                                        : InstrumentTracks::pickerCategory (preset);
             if (! categoryChosen)
@@ -394,24 +460,26 @@ void InstrumentSlotView::refresh()
             const auto lit = Palette::track (track).darker (0.25f);
             for (auto& s : sounds)
             {
-                s.button->setToggleState (instrument != nullptr && s.choice == preset, juce::dontSendNotification);
+                s.button->setToggleState (preset >= 0 && s.choice == preset, juce::dontSendNotification);
                 s.button->setColour (juce::TextButton::buttonOnColourId, lit);
             }
-            none.setToggleState (instrument == nullptr, juce::dontSendNotification);
+            none.setToggleState (name.isEmpty(), juce::dontSendNotification);
             none.setColour (juce::TextButton::buttonOnColourId, lit);
         }
         for (int i = 0; i < kInstrumentMacros; ++i)
         {
-            const auto macro = instrument != nullptr ? juce::String::fromUTF8 (instrument->macroName (i)) : juce::String();
+            const auto macro = vocoder >= 0 ? juce::String (vocoderKnobName (i)) : instrument != nullptr ? juce::String::fromUTF8 (instrument->macroName (i)) : juce::String();
             const bool used = macro.isNotEmpty() && macro != "-";
             knobNames[(size_t) i].setText (used ? macro : juce::String(), juce::dontSendNotification);
             knobs[(size_t) i].setVisible (used);
             knobNames[(size_t) i].setVisible (used);
             knobs[(size_t) i].setColour (juce::Slider::rotarySliderFillColourId, Palette::track (track));
+            knobs[(size_t) i].textFromValueFunction = vocoder < 0 ? std::function<juce::String (double)>()
+                                                                  : [i] (double v) { return juce::String (vocoderKnobText (i, (float) v)); };
         }
-        if (shownHasInstrument != (instrument != nullptr))
+        if (const auto kind = instrument != nullptr ? 1 : vocoder >= 0 ? 2 : 0; kind != shownKind)
         {
-            shownHasInstrument = instrument != nullptr;
+            shownKind = kind;
             if (onHeightChanged) onHeightChanged();
         }
         resized();
@@ -421,6 +489,10 @@ void InstrumentSlotView::refresh()
         for (int i = 0; i < kInstrumentMacros; ++i)
             if (! knobs[(size_t) i].isMouseButtonDown())
                 knobs[(size_t) i].setValue (instrument->getMacro (i), juce::dontSendNotification);
+    if (vocoder >= 0)
+        for (int i = 0; i < kInstrumentMacros; ++i)
+            if (! knobs[(size_t) i].isMouseButtonDown())
+                knobs[(size_t) i].setValue (engine.getVocalChain (track)->getVocoderKnob (i), juce::dontSendNotification);
 }
 
 void InstrumentSlotView::timerCallback()
@@ -456,12 +528,12 @@ void InstrumentSlotView::visibilityChanged()
 
 int InstrumentSlotView::knobsHeight() const
 {
-    return hasInstrument() ? 58 : 0;
+    return hasInstrument() || hasVocoder() ? 58 : 0;
 }
 
 int InstrumentSlotView::preferredHeight() const
 {
-    return 12 + 26 + 4 + 28 + (hasInstrument() ? panHeight() + 6 + knobsHeight() : 0) + 8;
+    return 12 + 26 + 4 + 28 + (knobsHeight() > 0 ? panHeight() + 6 + knobsHeight() : 0) + 8;
 }
 
 void InstrumentSlotView::setSides (int left, int right)
@@ -488,7 +560,7 @@ void InstrumentSlotView::paint (juce::Graphics& g)
         const auto r = area.toFloat().reduced (0.5f);
         g.setColour (Palette::panelLight);
         g.fillRoundedRectangle (r, 7.0f);
-        g.setColour (hasInstrument() ? Palette::track (track).withAlpha (0.55f) : Palette::line);
+        g.setColour (hasInstrument() || hasVocoder() ? Palette::track (track).withAlpha (0.55f) : Palette::line);
         g.drawRoundedRectangle (r, 7.0f, 1.0f);
     };
     if (style == Style::Mixer)
@@ -518,7 +590,7 @@ void InstrumentSlotView::resized()
     prev.setBounds (row.removeFromRight (30).reduced (1, 1));
     row.removeFromRight (4);
     sound.setBounds (row.reduced (0, 1));
-    if (hasInstrument())
+    if (knobsHeight() > 0)
     {
         pan.setBounds (r.removeFromTop (panHeight()));
         r.removeFromTop (6);

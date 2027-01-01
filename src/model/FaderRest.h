@@ -8,7 +8,8 @@
 namespace lm
 {
 /** The faders and pans a pedal or a keyboard's knob moves without telling anyone: the loop tracks'
-    volume and pan, their instruments' performance pan in every scene, the Multitrack lanes'. */
+    volume and pan, their instruments' performance pan in every scene, the Multitrack lanes', and the vocal chain of a
+    track with VOX on (a keyboard's knobs turn its Vocoder). */
 inline uint64_t faderFingerprint (const Engine& engine) noexcept
 {
     uint64_t h = 0;
@@ -28,6 +29,14 @@ inline uint64_t faderFingerprint (const Engine& engine) noexcept
         mix (engine.trackParams (t).pan.load());
         for (int s = 0; s < ts.numScenes.load(); ++s)
             mix (engine.playPan (t, s));
+        if (engine.recordsVocals (t))
+            for (const auto& slot : engine.getVocalChain (t)->currentConfig())
+            {
+                mix (slot.bypassed ? 0.0f : 1.0f);
+                mix (slot.mix);
+                for (const auto value : slot.values)
+                    mix (value);
+            }
     }
     return h;
 }

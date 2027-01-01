@@ -95,6 +95,7 @@ public:
 
     std::function<void()> onClose;
     std::function<void()> onEdited;
+    std::function<void (int track)> onEditVocals;   // open a track's vocal chain
     /** Connected keyboards: { device id (midiDeviceId), name } (MidiInputRouter). */
     std::function<std::vector<std::pair<uint32_t, juce::String>>()> keyboards;
     /** The keyboard shown first (the last one played, saved), and the one just played. */

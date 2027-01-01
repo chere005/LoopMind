@@ -63,7 +63,10 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
   the setting waits for it to be an audio track again. Switching fades, without a click. The chain
   and the switch are saved per track (`"vocalFx": { on, fx }`) and are not part of a scene, a board
   preset or the plugins. MIDI keys play the chain's Vocoder while that track is selected, before any
-  instrument (`Engine::playVocoder`). A Multitrack lane has no switch: a vocal style is its chain.
+  instrument (`Engine::playVocoder`), and a keyboard's macro knobs turn it (`KeyboardHost::effectTrack`,
+  `VocoderKnob`); `ProjectInfo::takeLiveVocals` brings those moves into the project. Keys offers the styles of
+  `VocalStyles::keyed()` beside the instruments (`InstrumentTracks::chooseVocoder`). `"style"` names the one
+  a reset returns to. A Multitrack lane has no switch: a vocal style is its chain.
 - **Instrument tracks** (a track can be one in one scene and an audio track in another,
   docs/DESIGN.md "Model"; what follows is per scene): the instrument renders into the track and
   runs through the track's own chain (EQ, delay, reverb...), its plugins and its performance pan

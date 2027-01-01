@@ -42,6 +42,13 @@ struct Builder
 
 const std::vector<VocalStyle>& all()
 {
+    const auto raw = []
+    {
+        auto stack = vocalChain();
+        for (auto& slot : stack)
+            slot.bypassed = true;
+        return stack;
+    };
     static const std::vector<VocalStyle> styles {
         { "Clean vocal", vocalChain() },
         { "Vocoder", Builder().vocoder (4, 3, 0, 0.0f, 0.5f, 40.0f).reverb (0.45f, 0.45f, 0.16f).louder (-2.0f).stack },
@@ -55,8 +62,31 @@ const std::vector<VocalStyle>& all()
         { "Slapback", Builder().delay (115.0f, 0.12f, 4500.0f, 0.24f).reverb (0.25f, 0.5f, 0.10f).stack },
         { "Echo and hall", Builder().delay (380.0f, 0.38f, 3800.0f, 0.22f).reverb (0.85f, 0.35f, 0.30f).stack },
         { "Telephone", Builder().on (VocalSlot::Eq, { 0.0f, 1600.0f, 6.0f, 0.0f, 420.0f, 3000.0f }, 1.0f)
-                           .on (VocalSlot::Drive, { 18.0f, 3200.0f, -11.0f }, 1.0f).off (VocalSlot::Reverb).stack }
+                           .on (VocalSlot::Drive, { 18.0f, 3200.0f, -11.0f }, 1.0f).off (VocalSlot::Reverb).stack },
+        { kRawMic, raw() }
     };
     return styles;
+}
+
+std::vector<int> keyed()
+{
+    std::vector<int> found;
+    for (size_t i = 0; i < all().size(); ++i)
+        if (const auto& fx = all()[i].stack[VocalSlot::Vocoder];
+            ! fx.bypassed && fx.values[VocoderParam::Keys] >= 0.5f && fx.values[VocoderParam::Sound] < 1.5f)   // (noise has no pitch)
+            found.push_back ((int) i);
+    return found;
+}
+
+const VocalStyle& original (const juce::String& name, const FxStackConfig& now)
+{
+    for (const auto& style : all())
+        if (name == style.name)
+            return style;
+    for (const auto& style : all())
+        if (now == style.stack)
+            return style;
+    const bool vocoder = isVocalChain (now) && ! now[VocalSlot::Vocoder].bypassed;
+    return all()[vocoder ? (size_t) keyed().front() : 0];
 }
 } // namespace lm::VocalStyles

@@ -17,5 +17,12 @@ struct VocalStyle
 namespace VocalStyles
 {
     const std::vector<VocalStyle>& all();
+    /** Every effect off: the microphone as it is, heard and recorded (never the Input FX). */
+    constexpr const char* kRawMic = "Raw mic (no effects)";
+    /** The styles that take an instrument's place in Keys: a Vocoder that sings the notes played (indices in all()). */
+    std::vector<int> keyed();
+    /** The style called `name`; else, for settings saved without one, the style they are, Vocoder when
+        theirs is on, or the first. */
+    const VocalStyle& original (const juce::String& name, const FxStackConfig& now);
 }
 } // namespace lm

@@ -543,7 +543,7 @@ if(LOOPMIND_BUILD_TESTS)
         set_tests_properties(MultitrackUI-multitrack-demo-click-compact PROPERTIES TIMEOUT 60)
         # the Keys view: every sound and knob beside a readable keyboard, in the usual window and in the
         # smallest window of every pane arrangement (exit 1 when something does not fit or would scroll)
-        foreach(panel IN ITEMS keys-oxygen keys-oxygen-minimum keys-minilab-minimum keys-keystep37-minimum)
+        foreach(panel IN ITEMS keys-oxygen keys-oxygen-minimum keys-oxygen-vocoder-minimum keys-minilab-minimum keys-keystep37-minimum)
             add_test(NAME KeysUI-${panel} COMMAND LoopMind --snapshot
                 "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel})
             set_tests_properties(KeysUI-${panel} PROPERTIES TIMEOUT 60)

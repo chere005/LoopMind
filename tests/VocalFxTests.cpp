@@ -347,6 +347,137 @@ struct VocalFxTest final : juce::UnitTest
             expect (rig.callbackAllocations == 0);
         }
 
+        beginTest ("a Vocoder takes an instrument's place, a keyboard's knobs turn it, and reset brings the style back");
+        {
+            Rig rig (48000.0, 20.0, 0, 2);
+            ProjectInfo info;
+            auto& engine = *rig.engine;
+            rig.source = [] (int64_t clock, int) { return vowel (clock, 147.0, 48000.0); };
+            expect (InstrumentTracks::chooseSlot (engine, info, 0, InstrumentPresets::indexOf ("grand")));
+            rig.post (Command::Type::Select, 0, 0);
+            rig.run (4800);
+            constexpr uint32_t kDevice = 77;
+            auto& hub = engine.keyboardHub();
+            hub.attachDevice (kDevice, KeyboardLayouts::kOxygen);
+            std::array<int, kInstrumentMacros> ccs {};
+            ccs.fill (-1);
+            const auto& layout = hub.layoutOf (hub.profileOf (kDevice));
+            for (int c = 0; c < layout.numControls; ++c)
+                if (const auto k = hub.getControl (c, hub.profileOf (kDevice)); k.target == KeyTarget::Macro && k.param < kInstrumentMacros && k.cc > 0)
+                    ccs[(size_t) k.param] = k.cc;
+            const auto turn = [&] (int knob, int value)
+            {
+                const uint8_t data[3] { 0xb0, (uint8_t) ccs[(size_t) knob], (uint8_t) value };
+                hub.push (kDevice, data, 3);
+                rig.run (256);
+            };
+            const auto sweep = [&] (int knob, int to) { turn (knob, 0); turn (knob, 127); turn (knob, to); };
+            expect (*std::min_element (ccs.begin(), ccs.end()) > 0, "the keyboard has the five knobs");
+
+            const auto choices = InstrumentTracks::vocoderChoices();
+            expectEquals ((int) choices.size(), 3, "Vocoder, Robot, Vocoder choir");
+            const auto choir = choices.back();
+            expectEquals (juce::String (InstrumentTracks::soundName (choir)), juce::String ("Vocoder choir"));
+            const auto original = VocalStyles::all()[(size_t) (choir - InstrumentTracks::kVocoderChoice)].stack;
+            expect (InstrumentTracks::chooseVocoder (engine, info, 0, choir));
+            rig.run (4800);
+            expect (engine.getTrackInstrument (0) == nullptr && engine.recordsVocals (0) && engine.vocoderKeysTrack() == 0);
+            expect (InstrumentTracks::keysTrack (engine) == 0 && InstrumentTracks::vocoderChoice (engine, info, 0) == choir);
+
+            sweep (VocoderKnob::Formant, 127);
+            sweep (VocoderKnob::Consonants, 0);
+            sweep (VocoderKnob::Release, 127);
+            sweep (VocoderKnob::Mix, 64);
+            sweep (VocoderKnob::Reverb, 0);
+            info.takeLiveVocals (engine);
+            const auto& now = info.vocalFx[0];
+            expectWithinAbsoluteError (now[VocalSlot::Vocoder].values[VocoderParam::Formant], 12.0f, 0.01f);
+            expectWithinAbsoluteError (now[VocalSlot::Vocoder].values[VocoderParam::Consonants], 0.0f, 0.01f);
+            expectWithinAbsoluteError (now[VocalSlot::Vocoder].values[VocoderParam::Release], 500.0f, 0.5f);
+            expectWithinAbsoluteError (now[VocalSlot::Vocoder].mix, 64.0f / 127.0f, 0.01f);
+            expect (now[VocalSlot::Reverb].bypassed && now[VocalSlot::Reverb].mix > 0.0f, "no reverb: off, its tail rings out");
+            expectWithinAbsoluteError (engine.getKeyTargetValue (KeyTarget::Macro, VocoderKnob::Formant), 1.0f, 0.001f);
+            expect (InstrumentTracks::vocoderChoice (engine, info, 0) == choir, "still the choir, changed");
+
+            // what the knobs did is saved, with the style to go back to
+            const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("LoopMindVocoder", "");
+            juce::String error;
+            sweep (VocoderKnob::Formant, 0);   // (not taken over yet)
+            expect (ProjectIO::save (engine, info, folder, error), error);
+            Rig other (48000.0, 20.0, 0, 1);
+            ProjectInfo loaded;
+            expect (ProjectIO::load (*other.engine, loaded, folder, error), error);
+            expectWithinAbsoluteError (loaded.vocalFx[0][VocalSlot::Vocoder].values[VocoderParam::Formant], -12.0f, 0.01f);
+            folder.deleteRecursively();
+            loaded.resetVocals (*other.engine, 0);
+            expect (loaded.vocalFx[0] == original, "reset after loading");
+
+            // reset: the original sound and the style's own chord, not the last notes played
+            const auto heard = [&] (int note)
+            {
+                std::vector<float> x;
+                rig.onBlock = [&] (int n) { x.insert (x.end(), rig.out[0].begin(), rig.out[0].begin() + n); };
+                rig.run (48000);
+                rig.onBlock = nullptr;
+                return levelAt (x, hz (note) * 0.9977, 48000.0) + levelAt (x, hz (note) * 1.9954, 48000.0);
+            };
+            info.setVocalStack (engine, 0, FxStackConfig { vocoderSlot (9, 0, 2) }, "Vocoder choir");
+            rig.run (9600);
+            const auto before = heard (54);
+            for (const auto status : { 0x90, 0x80 })
+            {
+                const uint8_t data[3] { (uint8_t) status, 54, 100 };
+                hub.push (kDevice, data, 3);
+                rig.run (2400);
+            }
+            const auto played = heard (54);
+            engine.clearVocoderKeys (0);
+            rig.run (9600);
+            expect (played > 4.0 * before && played > 4.0 * heard (54), "the played chord is let go");
+            info.resetVocals (engine, 0);
+            expect (info.vocalFx[0] == original && engine.getVocalChain (0)->currentConfig() == original);
+
+            // stepping goes through the vocoders; an instrument takes the place and the knobs back
+            expectEquals (InstrumentTracks::stepPreset (engine, info, 0, 1), choices.front());
+            expectEquals (InstrumentTracks::stepPreset (engine, info, 0, -1), choir);
+            expect (InstrumentTracks::chooseSlot (engine, info, 0, InstrumentPresets::indexOf ("ladder-lead")));
+            rig.run (4800);
+            expect (engine.vocoderKeysTrack() == -1);
+            sweep (0, 127);
+            expectWithinAbsoluteError (engine.getTrackInstrument (0)->getMacro (0), 1.0f, 0.001f);
+            expect (engine.getVocalChain (0)->currentConfig() == original, "the Vocoder is left alone");
+            expect (rig.callbackAllocations == 0);
+        }
+
+        beginTest ("Raw mic: the input as it is, heard and recorded");
+        {
+            Rig rig (48000.0, 20.0, 0, 1);
+            ProjectInfo info;
+            auto& engine = *rig.engine;
+            rig.source = [] (int64_t clock, int) { return 0.25f * (float) std::sin (kTau * 220.0 * (double) clock / 48000.0); };
+            info.inputFx = trackChain();
+            info.inputFx[(size_t) TrackSlot::Drive1].bypassed = false;
+            info.applyFxStack (engine, MixerStripKind::Input, 0);
+            const auto level = [&]
+            {
+                std::vector<float> x;
+                rig.onBlock = [&] (int n) { x.insert (x.end(), rig.out[0].begin(), rig.out[0].begin() + n); };
+                rig.run (24000);
+                rig.onBlock = nullptr;
+                return std::pair { levelAt (x, 220.0, 48000.0), levelAt (x, 660.0, 48000.0) };
+            };
+            rig.run (9600);
+            const auto driven = level();
+            const auto& raw = VocalStyles::original (VocalStyles::kRawMic, {});
+            expect (std::all_of (raw.stack.begin(), raw.stack.end(), [] (const FxSlotConfig& slot) { return slot.bypassed; }));
+            info.setVocalStack (engine, 0, raw.stack, raw.name);
+            rig.run (9600);
+            const auto dry = level();
+            expect (driven.second > 0.02 * driven.first, "the Input FX distorts");
+            expect (dry.second < 0.001 * dry.first, "nothing added to the voice");
+            expect (rig.callbackAllocations == 0);
+        }
+
         beginTest ("VOX is saved, copied with its track, and gone with it");
         {
             Rig rig (48000.0, 20.0, 0, 2);

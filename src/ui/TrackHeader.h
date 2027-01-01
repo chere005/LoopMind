@@ -2,6 +2,7 @@
 
 #include "../engine/Engine.h"
 #include "../model/Project.h"
+#include "../model/VocalStyles.h"
 #include "LoopMindLookAndFeel.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -82,7 +83,7 @@ private:
     void chooseInstrument (int preset);
     /** VOX styles, Off and the editor: the button's right-click menu, and a submenu of the track's. */
     juce::PopupMenu vocalMenu();
-    void chooseVocalStyle (const FxStackConfig&);
+    void chooseVocalStyle (const VocalStyle&);
     void switchVocals (bool on);
     void vocalsEdited();
     void showInstrumentPanel();

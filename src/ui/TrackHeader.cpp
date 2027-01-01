@@ -333,15 +333,7 @@ bool TrackHeader::sourceLocked() const
         const auto take = engine.songRecordStatus();
         return take.active || take.requested;
     }
-    for (int scene = 0; scene < kMaxScenes; ++scene)
-    {
-        const auto& slot = engine.slotStatus (track, scene);
-        const auto state = slot.getState();
-        if (state == ClipState::ArmedRecord || state == ClipState::Recording || state == ClipState::Overdubbing
-            || slot.getPending() == Pending::Record || slot.capturing.load())
-            return true;
-    }
-    return false;
+    return InstrumentTracks::takeRunning (engine, track);
 }
 
 void TrackHeader::chooseInstrument (int preset)
@@ -361,6 +353,7 @@ void TrackHeader::chooseInstrument (int preset)
     // back to an audio input: chooseSlot has set its MON (never one the player had off)
     refresh();
     if (onEdited) onEdited();
+    if (onVocalsChanged) onVocalsChanged();
     if (preset >= 0)
         selectTrack();  // The keyboard follows the selected instrument track.
 }
@@ -390,17 +383,20 @@ void TrackHeader::switchVocals (bool on)
     vocalsEdited();
 }
 
-void TrackHeader::chooseVocalStyle (const FxStackConfig& style)
+void TrackHeader::chooseVocalStyle (const VocalStyle& style)
 {
     if (sourceLocked())
         return;
     if (song)
     {
-        project.songTracks[(size_t) track].fx = style;
+        project.songTracks[(size_t) track].fx = style.stack;
         project.applyFxStack (engine, MixerStripKind::SongTrack, track);
     }
     else
-        project.setVocalStack (engine, track, style);
+    {
+        project.setVocalStack (engine, track, style.stack, style.name);
+        engine.clearVocoderKeys (track);   // the sound as it came, its own chord too
+    }
     vocalsEdited();
 }
 
@@ -417,10 +413,19 @@ juce::PopupMenu TrackHeader::vocalMenu()
     });
     menu.addSeparator();
     for (const auto& style : VocalStyles::all())
-        menu.addItem (style.name, enabled, on && now == style.stack, [safe, stack = style.stack]
+        menu.addItem (style.name, enabled, on && now == style.stack, [safe, &style]
         {
-            if (safe != nullptr) safe->chooseVocalStyle (stack);
+            if (safe != nullptr) safe->chooseVocalStyle (style);
         });
+    if (! song && on)
+    {
+        const auto& original = VocalStyles::original (project.vocalStyle[(size_t) track], now);
+        menu.addSeparator();
+        menu.addItem (juce::String ("Reset to the original ") + original.name, enabled, false, [safe, &original]
+        {
+            if (safe != nullptr) safe->chooseVocalStyle (original);
+        });
+    }
     menu.addSeparator();
     menu.addItem (juce::String::fromUTF8 ("Edit vocal FX\xe2\x80\xa6"), on, false, [safe]
     {
@@ -651,6 +656,13 @@ juce::PopupMenu TrackHeader::sourceMenu()
     {
         const auto* inst = engine.getTrackInstrument (track);
         InstrumentUi::addPresetItems (change, kChangeBase, inst != nullptr && ! inst->isPlugin() ? inst->getPresetIndex() : -1);
+        change.addSectionHeader ("Vocoder (sing and play)");
+        const auto now = InstrumentTracks::vocoderChoice (engine, project, track);
+        for (const auto choice : InstrumentTracks::vocoderChoices())
+            change.addItem (InstrumentTracks::soundName (choice), true, now == choice, [safe = juce::Component::SafePointer<TrackHeader> (this), choice]
+            {
+                if (safe != nullptr) safe->chooseInstrument (choice);
+            });
     }
 
     if (sound.isEmpty())

@@ -262,6 +262,7 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
             togglePane (Pane::Keys);
     };
     keys.onEdited = [this] { edited(); saveSettings(); };
+    keys.onEditVocals = [this] (int track) { grid.onEditTrackVocals (track); };
     keys.preferredKeyboard = [this] { return settings.lastKeyboard; };
     keys.onKeyboardPlayed = [this] (const juce::String& name)
     {
@@ -673,6 +674,7 @@ void MainComponent::timerCallback()
     handleUiRequests();
     serviceExport();
     grid.refresh();   // bind newly installed loop stacks before history and autosave
+    project.takeLiveVocals (engine);   // a keyboard's knobs on a Vocoder
     if (! snapshotMode) serviceHistory();
     serviceAutosave();
     serviceEditsWait();
@@ -2113,7 +2115,7 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
     // keys-<keyboard>-minimum: every arrangement of the panes in its smallest window, dividers pushed against Keys;
     // the picture is the last one (Keys and Loops). Keys must fit in each and nothing may scroll.
     const bool keysMinimum = requested.startsWith ("keys-") && requested.endsWith ("-minimum");
-    const bool keysDemo = keysMinimum || requested == "keys-oxygen" || requested == "keys-oxygen-learn" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
+    const bool keysDemo = keysMinimum || requested == "keys-oxygen" || requested == "keys-oxygen-learn" || requested == "keys-oxygen-vocoder" || requested == "keys-minilab" || requested == "keys-keystep37" || requested == "keys-keystep";
     const auto which = keysDemo ? juce::String ("panes-keys") : requested;
     if (which == "perform-clicks")
     {
@@ -2881,6 +2883,8 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
                     InstrumentTracks::chooseSlot (engine, project, t, InstrumentPresets::defaultPadsIndex());
                     break;
                 }
+            if (requested.startsWith ("keys-oxygen-vocoder"))
+                InstrumentTracks::chooseVocoder (engine, project, engine.transport().selectedTrack.load(), InstrumentTracks::vocoderChoices().back());
             engine.process (nullptr, 0, nullptr, 0, 128);
             const uint8_t padHit[3] { oxygen ? (uint8_t) 0x90 : (uint8_t) 0x99, 44, 100 };
             engine.pushKeyboardMidi (id, padHit, 3, 1);

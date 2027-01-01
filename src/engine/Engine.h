@@ -414,6 +414,20 @@ public:
     {
         return static_cast<MixerFxStack*> (vocalChains[(size_t) track].current.load (std::memory_order_acquire));
     }
+    /** Any thread: VOX is on with a Vocoder that listens to the keyboard: it takes the place of an instrument. */
+    bool playsVocoder (int track) const noexcept { return recordsVocals (track) && getVocalChain (track)->wantsKeys(); }
+    /** The track whose Vocoder the keys and a keyboard's five knobs play now: the selected one, or -1. Any thread. */
+    int vocoderKeysTrack() const noexcept
+    {
+        const auto track = transportStatus.selectedTrack.load();
+        return appMode() != AppMode::Song && playsVocoder (track) ? track : -1;
+    }
+    /** Any thread: the Vocoder lets go of the last chord the keys played and sings its own Key and Chord again. */
+    void clearVocoderKeys (int track) noexcept
+    {
+        if (track >= 0 && track < kMaxTracks)
+            vocoderKeysToClear.fetch_or (1u << track, std::memory_order_relaxed);
+    }
     /** How many of the first `count` tracks record the board input. Message thread. */
     int countBoardTracks (int count) const noexcept;
     /** The user moves `track` to another input (the header's or the mixer's input menu): when it
@@ -1963,6 +1977,8 @@ private:
     bool playVocoder (const uint8_t* data, int size) noexcept;
     void forgetPlayedChord (int track) noexcept;   // its Vocoder plays what its knobs say
     bool usesVocals (int track) const noexcept;   // audio thread: recordsVocals with this block's instruments
+    MixerFxStack* keyedVocoder() const noexcept;   // audio thread: the selected track's chain while the keys play its Vocoder
+    std::atomic<uint32_t> vocoderKeysToClear { 0 };
     std::array<bool, 128> vocoderHeld {};
     int vocoderTrack = -1;
     std::array<PlayedChord, kMaxTracks> playedChords {};
@@ -2001,6 +2017,9 @@ private:
         uint32_t trackMidiInput (int track) const noexcept override;
         float getValue (KeyTarget, int param) const noexcept override;
         void setValue (KeyTarget, int param, float value01) noexcept override;
+        int effectTrack() const noexcept override { return e.keyedVocoder() != nullptr ? e.selTrack : -1; }
+        float getEffectKnob (int knob) const noexcept override;
+        void setEffectKnob (int knob, float value01) noexcept override;
         void action (Action) noexcept override;
         void trackButton (int track, bool down) noexcept override { e.trackButton (track, down); }
         bool requestPadsTrack() noexcept override;

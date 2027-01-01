@@ -48,11 +48,13 @@ public:
 
     /** The slot changed (the project is unsaved). */
     std::function<void()> onEdited;
+    /** Edit on a Vocoder: its whole vocal chain. */
+    std::function<void (int track)> onEditVocals;
     /** The preferred height changed (an instrument came or went). */
     std::function<void()> onHeightChanged;
 
-    /** Message thread: put a choice in `track`'s slot. `choice`: kNoInstrument, a preset index,
-        or InstrumentUi::kPluginItemOffset + a plugin instrument. False if refused. */
+    /** Message thread: put a choice in `track`'s slot. `choice`: kNoInstrument, a preset index, a Vocoder
+        (InstrumentTracks::kVocoderChoice + i) or InstrumentUi::kPluginItemOffset + a plugin instrument. False if refused. */
     static bool choose (Engine&, ProjectInfo&, int track, int choice);
 
     void paint (juce::Graphics&) override;
@@ -78,6 +80,8 @@ private:
     int knobsHeight() const;
     int panHeight() const { return hasInstrument() ? PlayPanSlider::kHeight : 0; }
     bool hasInstrument() const;
+    bool hasVocoder() const { return engine.playsVocoder (track); }   // in the instrument's place
+    void turnKnob (int index);
 
     Engine& engine;
     ProjectInfo& project;
@@ -85,7 +89,7 @@ private:
     int track = 0;
     int shownPreset = -2;
     juce::String shownName;
-    bool shownHasInstrument = false;
+    int shownKind = 0;   // 0: nothing, 1: an instrument, 2: a Vocoder
     juce::StringArray pluginNames;
     int refreshTicks = 0;
     InstrumentTracks::PickerCategory category = InstrumentTracks::PickerCategory::Pianos;

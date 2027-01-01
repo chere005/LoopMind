@@ -100,8 +100,14 @@ struct ProjectInfo
     std::array<FxStackConfig, kMaxTracks> vocalFx;
     /** Switch VOX, with the chain as it was last set (else the first VocalStyles entry). */
     void setVocalFx (Engine&, int track, bool on);
-    /** VOX on with these settings. */
-    void setVocalStack (Engine&, int track, const FxStackConfig&);
+    /** VOX on with these settings. `style`: the VocalStyles name they came from (vocalStyle). */
+    void setVocalStack (Engine&, int track, const FxStackConfig&, const juce::String& style = {});
+    /** The VocalStyles name each vocal chain started as, for its reset ("" = not known). */
+    std::array<juce::String, kMaxTracks> vocalStyle;
+    /** The vocal chain as it was when its style was chosen, and the Vocoder on its own chord again. */
+    void resetVocals (Engine&, int track);
+    /** Message thread: take over what a keyboard's knobs turned on the live vocal chains. */
+    void takeLiveVocals (const Engine&);
     std::array<FxStackConfig, kMixerBusCount> busFx;
     std::array<FxStackConfig, kMixerOutputCount> outputFx;
     /** Instrument tracks: the keyboard (MIDI device group) that plays the track; empty = all. */

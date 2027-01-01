@@ -1,6 +1,7 @@
 #include "InstrumentTracks.h"
 #include "FxPresets.h"
 #include "SceneState.h"
+#include "VocalStyles.h"
 #include "../instruments/KeyboardHub.h"
 
 #include <algorithm>
@@ -109,6 +110,8 @@ const char* pickerCategoryName (PickerCategory category) noexcept
 
 const char* pickerShortName (int presetIndex, bool narrow) noexcept
 {
+    if (presetIndex >= kVocoderChoice)
+        return juce::String (soundName (presetIndex)) == "Vocoder choir" ? "Choir" : soundName (presetIndex);
     struct Short { const char* id; const char* name; const char* narrow = nullptr; };
     static constexpr Short kShort[] {
         { "grand", "Concert" }, { "grand-bright", "Bright" }, { "grand-mellow", "Mellow" },
@@ -282,8 +285,72 @@ bool isSlotOn (const Engine& engine, int track)
     return track >= 0 && track < kMaxTracks && engine.trackParams (track).instrumentOn.load();
 }
 
+std::vector<int> vocoderChoices()
+{
+    auto choices = VocalStyles::keyed();
+    for (auto& c : choices)
+        c += kVocoderChoice;
+    return choices;
+}
+
+int vocoderChoice (const Engine& engine, const ProjectInfo& info, int track)
+{
+    if (! engine.playsVocoder (track))
+        return -1;
+    const auto& styles = VocalStyles::all();
+    const auto& name = info.vocalStyle[(size_t) track];
+    for (size_t i = 0; i < styles.size(); ++i)
+        if (! styles[i].stack[VocalSlot::Vocoder].bypassed && (name == styles[i].name || (name.isEmpty() && info.vocalFx[(size_t) track] == styles[i].stack)))
+            return kVocoderChoice + (int) i;
+    return kVocoderChoice + (int) styles.size();
+}
+
+const char* soundName (int choice) noexcept
+{
+    if (choice < kVocoderChoice)
+        return InstrumentPresets::get (choice).name;
+    const auto& styles = VocalStyles::all();
+    const auto index = (size_t) (choice - kVocoderChoice);
+    return index < styles.size() ? styles[index].name : "Vocoder";
+}
+
+bool takeRunning (const Engine& engine, int track)
+{
+    for (int scene = 0; scene < kMaxScenes; ++scene)
+    {
+        const auto& slot = engine.slotStatus (track, scene);
+        const auto state = slot.getState();
+        if (state == ClipState::ArmedRecord || state == ClipState::Recording || state == ClipState::Overdubbing
+            || slot.getPending() == Pending::Record || slot.capturing.load())
+            return true;
+    }
+    return false;
+}
+
+bool chooseVocoder (Engine& engine, ProjectInfo& info, int track, int choice)
+{
+    const auto index = choice - kVocoderChoice;
+    if (track < 0 || track >= kMaxTracks || index < 0 || index >= (int) VocalStyles::all().size() || takeRunning (engine, track))
+        return false;
+    chooseSlot (engine, info, track, kNoInstrument);
+    const auto& style = VocalStyles::all()[(size_t) index];
+    info.setVocalStack (engine, track, style.stack, style.name);
+    engine.clearVocoderKeys (track);
+    return true;
+}
+
 int stepPreset (Engine& engine, ProjectInfo& info, int track, int step)
 {
+    if (const auto now = vocoderChoice (engine, info, track); now >= 0 && step != 0)
+    {
+        const auto choices = vocoderChoices();
+        const auto count = (int) choices.size();
+        const auto at = (int) (std::find (choices.begin(), choices.end(), now) - choices.begin());
+        const auto next = choices[(size_t) (at == count ? 0 : ((at + step) % count + count) % count)];
+        const auto& style = VocalStyles::all()[(size_t) (next - kVocoderChoice)];
+        info.setVocalStack (engine, track, style.stack, style.name);
+        return next;
+    }
     auto* current = engine.getTrackInstrument (track);
     if (current == nullptr || current->isPlugin() || step == 0)
         return -1;
@@ -300,7 +367,7 @@ int keysTrack (const Engine& engine)
 {
     const auto n = juce::jlimit (1, kMaxTracks, engine.transport().numTracks.load());
     const auto selected = engine.trackSlots().nearest (juce::jlimit (0, n - 1, engine.transport().selectedTrack.load()));
-    if (engine.getTrackInstrument (selected) != nullptr)
+    if (engine.getTrackInstrument (selected) != nullptr || engine.vocoderKeysTrack() == selected)
         return selected;
     const auto focus = engine.keyboardHub().getFocusTrack();
     if (focus >= 0 && focus < n && engine.getTrackInstrument (focus) != nullptr)

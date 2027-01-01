@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <numbers>
 #include <span>
@@ -467,6 +468,7 @@ struct FxSlot
     void toggleBypass() noexcept { bypassed.fetch_xor (1, std::memory_order_relaxed); }
     bool isBypassed() const noexcept { return bypassed.load (std::memory_order_relaxed) != 0; }
     void setBypassed (bool shouldBypass) noexcept { bypassed.store ((uint8_t) shouldBypass, std::memory_order_relaxed); }
+    void setMix (float amount) noexcept { wet.store (std::clamp (amount, 0.0f, 1.0f), std::memory_order_relaxed); }
     void setParameter (int index, float value) noexcept
     {
         const auto& info = fxTypeInfo (type);
@@ -1672,6 +1674,84 @@ void MixerFxStack::setPlayedChord (const PlayedChord& chord) noexcept
 bool MixerFxStack::wantsKeys() const noexcept
 {
     return std::any_of (impl->slots.begin(), impl->slots.end(), [] (const auto& slot) { return slot->wantsKeys(); });
+}
+
+namespace
+{
+constexpr std::array<int, 3> kVocoderKnobParams { VocoderParam::Formant, VocoderParam::Consonants, VocoderParam::Release };
+static_assert (VocoderKnob::Formant == 0 && VocoderKnob::Consonants == 1 && VocoderKnob::Release == 2);
+
+const auto& vocoderKnobSpec (int knob) noexcept
+{
+    return fxTypeInfo (FxType::Vocoder).parameters[(size_t) kVocoderKnobParams[(size_t) knob]];
+}
+} // namespace
+
+const char* vocoderKnobName (int knob) noexcept
+{
+    static constexpr std::array<const char*, VocoderKnob::Count> names { "Formant", "Consonants", "Release", "Mix", "Reverb" };
+    return knob >= 0 && knob < VocoderKnob::Count ? names[(size_t) knob] : "";
+}
+
+std::string vocoderKnobText (int knob, float value01)
+{
+    if (knob < 0 || knob >= VocoderKnob::Count)
+        return {};
+    char text[32];
+    if (knob == VocoderKnob::Formant || knob == VocoderKnob::Release)
+    {
+        const auto& spec = vocoderKnobSpec (knob);
+        const auto value = spec.minimum + value01 * (spec.maximum - spec.minimum);
+        if (knob == VocoderKnob::Release)
+            std::snprintf (text, sizeof (text), "%.0f ms", value);
+        else
+            std::snprintf (text, sizeof (text), std::abs (value) < 0.05f ? "0 st" : "%+.1f st", value);
+    }
+    else
+        std::snprintf (text, sizeof (text), "%.0f %%", 100.0f * value01);
+    return text;
+}
+
+float MixerFxStack::getVocoderKnob (int knob) const noexcept
+{
+    const auto* vocoder = findInstance (impl->slots, FxType::Vocoder, 0);
+    if (vocoder == nullptr || knob < 0 || knob >= VocoderKnob::Count)
+        return -1.0f;
+    if (knob == VocoderKnob::Reverb)
+    {
+        const auto* reverb = findInstance (impl->slots, FxType::Reverb, 0);
+        return reverb == nullptr ? -1.0f : reverb->isBypassed() ? 0.0f : reverb->read().mix;
+    }
+    const auto now = vocoder->read();
+    if (knob == VocoderKnob::Mix)
+        return now.mix;
+    const auto& spec = vocoderKnobSpec (knob);
+    return (now.values[(size_t) kVocoderKnobParams[(size_t) knob]] - spec.minimum) / (spec.maximum - spec.minimum);
+}
+
+bool MixerFxStack::setVocoderKnob (int knob, float value01) noexcept
+{
+    auto* vocoder = findInstance (impl->slots, FxType::Vocoder, 0);
+    if (vocoder == nullptr || knob < 0 || knob >= VocoderKnob::Count)
+        return false;
+    value01 = std::clamp (value01, 0.0f, 1.0f);
+    if (knob == VocoderKnob::Reverb)
+    {
+        auto* reverb = findInstance (impl->slots, FxType::Reverb, 0);
+        if (reverb == nullptr)
+            return false;
+        if (value01 > 0.0f)
+            reverb->setMix (value01);   // (off keeps its amount: the tail rings out)
+        reverb->setBypassed (value01 <= 0.0f);
+    }
+    else if (knob == VocoderKnob::Mix)
+        vocoder->setMix (value01);
+    else
+    {
+        const auto& spec = vocoderKnobSpec (knob);
+        vocoder->setParameter (kVocoderKnobParams[(size_t) knob], spec.minimum + value01 * (spec.maximum - spec.minimum));
+    }
+    return true;
 }
 
 bool MixerFxStack::setWahPosition (float position) noexcept

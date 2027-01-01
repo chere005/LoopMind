@@ -1049,6 +1049,26 @@ bool Engine::KeysHost::songPerformance (const uint8_t* data, int size, bool pad)
     return routed;
 }
 
+MixerFxStack* Engine::keyedVocoder() const noexcept
+{
+    if (appMode() == AppMode::Song || selTrack < 0 || selTrack >= numTracks || ! usesVocals (selTrack))
+        return nullptr;
+    auto* chain = static_cast<MixerFxStack*> (vocalChains[(size_t) selTrack].active);
+    return chain->wantsKeys() ? chain : nullptr;
+}
+
+float Engine::KeysHost::getEffectKnob (int knob) const noexcept
+{
+    const auto* chain = e.keyedVocoder();
+    return chain != nullptr ? chain->getVocoderKnob (knob) : -1.0f;
+}
+
+void Engine::KeysHost::setEffectKnob (int knob, float value01) noexcept
+{
+    if (auto* chain = e.keyedVocoder())
+        chain->setVocoderKnob (knob, value01);
+}
+
 bool Engine::playVocoder (const uint8_t* data, int size) noexcept
 {
     // The keys play the Vocoder of the selected track while its VOX and Vocoder are on and it listens to
@@ -1065,8 +1085,7 @@ bool Engine::playVocoder (const uint8_t* data, int size) noexcept
         return false;   // (the release still goes to whoever had the key)
     }
     const auto t = selTrack;
-    if (appMode() == AppMode::Song || t < 0 || t >= numTracks || ! usesVocals (t)
-        || ! static_cast<const MixerFxStack*> (vocalChains[(size_t) t].active)->wantsKeys())
+    if (keyedVocoder() == nullptr)
         return false;
     if (t != vocoderTrack)
         vocoderHeld.fill (false);
@@ -1135,6 +1154,8 @@ float Engine::getKeyTargetValue (KeyTarget target, int param) const noexcept
     {
         case KeyTarget::Macro:
         {
+            if (const auto vocoder = vocoderKeysTrack(); vocoder >= 0)
+                return getVocalChain (vocoder)->getVocoderKnob (param);
             const auto* inst = getTrackInstrument (keyboard.getFocusTrack());
             return inst != nullptr && param >= 0 && param < kInstrumentMacros ? inst->getMacro (param) : -1.0f;
         }
@@ -4747,7 +4768,7 @@ void Engine::doAction (Action a) noexcept
         {
             // a new instrument is built on the message thread: it steps the keys' track (the
             // keyboard's focus track, else the selected one) and swaps the instrument in
-            const auto focus = keyboard.getFocusTrack();
+            const auto focus = keyedVocoder() != nullptr ? -1 : keyboard.getFocusTrack();   // (a Vocoder is the selected track's)
             uiRequests.push ({ a, focus >= 0 ? focus : selTrack, selScene });
             break;
         }
@@ -6549,6 +6570,12 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             mixAt[i] = voxMix.next (voxTarget, declickStep);
             wet[0][i] = x0[i] * mixAt[i];
             wet[1][i] = x1[i] * mixAt[i];
+        }
+        const auto clear = 1u << index;
+        if ((vocoderKeysToClear.load (std::memory_order_relaxed) & clear) != 0)
+        {
+            vocoderKeysToClear.fetch_and (~clear, std::memory_order_relaxed);
+            forgetPlayedChord ((int) index);
         }
         chain->setPlayedChord (playedChords[index]);
         chain->process (wet, 2, n);

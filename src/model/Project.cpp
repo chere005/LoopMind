@@ -1,4 +1,5 @@
 #include "Project.h"
+#include "VocalStyles.h"
 #include "ProjectState.h"
 #include <unordered_set>
 #include "LoopStack.h"
@@ -47,12 +48,30 @@ void ProjectInfo::setVocalFx (Engine& engine, int track, bool on)
     engine.trackParams (track).vocalFx.store (on);
 }
 
-void ProjectInfo::setVocalStack (Engine& engine, int track, const FxStackConfig& stack)
+void ProjectInfo::setVocalStack (Engine& engine, int track, const FxStackConfig& stack, const juce::String& style)
 {
     if (track < 0 || track >= kMaxTracks)
         return;
     vocalFx[(size_t) track] = toVocalChain (stack);
+    vocalStyle[(size_t) track] = style;
     setVocalFx (engine, track, true);
+}
+
+void ProjectInfo::resetVocals (Engine& engine, int track)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    takeLiveVocals (engine);
+    const auto& style = VocalStyles::original (vocalStyle[(size_t) track], vocalFx[(size_t) track]);
+    setVocalStack (engine, track, style.stack, style.name);
+    engine.clearVocoderKeys (track);
+}
+
+void ProjectInfo::takeLiveVocals (const Engine& engine)
+{
+    for (int t = 0; t < kMaxTracks; ++t)
+        if (! vocalFx[(size_t) t].empty() && engine.recordsVocals (t))
+            vocalFx[(size_t) t] = ProjectIO::withLiveSettings (vocalFx[(size_t) t], engine.getVocalChain (t));
 }
 
 void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index) const
@@ -591,7 +610,9 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     {
         auto* vocals = new juce::DynamicObject();
         vocals->setProperty ("on", tp.vocalFx.load());
-        vocals->setProperty ("fx", fxStackToVar (info.vocalFx[(size_t) t], nullptr));
+        vocals->setProperty ("fx", fxStackToVar (info.vocalFx[(size_t) t], e.recordsVocals (t) ? e.getVocalChain (t) : nullptr));
+        if (info.vocalStyle[(size_t) t].isNotEmpty())
+            vocals->setProperty ("style", info.vocalStyle[(size_t) t]);
         o->setProperty ("vocalFx", juce::var (vocals));
     }
     if (! info.playbackFx[(size_t) t].empty())
@@ -1501,6 +1522,7 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             if (const auto vocals = v.getProperty ("vocalFx", {}); vocals.isObject())
             {
                 info.vocalFx[(size_t) t] = toVocalChain (fxStackFromVar (vocals.getProperty ("fx", {})));
+                info.vocalStyle[(size_t) t] = vocals.getProperty ("style", {}).toString();
                 info.setVocalFx (engine, t, (bool) vocals.getProperty ("on", false));
             }
             // What the track is in scene s (`state`: its own keys, or a "sceneStates" entry). Scene 0
@@ -2495,7 +2517,9 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     const auto sourceName = info.trackNames[s].isEmpty() ? "Track " + juce::String (source + 1) : info.trackNames[s];
     info.trackNames[t] = sourceName + " copy";
     info.clipNames[t] = {};
+    info.takeLiveVocals (engine);
     info.vocalFx[t] = info.vocalFx[s];
+    info.vocalStyle[t] = info.vocalStyle[s];
     info.setVocalFx (engine, target, from.vocalFx.load());
     SceneStates::copyTrack (engine, info, source, target);   // in each scene what its source is there
     info.audioMonitorBeforeInstrument[t] = info.audioMonitorBeforeInstrument[s];

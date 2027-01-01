@@ -75,6 +75,11 @@ namespace AutoFunkParam { enum { Filter, Sensitivity, Attack, Release, Low, High
 namespace WhammyParam { enum { Mode, Pedal, Smoothing, Mix }; }   // Mix: appended (older saves get 100 %)
 
 namespace VocoderParam { enum { Key, Chord, Octave, Sound, Formant, Consonants, Release, Keys }; }
+/** What an instrument's five knobs are on a Vocoder the keys play (MixerFxStack::getVocoderKnob). */
+namespace VocoderKnob { enum { Formant, Consonants, Release, Mix, Reverb, Count }; }
+const char* vocoderKnobName (int knob) noexcept;
+/** The value as its effect shows it: "+2.0 st", "160 ms", "40 %". */
+std::string vocoderKnobText (int knob, float value01);
 
 /** Whammy intervals in semitones at full pedal, by Mode choice. */
 float whammySemitones (int mode) noexcept;
@@ -198,6 +203,10 @@ public:
     int effectState (FxType type, int instance = 0) const noexcept;
     bool setEffectBypassed (FxType type, bool bypassed, int instance = 0) noexcept;
     bool setEffectParameter (FxType type, int parameter, float value, int instance = 0) noexcept;
+    /** Any thread: the knobs of the stack's first Vocoder as 0..1 (VocoderKnob), for a keyboard's five knobs
+        and the Keys view. Reverb is the amount of the Reverb after it, off at 0. -1 / false: no Vocoder. */
+    float getVocoderKnob (int knob) const noexcept;
+    bool setVocoderKnob (int knob, float value01) noexcept;
     bool setWahPosition (float position) noexcept;
     void setHostTempo (double bpm) noexcept override;
 

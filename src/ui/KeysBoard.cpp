@@ -119,7 +119,8 @@ ShortLabel shortLabelFor (const Engine& engine, const KeyControlConfig& cfg)
         case KeyTarget::Macro:
         {
             const auto* inst = engine.getTrackInstrument (engine.keyboardHub().getFocusTrack());
-            juce::String name = inst != nullptr && cfg.param >= 0 && cfg.param < kInstrumentMacros ? juce::String (inst->macroName (cfg.param)) : juce::String();
+            juce::String name = engine.vocoderKeysTrack() >= 0 ? juce::String (vocoderKnobName (cfg.param))
+                              : inst != nullptr && cfg.param >= 0 && cfg.param < kInstrumentMacros ? juce::String (inst->macroName (cfg.param)) : juce::String();
             if (name.isEmpty() || name == "-")
                 s.options.add ("M" + juce::String (cfg.param + 1));
             else
@@ -197,6 +198,8 @@ juce::String describeKeyControl (const Engine& engine, const ProjectInfo& projec
         case KeyTarget::Action:              return k.param < (int) Action::Count ? actionName ((Action) k.param) : "-";
         case KeyTarget::Macro:
         {
+            if (engine.vocoderKeysTrack() >= 0 && k.param < VocoderKnob::Count)
+                return vocoderKnobName (k.param);
             const auto focus = hub.getFocusTrack();
             if (auto* inst = engine.getTrackInstrument (focus); inst != nullptr && k.param < kInstrumentMacros)
                 return inst->macroName (k.param);
@@ -658,7 +661,11 @@ void KeysDiagram::paintKeyboard (juce::Graphics& g, double now, float unit)
         const auto* keysInstrument = focus >= 0 ? engine.getTrackInstrument (focus) : nullptr;
         g.setColour (Palette::text);
         g.setFont (uiFont (std::max (Type::minimumUi, Type::body * unit), true));
-        const auto title = keysInstrument != nullptr
+        const auto vocoder = engine.vocoderKeysTrack();
+        const auto title = vocoder >= 0
+                               ? "KEYS PLAY: " + trackLabel (project, vocoder) + "  -  "
+                                     + InstrumentTracks::soundName (InstrumentTracks::vocoderChoice (engine, project, vocoder)) + " (sing)"
+                         : keysInstrument != nullptr
                                ? "KEYS PLAY: " + trackLabel (project, focus) + "  -  " + juce::String::fromUTF8 (keysInstrument->displayName())
                                : juce::String ("KEYS: no instrument track (a track's input: Instrument, or right-click it: Make this an instrument track)");
         if (l.style == KeyboardStyle::MiniLab)
@@ -876,7 +883,9 @@ void KeysDiagram::paint (juce::Graphics& g)
         auto text = displayArea.reduced (6.0f * unit, 4.0f * unit);
         g.setColour (Palette::text);
         g.setFont (font (Type::caption, true));
-        drawFitted (g, inst != nullptr ? juce::String::fromUTF8 (inst->displayName()) : juce::String ("No instrument"), text.removeFromTop (text.getHeight() * 0.5f).toNearestInt(), juce::Justification::centredLeft, 1);
+        const auto vocoder = engine.vocoderKeysTrack();
+        drawFitted (g, vocoder >= 0 ? juce::String (InstrumentTracks::soundName (InstrumentTracks::vocoderChoice (engine, project, vocoder)))
+                     : inst != nullptr ? juce::String::fromUTF8 (inst->displayName()) : juce::String ("No instrument"), text.removeFromTop (text.getHeight() * 0.5f).toNearestInt(), juce::Justification::centredLeft, 1);
         g.setColour (Palette::textDim);
         g.setFont (font (Type::caption));
         drawFitted (g, padsInstrument != nullptr ? "Pads: " + juce::String (padsInstrument->preset().name) : juce::String ("Pads: -"), text.toNearestInt(), juce::Justification::centredLeft, 1);
@@ -1031,6 +1040,7 @@ KeysOverlay::KeysOverlay (Engine& e, ProjectInfo& p)
     songDestination.setMinimumHorizontalScale (Type::minimumScale);
     addChildComponent (songDestination);
     picker.onEdited = [this] { if (onEdited) onEdited(); };
+    picker.onEditVocals = [this] (int track) { if (onEditVocals) onEditVocals (track); };
     close.setTooltip ("Hide the Keys view (F8 or the Keys pane button shows it again)");
     heading.setFont (uiFont (Type::headline, true));
     heading.setText ("Keys", juce::dontSendNotification);

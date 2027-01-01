@@ -85,10 +85,26 @@ namespace InstrumentTracks
     /** The slot's On switch (TrackParams::instrumentOn): off = the instrument is silent. */
     void setSlotOn (Engine&, int track, bool on);
     bool isSlotOn (const Engine&, int track);
+
+    /** A Vocoder in an instrument's place: the track records its audio input through its vocal chain
+        (VOX), and the keys play the Vocoder there. The choices kVocoderChoice + i (i: VocalStyles::all())
+        sit between the built-in presets and the plugins. */
+    constexpr int kVocoderChoice = 400;
+    /** Its choices, in picker order. */
+    std::vector<int> vocoderChoices();
+    /** The choice `track` plays (Engine::playsVocoder; one not in vocoderChoices() for another sound), or -1. */
+    int vocoderChoice (const Engine&, const ProjectInfo&, int track);
+    /** The name of a preset or a vocoder choice. */
+    const char* soundName (int choice) noexcept;
+    /** Empties the slot as None does and switches VOX on with the style's original sound. False during a take. */
+    bool chooseVocoder (Engine&, ProjectInfo&, int track, int choice);
+    /** A take on `track` is armed, queued or running: what it records stays as it is. */
+    bool takeRunning (const Engine&, int track);
     /** Next (+1) / previous (-1) built-in preset on the track's instrument, wrapping in
-        pickerOrder(). Returns the new preset, or -1 (an audio track or a plugin instrument). */
+        pickerOrder(). Returns the new preset, or -1 (an audio track or a plugin instrument). On a
+        Vocoder the keys play: the next of vocoderChoices(), the chord kept. */
     int stepPreset (Engine&, ProjectInfo&, int track, int step);
-    /** The track the Keys picker edits: the selected track if it plays an instrument, else
+    /** The track the Keys picker edits: the selected track if it plays an instrument or a Vocoder, else
         the keyboard's focus track, else the selected track (picking makes it an instrument
         track). */
     int keysTrack (const Engine&);

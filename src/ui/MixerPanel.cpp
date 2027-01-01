@@ -1593,6 +1593,11 @@ MixerPanel::MixerPanel (Engine& eng, ProjectInfo& info, juce::AudioDeviceManager
     // Instrument selection and capture options share a tab, separate from effect editing.
     instrumentSlot = std::make_unique<InstrumentSlotView> (engine, project, InstrumentSlotView::Style::Mixer);
     instrumentSlot->onHeightChanged = [this] { layoutFx(); };
+    instrumentSlot->onEditVocals = [this] (int)
+    {
+        page = Page::Effects;
+        refreshFx();
+    };
     instrumentSlot->onEdited = [this]
     {
         if (onEdited) onEdited();
@@ -2383,7 +2388,9 @@ void MixerPanel::syncLiveFx (bool refreshControls)
     switch (fxKind())
     {
         case MixerStripKind::Input: processor = engine.getInputChain(); break;
-        case MixerStripKind::Track: processor = engine.getTrackChain (selectedIndex); break;
+        case MixerStripKind::Track:
+            processor = vocalTrackSelected() ? engine.getVocalChain (selectedIndex) : engine.getTrackChain (selectedIndex);
+            break;
         case MixerStripKind::SongTrack: processor = engine.getSongTrackChain (selectedIndex); break;
         case MixerStripKind::Bus: processor = engine.getBusChain (selectedIndex); break;
         case MixerStripKind::Output: processor = engine.getOutputChain (selectedIndex); break;
@@ -2441,22 +2448,36 @@ void MixerPanel::showVocalMenu()
     // the vocal chain's own styles: a guitar preset has no place on it
     juce::PopupMenu menu;
     const juce::Component::SafePointer<MixerPanel> safe (this);
+    syncLiveFx();
     const auto* now = selectedStack();
-    for (const auto& style : VocalStyles::all())
-        menu.addItem (style.name, true, *now == style.stack, [safe, kind = selectedKind, index = selectedIndex, &style]
+    const bool looper = selectedKind == MixerStripKind::Track;   // (a Multitrack lane does not keep its style's name)
+    const auto use = [safe, kind = selectedKind, index = selectedIndex] (const VocalStyle& style)
+    {
+        if (safe == nullptr || safe->selectedKind != kind || safe->selectedIndex != index)
+            return;
+        auto* stack = safe->selectedStack();
+        if (stack == nullptr || ! isVocalChain (*stack))
+            return;
+        *stack = style.stack;
+        if (kind == MixerStripKind::Track)
         {
-            if (safe == nullptr || safe->selectedKind != kind || safe->selectedIndex != index)
-                return;
-            auto* stack = safe->selectedStack();
-            if (stack == nullptr || ! isVocalChain (*stack))
-                return;
-            *stack = style.stack;
-            safe->chain.retainBypassed (-1);
-            safe->selectedEffect = -1;
-            safe->browsing = false;
-            safe->setRouteMessage (juce::String ("Vocal FX: ") + style.name);
-            safe->commitFx();
-        });
+            safe->project.vocalStyle[(size_t) index] = style.name;
+            safe->engine.clearVocoderKeys (index);
+        }
+        safe->chain.retainBypassed (-1);
+        safe->selectedEffect = -1;
+        safe->browsing = false;
+        safe->setRouteMessage (juce::String ("Vocal FX: ") + style.name);
+        safe->commitFx();
+    };
+    for (const auto& style : VocalStyles::all())
+        menu.addItem (style.name, true, *now == style.stack, [use, &style] { use (style); });
+    if (looper)
+    {
+        const auto& original = VocalStyles::original (project.vocalStyle[(size_t) selectedIndex], *now);
+        menu.addSeparator();
+        menu.addItem (juce::String ("Reset to the original ") + original.name, true, false, [use, &original] { use (original); });
+    }
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presets).withMinimumWidth (220));
 }
 

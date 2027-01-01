@@ -524,7 +524,9 @@ Input FX and goes through the track's own vocal chain: High-pass → Compressor 
 Drive → Chorus → Delay → Reverb. You hear and record it that way, in stereo; loops already recorded never change.
 Turn **MON** on to hear yourself, and choose the microphone as the track's input. Right-click VOX (or track menu >
 **Vocal FX**) for ready-made sounds: Clean vocal, Vocoder, Robot, Vocoder choir, Whisper, Doubled, Fifth above,
-Octave below, Slapback, Echo and hall, and Telephone. **Edit vocal FX…** there opens the chain in the mixer. Click
+Octave below, Slapback, Echo and hall, Telephone, and **Raw mic (no effects)**, which hears and records the
+microphone exactly as it comes in. **Reset to the original …** in the same menu brings the style you chose back as it
+came, whatever you turned since. **Edit vocal FX…** there opens the chain in the mixer. Click
 VOX again to switch it off: a track on the Input FX's input goes back to the Input FX, one on another input records dry.
 The vocal settings stay with the track and are saved with the project.
 VOX cannot change during a take, and an instrument track has none. A Multitrack track has the same **Vocal FX**
@@ -535,6 +537,13 @@ its tone, **Formant** makes the voice smaller or larger, **Consonants** lets s a
 the words together. With **Keyboard** on and VOX on, MIDI keys play the vocoder's chord while that Loops track is
 selected; the last chord stays after you let go, and turning Key, Chord or Octave returns to the knobs. You can also
 add Vocoder to a group bus or an output from the effect library; it then plays the knobs' chord.
+
+**A vocoder instead of an instrument.** In **Keys**, **Vocoder**, **Robot** and **Choir** are among the Synths. Pick one
+and the track sings: it takes its microphone again in place of its instrument, and the keys choose the notes. The
+five knobs in Keys, and the same five on your keyboard, turn **Formant**, **Consonants**, **Release**, **Mix** (your
+own voice at the left, all vocoder at the right) and **Reverb**. **Reset** brings that sound back as it came, with its own
+chord instead of the last one you played. **Edit** opens its key, chord and effects in the mixer. **None** is the plain
+input again. The same sounds are in the track's source menu and the mixer's **Instrument** tab.
 
 **The Input FX, every instrument track and every Multitrack track have the same chain, always loaded, in this fixed order:** Whammy → Wah → Auto-Funk → Compressor → Drive 1 → Drive 2 → Amp → Cab → EQ 1 → EQ 2 → Phaser → Chorus → Tremolo → Delay → Room → Reverb. The FX stack opens with details collapsed and shows active effects in signal order. Click an effect name again to collapse its controls. Choose **+ FX** to see all slots. Click a name to inspect its controls without changing the sound, even while bypassed. The arrow keys move between slots. Use the power icon or the editor's **On / Off** switch to change what you hear. Green power icons indicate active effects and the outline marks the one being edited. A new Multitrack track starts with all effects off. Group buses and outputs have a freely ordered chain. Pick an effect from the grouped library, use **+ FX** to add another, and use the editor's arrows to move the selected effect earlier or later. Projects from before the fixed chain are rebuilt into it when opened; anything with no slot (a High-pass, a third Drive ...) is named in the status line. Track, bus, output settings, and their effects save with the project.
 

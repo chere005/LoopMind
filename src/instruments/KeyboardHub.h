@@ -58,6 +58,11 @@ struct KeyboardHost
     virtual uint32_t trackMidiInput (int track) const noexcept = 0;
     virtual float getValue (KeyTarget, int param) const noexcept = 0;
     virtual void setValue (KeyTarget, int param, float value01) noexcept = 0;
+    /** The selected track while the keys play an effect on it (a Vocoder) in an instrument's place, else -1:
+        the Macro knobs then turn that effect's knobs (0..1; get: -1 = it has no such knob). */
+    virtual int effectTrack() const noexcept { return -1; }
+    virtual float getEffectKnob (int /*knob*/) const noexcept { return -1.0f; }
+    virtual void setEffectKnob (int /*knob*/, float /*value01*/) noexcept {}
     virtual void action (Action) noexcept = 0;
     /** Momentary track controls act down, then undo on a long press. */
     virtual void trackButton (int track, bool down) noexcept
@@ -394,6 +399,7 @@ private:
     uint32_t attachCounter = 0;
 
     int focus = -1;
+    int effectFocus = -1;   // KeyboardHost::effectTrack as the knobs last saw it
     std::atomic<int> focusPublished { -1 };
     std::array<std::array<uint16_t, 128>, 16> noteOwners {};
     std::array<std::array<int8_t, 128>, 16> padNoteOf {};   // pad note sent for a held pad (ch, note)

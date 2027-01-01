@@ -384,7 +384,8 @@ void KeyboardHub::updateFocus (const KeyboardHost& host) noexcept
                 if (host.instrument (t) != nullptr)
                     focus = t;
     }
-    if (focus != previous)
+    const auto effect = host.effectTrack();
+    if (focus != previous || effect != std::exchange (effectFocus, effect))
     {
         for (auto& p : profiles)
             for (int c = 0; c < kMaxKeyControls; ++c)
@@ -883,10 +884,21 @@ bool KeyboardHub::applyControls (KeyboardHost& host, Profile& pr, int status, in
                 break;
             case KeyTarget::Macro:
             {
+                float out = 0.0f;
+                if (effectFocus >= 0)
+                {
+                    const auto now = host.getEffectKnob (k.param);
+                    if (now < 0.0f)
+                        break;
+                    if (kind == KeyControlKind::Encoder)
+                        host.setEffectKnob (k.param, std::clamp (now + (float) step / 64.0f, 0.0f, 1.0f));
+                    else if (pr.takeover[(size_t) c].apply (v01, now, out))
+                        host.setEffectKnob (k.param, out);
+                    break;
+                }
                 auto* inst = focus >= 0 ? host.instrument (focus) : nullptr;
                 if (inst == nullptr)
                     break;
-                float out = 0.0f;
                 if (kind == KeyControlKind::Encoder)
                     inst->setMacro (k.param, std::clamp (inst->getMacro (k.param) + (float) step / 64.0f, 0.0f, 1.0f));
                 else if (pr.takeover[(size_t) c].apply (v01, inst->getMacro (k.param), out))
