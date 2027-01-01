@@ -758,7 +758,10 @@ void InstrumentSlotView::layoutSounds (juce::Rectangle<int> area)
 
     status.setVisible (category == Category::Plugins && status.getText().isNotEmpty());
     status.setBounds (area);
-    const auto needed = rowsFor (category, width), room = juce::jmax (0, area.getHeight() / rowHeight);
+    const auto room = juce::jmax (0, area.getHeight() / rowHeight);
+    if (! allGroups && rowsFor (category, width) > room)
+        setNarrowNames (true);
+    const auto needed = rowsFor (category, width);
     const bool overflow = needed > room;
     int placed = placeSounds (category, area, rowHeight, overflow ? juce::jmax (0, room - 1) : needed);
     if (! overflow)
