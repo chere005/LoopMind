@@ -1072,10 +1072,10 @@ bool Engine::playVocoder (const uint8_t* data, int size) noexcept
         vocoderHeld.fill (false);
     vocoderTrack = t;
     auto& chord = playedChords[(size_t) t];
-    if (std::none_of (vocoderHeld.begin(), vocoderHeld.end(), [] (bool held) { return held; }))
-        chord.count = 0;   // every key was up: a new chord
-    vocoderHeld[note] = true;
     auto* const first = chord.notes.begin();
+    // the notes whose keys are up make way: a new chord, or the keys still down and this one
+    chord.count = (int) (std::remove_if (first, first + chord.count, [this] (uint8_t played) { return ! vocoderHeld[played]; }) - first);
+    vocoderHeld[note] = true;
     if (std::find (first, first + chord.count, (uint8_t) note) == first + chord.count)
     {
         if (chord.count == kMaxPlayedNotes)
@@ -1084,6 +1084,12 @@ bool Engine::playVocoder (const uint8_t* data, int size) noexcept
     }
     ++chord.serial;
     return true;
+}
+
+void Engine::forgetPlayedChord (int t) noexcept
+{
+    playedChords[(size_t) t].count = 0;
+    ++playedChords[(size_t) t].serial;
 }
 
 int Engine::KeysHost::numTracks() const noexcept { return e.numTracks; }
@@ -5409,7 +5415,10 @@ void Engine::handleCommand (const Command& c) noexcept
             unusedTracks = now.unused;
             for (int t = 0; t < kMaxTracks; ++t)
                 if (! now.used (t) || ! before.used (t))
+                {
                     keysWait[(size_t) t] = false;
+                    forgetPlayedChord (t);   // (a later track in this slot is another one)
+                }
             numScenes = std::clamp (c.scene, 1, kMaxScenes);
             // a track or scene that comes (back) starts with each track's mute as it is now
             syncSceneMutes();
@@ -5432,11 +5441,8 @@ void Engine::handleCommand (const Command& c) noexcept
         case Command::Type::ResetAll:
             resetAll();
             vocoderHeld.fill (false);
-            for (auto& chord : playedChords)   // another project: its Vocoders play what their knobs say
-            {
-                chord.count = 0;
-                ++chord.serial;
-            }
+            for (int t = 0; t < kMaxTracks; ++t)   // another project: its Vocoders play what their knobs say
+                forgetPlayedChord (t);
             break;
         case Command::Type::SongRecordStart:
             if (c.gen == songRecEpoch)
@@ -6848,9 +6854,9 @@ void Engine::renderTrack (int t, int off, int n) noexcept
 
             float* a0 = c.audio->channel (0);
             float* a1 = c.channels > 1 ? c.audio->channel (1) : nullptr;
-            // a one-channel clip takes a stereo sound (the input chain's output, an instrument) as
+            // a one-channel clip takes a stereo sound (the input chain's or a vocal chain's output, an instrument) as
             // its mono sum
-            const bool foldMono = a1 == nullptr && (board || instrument != nullptr || fadeRecorded);
+            const bool foldMono = a1 == nullptr && (board || instrument != nullptr || fadeRecorded || voxMix.current > 0.0f);
             const bool haveUndo = c.undo != nullptr && c.undo->capacity >= c.length && c.undo->numChannels >= c.channels;
             float* u0 = haveUndo ? c.undo->channel (0) : nullptr;
             float* u1 = (haveUndo && c.channels > 1) ? c.undo->channel (1) : nullptr;

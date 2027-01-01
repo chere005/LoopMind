@@ -1961,6 +1961,7 @@ private:
     std::array<Ramp, kMaxTracks> vocalMix {};
     /** What a keyboard plays on the Vocoder of the selected track: the keys held, the chord it leaves. */
     bool playVocoder (const uint8_t* data, int size) noexcept;
+    void forgetPlayedChord (int track) noexcept;   // its Vocoder plays what its knobs say
     bool usesVocals (int track) const noexcept;   // audio thread: recordsVocals with this block's instruments
     std::array<bool, 128> vocoderHeld {};
     int vocoderTrack = -1;

@@ -155,11 +155,12 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
         openMixer (MixerStripKind::Track, track, false);
         selectMixerTrack (track);   // (a mixer that was open keeps its own selection)
     };
-    grid.onTrackVocalsChanged = [this] (int)
+    songView.onSongTrackVocalsChanged = [this]
     {
         if (mixerWindow != nullptr)
             static_cast<MixerPanel*> (mixerWindow->getContentComponent())->refreshFromProject();
     };
+    grid.onTrackVocalsChanged = [this] (int) { songView.onSongTrackVocalsChanged(); };
     grid.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
     grid.onDeleteTrack = [this] (int track) { deleteLoopTrack (track); };
     grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };

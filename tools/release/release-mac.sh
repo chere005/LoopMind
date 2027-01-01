@@ -10,6 +10,9 @@
 #
 #   --identity        codesign identity (default: $LOOPMIND_SIGN_IDENTITY)
 #   --notary-profile  `xcrun notarytool store-credentials` profile (default: $LOOPMIND_NOTARY_PROFILE)
+#                     Not needed with ASC_KEY_ID and ASC_ISSUER_ID set: it then notarizes with that App
+#                     Store Connect key (~/.appstoreconnect/private_keys/AuthKey_<id>.p8), which also
+#                     works while the Mac's screen is locked (the saved profile does not).
 #   --key             update secret key (default: ~/.loopmind/update-key/loopmind-update.key). Without
 #                     it the zips are left for the Windows machine: upload them, then run
 #                     tools\release\sign-from-release.ps1 -Version <version> -Arch <arch> there.
@@ -61,7 +64,13 @@ CURRENT=$(sed -n 's/^project(LoopMind VERSION \([0-9.]*\).*/\1/p' "$ROOT/CMakeLi
 [ "$CURRENT" = "$VERSION" ] || die "CMakeLists.txt says $CURRENT, not $VERSION (bump it on Windows with release-win.ps1 -Bump, commit, pull)"
 if [ "$DRY" = 0 ]; then
   [ -n "$IDENTITY" ] || die "no --identity / LOOPMIND_SIGN_IDENTITY (a Developer ID Application certificate)"
-  [ -n "$PROFILE" ] || die "no --notary-profile / LOOPMIND_NOTARY_PROFILE (xcrun notarytool store-credentials)"
+  if [ -n "${ASC_KEY_ID:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ]; then
+    ASC_KEY="$HOME/.appstoreconnect/private_keys/AuthKey_$ASC_KEY_ID.p8"
+    [ -f "$ASC_KEY" ] || die "ASC_KEY_ID is set, but its key file is not in ~/.appstoreconnect/private_keys"
+  else
+    ASC_KEY=
+    [ -n "$PROFILE" ] || die "no --notary-profile / LOOPMIND_NOTARY_PROFILE (xcrun notarytool store-credentials)"
+  fi
 fi
 case "$(uname -m)" in arm64) HOST=aarch64 ;; x86_64) HOST=x86_64 ;; *) die "unknown architecture $(uname -m)" ;; esac
 for a in $ARCHS; do
@@ -136,7 +145,11 @@ for ARCH in $ARCHS; do
       --entitlements "$ROOT/installer/macos/LoopMind.entitlements" --sign "$IDENTITY" "$STAGE/LoopMind.app"
     codesign --verify --deep --strict "$STAGE/LoopMind.app"
     ditto -c -k --keepParent "$STAGE/LoopMind.app" "$OUT/notarize.zip"
-    xcrun notarytool submit "$OUT/notarize.zip" --keychain-profile "$PROFILE" --wait
+    if [ -n "$ASC_KEY" ]; then
+      xcrun notarytool submit "$OUT/notarize.zip" --key "$ASC_KEY" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
+    else
+      xcrun notarytool submit "$OUT/notarize.zip" --keychain-profile "$PROFILE" --wait
+    fi
     xcrun stapler staple "$STAGE/LoopMind.app"
     spctl --assess --type execute --verbose=4 "$STAGE/LoopMind.app" 2>&1 | grep -q 'source=Notarized Developer ID' \
       || die "Gatekeeper does not see a notarized Developer ID app ($ARCH)"

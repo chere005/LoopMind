@@ -333,6 +333,7 @@ SongView::SongView (Engine& e, ProjectInfo& p, SongModel& s) : engine (e), proje
     {
         auto h = std::make_unique<TrackHeader> (engine, project, t, true);
         h->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
+        h->onVocalsChanged = [this] { if (onSongTrackVocalsChanged) onSongTrackVocalsChanged(); };
         h->onEditFx = [this, t] { song.selectTrack (t); if (onEditSongTrackFx) onEditSongTrackFx (t); };
         h->onRename = [this, t] (const juce::String& newName) { song.renameTrack (t, newName); };
         h->onSelect = [this, t] { song.selectTrack (t); repaintHeaders(); if (onWorking) onWorking (WorkFocus::SongTrackSelect); };

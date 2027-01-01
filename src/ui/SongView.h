@@ -49,6 +49,7 @@ public:
     /** The open MIDI editor's visit, or null. */
     MidiEditSession* midiEdit() const;
     std::function<void (int songTrack)> onEditSongTrackFx;
+    std::function<void()> onSongTrackVocalsChanged;   // a lane's chain became another one: an open mixer shows it
     void setChannelNames (const juce::StringArray& inputs, const juce::StringArray& outputs,
                           const juce::BigInteger& activeInputs);
 

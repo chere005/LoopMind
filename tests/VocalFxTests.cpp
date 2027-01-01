@@ -225,6 +225,30 @@ struct VocalFxTest final : juce::UnitTest
             expect (rig.callbackAllocations == 0);
         }
 
+        beginTest ("an overdub through VOX onto a mono loop keeps both sides of the effects");
+        {
+            // the same voice through the same chain: into an empty stereo loop, and over a silent mono one
+            Rig rig (48000.0, 20.0, 0, 2);
+            ProjectInfo info;
+            auto& engine = *rig.engine;
+            const std::vector<float> silence (48000, 0.0f);
+            const float* data[] { silence.data() };
+            expect (engine.installClip (1, 0, data, 1, 48000));
+            rig.source = [] (int64_t clock, int) { return vowel (clock, 147.0, 48000.0); };
+            info.setVocalStack (engine, 1, FxStackConfig { vocoderSlot (9, 0, 2) });
+            rig.cycleNow (1, 0);   // plays
+            rig.run (24000);
+            rig.cycleNow (1, 0);   // overdubs
+            rig.run (48000);
+            rig.cycleNow (1, 0);
+            rig.run (4800);
+            expectEquals (rig.slot (1, 0).channels.load(), 1);
+            const auto loop = rig.copyClip (1, 0);
+            // the left and the right oscillator, 4 cents below and above A2 (the 12th harmonic tells them apart)
+            const auto left = levelAt (loop, 110.0 * 12 * 0.9977, 48000.0), right = levelAt (loop, 110.0 * 12 * 1.0023, 48000.0);
+            expect (left > 1.0e-3 && right > 0.5 * left, "left " + juce::String (left, 5) + ", right " + juce::String (right, 5));
+        }
+
         beginTest ("switching VOX, its effects and the input never clicks");
         {
             Rig rig (48000.0, 20.0, 0, 1);
@@ -296,12 +320,22 @@ struct VocalFxTest final : juce::UnitTest
             expect (heard (54) > 4.0 * heard (45), "F#3 stays after the key is let go");
             expect (info.vocalFx[0][VocalSlot::Vocoder].values[VocoderParam::Key] == 9.0f);
 
+            // the next chord replaces it, also when played before the last key is up
+            key (54, true);
+            key (48, true);
+            key (54, false);
+            key (57, true);
+            rig.run (4800);
+            expect (heard (54) < 0.25 * heard (48), "the F# let go is not in the next chord");
+            key (48, false);
+            key (57, false);
+
             // the knobs take it back
-            info.vocalFx[0][VocalSlot::Vocoder].values[VocoderParam::Key] = 0.0f;
-            info.vocalFx[0][VocalSlot::Vocoder].values[VocoderParam::Octave] = 3.0f;
+            info.vocalFx[0][VocalSlot::Vocoder].values[VocoderParam::Octave] = 2.0f;
+            info.vocalFx[0][VocalSlot::Vocoder].values[VocoderParam::Key] = 2.0f;
             info.applyFxStack (engine, MixerStripKind::Track, 0);
             rig.run (4800);
-            expect (heard (48) > 4.0 * heard (54), "turning Key goes back to the knobs");
+            expect (heard (38) > 4.0 * heard (48), "turning Key goes back to the knobs");
 
             // with the keyboard ignored, or VOX off, the keys are the instrument's again
             info.vocalFx[0][VocalSlot::Vocoder].values[VocoderParam::Keys] = 0.0f;

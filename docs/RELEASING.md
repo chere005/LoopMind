@@ -134,6 +134,8 @@ sh tools/release/release-mac.sh 0.6.0 --identity "Developer ID Application: NAME
 2. Signs each app with the Developer ID and the hardened runtime, using
    `installer/macos/LoopMind.entitlements` (audio input).
 3. Notarizes the app (`xcrun notarytool --wait`), staples it, and checks it with `spctl`.
+   With `ASC_KEY_ID` and `ASC_ISSUER_ID` set it uses that App Store Connect key instead of the saved
+   profile, so it also works while the Mac's screen is locked.
 4. Zips each stapled app as `dist/0.6.0/LoopMind_0.6.0_<arch>.app.zip` with `ditto`, and writes
    one `SHA256SUMS-macos.txt` listing every Mac zip (a later `--arch` run replaces only its own line).
 5. If this Mac holds the update key, signs each zip and merges `darwin-aarch64` and

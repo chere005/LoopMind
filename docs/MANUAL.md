@@ -525,7 +525,8 @@ Drive → Chorus → Delay → Reverb. You hear and record it that way, in stere
 Turn **MON** on to hear yourself, and choose the microphone as the track's input. Right-click VOX (or track menu >
 **Vocal FX**) for ready-made sounds: Clean vocal, Vocoder, Robot, Vocoder choir, Whisper, Doubled, Fifth above,
 Octave below, Slapback, Echo and hall, and Telephone. **Edit vocal FX…** there opens the chain in the mixer. Click
-VOX again to return the track to the Input FX; the vocal settings stay with the track and are saved with the project.
+VOX again to switch it off: a track on the Input FX's input goes back to the Input FX, one on another input records dry.
+The vocal settings stay with the track and are saved with the project.
 VOX cannot change during a take, and an instrument track has none. A Multitrack track has the same **Vocal FX**
 submenu: a style there replaces the track's effects, and Off puts the usual chain back.
 
