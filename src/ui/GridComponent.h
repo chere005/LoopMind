@@ -79,6 +79,7 @@ public:
     std::function<void (int)> onRemoveTrack;
     /** A track's header was dragged onto another track's row: move it to that slot. */
     std::function<void (int from, int to)> onMoveTrack;
+    std::function<void (int)> onEditTrackVocals, onTrackVocalsChanged;   // open a track's vocal chain; VOX or its style changed
     std::function<void (int)> onEditTrackFx;
     std::function<void (int)> onDuplicateTrack;
     std::function<void (int)> onDeleteTrack;

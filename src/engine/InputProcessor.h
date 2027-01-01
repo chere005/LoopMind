@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 namespace lm
@@ -15,6 +16,16 @@ struct FxInsertTap
 {
     virtual ~FxInsertTap() = default;
     virtual void processPoint (int point, float* const* channels, int numChannels, int numSamples) noexcept = 0;
+};
+
+/** The chord last played on a keyboard for a track's Vocoder. It stays once the keys are let go, until
+    the next one; `serial` moves with every change. */
+constexpr int kMaxPlayedNotes = 6;
+struct PlayedChord
+{
+    std::array<uint8_t, kMaxPlayedNotes> notes {};
+    int count = 0;
+    uint32_t serial = 0;
 };
 
 /** Real-time insert for a track, group bus, or physical output pair.
@@ -48,6 +59,8 @@ struct InputProcessor
         channels) for the next process call only, numSamples long: it keys the amp's input gate,
         so a pedal swell or a half-down pedal does not close it. Unset, the input is the key. */
     virtual void setGateKey (const float*) noexcept {}
+    /** The notes a Vocoder plays (its Keys choice). Audio thread, before process(). */
+    virtual void setPlayedChord (const PlayedChord&) noexcept {}
     /** Audio thread: how far an instrument track's live FX have rung out since something was last
         heard through them (Engine::drainTrackFx). Kept here because scenes share the processors. */
     struct Drain

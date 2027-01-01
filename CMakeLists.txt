@@ -69,6 +69,7 @@ set(LOOPMIND_CORE_SOURCES
     src/model/Project.cpp
     src/model/ProjectMigration.cpp
     src/model/FxPresets.cpp
+    src/model/VocalStyles.cpp
     src/model/BoardController.cpp
     src/model/AppSettings.cpp
     src/model/InstrumentTracks.cpp
@@ -351,6 +352,7 @@ if(LOOPMIND_BUILD_TESTS)
     tests/ClickTrackTests.cpp
     tests/TrackSlotTests.cpp
         tests/InputChainTests.cpp
+        tests/VocalFxTests.cpp
         tests/MigrationTests.cpp
         tests/ProjectFormat4Tests.cpp
         tests/PianoLoopTests.cpp
@@ -500,6 +502,7 @@ if(LOOPMIND_BUILD_TESTS)
         PedalboardFbvPort
         PedalboardRealtime
         InputChain
+        VocalFx
         ProjectMigration
         ProjectFormat4
         WetTake
@@ -523,7 +526,7 @@ if(LOOPMIND_BUILD_TESTS)
     endforeach()
     add_test(NAME Palette COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/Palette.cmake")
     if(TARGET LoopMind)
-        foreach(panel IN ITEMS mixer mixer-compact mixer-bus mixer-inserts mixer-plugins mixer-instrument mixer-stream mixer-song mixer-input mixer-playback mixer-playback-empty)
+        foreach(panel IN ITEMS mixer mixer-compact mixer-bus mixer-inserts mixer-plugins mixer-instrument mixer-stream mixer-song mixer-input mixer-vocal mixer-playback mixer-playback-empty)
             add_test(NAME MixerUI-${panel} COMMAND LoopMind --snapshot
                 "${CMAKE_CURRENT_BINARY_DIR}/${panel}.png" --panel ${panel})
             set_tests_properties(MixerUI-${panel} PROPERTIES TIMEOUT 30)

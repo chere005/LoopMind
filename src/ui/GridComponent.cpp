@@ -148,6 +148,8 @@ GridComponent::GridComponent (Engine& e, ProjectInfo& info) : engine (e), projec
         headers[(size_t) t] = std::make_unique<TrackHeader> (engine, project, t);
         headers[(size_t) t]->onEdited = [this] { if (onProjectEdited) onProjectEdited(); };
         headers[(size_t) t]->onEditFx = [this, t] { if (onEditTrackFx) onEditTrackFx (t); };
+        headers[(size_t) t]->onEditVocals = [this, t] { if (onEditTrackVocals) onEditTrackVocals (t); };
+        headers[(size_t) t]->onVocalsChanged = [this, t] { if (onTrackVocalsChanged) onTrackVocalsChanged (t); };
         headers[(size_t) t]->onDuplicate = [this, t] { if (onDuplicateTrack) onDuplicateTrack (t); };
         headers[(size_t) t]->onDelete = [this, t] { if (onDeleteTrack) onDeleteTrack (t); };
         headers[(size_t) t]->onInputChosen = [this] (int channel, bool stereo)

@@ -52,10 +52,18 @@ hardware looper. The Multitrack keeps per-track FX. Instrument tracks keep their
 - **Input trim** of the board input is one value (`Engine::setBoardTrim`), before the chain: it
   sets how hard the guitar hits the amp. The mixer's trim knob of every track on the board
   input shows and edits it. Tracks on other inputs keep their own trim.
-- **Audio tracks have no FX.** No live chain, no plugin inserts, no scene chains. A take
+- **Audio tracks have no FX unless VOX is on** (next point). No live chain, no plugin inserts, no scene chains. A take
   from an audio input plays back as recorded. A take from
   the board input is stereo when the board has a chain or plugins (a mono guitar leaves a
   stereo chorus or reverb in stereo); with neither it has the input's own channels.
+- **Vocal FX (VOX)** is the one exception, switched per track by hand (`TrackParams::vocalFx`,
+  `ProjectInfo::vocalFx`). Such a track leaves the board input's chain whatever its input is: it
+  has its own input with its own trim and its own chain (`vocalChain()`, nine fixed slots), and that
+  is what its MON plays and its takes and overdubs record, in stereo. An instrument track has none;
+  the setting waits for it to be an audio track again. Switching fades, without a click. The chain
+  and the switch are saved per track (`"vocalFx": { on, fx }`) and are not part of a scene, a board
+  preset or the plugins. MIDI keys play the chain's Vocoder while that track is selected, before any
+  instrument (`Engine::playVocoder`). A Multitrack lane has no switch: a vocal style is its chain.
 - **Instrument tracks** (a track can be one in one scene and an audio track in another,
   docs/DESIGN.md "Model"; what follows is per scene): the instrument renders into the track and
   runs through the track's own chain (EQ, delay, reverb...), its plugins and its performance pan

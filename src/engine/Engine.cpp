@@ -306,6 +306,9 @@ void Engine::prepare (double sr, int maxBlockSize, int numActiveInputs, int numA
         inputChain.owned->prepare (sampleRate, kChunk);
     if (inputInserts.owned != nullptr)
         inputInserts.owned->prepare (sampleRate, kChunk);
+    prepareChains (vocalChains);
+    for (auto& mix : vocalMix)
+        mix.current = 0.0f;   // (it fades in from silence again)
     prepareChains (trackChains);
     for (auto& chain : trackChains)
         if (chain.owned != nullptr)
@@ -409,6 +412,12 @@ void Engine::setTrackChain (int track, std::unique_ptr<InputProcessor> chain)
     setChain (trackChains[(size_t) track], std::move (chain));
 }
 
+void Engine::setVocalChain (int track, std::unique_ptr<MixerFxStack> chain)
+{
+    if (track >= 0 && track < kMaxTracks)
+        setChain (vocalChains[(size_t) track], std::move (chain));
+}
+
 void Engine::setPlaybackFx (int track, const FxStackConfig& stack)
 {
     if (track < 0 || track >= kMaxTracks)
@@ -478,7 +487,7 @@ FxInserts* Engine::getInputInserts() const noexcept
 
 bool Engine::recordsBoardInput (int track) const noexcept
 {
-    if (track < 0 || track >= kMaxTracks || getTrackInstrument (track) != nullptr)
+    if (track < 0 || track >= kMaxTracks || getTrackInstrument (track) != nullptr || recordsVocals (track))
         return false;
     const auto& params = tracks[(size_t) track];
     return TrackInput { params.inputChannel.load (std::memory_order_relaxed), params.stereoInput.load (std::memory_order_relaxed) } == boardInput();
@@ -972,6 +981,8 @@ int64_t Engine::recordLatencyFor (int track) const noexcept
     // plugins that much later, so it is written that much earlier and lands where it was played.
     if (recordsBoard (track))
         lat += boardLatencyNow();
+    else if (usesVocals (track))
+        lat += std::max (0, vocalChains[(size_t) track].active->signalLatencySamples());
     return lat;
 }
 
@@ -1011,6 +1022,8 @@ bool Engine::KeysHost::songPerformance (const uint8_t* data, int size, bool pad)
                       || (type == 0xb0 && size >= 3 && (data[1] >= 120 || (data[1] == 64 && data[2] < 64)
                                                          || (data[1] == 1 && data[2] == 0)));
     const auto songMode = e.appMode() == AppMode::Song;
+    if (! pad && e.playVocoder (data, size))
+        return true;
     if (! songMode && ! release)
         return false;
 
@@ -1034,6 +1047,43 @@ bool Engine::KeysHost::songPerformance (const uint8_t* data, int size, bool pad)
         routed = routed || target;
     }
     return routed;
+}
+
+bool Engine::playVocoder (const uint8_t* data, int size) noexcept
+{
+    // The keys play the Vocoder of the selected track while its VOX and Vocoder are on and it listens to
+    // them, instead of an instrument. The chord stays when they are let go: hands are free to sing over it.
+    const auto type = data[0] & 0xf0;
+    if (type == 0xb0 && size >= 3 && data[1] >= 120)
+        vocoderHeld.fill (false);
+    if (size < 2 || (type != 0x90 && type != 0x80))
+        return false;
+    const auto note = (size_t) (data[1] & 0x7f);
+    if (type == 0x80 || size < 3 || data[2] == 0)
+    {
+        vocoderHeld[note] = false;
+        return false;   // (the release still goes to whoever had the key)
+    }
+    const auto t = selTrack;
+    if (appMode() == AppMode::Song || t < 0 || t >= numTracks || ! usesVocals (t)
+        || ! static_cast<const MixerFxStack*> (vocalChains[(size_t) t].active)->wantsKeys())
+        return false;
+    if (t != vocoderTrack)
+        vocoderHeld.fill (false);
+    vocoderTrack = t;
+    auto& chord = playedChords[(size_t) t];
+    if (std::none_of (vocoderHeld.begin(), vocoderHeld.end(), [] (bool held) { return held; }))
+        chord.count = 0;   // every key was up: a new chord
+    vocoderHeld[note] = true;
+    auto* const first = chord.notes.begin();
+    if (std::find (first, first + chord.count, (uint8_t) note) == first + chord.count)
+    {
+        if (chord.count == kMaxPlayedNotes)
+            std::copy (first + 1, first + chord.count--, first);   // the oldest gives way
+        chord.notes[(size_t) chord.count++] = (uint8_t) note;
+    }
+    ++chord.serial;
+    return true;
 }
 
 int Engine::KeysHost::numTracks() const noexcept { return e.numTracks; }
@@ -2699,7 +2749,8 @@ void Engine::applyPressKind (int t, int s) noexcept
             takeSceneProcessors (t, true);
         c.kindChanged = true;
     }
-    else if (pressSource == PressSource::Keyboard && liveInstrument (t) == nullptr && ! keysWait[index])
+    else if (pressSource == PressSource::Keyboard && liveInstrument (t) == nullptr && ! keysWait[index]
+             && ! usesVocals (t))   // (the keys play its Vocoder, or only start it: the voice is recorded)
     {
         // A keyboard records an instrument: the message thread puts one in, and the take that
         // starts now reads silence until it is there (adoptKeysInstrument).
@@ -2767,7 +2818,7 @@ void Engine::startRecord (int t, int s) noexcept
     // the input chain's output is stereo (a mono guitar leaves its chorus or reverb in stereo);
     // a board input with no chain and no plugins is the input as it is
     const bool boardFx = recordsBoard (t) && (inputChain.active != nullptr || boardInserts() != nullptr);
-    const auto stereo = tracks[(size_t) t].stereoInput.load() || instrumentTake || boardFx;
+    const auto stereo = tracks[(size_t) t].stereoInput.load() || instrumentTake || boardFx || usesVocals (t);
 
     // Free mode with a scene loop L: start now, phase-locked. The clip's phase 0 is the
     // scene's last loop boundary, so audio played at loop position p is stored at p (the
@@ -5378,7 +5429,15 @@ void Engine::handleCommand (const Command& c) noexcept
             masterLength = std::max<int64_t> (0, c.i64);
             setTempo (bpm);
             break;
-        case Command::Type::ResetAll:        resetAll(); break;
+        case Command::Type::ResetAll:
+            resetAll();
+            vocoderHeld.fill (false);
+            for (auto& chord : playedChords)   // another project: its Vocoders play what their knobs say
+            {
+                chord.count = 0;
+                ++chord.serial;
+            }
+            break;
         case Command::Type::SongRecordStart:
             if (c.gen == songRecEpoch)
                 startSongRecordNow ((uint32_t) c.i64);
@@ -6087,9 +6146,15 @@ void Engine::drainTrackFx (int n) noexcept
 //==============================================================================
 // The input chain (docs/INPUT-FX.md)
 
+bool Engine::usesVocals (int track) const noexcept
+{
+    return vocalChains[(size_t) track].active != nullptr && liveInstrument (track) == nullptr
+           && tracks[(size_t) track].vocalFx.load (std::memory_order_relaxed);
+}
+
 bool Engine::recordsBoard (int track) const noexcept
 {
-    if (liveInstrument (track) != nullptr)
+    if (liveInstrument (track) != nullptr || usesVocals (track))
         return false;
     const auto& params = tracks[(size_t) track];
     return TrackInput { params.inputChannel.load (std::memory_order_relaxed), params.stereoInput.load (std::memory_order_relaxed) } == boardInput();
@@ -6311,6 +6376,7 @@ void Engine::renderTrack (int t, int off, int n) noexcept
     const TrackInput own { tp.inputChannel.load (std::memory_order_relaxed), tp.stereoInput.load (std::memory_order_relaxed) };
     const auto wanted = liveNow != nullptr ? InputSource { InputSource::Kind::Keys, -1, true }
                         : keysWait[index] ? InputSource {}   // (None: silence, and the instrument comes in at once)
+                        : usesVocals (t) ? InputSource { InputSource::Kind::Direct, own.channel, own.stereo }
                         : own == boardInput() || (boardPathValid && own == boardPath.input) ? InputSource { InputSource::Kind::Board, -1, false }
                         : InputSource { InputSource::Kind::Direct, own.channel, own.stereo };
     if (! (wanted == source))
@@ -6336,6 +6402,10 @@ void Engine::renderTrack (int t, int off, int n) noexcept
         }
     }
     const auto sourceTarget = wanted == source ? 1.0f : 0.0f;
+    // VOX on, or its input still fading out after the switch: the vocal chain plays what the track reads
+    auto& voxMix = vocalMix[index];
+    const bool voxSource = source.kind == InputSource::Kind::Direct && vocalChains[index].active != nullptr;
+    const auto voxTarget = voxSource && liveWanted (t) && (usesVocals (t) || (! (wanted == source) && voxMix.current > 0.0f)) ? 1.0f : 0.0f;
     auto* const instrument = source.kind == InputSource::Kind::Keys ? liveNow : nullptr;
     const auto inCh = source.kind == InputSource::Kind::Direct ? source.channel : -1;
     const auto stereoIn = instrument != nullptr || (source.kind == InputSource::Kind::Direct && source.stereo);
@@ -6458,6 +6528,32 @@ void Engine::renderTrack (int t, int off, int n) noexcept
             x0[i] *= g;
             x1[i] *= g;
         }
+
+    // VOX: the voice through the track's vocal chain is what is heard and recorded. Its input and its
+    // output fade together (vocalMix), so the chain starts from silence and is never cut.
+    if (voxTarget > 0.0f || (voxSource && voxMix.current > 0.0f))
+    {
+        auto* chain = static_cast<MixerFxStack*> (vocalChains[index].active);
+        if (voxMix.current == 0.0f)
+            chain->resetHistory();   // (echoes of an earlier phrase)
+        float* wet[] { scratchLive[0].data(), scratchLive[1].data() };
+        auto* mixAt = scratchFxMix.data();
+        for (int i = 0; i < n; ++i)
+        {
+            mixAt[i] = voxMix.next (voxTarget, declickStep);
+            wet[0][i] = x0[i] * mixAt[i];
+            wet[1][i] = x1[i] * mixAt[i];
+        }
+        chain->setPlayedChord (playedChords[index]);
+        chain->process (wet, 2, n);
+        for (int i = 0; i < n; ++i)
+        {
+            x0[i] = x0[i] * (1.0f - mixAt[i]) + wet[0][i] * mixAt[i];
+            x1[i] = x1[i] * (1.0f - mixAt[i]) + wet[1][i] * mixAt[i];
+        }
+    }
+    else
+        voxMix.current = 0.0f;
 
     // The instrument's own FX and its performance pan are part of what it plays: from here on x0 /
     // x1 are the instrument as it is heard, and the monitor, the take, an overdub and a tail all
@@ -8627,6 +8723,7 @@ void Engine::process (const float* const* inputs, int numInputs,
         for (auto& chain : chains)
             chain.active = chain.current.load (std::memory_order_acquire);
     };
+    snapshotChains (vocalChains);
     snapshotChains (songMonitorChains);
     snapshotChains (songPlaybackChains);
     inputChain.active = inputChain.current.load (std::memory_order_acquire);
@@ -8656,6 +8753,7 @@ void Engine::process (const float* const* inputs, int numInputs,
             if (chain.active != nullptr)
                 chain.active->setHostTempo (bpm);
     };
+    hostTempo (vocalChains);
     hostTempo (trackChains);
     hostTempo (songMonitorChains);
     hostTempo (songPlaybackChains);

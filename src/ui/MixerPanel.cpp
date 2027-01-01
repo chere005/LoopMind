@@ -1,5 +1,6 @@
 #include "MixerPanel.h"
 #include "AddButtons.h"
+#include "../model/VocalStyles.h"
 #include "../model/MetronomeRouteEdit.h"
 #include "InputSelector.h"
 #include "ScrollReveal.h"
@@ -641,6 +642,15 @@ private:
         }
         else if (instrument != nullptr)
             updateFxLabel (owner.project.trackFx[(size_t) index]);   // the instrument's own FX
+        else if (kind == MixerStripKind::Track && owner.engine.recordsVocals (index))
+        {
+            const auto text = "Vocal FX" + juce::String::fromUTF8 ("  \xc2\xb7  ") + juce::String (enabledCount (owner.project.vocalFx[(size_t) index])) + " active";
+            if (fx.getButtonText() != text)
+            {
+                fx.setButtonText (text);
+                fx.setTooltip ("Edit the vocal effects this track is heard and recorded through");
+            }
+        }
         else if (board)
             updateFxLabel (owner.project.inputFx, true);
         else if (fx.getButtonText() != "Instrument")
@@ -1954,7 +1964,7 @@ void MixerPanel::timerCallback()
     if (clickStrip->isVisible())
         clickStrip->refresh();
     if (selectedKind == MixerStripKind::Track
-        && (instrumentTrackSelected() != shownInstrumentTrack || (! stackOnly && engine.recordsBoardInput (selectedIndex) != sharedInput)))
+        && (instrumentTrackSelected() != shownInstrumentTrack || vocalTrackSelected() != shownVocals || (! stackOnly && engine.recordsBoardInput (selectedIndex) != sharedInput)))
     {
         refreshFromProject();
     }
@@ -2198,12 +2208,13 @@ void MixerPanel::refreshFx()
     const bool input = selectedKind == MixerStripKind::Input;
     const bool song = selectedKind == MixerStripKind::SongTrack;
     shownInstrumentTrack = instrumentTrackSelected();
+    shownVocals = vocalTrackSelected();
     // A looper audio strip can expose the shared input chain. It never owns a copy.
     sharedInput = ! stackOnly && track && engine.recordsBoardInput (selectedIndex);
     const bool fixed = track || song || input;
     const auto* stack = selectedStack();
     const int count = stack == nullptr ? 0 : std::min (kMaxFxSlots, (int) stack->size());
-    const bool plugins = ! stackOnly && stack != nullptr && pluginView != nullptr && ! song;
+    const bool plugins = ! stackOnly && stack != nullptr && pluginView != nullptr && ! song && ! shownVocals;
     if (stack == nullptr)
         page = track ? Page::Instrument : Page::Effects;
     else if ((page == Page::Plugins && ! plugins) || (page == Page::Instrument && ! track))
@@ -2212,7 +2223,7 @@ void MixerPanel::refreshFx()
     const bool effects = page == Page::Effects && stack != nullptr;
     const bool instrument = page == Page::Instrument;
     const bool showTabs = ! stackOnly && stack != nullptr && (track || plugins);
-    effectsTab.setButtonText (sharedInput || input ? "Input FX" : "Effects");
+    effectsTab.setButtonText (sharedInput || input ? "Input FX" : shownVocals ? "Vocal FX" : "Effects");
     effectsTab.setVisible (showTabs);
     pluginsTab.setVisible (plugins);
     instrumentTab.setVisible (track && showTabs);
@@ -2253,7 +2264,7 @@ void MixerPanel::refreshFx()
     scope.setText (editingPlayback() ? "Loop playback only" : "Shared input FX apply to new takes on this input.", quiet);
     const bool emptyStack = effects && ! browsing && (count == 0 || (fixed && ! chain.hasRows()));
     fxEmpty.setVisible (emptyStack || (stack == nullptr && ! streamSelected));
-    fxEmpty.setText (emptyStack ? "No effects active. Choose + FX to add one." : track ? "This input records dry. Choose Input FX to set up the shared recording input."
+    fxEmpty.setText (emptyStack ? "No effects active. Choose + FX to add one." : track ? "This input records dry. VOX on the track adds vocal effects, Input FX is the shared recording input."
                            : "Select a track, group bus or hardware output to edit its sound.", quiet);
     if (pluginView != nullptr)
     {
@@ -2425,10 +2436,36 @@ void MixerPanel::refreshFromProject()
     refreshFx();
 }
 
+void MixerPanel::showVocalMenu()
+{
+    // the vocal chain's own styles: a guitar preset has no place on it
+    juce::PopupMenu menu;
+    const juce::Component::SafePointer<MixerPanel> safe (this);
+    const auto* now = selectedStack();
+    for (const auto& style : VocalStyles::all())
+        menu.addItem (style.name, true, *now == style.stack, [safe, kind = selectedKind, index = selectedIndex, &style]
+        {
+            if (safe == nullptr || safe->selectedKind != kind || safe->selectedIndex != index)
+                return;
+            auto* stack = safe->selectedStack();
+            if (stack == nullptr || ! isVocalChain (*stack))
+                return;
+            *stack = style.stack;
+            safe->chain.retainBypassed (-1);
+            safe->selectedEffect = -1;
+            safe->browsing = false;
+            safe->setRouteMessage (juce::String ("Vocal FX: ") + style.name);
+            safe->commitFx();
+        });
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presets).withMinimumWidth (220));
+}
+
 void MixerPanel::showPresetMenu()
 {
     if (selectedStack() == nullptr)
         return;
+    if (isVocalChain (*selectedStack()))
+        return showVocalMenu();
 
     const auto all = FxPresets::all (FxPresets::defaultUserFolder());
     juce::PopupMenu menu, remove;
@@ -2608,8 +2645,9 @@ FxStackConfig* MixerPanel::selectedStack()
         case MixerStripKind::Input:
             return &project.inputFx;
         case MixerStripKind::Track:
-            // only an instrument track has a chain of its own
-            return instrumentTrackSelected() ? &project.trackFx[(size_t) selectedIndex] : nullptr;
+            // an instrument track has a chain of its own, and an audio track with VOX on its vocal chain
+            return instrumentTrackSelected() ? &project.trackFx[(size_t) selectedIndex]
+                 : vocalTrackSelected() ? &project.vocalFx[(size_t) selectedIndex] : nullptr;
         case MixerStripKind::SongTrack:
             return (size_t) selectedIndex < project.songTracks.size() ? &project.songTracks[(size_t) selectedIndex].fx : nullptr;
         case MixerStripKind::Bus:    return &project.busFx[(size_t) selectedIndex];

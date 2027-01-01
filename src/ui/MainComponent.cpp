@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "../model/VocalStyles.h"
 #include "../model/ProjectExport.h"
 #include "../model/PedalboardLayout.h"
 #include "../model/LoopStack.h"
@@ -149,6 +150,16 @@ MainComponent::MainComponent (bool snapshot) : snapshotMode (snapshot)
 
     grid.onError = [this] (const juce::String& m) { showError (m); };
     grid.onEditTrackFx = [this] (int track) { openMixer (MixerStripKind::Track, track, true); };
+    grid.onEditTrackVocals = [this] (int track)
+    {
+        openMixer (MixerStripKind::Track, track, false);
+        selectMixerTrack (track);   // (a mixer that was open keeps its own selection)
+    };
+    grid.onTrackVocalsChanged = [this] (int)
+    {
+        if (mixerWindow != nullptr)
+            static_cast<MixerPanel*> (mixerWindow->getContentComponent())->refreshFromProject();
+    };
     grid.onDuplicateTrack = [this] (int track) { duplicateTrack (track); };
     grid.onDeleteTrack = [this] (int track) { deleteLoopTrack (track); };
     grid.onSceneSwitchChanged = [this] (SceneSwitch value) { settings.sceneSwitch = value; saveSettings(); };
@@ -3407,6 +3418,16 @@ juce::Image MainComponent::snapshotPanel (const juce::String& requested)
             preview->selectStrip (MixerStripKind::Track, 1);
             preview->refreshFromProject();
             press ("Track instrument");
+        }
+        if (which == "mixer-vocal")
+        {
+            // VOX on a microphone track: its chain, its styles, the vocoder's controls
+            project.setVocalStack (engine, 1, VocalStyles::all()[1].stack);
+            preview->setSize (1240, 820);
+            preview->selectStrip (MixerStripKind::Track, 1);
+            press ("Edit Vocoder");
+            if (control ("Key") == nullptr || control ("Effect plugins") != nullptr)
+                snapshotIssue = "The vocal chain is not what the mixer edits";
         }
         if (which == "mixer-input")
         {

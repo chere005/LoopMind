@@ -6,6 +6,7 @@
 #include "InstrumentSlotView.h"
 #include "../model/InstrumentTracks.h"
 #include "../model/SongModel.h"
+#include "../model/VocalStyles.h"
 
 namespace lm
 {
@@ -208,6 +209,22 @@ TrackHeader::TrackHeader (Engine& e, ProjectInfo& info, int trackIndex, bool son
     };
     for (auto* b : std::initializer_list<juce::Button*> { &monitor, &solo, &mute })
         addAndMakeVisible (b);
+    if (! song)
+    {
+        vox.setTitle ("Vocal FX " + juce::String (track + 1));
+        vox.setColour (juce::TextButton::buttonOnColourId, Palette::accent.darker (0.4f));
+        vox.onClick = [this]
+        {
+            selectTrack();
+            switchVocals (! engine.trackParams (track).vocalFx.load());
+        };
+        vox.onMenu = [this]
+        {
+            selectTrack();
+            vocalMenu().showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&vox));
+        };
+        addAndMakeVisible (vox);
+    }
     if (song)
     {
         monitor.setTooltip ("Hear this track's live input while it is armed or selected in Multitrack");
@@ -348,6 +365,72 @@ void TrackHeader::chooseInstrument (int preset)
         selectTrack();  // The keyboard follows the selected instrument track.
 }
 
+void TrackHeader::vocalsEdited()
+{
+    refresh();
+    if (onVocalsChanged) onVocalsChanged();
+    if (onEdited) onEdited();
+}
+
+void TrackHeader::switchVocals (bool on)
+{
+    // a take keeps the source it started with
+    if (! sourceLocked())
+    {
+        if (song)
+        {
+            if (on == isVocalChain (project.songTracks[(size_t) track].fx))
+                return;   // (its usual effects stay as they are)
+            project.songTracks[(size_t) track].fx = on ? vocalChain() : trackChain();
+            project.applyFxStack (engine, MixerStripKind::SongTrack, track);
+        }
+        else
+            project.setVocalFx (engine, track, on);
+    }
+    vocalsEdited();
+}
+
+void TrackHeader::chooseVocalStyle (const FxStackConfig& style)
+{
+    if (sourceLocked())
+        return;
+    if (song)
+    {
+        project.songTracks[(size_t) track].fx = style;
+        project.applyFxStack (engine, MixerStripKind::SongTrack, track);
+    }
+    else
+        project.setVocalStack (engine, track, style);
+    vocalsEdited();
+}
+
+juce::PopupMenu TrackHeader::vocalMenu()
+{
+    juce::PopupMenu menu;
+    const juce::Component::SafePointer<TrackHeader> safe (this);
+    const bool on = song ? isVocalChain (project.songTracks[(size_t) track].fx) : engine.recordsVocals (track);
+    const auto& now = song ? project.songTracks[(size_t) track].fx : project.vocalFx[(size_t) track];
+    const bool enabled = ! sourceLocked() && (song || instrumentName().isEmpty());
+    menu.addItem (song ? "Off (the track's usual effects)" : "Off", enabled, ! on, [safe]
+    {
+        if (safe != nullptr) safe->switchVocals (false);
+    });
+    menu.addSeparator();
+    for (const auto& style : VocalStyles::all())
+        menu.addItem (style.name, enabled, on && now == style.stack, [safe, stack = style.stack]
+        {
+            if (safe != nullptr) safe->chooseVocalStyle (stack);
+        });
+    menu.addSeparator();
+    menu.addItem (juce::String::fromUTF8 ("Edit vocal FX\xe2\x80\xa6"), on, false, [safe]
+    {
+        if (safe == nullptr) return;
+        if (safe->song) { if (safe->onEditFx) safe->onEditFx(); }
+        else if (safe->onEditVocals) safe->onEditVocals();
+    });
+    return menu;
+}
+
 void TrackHeader::showInstrumentPanel()
 {
     if (song || sourceLocked() || engine.getTrackInstrument (track) == nullptr)
@@ -445,6 +528,16 @@ void TrackHeader::refresh()
                                   : (armed ? "Disarm " : "Arm ") + storedName() + " for recording");
         arm.setTooltip (locked ? "Stop recording to change the armed tracks"
                                : armed ? "Disarm this track" : "Arm this track for Multitrack recording");
+    }
+
+    else
+    {
+        vox.setToggleState (engine.recordsVocals (track), juce::dontSendNotification);
+        vox.setEnabled (! locked && ! instrument);
+        vox.setTooltip (instrument ? "Vocal FX are for an audio input"
+                        : locked ? "Stop recording before changing the vocal FX"
+                                 : "Vocal FX: hear and record this track's input through its own vocal chain instead of the Input FX. "
+                                   "Right-click for the vocoder and other styles.");
     }
 
     if (name.getText() != storedName() && ! name.isBeingEdited())
@@ -582,6 +675,7 @@ juce::PopupMenu TrackHeader::trackMenu()
     menu.addItem (2, song ? "Edit FX" : "Edit playback FX");
     if (song)
         menu.addItem (8, juce::String::fromUTF8 ("Rename\xe2\x80\xa6"));
+    menu.addSubMenu ("Vocal FX", vocalMenu(), ! sourceLocked() && (song || instrumentName().isEmpty()));
     menu.addSubMenu ("Source: " + input.getText().replace ("  ", " "), sourceMenu(), ! sourceLocked());
     menu.addSubMenu ("Output: " + output.getText(), outputs, outputs.getNumItems() > 0);
     menu.addSeparator();
@@ -690,15 +784,15 @@ void TrackHeader::resized()
     area.removeFromTop (3);
 
     auto switches = area.removeFromTop (row).withHeight (kToggleHeight);
-    const int gaps = song ? 4 : 3;
-    const int unit = (switches.getWidth() - gaps * 4 - 12) / (song ? 5 : 4);
-    monitor.setBounds (switches.removeFromLeft (unit + 12));
-    for (auto* button : { &solo, &mute, &arm, &fxButton })
-        if (button != &arm || song)
-        {
-            switches.removeFromLeft (4);
-            button->setBounds (button == &fxButton ? switches : switches.removeFromLeft (unit));
-        }
+    // the three-letter MON and VOX are wider than S, M, R and FX
+    constexpr int gap = 4, wider = 10;
+    const int unit = (switches.getWidth() - 4 * gap - (song ? 1 : 2) * wider) / 5;
+    monitor.setBounds (switches.removeFromLeft (unit + wider));
+    for (auto* button : std::initializer_list<juce::TextButton*> { &solo, &mute, song ? &arm : &vox, &fxButton })
+    {
+        switches.removeFromLeft (gap);
+        button->setBounds (button == &fxButton ? switches : switches.removeFromLeft (button == &vox ? unit + wider : unit));
+    }
     area.removeFromTop (3);
 
     auto mix = area.removeFromTop (juce::jmin (28, area.getHeight()));

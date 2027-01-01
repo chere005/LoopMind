@@ -92,6 +92,9 @@ struct TrackParams
         FX and plugins, so it is heard and recorded like them. `pan` above is the mixer's: it moves the
         track's loops and is never recorded. No effect on an audio track. */
     std::atomic<float> playPan { 0.0f };
+    /** VOX: a LOOPER audio track takes its own input (its own trim, never the input chain) through its
+        vocal chain (Engine::setVocalChain), and monitors and records that. No effect on an instrument track. */
+    std::atomic<bool> vocalFx { false };
     MixerMeter inputMeter, outputMeter;
 };
 
@@ -398,6 +401,19 @@ public:
     }
     /** `track` is an audio track on the board input: it records the input chain's output. Any thread. */
     bool recordsBoardInput (int track) const noexcept;
+    /** Any thread: an audio track (in the active scene) with VOX on. */
+    bool recordsVocals (int track) const noexcept
+    {
+        return track >= 0 && track < kMaxTracks && getTrackInstrument (track) == nullptr && getVocalChain (track) != nullptr
+               && tracks[(size_t) track].vocalFx.load (std::memory_order_relaxed);
+    }
+    /** The chain VOX plays a track through. Installed before TrackParams::vocalFx is set and kept from then
+        on (the switch fades it out); its settings change in place (MixerFxStack::updateConfig). Message thread. */
+    void setVocalChain (int track, std::unique_ptr<MixerFxStack> chain);
+    MixerFxStack* getVocalChain (int track) const noexcept
+    {
+        return static_cast<MixerFxStack*> (vocalChains[(size_t) track].current.load (std::memory_order_acquire));
+    }
     /** How many of the first `count` tracks record the board input. Message thread. */
     int countBoardTracks (int count) const noexcept;
     /** The user moves `track` to another input (the header's or the mixer's input menu): when it
@@ -1941,6 +1957,14 @@ private:
     void takeTrackFx (int track, bool wasRunning) noexcept;
     std::array<std::atomic<const InputProcessor*>, kMaxTracks> playbackPublished {};   // a scene's playback stack fading out after it
     ChainSlot inputChain, inputInserts;              // the looper's one pedalboard (docs/INPUT-FX.md)
+    std::array<ChainSlot, kMaxTracks> vocalChains {};   // audio tracks: VOX (MixerFxStacks)
+    std::array<Ramp, kMaxTracks> vocalMix {};
+    /** What a keyboard plays on the Vocoder of the selected track: the keys held, the chord it leaves. */
+    bool playVocoder (const uint8_t* data, int size) noexcept;
+    bool usesVocals (int track) const noexcept;   // audio thread: recordsVocals with this block's instruments
+    std::array<bool, 128> vocoderHeld {};
+    int vocoderTrack = -1;
+    std::array<PlayedChord, kMaxTracks> playedChords {};
     std::array<ChainSlot, kMaxTracks> trackChains {};   // instrument tracks: their own FX
     std::array<ChainSlot, kMaxTracks> playbackFx {};   // (this, instrumentSlots, trackInserts: only `active`; sceneCells holds them)
     std::array<Ramp, kMaxTracks> playbackFxMix {};

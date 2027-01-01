@@ -36,6 +36,25 @@ void ProjectInfo::setPlaybackFx (Engine& engine, int track, FxStackConfig stack)
     engine.setScenePlaybackFx (track, scene, playbackFx[(size_t) track]);
 }
 
+void ProjectInfo::setVocalFx (Engine& engine, int track, bool on)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    auto& stack = vocalFx[(size_t) track];
+    if (on && stack.empty())
+        stack = vocalChain();
+    applyFxStack (engine, MixerStripKind::Track, track);   // the chain is there before the switch
+    engine.trackParams (track).vocalFx.store (on);
+}
+
+void ProjectInfo::setVocalStack (Engine& engine, int track, const FxStackConfig& stack)
+{
+    if (track < 0 || track >= kMaxTracks)
+        return;
+    vocalFx[(size_t) track] = toVocalChain (stack);
+    setVocalFx (engine, track, true);
+}
+
 void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index) const
 {
     using GetChain = InputProcessor* (Engine::*) (int) const noexcept;
@@ -65,6 +84,12 @@ void ProjectInfo::applyFxStack (Engine& engine, MixerStripKind kind, int index) 
             break;
         }
         case MixerStripKind::Track:
+            if (index >= 0 && index < kMaxTracks && ! vocalFx[(size_t) index].empty())
+            {
+                const auto& vocals = vocalFx[(size_t) index];
+                if (auto* chain = engine.getVocalChain (index); chain == nullptr || ! chain->updateConfig (vocals))
+                    engine.setVocalChain (index, std::make_unique<MixerFxStack> (vocals));
+            }
             // only an instrument track has FX of its own (docs/INPUT-FX.md); its chain stays in the
             // engine while any scene of the track plays an instrument
             if (index >= 0 && index < kMaxTracks && engine.getTrackInstrument (index) == nullptr)
@@ -149,6 +174,7 @@ void resetMixer (Engine& engine, TrackInput newTrackInput)
         track.solo.store (defaults.solo.load());
         track.monitor.store (defaults.monitor.load());
         track.liveFx.store (defaults.liveFx.load());
+        track.vocalFx.store (false);
         track.inputChannel.store (newTrackInput.valid() ? newTrackInput.channel : defaults.inputChannel.load());
         track.stereoInput.store (newTrackInput.valid() ? newTrackInput.stereo : defaults.stereoInput.load());
         track.outputChannel.store (defaults.outputChannel.load());
@@ -561,6 +587,13 @@ static juce::var trackToVar (const Engine& e, const ProjectInfo& info, int t)
     o->setProperty ("outputBus", tp.outputBus.load());
     o->setProperty ("sendBus", tp.sendBus.load());
     o->setProperty ("sendLevel", tp.sendLevel.load());
+    if (! info.vocalFx[(size_t) t].empty())
+    {
+        auto* vocals = new juce::DynamicObject();
+        vocals->setProperty ("on", tp.vocalFx.load());
+        vocals->setProperty ("fx", fxStackToVar (info.vocalFx[(size_t) t], nullptr));
+        o->setProperty ("vocalFx", juce::var (vocals));
+    }
     if (! info.playbackFx[(size_t) t].empty())
         o->setProperty ("playbackFx", fxStackToVar (info.playbackFx[(size_t) t], nullptr));
     // Only instrument tracks save a separate live chain.
@@ -1285,7 +1318,10 @@ static void loadSongTracks (ProjectInfo& info, const juce::var& song)
             if (const auto scene = (int) v.getProperty ("captureScene", -1); scene >= 0 && scene < kMaxScenes)
                 t.captureScene = scene;
             if (v.hasProperty ("fx"))
-                t.fx = toTrackChain (fxStackFromVar (v.getProperty ("fx", {}))).chain;
+            {
+                const auto fx = fxStackFromVar (v.getProperty ("fx", {}));
+                t.fx = isVocalChain (fx) ? fx : toTrackChain (fx).chain;
+            }
             auto& s = t.settings;
             s.volume = mixerValue (v.getProperty ("volume", {}), 1.0f, 0.0f, VolumeLaw::kMaxTrackGain);
             s.pan = mixerValue (v.getProperty ("pan", {}), 0.0f, -1.0f, 1.0f);
@@ -1462,6 +1498,11 @@ static bool restoreProject (Engine& engine, ProjectInfo& info, const juce::File&
             tp.outputBus.store (readBus (v.getProperty ("outputBus", kMixerHardware)));
             tp.sendBus.store (readBus (v.getProperty ("sendBus", kMixerHardware)));
             tp.sendLevel.store (mixerValue (v.getProperty ("sendLevel", {}), 0.5f, 0.0f, 1.0f));
+            if (const auto vocals = v.getProperty ("vocalFx", {}); vocals.isObject())
+            {
+                info.vocalFx[(size_t) t] = toVocalChain (fxStackFromVar (vocals.getProperty ("fx", {})));
+                info.setVocalFx (engine, t, (bool) vocals.getProperty ("on", false));
+            }
             // What the track is in scene s (`state`: its own keys, or a "sceneStates" entry). Scene 0
             // is the one in view once the engine is reset, unless a pedal goes to another while
             // this loads (follow moves the view then): each write asks which one it is.
@@ -2454,6 +2495,8 @@ bool duplicateTrack (Engine& engine, ProjectInfo& info, int source, int& created
     const auto sourceName = info.trackNames[s].isEmpty() ? "Track " + juce::String (source + 1) : info.trackNames[s];
     info.trackNames[t] = sourceName + " copy";
     info.clipNames[t] = {};
+    info.vocalFx[t] = info.vocalFx[s];
+    info.setVocalFx (engine, target, from.vocalFx.load());
     SceneStates::copyTrack (engine, info, source, target);   // in each scene what its source is there
     info.audioMonitorBeforeInstrument[t] = info.audioMonitorBeforeInstrument[s];
     for (const bool kind : { false, true })

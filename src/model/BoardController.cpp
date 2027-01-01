@@ -694,6 +694,7 @@ void BoardController::trackRemoved (int track)
         p.mute.store (defaults.mute.load());
         p.solo.store (defaults.solo.load());
         p.liveFx.store (defaults.liveFx.load());
+        p.vocalFx.store (false);
         p.outputChannel.store (defaults.outputChannel.load());
         p.inputTrim.store (defaults.inputTrim.load());
         p.outputBus.store (defaults.outputBus.load());
@@ -701,6 +702,7 @@ void BoardController::trackRemoved (int track)
         p.sendLevel.store (defaults.sendLevel.load());
     }
     project.trackNames[t].clear();
+    project.vocalFx[t].clear();
     // an instrument track: its instrument, and the FX and plugins that belonged to it
     project.audioMonitorBeforeInstrument[t].reset();
     SceneStates::clear (engine, project, track, SceneStates::kEveryScene);

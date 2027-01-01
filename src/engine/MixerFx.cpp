@@ -2,6 +2,7 @@
 #include "AmpCab.h"
 #include "CabIrLibrary.h"
 #include "NamModel.h"
+#include "Vocoder.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
 #include <algorithm>
@@ -120,6 +121,15 @@ constexpr std::array<FxTypeInfo, kNumFxTypes> effects {{
         { "Pedal", "", 0.0f, 1.0f, 0.0f, 0.005f },
         { "Smoothing", "ms", 1.0f, 200.0f, 30.0f, 1.0f },
         { "Mix", "%", 0.0f, 100.0f, 100.0f, 1.0f } }}, 4, 1.0f },
+    { "vocoder", "Vocoder", {{
+        { "Key", "", 0.0f, 11.0f, 0.0f, 1.0f, kVocoderKeyNames, 12 },
+        { "Chord", "", 0.0f, (float) (kNumVocoderChords - 1), 4.0f, 1.0f, kVocoderChordNames, kNumVocoderChords },
+        { "Octave", "", 1.0f, 5.0f, 3.0f, 1.0f },
+        { "Sound", "", 0.0f, 2.0f, 0.0f, 1.0f, kVocoderSoundNames, 3 },
+        { "Formant", "st", -12.0f, 12.0f, 0.0f, 0.1f },
+        { "Consonants", "", 0.0f, 1.0f, 0.5f, 0.01f },
+        { "Release", "ms", 5.0f, 500.0f, 40.0f, 1.0f },
+        { "Keyboard", "", 0.0f, 1.0f, 1.0f, 1.0f, kVocoderKeysNames, 2 } }}, 8, 1.0f },
 }};
 
 // Tremolo sync: LFO cycles per quarter note for each choice (0 = free rate).
@@ -196,6 +206,8 @@ struct FxSlot
             amp = std::make_unique<AmpSim>();
         if (type == FxType::Cab)
             cab = std::make_unique<CabSim>();
+        if (type == FxType::Vocoder)
+            vocoder = std::make_unique<Vocoder>();
     }
 
     FxSlotConfig read() const noexcept
@@ -237,6 +249,8 @@ struct FxSlot
             CabIrLibrary::instance().prepareRate (sampleRate);
             cab->prepare (sampleRate, maxBlock);
         }
+        if (vocoder != nullptr)
+            vocoder->prepare (sampleRate);
         clearState();
         hasHistory = false;
         if (type == FxType::Whammy)
@@ -298,6 +312,8 @@ struct FxSlot
             amp->reset();
         if (cab != nullptr)
             cab->reset();
+        if (vocoder != nullptr)
+            vocoder->reset();
     }
 
     float latency() const noexcept { return amp != nullptr ? amp->latencySamples() : 0.0f; }
@@ -323,6 +339,7 @@ struct FxSlot
             case FxType::Tremolo:  return tremolo (data, channels, samples);
             case FxType::AutoFunk: return autoFunk (data, channels, samples);
             case FxType::Whammy:   return whammy (data, channels, samples);
+            case FxType::Vocoder:  return vocode (data, channels, samples);
             case FxType::Count:   return;
         }
     }
@@ -417,6 +434,7 @@ struct FxSlot
                 break;
             case FxType::AutoFunk:
             case FxType::Whammy:
+            case FxType::Vocoder:
                 break;   // read per block in the DSP
             case FxType::Count:
                 break;
@@ -456,6 +474,15 @@ struct FxSlot
             return;
         const auto& spec = info.parameters[(size_t) index];
         values[(size_t) index].store (bounded (value, spec.minimum, spec.maximum, spec.initial), std::memory_order_relaxed);
+    }
+    void setPlayedChord (const PlayedChord& chord) noexcept
+    {
+        if (vocoder != nullptr)
+            vocoder->setPlayedChord (chord);
+    }
+    bool wantsKeys() const noexcept
+    {
+        return type == FxType::Vocoder && ! isBypassed() && values[VocoderParam::Keys].load (std::memory_order_relaxed) >= 0.5f;
     }
     void setHostTempo (double bpm) noexcept { hostBpm.store ((float) bpm, std::memory_order_relaxed); }
 
@@ -596,6 +623,22 @@ private:
                 data[channel][i] = lowPass ? v2 * lowGain : v1 * k * 1.4f;
             }
         }
+    }
+
+    void vocode (float* const* data, int channels, int samples) noexcept
+    {
+        const auto value = [this] (int i) { return values[(size_t) i].load (std::memory_order_relaxed); };
+        const auto choice = [&] (int i) { return (int) std::lround (value (i)); };
+        Vocoder::Settings settings;
+        settings.key = choice (VocoderParam::Key);
+        settings.chord = choice (VocoderParam::Chord);
+        settings.octave = choice (VocoderParam::Octave);
+        settings.sound = choice (VocoderParam::Sound);
+        settings.formant = value (VocoderParam::Formant);
+        settings.consonants = value (VocoderParam::Consonants);
+        settings.releaseMs = value (VocoderParam::Release);
+        settings.keys = choice (VocoderParam::Keys) != 0;
+        vocoder->process (data, channels, samples, settings);
     }
 
     float whammyRead (size_t channel, float delay) const noexcept
@@ -1065,6 +1108,7 @@ private:
     std::unique_ptr<juce::Reverb> reverb;
     std::unique_ptr<AmpSim> amp;
     std::unique_ptr<CabSim> cab;
+    std::unique_ptr<Vocoder> vocoder;
     std::array<juce::SmoothedValue<float>, kMaxFxParameters> controls;
     std::optional<FxSlotConfig> previousTargets;
     std::array<std::atomic<float>, kMaxFxParameters> values {};
@@ -1345,6 +1389,54 @@ TrackChainMapping toTrackChain (const FxStackConfig& stack)
     return result;
 }
 
+static constexpr std::array<FxType, kVocalChainSize> kVocalChainOrder {
+    FxType::HighPass, FxType::Compressor, FxType::Eq, FxType::Whammy, FxType::Vocoder,
+    FxType::Drive, FxType::Chorus, FxType::Delay, FxType::Reverb };
+
+FxStackConfig vocalChain()
+{
+    FxStackConfig chain;
+    chain.reserve (kVocalChainSize);
+    for (const auto type : kVocalChainOrder)
+    {
+        chain.push_back (defaultFxSlot (type));
+        chain.back().bypassed = true;
+    }
+    const auto on = [&] (int slot, std::array<float, kMaxFxParameters> values, float mix)
+    {
+        chain[(size_t) slot].bypassed = false;
+        chain[(size_t) slot].values = values;
+        chain[(size_t) slot].mix = mix;
+    };
+    on (VocalSlot::LowCut, { 90.0f }, 1.0f);
+    on (VocalSlot::Compressor, { -24.0f, 3.0f, 5.0f, 120.0f, 5.0f }, 1.0f);
+    on (VocalSlot::Eq, { -1.5f, 3200.0f, 2.0f, 2.0f, 20.0f, 20000.0f }, 1.0f);
+    on (VocalSlot::Reverb, { 0.45f, 0.45f, 1.0f }, 0.14f);
+    chain[VocalSlot::Pitch].values[WhammyParam::Pedal] = 1.0f;   // no pedal on it: at the interval
+    chain[VocalSlot::Pitch].mix = 0.4f;
+    return chain;
+}
+
+bool isVocalChain (const FxStackConfig& stack) noexcept
+{
+    return std::equal (stack.begin(), stack.end(), kVocalChainOrder.begin(), kVocalChainOrder.end(),
+                       [] (const FxSlotConfig& slot, FxType type) { return slot.type == type; });
+}
+
+FxStackConfig toVocalChain (const FxStackConfig& stack)
+{
+    auto chain = vocalChain();
+    for (auto& slot : chain)
+    {
+        const auto found = std::find_if (stack.begin(), stack.end(), [&] (const FxSlotConfig& s) { return s.type == slot.type; });
+        if (found != stack.end())
+            slot = *found;
+        else
+            slot.bypassed = true;
+    }
+    return chain;
+}
+
 FxSlotConfig defaultFxSlot (FxType type) noexcept
 {
     const auto& info = fxTypeInfo (type);
@@ -1569,6 +1661,17 @@ void MixerFxStack::setHostTempo (double bpm) noexcept
 {
     for (auto& slot : impl->slots)
         slot->setHostTempo (bpm);
+}
+
+void MixerFxStack::setPlayedChord (const PlayedChord& chord) noexcept
+{
+    for (auto& slot : impl->slots)
+        slot->setPlayedChord (chord);
+}
+
+bool MixerFxStack::wantsKeys() const noexcept
+{
+    return std::any_of (impl->slots.begin(), impl->slots.end(), [] (const auto& slot) { return slot->wantsKeys(); });
 }
 
 bool MixerFxStack::setWahPosition (float position) noexcept

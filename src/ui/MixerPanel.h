@@ -93,6 +93,9 @@ private:
     juce::String stripName (MixerStripKind, int index) const;
     /** The selected strip is a LOOPER track that plays an instrument (it has FX of its own). */
     bool instrumentTrackSelected() const;
+    /** The selected strip is a LOOPER track with VOX on: its effects are its vocal chain. */
+    bool vocalTrackSelected() const { return ! stackOnly && selectedKind == MixerStripKind::Track && engine.recordsVocals (selectedIndex); }
+    void showVocalMenu();
     FxStackConfig* selectedStack();
     Strip* findStrip (MixerStripKind, int index) const;
 
@@ -139,6 +142,7 @@ private:
     juce::BigInteger activeInputs, activeOutputs;
     MixerStripKind selectedKind = MixerStripKind::Track;
     int selectedIndex = 0;
+    bool shownVocals = false;   // the same for its vocal chain
     bool shownInstrumentTrack = false;   // what refreshFx() last laid out for the selected track
     int visibleTracks = 0, visibleSongTracks = 0;   // visibleTracks: the last used slot + 1
     TrackSlots visibleSlots;

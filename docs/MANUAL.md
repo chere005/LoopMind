@@ -519,11 +519,27 @@ On an instrument track, what you turn or switch while you record is in the take.
 
 In the full **Mixer**, click a channel name or its FX button to edit its effects. An audio channel on the pedalboard input opens **Input FX**. The **Instrument** tab holds sound selection, **Live FX** and **Duplicate track**.
 
+**Vocal FX (VOX).** Click **VOX** on a Loops track's header to sing through that track. Its input then skips the
+Input FX and goes through the track's own vocal chain: High-pass → Compressor → EQ → Whammy (pitch) → Vocoder →
+Drive → Chorus → Delay → Reverb. You hear and record it that way, in stereo; loops already recorded never change.
+Turn **MON** on to hear yourself, and choose the microphone as the track's input. Right-click VOX (or track menu >
+**Vocal FX**) for ready-made sounds: Clean vocal, Vocoder, Robot, Vocoder choir, Whisper, Doubled, Fifth above,
+Octave below, Slapback, Echo and hall, and Telephone. **Edit vocal FX…** there opens the chain in the mixer. Click
+VOX again to return the track to the Input FX; the vocal settings stay with the track and are saved with the project.
+VOX cannot change during a take, and an instrument track has none. A Multitrack track has the same **Vocal FX**
+submenu: a style there replaces the track's effects, and Off puts the usual chain back.
+
+**Vocoder.** It makes a synth say your words. **Key**, **Chord** and **Octave** choose what the synth plays, **Sound**
+its tone, **Formant** makes the voice smaller or larger, **Consonants** lets s and t through, and **Release** smooths
+the words together. With **Keyboard** on and VOX on, MIDI keys play the vocoder's chord while that Loops track is
+selected; the last chord stays after you let go, and turning Key, Chord or Octave returns to the knobs. You can also
+add Vocoder to a group bus or an output from the effect library; it then plays the knobs' chord.
+
 **The Input FX, every instrument track and every Multitrack track have the same chain, always loaded, in this fixed order:** Whammy → Wah → Auto-Funk → Compressor → Drive 1 → Drive 2 → Amp → Cab → EQ 1 → EQ 2 → Phaser → Chorus → Tremolo → Delay → Room → Reverb. The FX stack opens with details collapsed and shows active effects in signal order. Click an effect name again to collapse its controls. Choose **+ FX** to see all slots. Click a name to inspect its controls without changing the sound, even while bypassed. The arrow keys move between slots. Use the power icon or the editor's **On / Off** switch to change what you hear. Green power icons indicate active effects and the outline marks the one being edited. A new Multitrack track starts with all effects off. Group buses and outputs have a freely ordered chain. Pick an effect from the grouped library, use **+ FX** to add another, and use the editor's arrows to move the selected effect earlier or later. Projects from before the fixed chain are rebuilt into it when opened; anything with no slot (a High-pass, a third Drive ...) is named in the status line. Track, bus, output settings, and their effects save with the project.
 
 **Amp** and **Cab** turn a dry DI guitar into an amp sound with no added latency at the cab and a few samples (reported) at the amp's 2x oversampler. Amp voicings: Clean, Crunch, Lead, Modern high gain and Bass, each with Gain, Bass, Mid, Treble and Master. Cab models: 1x12 and 2x12 open back, 4x12 closed (modern and vintage), 1x10 combo and 4x10 bass (designed responses); eight measured cabinets from Adventure Kid's AK-SPKRS pack (CC BY 4.0), built into the app: **AK US 2x12 Vintage open**, **AK US 4x12 80s**, **AK US 4x12 Modern**, **AK US 4x12 Modern warm**, **AK UK 4x12 Vintage**, **AK UK 4x12 80s**, **AK UK 4x12 Modern** and **AK Lo-fi radio** (the names describe their measured response); plus **User IR**: click **IR…** to load a WAV/AIFF/FLAC impulse response. It is copied to `%APPDATA%\LoopMind\IRs`, trimmed to 2048 taps and resampled off the audio thread.
 
-Effect types: Gain, High-pass, Drive, Chorus, Delay, Reverb, Wah, Amp, Cab, Compressor, EQ, Room, **Phaser** (4 or 6 all-pass stages: rate, depth, feedback, stereo spread), **Tremolo** (rate, depth, sine to square, free or synced to the scene tempo in 1/2 to 1/16 notes, mono or stereo), **Auto-Funk** (an envelope filter: band or low-pass, sweeping up or down, with sensitivity, attack, release, range and resonance) and **Whammy** (a pitch shifter for the pedal). All of them add no latency except the Whammy's shifted signal.
+Effect types: Gain, High-pass, Drive, Chorus, Delay, Reverb, Wah, Amp, Cab, Compressor, EQ, Room, **Vocoder** (above), **Phaser** (4 or 6 all-pass stages: rate, depth, feedback, stereo spread), **Tremolo** (rate, depth, sine to square, free or synced to the scene tempo in 1/2 to 1/16 notes, mono or stereo), **Auto-Funk** (an envelope filter: band or low-pass, sweeping up or down, with sensitivity, attack, release, range and resonance) and **Whammy** (a pitch shifter for the pedal). All of them add no latency except the Whammy's shifted signal.
 
 **Presets** in the Effects header sets the chain to a factory preset (Clean, Crunch, Lead, Ambient) or one of yours, and saves the current chain as a preset in `%APPDATA%\LoopMind\presets`. On the FBV, hold STOMP, MODULATION, DELAY or REVERB (either mode) to choose one of the four presets on the page or hold BANK ▲ / ▼ in PEDALBOARD to step through the factory presets and then yours. A preset saved before the fixed chain is mapped onto it; what has no slot is left out and named. Projects that used a removed factory preset (Funk, Blues, Modern High Gain, Slapback, Acoustic-ish, Bass-ish) still open with their sound: the project stores the effects themselves.
 

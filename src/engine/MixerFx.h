@@ -15,7 +15,7 @@ namespace lm
 /** Effect types. Projects and presets store the type's id string, never this value, but
     keep new types appended before Count so the effect changes older projects recorded stay readable. */
 enum class FxType : uint8_t { Gain, HighPass, Drive, Chorus, Delay, Reverb, Wah, Amp, Cab, Compressor, Eq, Room,
-                              Phaser, Tremolo, AutoFunk, Whammy, Count };
+                              Phaser, Tremolo, AutoFunk, Whammy, Vocoder, Count };
 
 constexpr int kMaxFxParameters = 8;
 
@@ -73,6 +73,8 @@ namespace PhaserParam { enum { Rate, Depth, Feedback, Stages, Stereo }; }
 namespace TremoloParam { enum { Rate, Depth, Shape, Sync, Stereo }; }
 namespace AutoFunkParam { enum { Filter, Sensitivity, Attack, Release, Low, High, Resonance }; }
 namespace WhammyParam { enum { Mode, Pedal, Smoothing, Mix }; }   // Mix: appended (older saves get 100 %)
+
+namespace VocoderParam { enum { Key, Chord, Octave, Sound, Formant, Consonants, Release, Keys }; }
 
 /** Whammy intervals in semitones at full pedal, by Mode choice. */
 float whammySemitones (int mode) noexcept;
@@ -134,6 +136,16 @@ struct TrackChainMapping
 };
 TrackChainMapping toTrackChain (const FxStackConfig& stack);
 
+/** The vocal chain of a track with VOX on (docs/INPUT-FX.md "Vocal FX"), in this fixed order:
+    High-pass, Compressor, EQ, Whammy (pitch), Vocoder, Drive, Chorus (doubler), Delay, Reverb. */
+constexpr int kVocalChainSize = 9;
+namespace VocalSlot { enum { LowCut, Compressor, Eq, Pitch, Vocoder, Drive, Doubler, Delay, Reverb }; }
+/** The chain as VOX starts it: low cut, compressor, a little EQ and reverb on, the rest off. */
+FxStackConfig vocalChain();
+bool isVocalChain (const FxStackConfig&) noexcept;
+/** `stack` on the vocal chain: each slot takes the first effect of its type; one `stack` lacks is off. */
+FxStackConfig toVocalChain (const FxStackConfig& stack);
+
 struct FxState
 {
     std::array<FxSlotConfig, kMaxFxSlots> slots {};
@@ -177,6 +189,9 @@ public:
     FxStackConfig currentConfig() const;
     bool toggleEffect (FxType type) noexcept override;
     void setGateKey (const float* key) noexcept override { gateKey = key; }
+    void setPlayedChord (const PlayedChord&) noexcept override;
+    /** Any thread: a Vocoder that a keyboard plays is on. */
+    bool wantsKeys() const noexcept;
     /** Instance `instance` of `type` (0 = first): toggles its bypass. False if absent. */
     bool toggleEffect (FxType type, int instance) noexcept;
     /** -1 = the stack has no such instance, 0 = bypassed, 1 = on. */

@@ -95,6 +95,13 @@ struct ProjectInfo
         off: they play as recorded. */
     std::array<FxStackConfig, kMaxTracks> playbackFx;
     void setPlaybackFx (Engine&, int track, FxStackConfig);
+    /** A Loops track's vocal chain (MixerFx.h vocalChain), heard and recorded while its VOX is on
+        (TrackParams::vocalFx), in every scene where it is an audio track. Empty until VOX is first used. */
+    std::array<FxStackConfig, kMaxTracks> vocalFx;
+    /** Switch VOX, with the chain as it was last set (else the first VocalStyles entry). */
+    void setVocalFx (Engine&, int track, bool on);
+    /** VOX on with these settings. */
+    void setVocalStack (Engine&, int track, const FxStackConfig&);
     std::array<FxStackConfig, kMixerBusCount> busFx;
     std::array<FxStackConfig, kMixerOutputCount> outputFx;
     /** Instrument tracks: the keyboard (MIDI device group) that plays the track; empty = all. */

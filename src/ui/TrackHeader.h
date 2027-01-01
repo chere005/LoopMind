@@ -48,6 +48,8 @@ public:
 
     std::function<void()> onEdited;
     std::function<void()> onEditFx;
+    std::function<void()> onEditVocals;     // open the vocal chain's controls
+    std::function<void()> onVocalsChanged;  // VOX or its style changed here: an open mixer shows it
     std::function<void()> onDuplicate;
     std::function<void()> onDelete;    // the track whose header opened the menu
     std::function<void (int channel, bool stereo)> onInputChosen;   // the user picked an input
@@ -78,6 +80,11 @@ private:
     /** A take is recording or about to: the track's input and instrument cannot change now. */
     bool sourceLocked() const;
     void chooseInstrument (int preset);
+    /** VOX styles, Off and the editor: the button's right-click menu, and a submenu of the track's. */
+    juce::PopupMenu vocalMenu();
+    void chooseVocalStyle (const FxStackConfig&);
+    void switchVocals (bool on);
+    void vocalsEdited();
     void showInstrumentPanel();
     void rebuildInputCombo();
     void refreshInputSelection();
@@ -111,6 +118,24 @@ private:
     };
     SourceSwitch convert;
     juce::TextButton arm { "R" };
+    /** A Loops track's vocal FX: a click switches them, a right-click opens their styles. */
+    struct VoxButton final : juce::TextButton
+    {
+        VoxButton() : juce::TextButton ("VOX") {}
+        std::function<void()> onMenu;
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (! e.mods.isPopupMenu())
+                return juce::TextButton::mouseDown (e);
+            if (isEnabled() && onMenu) onMenu();
+        }
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            if (! e.mods.isPopupMenu())
+                juce::TextButton::mouseUp (e);
+        }
+    };
+    VoxButton vox;
     juce::TextButton monitor { "MON" }, mute { "M" }, solo { "S" }, fxButton { "FX" };
     MenuButton more;
     juce::Slider volume { juce::Slider::LinearHorizontal, juce::Slider::NoTextBox };

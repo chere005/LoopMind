@@ -271,7 +271,7 @@ public:
         }
     }
 
-    static constexpr int height = 7 * 38 + 4 * 36;
+    static constexpr int height = 8 * 38 + 5 * 36;
 
     void paint (juce::Graphics& g) override
     {
@@ -307,14 +307,15 @@ private:
     struct Group { const char* name; int rows, columns; };
     static constexpr Group groups[] {
         { "Level & EQ", 2, 2 }, { "Amp & drive", 1, 3 },
-        { "Modulation, filters & pitch", 3, 2 }, { "Delay & space", 1, 3 }
+        { "Modulation, filters & pitch", 3, 2 }, { "Delay & space", 1, 3 }, { "Voice", 1, 1 }
     };
     std::array<int, std::size (groups)> headingY {};
     static constexpr FxType order[] {
         FxType::Gain, FxType::Compressor, FxType::HighPass, FxType::Eq,
         FxType::Drive, FxType::Amp, FxType::Cab,
         FxType::Chorus, FxType::Phaser, FxType::Tremolo, FxType::Whammy, FxType::Wah, FxType::AutoFunk,
-        FxType::Delay, FxType::Room, FxType::Reverb
+        FxType::Delay, FxType::Room, FxType::Reverb,
+        FxType::Vocoder
     };
     static_assert (std::size (order) == (size_t) FxType::Count);
     std::array<juce::TextButton, std::size (order)> buttons;
