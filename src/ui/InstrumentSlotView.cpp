@@ -21,7 +21,7 @@ juce::String trackName (const ProjectInfo& project, int track)
 }
 
 // the Keys look's sections and sounds
-constexpr int kLowestRow = 17, kTallestRow = 34, kColumns = 4;
+constexpr int kLowestRow = 18, kTallestRow = 34, kColumns = 4;
 
 /** What a button of this height needs for its text (squeezed no more than any fitted text), its margins and the gap to the next. */
 int widthFor (const juce::String& text, int height)
@@ -623,7 +623,8 @@ int InstrumentSlotView::fitSounds (Category group, juce::Rectangle<int> area, in
         while (columns > 1 && ((count + columns - 2) / (columns - 1)) * kTallestRow <= area.getHeight())
             --columns;
         rows = juce::jmax (1, (count + columns - 1) / columns);
-        rowHeight = juce::jlimit (kLowestRow, kTallestRow, area.getHeight() / rows);
+        rowHeight = area.getHeight() / rows < kLowestRow ? 22   // (a long plugin list goes on under More...)
+                                                         : juce::jmin (kTallestRow, area.getHeight() / rows);
         if (fits && rows * rowHeight <= area.getHeight() && rowHeight >= 22)
             break;
     }
