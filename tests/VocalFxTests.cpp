@@ -358,13 +358,13 @@ struct VocalFxTest final : juce::UnitTest
             rig.run (4800);
             constexpr uint32_t kDevice = 77;
             auto& hub = engine.keyboardHub();
-            hub.attachDevice (kDevice, KeyboardLayouts::kOxygen);
+            hub.attachDevice (kDevice, KeyboardLayouts::kOxygen49);
             std::array<int, kInstrumentMacros> ccs {};
             ccs.fill (-1);
             const auto& layout = hub.layoutOf (hub.profileOf (kDevice));
             for (int c = 0; c < layout.numControls; ++c)
-                if (const auto k = hub.getControl (c, hub.profileOf (kDevice)); k.target == KeyTarget::Macro && k.param < kInstrumentMacros && k.cc > 0)
-                    ccs[(size_t) k.param] = k.cc;
+                if (const auto k = hub.getControl (c, hub.profileOf (kDevice)); k.target == KeyTarget::Macro && k.param < kInstrumentMacros && k.binding.type == KeyBinding::Cc)
+                    ccs[(size_t) k.param] = k.binding.number;
             const auto turn = [&] (int knob, int value)
             {
                 const uint8_t data[3] { 0xb0, (uint8_t) ccs[(size_t) knob], (uint8_t) value };
