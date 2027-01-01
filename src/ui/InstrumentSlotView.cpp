@@ -351,7 +351,7 @@ void InstrumentSlotView::rebuildSoundButtons()
         button->setWantsKeyboardFocus (false);
         button->onClick = [this, choice] { pick (choice); };
         addChildComponent (*button);   // resized() shows those with room
-        sounds.push_back ({ choice, group, std::move (button), false });
+        sounds.push_back ({ choice, group, std::move (button) });
     };
     for (int c = 0; c < (int) Category::Plugins; ++c)
         for (auto preset : InstrumentTracks::presetsIn ((Category) c))
