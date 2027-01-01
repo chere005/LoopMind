@@ -101,6 +101,7 @@ const char* pickerCategoryName (PickerCategory category) noexcept
         case PickerCategory::Organs:    return "Organs";
         case PickerCategory::Synths:    return "Synths";
         case PickerCategory::MoogStyle: return "Moog-style";
+        case PickerCategory::Vocoder:   return "Vocoder";
         case PickerCategory::PadsDrums: return "Pads / Drums";
         case PickerCategory::Plugins:   return "Plugins";
         case PickerCategory::Count:     break;
@@ -108,26 +109,26 @@ const char* pickerCategoryName (PickerCategory category) noexcept
     return "";
 }
 
-const char* pickerShortName (int presetIndex, bool narrow) noexcept
+const char* pickerShortName (int presetIndex) noexcept
 {
     if (presetIndex >= kVocoderChoice)
         return juce::String (soundName (presetIndex)) == "Vocoder choir" ? "Choir" : soundName (presetIndex);
-    struct Short { const char* id; const char* name; const char* narrow = nullptr; };
+    struct Short { const char* id; const char* name; };
     static constexpr Short kShort[] {
         { "grand", "Concert" }, { "grand-bright", "Bright" }, { "grand-mellow", "Mellow" },
         { "ep-tine", "Tine EP" }, { "ep-suitcase", "Suitcase" }, { "ep-reed", "Reed EP" },
         { "organ-jazz", "Jazz" }, { "organ-rock", "Rock" }, { "organ-full", "Full" },
-        { "pad-analog", "Analog Pad", "Pad" }, { "strings", "Strings" }, { "lead-super", "Super Lead", "Super" }, { "lead-poly", "Poly Lead", "Poly" },
-        { "bass-sub", "Sub Bass", "Sub" }, { "bass-analog", "Analog Bass", "Bass" }, { "pluck", "Pluck" },
-        { "ladder-bass", "Bass" }, { "ladder-lead", "Mono Lead", "Mono" }, { "ladder-scream", "Sync Lead", "Sync" }, { "ladder-brass", "Brass" },
-        { "ladder-pad", "Wobble Pad", "Wobble" },
+        { "pad-analog", "Analog Pad" }, { "strings", "Strings" }, { "lead-super", "Super Lead" }, { "lead-poly", "Poly Lead" },
+        { "bass-sub", "Sub Bass" }, { "bass-analog", "Analog Bass" }, { "pluck", "Pluck" },
+        { "ladder-bass", "Bass" }, { "ladder-lead", "Mono Lead" }, { "ladder-scream", "Sync Lead" }, { "ladder-brass", "Brass" },
+        { "ladder-pad", "Wobble Pad" },
         { "pads-analog", "Analog" }, { "pads-acoustic", "Acoustic" }, { "pads-electro", "Electro" },
         { "pads-bass", "Bass" }, { "pads-stabs", "Chords" }, { "pads-drums-bass", "Kit+Bass" },
     };
     const auto& p = InstrumentPresets::get (presetIndex);
     for (const auto& s : kShort)
         if (std::strcmp (s.id, p.id) == 0)
-            return narrow && s.narrow != nullptr ? s.narrow : s.name;
+            return s.name;
     return p.name;
 }
 

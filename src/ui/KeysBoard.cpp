@@ -1264,7 +1264,7 @@ void KeysOverlay::resized()
 
     // The keyboard takes what its shape can use; the panels beside it share the rest. In a tall pane the
     // row stays about as high as the keyboard, in the middle.
-    constexpr int kWidestSide = 260, kPanelHeight = 400, kBorder = 8;
+    constexpr int kWidestSide = 460, kPanelHeight = 400, kBorder = 8;
     constexpr int kSide = InstrumentSlotView::kMinimumSide, kGap = InstrumentSlotView::kKeyboardGap;
     const auto shape = shownAspect = diagram.aspect();
     const auto widest = juce::jmax (0, r.getWidth() - 2 * (kSide + kGap));

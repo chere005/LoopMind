@@ -644,6 +644,8 @@ juce::PopupMenu TrackHeader::sourceMenu()
         for (int c = 0; c < (int) Category::Plugins; ++c)
         {
             const auto group = (Category) c;
+            if (group == Category::Vocoder)
+                continue;   // (a lane's vocoder is a vocal style)
             change.addSectionHeader (InstrumentTracks::pickerCategoryName (group));
             for (auto preset : InstrumentTracks::presetsIn (group))
             {

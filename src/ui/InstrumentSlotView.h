@@ -20,9 +20,9 @@ namespace lm
     Two looks over the same slot:
       Mixer: the first row of the mixer's track FX panel (a menu with every sound);
       Keys:  the Keys view's picker, following the keys' track (InstrumentTracks::keysTrack), as two
-             panels with the keyboard between them: on the left a small button per sound under its
-             group's heading, every group at once (a screen too low for that has a button per group over
-             the chosen one's sounds), then None and the plugin instruments; the slot (previous / next, On, Edit), its knobs and + instrument track on the right. */
+             panels with the keyboard between them: on the left a column of sections (Pianos ... Vocoder ...
+             Plugins, then None) and beside it the sounds of the one clicked, at first the one that plays;
+             the slot (previous / next, On, Edit), its knobs and + instrument track on the right. */
 class InstrumentSlotView : public juce::Component, private juce::Timer
 {
 public:
@@ -37,12 +37,12 @@ public:
     /** Height the Mixer look needs. */
     int preferredHeight() const;
 
-    /** Keys: the narrowest panel, and the lowest at which every built-in sound and the knobs show. */
+    /** Keys: the narrowest panel, and the lowest at which every section, its sounds and the knobs show. */
     static constexpr int kMinimumSide = 172, kMinimumPanelHeight = 272, kKeyboardGap = 8;
     /** Keys: the panels' widths; the keyboard goes between them (0 leaves a panel out). */
     void setSides (int left, int right);
     juce::Rectangle<int> keyboardArea() const noexcept { return middle; }
-    /** Keys: what does not fit as laid out now, with every group in turn where they do not all show (snapshot checks). */
+    /** Keys: what does not fit as laid out now, with every section in turn (snapshot checks). */
     juce::String layoutProblem();
     void refresh();
 
@@ -69,12 +69,9 @@ private:
     void showMoreSounds();
     void layoutKeys();
     void layoutSounds (juce::Rectangle<int> area);
-    void setNarrowNames (bool narrow);
-    /** The most columns (up to four) in which every name of the group shows whole, at least one. */
-    int columnsFor (InstrumentTracks::PickerCategory, int width) const;
-    int rowsFor (InstrumentTracks::PickerCategory, int width) const;
-    /** Puts the group's sounds in rows from the top of `area` and returns how many found room. */
-    int placeSounds (InstrumentTracks::PickerCategory, juce::Rectangle<int>& area, int rowHeight, int maxRows);
+    /** The columns and the names (whole, else short) that give the section's sounds the fewest rows; `rowHeight` in
+        which they fit `area`, down to the lowest. Returns the rows needed. */
+    int fitSounds (InstrumentTracks::PickerCategory, juce::Rectangle<int> area, int& columns, int& rowHeight);
     void layoutKnob (int index, juce::Rectangle<int> cell);
     void pick (int choice);
     int knobsHeight() const;
@@ -94,7 +91,6 @@ private:
     int refreshTicks = 0;
     InstrumentTracks::PickerCategory category = InstrumentTracks::PickerCategory::Pianos;
     bool categoryChosen = false;   // its button was clicked: keep it until the instrument changes
-    bool allGroups = false;        // every built-in group shows (Keys, as laid out now)
 
     juce::Label heading, status, owner;               // owner: the track (Keys)
     juce::ComboBox sound;                             // Mixer
@@ -106,19 +102,15 @@ private:
         int choice = 0;
         InstrumentTracks::PickerCategory group = InstrumentTracks::PickerCategory::Pianos;
         std::unique_ptr<juce::TextButton> button;
-        bool spare = false;   // a further vocoder: without room, previous / next on Vocoder reach it
     };
     std::vector<SoundButton> sounds;
-    bool fewVocoders = false;     // no room for the spare ones
-    bool shows (const SoundButton& s, InstrumentTracks::PickerCategory group) const { return s.group == group && ! (fewVocoders && s.spare); }
-    void lightSounds();
     std::vector<size_t> hiddenSounds;   // what More... lists
-    std::array<juce::Label, InstrumentTracks::kPickerCategories> groupNames;
     std::array<juce::TextButton, InstrumentTracks::kPickerCategories> groupButtons;
     juce::TextButton none { "None" };
     std::array<juce::Slider, kInstrumentMacros> knobs;
     std::array<juce::Label, kInstrumentMacros> knobNames;
     PlayPanSlider pan;
+    juce::Rectangle<int> divider;   // between the sections and their sounds
     int leftSide = kMinimumSide, rightSide = kMinimumSide;
     juce::Rectangle<int> middle;
 };

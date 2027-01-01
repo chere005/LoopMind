@@ -54,15 +54,14 @@ namespace InstrumentTracks
     constexpr int kNoInstrument = -1;
 
     /** The picker's groups (Keys display; the mixer's slot menu uses the same order). */
-    enum class PickerCategory : uint8_t { Pianos, Organs, Synths, MoogStyle, PadsDrums, Plugins, Count };
+    enum class PickerCategory : uint8_t { Pianos, Organs, Synths, MoogStyle, Vocoder, PadsDrums, Plugins, Count };
     constexpr int kPickerCategories = (int) PickerCategory::Count;
     const char* pickerCategoryName (PickerCategory) noexcept;
-    /** A built-in preset's name on a small button under its group's heading ("Concert" for the Concert Grand);
-        `narrow`: the shortest that still tells it apart there. */
-    const char* pickerShortName (int presetIndex, bool narrow = false) noexcept;
+    /** A built-in preset's or vocoder choice's name on a narrow button in its group ("Concert" for the Concert Grand). */
+    const char* pickerShortName (int choice) noexcept;
     /** The group of a built-in preset (never Plugins). */
     PickerCategory pickerCategory (int presetIndex) noexcept;
-    /** Built-in presets of a group, in picker order (Plugins: empty, the app lists those). */
+    /** Built-in presets of a group, in picker order (Vocoder: empty, see vocoderChoices; Plugins: empty, the app lists those). */
     std::vector<int> presetsIn (PickerCategory);
     /** Every built-in preset in picker order (what next / previous step through). */
     std::vector<int> pickerOrder();

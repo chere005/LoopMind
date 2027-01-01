@@ -538,8 +538,7 @@ the words together. With **Keyboard** on and VOX on, MIDI keys play the vocoder'
 selected; the last chord stays after you let go, and turning Key, Chord or Octave returns to the knobs. You can also
 add Vocoder to a group bus or an output from the effect library; it then plays the knobs' chord.
 
-**A vocoder instead of an instrument.** In **Keys**, **Vocoder**, **Robot** and **Choir** are among the Synths (in a small
-pane only Vocoder: ◀ and ▶ step to the others). Pick one
+**A vocoder instead of an instrument.** In **Keys**, click the **Vocoder** section for **Vocoder**, **Robot** and **Vocoder choir**. Pick one
 and the track sings: it takes its microphone again in place of its instrument, and the keys choose the notes. The
 five knobs in Keys, and the same five on your keyboard, turn **Formant**, **Consonants**, **Release**, **Mix** (your
 own voice at the left, all vocoder at the right) and **Reverb**. **Reset** brings that sound back as it came, with its own
@@ -588,12 +587,10 @@ instrument track** to keep the current track as it is.
 
 When no Multitrack instrument receives the keyboard, **Keys** shows the Loops instrument
 picker. It edits the selected instrument track or the track the keyboard plays.
-The sounds are to the left of the keyboard, a small button each under **Pianos**, **Organs**,
-**Synths**, **Moog-style** and **Pads / Drums**. Hold the mouse over one for its full name. **None**
-records the audio input again. Your plugin instruments follow the built-in sounds; when they do not fit
-there, **Plugins** beside **None** opens and closes their list. On a screen too low for all
-of them the groups are buttons, and the sounds of the one you click show below. To the right are the previous and next sound, **On / Off**, **Edit**, **Pan** and the
-sound's knobs. The **+** button with the piano keys adds an instrument track with the
+Left of the keyboard are the sections: **Pianos**, **Organs**, **Synths**, **Moog**, **Vocoder**, **Pads** and your
+**Plugins**. Click one to see its sounds beside it, then click a sound. The section of the sound that plays is in the
+track's colour. **None** records the audio input again. To the right are the previous and next sound, **On / Off**,
+**Edit**, **Pan** and the sound's knobs. The **+** button with the piano keys adds an instrument track with the
 last sound chosen. **Pads & mapping** holds the pads and mapping tools. The pane stops
 shrinking where all of this still fits, so it never scrolls. If the window is too small for the
 panes you show, it grows.
