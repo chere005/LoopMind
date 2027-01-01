@@ -538,7 +538,8 @@ the words together. With **Keyboard** on and VOX on, MIDI keys play the vocoder'
 selected; the last chord stays after you let go, and turning Key, Chord or Octave returns to the knobs. You can also
 add Vocoder to a group bus or an output from the effect library; it then plays the knobs' chord.
 
-**A vocoder instead of an instrument.** In **Keys**, **Vocoder**, **Robot** and **Choir** are among the Synths. Pick one
+**A vocoder instead of an instrument.** In **Keys**, **Vocoder**, **Robot** and **Choir** are among the Synths (in a small
+pane only Vocoder: ◀ and ▶ step to the others). Pick one
 and the track sings: it takes its microphone again in place of its instrument, and the keys choose the notes. The
 five knobs in Keys, and the same five on your keyboard, turn **Formant**, **Consonants**, **Release**, **Mix** (your
 own voice at the left, all vocoder at the right) and **Reverb**. **Reset** brings that sound back as it came, with its own

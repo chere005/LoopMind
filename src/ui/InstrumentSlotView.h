@@ -106,8 +106,12 @@ private:
         int choice = 0;
         InstrumentTracks::PickerCategory group = InstrumentTracks::PickerCategory::Pianos;
         std::unique_ptr<juce::TextButton> button;
+        bool spare = false;   // a further vocoder: without room, previous / next on Vocoder reach it
     };
     std::vector<SoundButton> sounds;
+    bool fewVocoders = false;     // no room for the spare ones
+    bool shows (const SoundButton& s, InstrumentTracks::PickerCategory group) const { return s.group == group && ! (fewVocoders && s.spare); }
+    void lightSounds();
     std::vector<size_t> hiddenSounds;   // what More... lists
     std::array<juce::Label, InstrumentTracks::kPickerCategories> groupNames;
     std::array<juce::TextButton, InstrumentTracks::kPickerCategories> groupButtons;

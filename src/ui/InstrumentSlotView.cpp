@@ -359,7 +359,7 @@ void InstrumentSlotView::rebuildSoundButtons()
         button->setWantsKeyboardFocus (false);
         button->onClick = [this, choice] { pick (choice); };
         addChildComponent (*button);   // resized() shows those with room
-        sounds.push_back ({ choice, group, std::move (button) });
+        sounds.push_back ({ choice, group, std::move (button), false });
     };
     for (int c = 0; c < (int) Category::Plugins; ++c)
     {
@@ -369,6 +369,7 @@ void InstrumentSlotView::rebuildSoundButtons()
             for (const auto choice : InstrumentTracks::vocoderChoices())
             {
                 add (choice, Category::Synths, InstrumentTracks::pickerShortName (choice), InstrumentTracks::soundName (choice));
+                sounds.back().spare = choice != InstrumentTracks::vocoderChoices().front();
                 sounds.back().button->setTooltip (juce::String (InstrumentTracks::soundName (choice))
                                                   + ": sing into the track's microphone and play the notes on the keys");
             }
@@ -459,10 +460,8 @@ void InstrumentSlotView::refresh()
                 category = wanted;
             const auto lit = Palette::track (track).darker (0.25f);
             for (auto& s : sounds)
-            {
-                s.button->setToggleState (preset >= 0 && s.choice == preset, juce::dontSendNotification);
                 s.button->setColour (juce::TextButton::buttonOnColourId, lit);
-            }
+            lightSounds();
             none.setToggleState (name.isEmpty(), juce::dontSendNotification);
             none.setColour (juce::TextButton::buttonOnColourId, lit);
         }
@@ -493,6 +492,15 @@ void InstrumentSlotView::refresh()
         for (int i = 0; i < kInstrumentMacros; ++i)
             if (! knobs[(size_t) i].isMouseButtonDown())
                 knobs[(size_t) i].setValue (engine.getVocalChain (track)->getVocoderKnob (i), juce::dontSendNotification);
+}
+
+void InstrumentSlotView::lightSounds()
+{
+    for (auto& s : sounds)
+        s.button->setToggleState (shownPreset >= 0
+                                      && (s.choice == shownPreset
+                                          || (fewVocoders && s.choice == InstrumentTracks::vocoderChoices().front() && hasVocoder())),
+                                  juce::dontSendNotification);
 }
 
 void InstrumentSlotView::timerCallback()
@@ -605,7 +613,7 @@ int InstrumentSlotView::columnsFor (Category group, int width) const
 {
     int widest = 1, count = 0;
     for (const auto& s : sounds)
-        if (s.group == group)
+        if (shows (s, group))
         {
             widest = juce::jmax (widest, widthFor (s.button->getButtonText()));
             ++count;
@@ -615,7 +623,7 @@ int InstrumentSlotView::columnsFor (Category group, int width) const
 
 int InstrumentSlotView::rowsFor (Category group, int width) const
 {
-    const auto count = (int) std::count_if (sounds.begin(), sounds.end(), [group] (const SoundButton& s) { return s.group == group; });
+    const auto count = (int) std::count_if (sounds.begin(), sounds.end(), [this, group] (const SoundButton& s) { return shows (s, group); });
     const auto columns = columnsFor (group, width);
     return (count + columns - 1) / columns;
 }
@@ -624,7 +632,7 @@ int InstrumentSlotView::placeSounds (Category group, juce::Rectangle<int>& area,
 {
     std::vector<juce::TextButton*> buttons;
     for (auto& s : sounds)
-        if (s.group == group)
+        if (shows (s, group))
             buttons.push_back (s.button.get());
     const auto columns = columnsFor (group, area.getWidth());
     const auto rows = juce::jmin (maxRows, rowsFor (group, area.getWidth()));
@@ -678,18 +686,16 @@ void InstrumentSlotView::layoutSounds (juce::Rectangle<int> area)
             rows += rowsFor ((Category) c, width);
     };
     const auto fits = [&] (int r, int h) { return r * kLowestSoundRow + h * kLowestGroupName <= area.getHeight(); };
-    setNarrowNames (false);
-    countRows();
-    allGroups = fits (rows, headings);
-    if (! allGroups)
+    // (a low, narrow panel: one button for the vocoders, and shorter names, which go more to a row)
+    for (const auto& [few, narrow] : { std::pair { false, false }, { true, false }, { false, true }, { true, true }, { true, false } })
     {
-        // a low, narrow panel: shorter names go more to a row
-        setNarrowNames (true);
+        fewVocoders = few;
+        setNarrowNames (narrow);
         countRows();
-        allGroups = fits (rows, headings);
-        if (! allGroups)
-            setNarrowNames (false);
+        if (allGroups = fits (rows, headings); allGroups)
+            break;
     }
+    lightSounds();
     const auto pluginRows = rowsFor (Category::Plugins, width);
     const bool pluginsToo = allGroups && pluginRows > 0 && fits (rows + pluginRows, headings + 1);
     if (pluginsToo)
@@ -759,7 +765,7 @@ void InstrumentSlotView::layoutSounds (juce::Rectangle<int> area)
         return;
     bool currentHidden = false;
     for (size_t i = 0; i < sounds.size(); ++i)
-        if (sounds[i].group == category && --placed < 0)
+        if (shows (sounds[i], category) && --placed < 0)
         {
             hiddenSounds.push_back (i);
             currentHidden = currentHidden || sounds[i].button->getToggleState();
@@ -823,7 +829,7 @@ juce::String InstrumentSlotView::layoutProblem()
             check (*s.button, state + s.button->getTitle(), { 40, 16 });
             if (s.group != Category::Plugins && s.button->isVisible() && s.button->getWidth() + 2 < widthFor (s.button->getButtonText()))
                 problems.addIfNotAlreadyThere (state + s.button->getTitle() + ": its text is cut");   // (2: the gap between buttons)
-            if (s.group == category && ! s.button->isVisible() && ! more.isVisible())
+            if (shows (s, category) && ! s.button->isVisible() && ! more.isVisible())
                 problems.add (state + s.button->getTitle() + " has no button");
         }
         for (const auto& b : groupButtons)
