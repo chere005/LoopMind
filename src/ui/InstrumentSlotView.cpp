@@ -590,7 +590,7 @@ void InstrumentSlotView::resized()
     auto r = getLocalBounds().reduced (10, 6);
     auto top = r.removeFromTop (26);
     edit.setBounds (top.removeFromRight (54).reduced (1, 1));
-    power.setBounds (top.removeFromRight (48).reduced (1, 1));
+    power.setBounds (top.removeFromRight (hasVocoder() ? 60 : 48).reduced (1, 1));
     heading.setBounds (top);
     r.removeFromTop (4);
     auto row = r.removeFromTop (28);
@@ -799,10 +799,11 @@ void InstrumentSlotView::layoutKeys()
     heading.setBounds (slot.removeFromTop (22));
     slot.removeFromTop (4);
     auto buttons = slot.removeFromTop (28);
-    const auto step = buttons.getWidth() / 5;
+    const bool reset = hasVocoder();   // (a longer word than On)
+    const auto step = buttons.getWidth() / (reset ? 6 : 5);
     prev.setBounds (buttons.removeFromLeft (step).reduced (1, 1));
     next.setBounds (buttons.removeFromLeft (step).reduced (1, 1));
-    power.setBounds (buttons.removeFromLeft (buttons.getWidth() * 45 / 100).reduced (1, 1));
+    power.setBounds (buttons.removeFromLeft (buttons.getWidth() * (reset ? 56 : 45) / 100).reduced (1, 1));
     edit.setBounds (buttons.reduced (1, 1));
     pan.setBounds (slot.removeFromTop (PlayPanSlider::kHeight));
     slot.removeFromTop (6);
@@ -893,6 +894,8 @@ juce::String InstrumentSlotView::layoutProblem()
         problems.add ("the track's name has no room");
     for (auto* b : { &prev, &next, &power, &edit })
         check (*b, b->getButtonText(), { 24, 24 });
+    if (hasVocoder() && power.getWidth() + 2 < widthFor (power.getButtonText()))
+        problems.add ("Reset: its text is cut");
     check (pan, "pan", { 120, PlayPanSlider::kHeight });
     check (newTrack, "+ instrument track", { 48, 24 });
     for (const auto& k : knobs)
