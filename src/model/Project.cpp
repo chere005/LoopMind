@@ -62,7 +62,7 @@ void ProjectInfo::resetVocals (Engine& engine, int track)
     if (track < 0 || track >= kMaxTracks)
         return;
     takeLiveVocals (engine);
-    const auto& style = VocalStyles::original (vocalStyle[(size_t) track], vocalFx[(size_t) track]);
+    const auto& style = VocalStyles::original (vocalStyle[(size_t) track].toRawUTF8(), vocalFx[(size_t) track]);
     setVocalStack (engine, track, style.stack, style.name);
     engine.clearVocoderKeys (track);
 }

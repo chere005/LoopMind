@@ -2,6 +2,7 @@
 
 #include "../engine/MixerFx.h"
 
+#include <string_view>
 #include <vector>
 
 namespace lm
@@ -23,6 +24,6 @@ namespace VocalStyles
     std::vector<int> keyed();
     /** The style called `name`; else, for settings saved without one, the style they are, Vocoder when
         theirs is on, or the first. */
-    const VocalStyle& original (const juce::String& name, const FxStackConfig& now);
+    const VocalStyle& original (std::string_view name, const FxStackConfig& now);
 }
 } // namespace lm

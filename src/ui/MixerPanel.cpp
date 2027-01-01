@@ -2474,7 +2474,7 @@ void MixerPanel::showVocalMenu()
         menu.addItem (style.name, true, *now == style.stack, [use, &style] { use (style); });
     if (looper)
     {
-        const auto& original = VocalStyles::original (project.vocalStyle[(size_t) selectedIndex], *now);
+        const auto& original = VocalStyles::original (project.vocalStyle[(size_t) selectedIndex].toRawUTF8(), *now);
         menu.addSeparator();
         menu.addItem (juce::String ("Reset to the original ") + original.name, true, false, [use, &original] { use (original); });
     }

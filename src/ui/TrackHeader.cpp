@@ -419,7 +419,7 @@ juce::PopupMenu TrackHeader::vocalMenu()
         });
     if (! song && on)
     {
-        const auto& original = VocalStyles::original (project.vocalStyle[(size_t) track], now);
+        const auto& original = VocalStyles::original (project.vocalStyle[(size_t) track].toRawUTF8(), now);
         menu.addSeparator();
         menu.addItem (juce::String ("Reset to the original ") + original.name, enabled, false, [safe, &original]
         {

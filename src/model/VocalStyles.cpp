@@ -78,7 +78,7 @@ std::vector<int> keyed()
     return found;
 }
 
-const VocalStyle& original (const juce::String& name, const FxStackConfig& now)
+const VocalStyle& original (std::string_view name, const FxStackConfig& now)
 {
     for (const auto& style : all())
         if (name == style.name)
