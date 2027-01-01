@@ -125,21 +125,40 @@ void LoopMindLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button&
     g.drawRoundedRectangle (r, radius, 1.0f);
 }
 
+static juce::Rectangle<int> buttonTextArea (const juce::TextButton& button, const juce::Font& font)
+{
+    const auto yIndent = juce::jmin (4, button.proportionOfHeight (0.3f));
+    const auto cornerSize = juce::jmin (button.getHeight(), button.getWidth()) / 2;
+    const auto fontHeight = juce::roundToInt (font.getHeight() * 0.6f);
+    const auto leftIndent  = juce::jmin (fontHeight, 2 + cornerSize / (button.isConnectedOnLeft() ? 4 : 2));
+    const auto rightIndent = juce::jmin (fontHeight, 2 + cornerSize / (button.isConnectedOnRight() ? 4 : 2));
+    return { leftIndent, yIndent, button.getWidth() - leftIndent - rightIndent, button.getHeight() - yIndent * 2 };
+}
+
+bool LoopMindLookAndFeel::isTextCut (juce::TextButton& button)
+{
+    const auto font = getTextButtonFont (button, button.getHeight());
+    const auto area = buttonTextArea (button, font).toFloat();
+    if (area.getWidth() <= 0.0f)
+        return button.getButtonText().isNotEmpty();
+    juce::GlyphArrangement glyphs;
+    glyphs.addFittedText (font, button.getButtonText(), area.getX(), area.getY(), area.getWidth(), area.getHeight(),
+                          juce::Justification::centred, 2, Type::minimumScale);
+    juce::String shown;
+    for (int i = 0; i < glyphs.getNumGlyphs(); ++i)
+        if (! glyphs.getGlyph (i).isWhitespace())
+            shown += juce::String::charToString (glyphs.getGlyph (i).getCharacter());
+    return shown != button.getButtonText().removeCharacters (" ");
+}
+
 void LoopMindLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button, bool, bool)
 {
     g.setFont (getTextButtonFont (button, button.getHeight()));
     g.setColour (button.findColour (button.getToggleState() ? juce::TextButton::textColourOnId
                                                             : juce::TextButton::textColourOffId)
                      .withMultipliedAlpha (button.isEnabled() ? 1.0f : 0.5f));
-    const auto yIndent = juce::jmin (4, button.proportionOfHeight (0.3f));
-    const auto cornerSize = juce::jmin (button.getHeight(), button.getWidth()) / 2;
-    const auto fontHeight = juce::roundToInt (g.getCurrentFont().getHeight() * 0.6f);
-    const auto leftIndent  = juce::jmin (fontHeight, 2 + cornerSize / (button.isConnectedOnLeft() ? 4 : 2));
-    const auto rightIndent = juce::jmin (fontHeight, 2 + cornerSize / (button.isConnectedOnRight() ? 4 : 2));
-    const auto textWidth = button.getWidth() - leftIndent - rightIndent;
-    if (textWidth > 0)
-        drawFitted (g, button.getButtonText(), leftIndent, yIndent, textWidth, button.getHeight() - yIndent * 2,
-                    juce::Justification::centred, 2);
+    if (const auto area = buttonTextArea (button, g.getCurrentFont()); area.getWidth() > 0)
+        drawFitted (g, button.getButtonText(), area, juce::Justification::centred, 2);
 }
 
 void LoopMindLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& button, bool over, bool down)

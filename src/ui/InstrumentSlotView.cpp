@@ -742,20 +742,25 @@ juce::String InstrumentSlotView::layoutProblem()
                               || c.getWidth() < smallest.x || c.getHeight() < smallest.y))
             problems.add (name + " at " + c.getBounds().toString());
     };
+    const auto isCut = [this] (juce::TextButton& b)
+    {
+        auto* look = dynamic_cast<LoopMindLookAndFeel*> (&getLookAndFeel());
+        return look == nullptr || look->isTextCut (b);
+    };
     const auto checkSounds = [&] (const juce::String& state)
     {
         for (const auto& s : sounds)
         {
             check (*s.button, state + s.button->getTitle(), { 40, 16 });
-            if (s.group != Category::Plugins && s.button->isVisible() && s.button->getWidth() + 2 < widthFor (s.button->getButtonText(), s.button->getHeight()))
-                problems.addIfNotAlreadyThere (state + s.button->getTitle() + ": its text is cut");   // (2: the gap between buttons)
+            if (s.group != Category::Plugins && s.button->isVisible() && isCut (*s.button))
+                problems.addIfNotAlreadyThere (state + s.button->getTitle() + ": its text is cut");
             if (s.group == category && ! s.button->isVisible() && ! more.isVisible())
                 problems.add (state + s.button->getTitle() + " has no button");
         }
-        for (const auto& b : groupButtons)
+        for (auto& b : groupButtons)
         {
             check (b, state + b.getTitle(), { 40, 15 });
-            if (! b.isVisible() || b.getWidth() + 2 < widthFor (b.getButtonText(), b.getHeight()))
+            if (! b.isVisible() || isCut (b))
                 problems.addIfNotAlreadyThere (state + b.getTitle() + ": its text is cut");
         }
         if (more.isVisible() && category != Category::Plugins)
@@ -806,8 +811,9 @@ juce::String InstrumentSlotView::layoutProblem()
         problems.add ("the track's name has no room");
     for (auto* b : { &prev, &next, &power, &edit })
         check (*b, b->getButtonText(), { 24, 24 });
-    if (hasVocoder() && power.getWidth() + 2 < widthFor (power.getButtonText(), power.getHeight()))
-        problems.add ("Reset: its text is cut");
+    for (auto* b : { &prev, &next, &power, &edit })
+        if (b->isVisible() && isCut (*b))
+            problems.add (b->getButtonText() + ": its text is cut");
     check (pan, "pan", { 120, PlayPanSlider::kHeight });
     check (newTrack, "+ instrument track", { 48, 24 });
     for (const auto& k : knobs)
