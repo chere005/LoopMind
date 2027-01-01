@@ -363,7 +363,7 @@ struct VocalFxTest final : juce::UnitTest
             ccs.fill (-1);
             const auto& layout = hub.layoutOf (hub.profileOf (kDevice));
             for (int c = 0; c < layout.numControls; ++c)
-                if (const auto k = hub.getControl (c, hub.profileOf (kDevice)); k.target == KeyTarget::Macro && k.param < kInstrumentMacros && k.binding.type == KeyBinding::Cc)
+                if (const auto k = hub.getControl (c, hub.profileOf (kDevice)); k.target == KeyTarget::Macro && k.param < kInstrumentMacros && k.binding.type == KeyBinding::CC)
                     ccs[(size_t) k.param] = k.binding.number;
             const auto turn = [&] (int knob, int value)
             {
